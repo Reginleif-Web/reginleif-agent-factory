@@ -59,6 +59,25 @@ it into a new empty folder, copy `temporal-test-server.exe` to `~/.agent-factory
 `Get-FileHash -Algorithm SHA256` on it and check that the hash equals the pin. A platform with no pin is refused until its hash is
 added to the map. The unit test `factory/tests/temporal/test-server-pin.test.ts` covers the accept, refuse and unpinned cases.
 
+### Replay histories
+
+`factory/tests/replay/*.json` holds one saved TaskWorkflow history per state path: happy path to ACCEPTED, no agent, block and resume,
+repair loop, review with findings, question, usage-limit wait, died to BLOCKED, planner with children, stop, pause, cancel.
+`tests/replay/replay.test.ts` replays every file against the current workflow code (`Worker.runReplayHistories`, no database, no
+server) and fails naming the file when the code no longer replays it; it also checks that exactly these 12 files exist.
+`tests/replay/patch-gate.test.ts` proves the gate: a change behind `patchGate.isNew` replays clean on a history recorded before it, and
+the same change without the gate fails. This is the release check of temporal.md "Versioning" and it also runs in the normal suite.
+
+The files are written by `tests/replay/generate.ts`, a script, not a test. From `factory/` run `node tests/replay/generate.ts` (all
+paths) or `node tests/replay/generate.ts <file name>` (one). It needs the Docker Postgres bench and the pinned time-skipping server
+(it drives the real control activities with fake machine activities), and it overwrites the files. It replaces the worker identity
+and the failure stack traces with fixed text, so a file holds no host name and no local path.
+
+Regenerate only for an intentional change of a live path that is already behind a PatchGate, or when a path is added: the old files
+must stay as they are while the gate is open, because they are the proof that open workflows still replay. Never regenerate to
+silence a failing replay: a failure means the change breaks open workflows, so put it behind a PatchGate (or revert it). After the
+patch is deprecated and no open workflow is older than the change, regenerate the affected files so they show the new path.
+
 ## State, decision and queue checks
 
 Table-driven where the rule is data; each can fail (a cell removed, a check dropped).
