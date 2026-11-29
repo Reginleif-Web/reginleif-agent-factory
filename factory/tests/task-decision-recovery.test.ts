@@ -182,20 +182,77 @@ describe("RecordDecisionOutcome out of retries after the event and projection co
 	});
 });
 
+describe("a decision decided against a projection the row has left (StaleProjection) at the outbox relay", () => {
+	const notices = async (taskId: string) => migratorClient<{ event_type: string; dedup_key: string }[]>`SELECT event_type, dedup_key FROM notifications WHERE task_id = ${taskId}`;
+	const refusal = async (decisionId: string) => (await migratorClient<{ delivery_state: string; refusal_reason: string | null }[]>`SELECT delivery_state, refusal_reason FROM task_decisions WHERE id = ${decisionId}`)[0]!;
+
+	test("the row is resolved as refused (stale_projection) with an owner notice, burns no attempts, and does not hold back the task's later rows", async () => {
+		const outage: Outage = { failuresLeft: 0, failed: 0 };
+		await withTask(outage, async (taskId) => {
+			// The workflow's memory shows revision 1, the row revision 2 (a workflow-owned column moved by someone else; the decision itself is
+			// allowed in the row's state, so ReadDecision does not refuse it): the pause decides against a projection the row has left.
+			await migratorClient`UPDATE tasks SET current_revision = 2 WHERE id = ${taskId}`;
+			const stale = await record(taskId, "pause");
+			const later = await record(taskId, "pause");
+			const relay = createOutboxRelay({ repo: createRepo(drizzle(relayClient)), workflows: createWorkflowClient(env.client), owner: "relay-stale-test", timers: noTimers });
+			const outcomes: string[] = [];
+			for (let round = 0; round < 3; round += 1) {
+				const pressed = await settled(relay.pressOnce());
+				assert.ok(pressed.ok, `a relay round does not throw: ${pressed.ok ? "" : String(pressed.error)}`);
+				outcomes.push((pressed as unknown as { value: { rows: { id: string; outcome: string }[] } }).value.rows.map((r) => `${r.id === stale.outboxId ? "stale" : "later"}:${r.outcome}`).join(","));
+				await migratorClient`UPDATE outbox_events SET next_attempt_at = now() - interval '1 second' WHERE task_id = ${taskId}`;
+			}
+			const row = await outboxRow(stale.outboxId);
+			assert.notEqual(row.state, "failed", `a stale projection must not end the row failed (rounds: ${outcomes.join(" | ")}, attempts ${row.attempts})`);
+			assert.equal(row.state, "done");
+			assert.equal(row.attempts, 1, "resolved at the first delivery: no attempt is burned on a failure no repeat can change");
+			assert.deepEqual(await refusal(stale.decisionId), { delivery_state: "refused", refusal_reason: "stale_projection" });
+			assert.deepEqual((await notices(taskId)).filter((n) => n.event_type === "decision_refused").map((n) => n.dedup_key).sort(), [`decision-refused:${stale.decisionId}`, `decision-refused:${later.decisionId}`].sort()); // the later pause is decided against the same moved row: refused the same way, one notice per decision
+			assert.equal((await outboxRow(later.outboxId)).state, "done", "the later row of the task is delivered, not held back");
+			assert.equal((await taskRow(taskId)).current_revision, 2, "the stale decision wrote nothing over the newer row");
+		});
+	});
+});
+
 describe("a lifecycle commit against a row that moved away from the state the workflow decided against", () => {
-	test("the write is refused and parks: the row keeps the newer status, no event is written, and the workflow asks again after a pace", async () => {
+	test("the write is refused and parks: the row keeps the newer status, no event is written, the workflow backs off, tells the owner once and keeps asking at the capped pace", async () => {
 		const outage: Outage = { failuresLeft: 0, failed: 0, persisted: 0 };
 		await withTask(outage, async (taskId, handle) => {
 			// The workflow's memory is CREATED; the row was moved to PAUSED (a transition the guard allows from CREATED) by something else before the first commit (temporal.md "Operations").
 			await migratorClient`UPDATE tasks SET status = 'PAUSED', resume_to = 'CREATED' WHERE id = ${taskId}`;
 			// The infra pace of the lifecycle is the schedule-to-close of PersistTaskEvent: 7 s here (the beforeAll timeout settings), so a round of
 			// 8 s of fake time passes one pace. Two refused commits show that the workflow asked again and did not give up or overwrite.
-			for (let round = 0; round < 50 && (outage.persisted ?? 0) < 2; round += 1) await env.sleep(8_000);
-			assert.ok((outage.persisted ?? 0) >= 2, `the commit was asked again after a pace (calls: ${outage.persisted})`);
+			// A data conflict cannot cure itself (the memory never re-reads the row), so the wait backs off 1, 2, 4, 8 paces and then the owner is told once.
+				const noticeCount = async (): Promise<number> => (await migratorClient<{ n: number }[]>`SELECT count(*)::int AS n FROM notifications WHERE task_id = ${taskId} AND event_type = 'infrastructure_unavailable' AND dedup_key LIKE 'data_conflict:%'`)[0]!.n;
+				for (let round = 0; round < 60 && (await noticeCount()) === 0; round += 1) await env.sleep(8_000);
+				assert.equal(await noticeCount(), 1, `the owner is told once that the task cannot move (calls so far: ${outage.persisted})`);
+				const atNotice = outage.persisted ?? 0;
+				// The cap is 16 paces (112 s here): 20 rounds of 8 s pass one capped wait, so the workflow asked again, and did not announce a second time.
+				for (let round = 0; round < 20; round += 1) await env.sleep(8_000);
+				assert.ok((outage.persisted ?? 0) > atNotice, `the commit is asked again at the capped pace (calls: ${atNotice} at the notice, ${outage.persisted} after)`);
+				assert.equal(await noticeCount(), 1, "one notice for the one conflict, not one per round");
+			// The row, the events and the memory are checked below: a refused write moves none of them.
 			assert.equal((await taskRow(taskId)).status, "PAUSED", "a stale baseline must not overwrite the newer status of the row");
 			const lifecycleEvents = (await migratorClient<{ n: number }[]>`SELECT count(*)::int AS n FROM task_events WHERE task_id = ${taskId} AND dedupe_key LIKE 'lifecycle:%'`)[0]!.n;
 			assert.equal(lifecycleEvents, 0, "a refused write leaves no event behind");
 			assert.equal((await handle.query<TaskState, []>(stateQuery)).status, "CREATED", "the memory did not move on a refused write");
 		}, false);
+	});
+
+	// The decision waits out an outage of its outcome write with the same backoff as the lifecycle (temporal.md "Retry classes and limits"):
+	// a fixed pace spends one history round per pace for as long as the database is away.
+	test("a decision waiting out five failed outcome writes backs off 1, 2, 4, 8, 16 paces, not five paces", async () => {
+		const outage: Outage = { failuresLeft: 5, failed: 0 };
+		await withTask(outage, async (taskId, handle) => {
+			const { decisionId } = await record(taskId, "pause");
+			const began = await env.currentTimeMs();
+			const result = await settled(sendUpdate(handle as never, "pause", decisionId));
+			assert.ok(result.ok, `the Update completes after the outage: ${result.ok ? "" : String((result.error as Error).message)}`);
+			assert.equal(outage.failed, 5);
+			// Pace 7 s (the timeout settings of `before`): 7 x (1 + 2 + 4 + 8 + 16) = 217 s of waits; the old fixed pace waited 5 x 7 = 35 s.
+			const waited = (await env.currentTimeMs()) - began;
+			assert.ok(waited >= 200_000, `the waits ramp up: ${waited} ms passed for five failures at a 7 s pace`);
+			assert.equal((await taskRow(taskId)).status, "PAUSED");
+		});
 	});
 });

@@ -178,6 +178,23 @@ export interface ProjectionWrite {
 	readonly expect: TaskProjection;
 }
 
+export interface PersistOptions {
+	/** A stored row under the same key wins whatever its content (routing and registry fail-open keys: a concurrent twin's row is the answer). */
+	adoptStored?: boolean;
+}
+
+// Key-sorted JSON of a value after a JSON round trip: what jsonb stores (it reorders keys), so the same payload compares equal either side.
+const canonical = (value: unknown): string => {
+	const walk = (v: unknown): unknown => Array.isArray(v) ? v.map(walk)
+		: v !== null && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, walk((v as Record<string, unknown>)[k])])) : v;
+	return JSON.stringify(walk(JSON.parse(JSON.stringify(value ?? null))));
+};
+
+// Same event: the columns that say what happened. Not the id (a retry may carry another) and not the correlation id (a request's, not the event's).
+const sameEvent = (stored: typeof taskEvents.$inferSelect, event: typeof taskEvents.$inferInsert): boolean =>
+	stored.eventType === event.eventType && (stored.runId ?? null) === (event.runId ?? null) && stored.actorType === event.actorType
+	&& (stored.actorId ?? null) === (event.actorId ?? null) && canonical(stored.payload) === canonical(event.payload);
+
 export const taskEventRepo = (db: PostgresJsDatabase<any>, hooks: ProjectionHooks = {}) => ({
 	// The stored event of a (task, key) pair, if any: how a replay recognises an effect its first run already committed (D28).
 	byDedupeKey: async (taskId: string, dedupeKey: string): Promise<typeof taskEvents.$inferSelect | undefined> =>
@@ -189,13 +206,18 @@ export const taskEventRepo = (db: PostgresJsDatabase<any>, hooks: ProjectionHook
 	// An event is identified by (task_id, dedupe_key): a repeat of the same key is the same event and returns the stored row. The id the
 	// workflow supplies is derived from that key (workflows/stable-id.ts), so an id that already belongs to another event is a defect
 	// of the caller: the conflict is only absorbed on (task_id, dedupe_key), a primary-key clash raises its unique violation.
-	persist: async (event: typeof taskEvents.$inferInsert & { taskId: string; dedupeKey: string }, projection?: ProjectionWrite): Promise<typeof taskEvents.$inferSelect> => db.transaction(async (tx) => {
+	// A repeat is the same event only when its content is the same (type, run, actor, payload): a stored row of another content under the
+	// key is two writers sharing one key, and returning it would drop the second event silently (and its projection with it), so it raises
+	// DedupeKeyConflict. `adoptStored` is for the callers whose key deliberately lets a concurrent twin's row win (routing, registry fail-open).
+	persist: async (event: typeof taskEvents.$inferInsert & { taskId: string; dedupeKey: string }, projection?: ProjectionWrite, options: PersistOptions = {}): Promise<typeof taskEvents.$inferSelect> => db.transaction(async (tx) => {
 		const inserted = (await tx.insert(taskEvents).values(event).onConflictDoNothing({ target: [taskEvents.taskId, taskEvents.dedupeKey] }).returning())[0];
 		if (inserted) {
 			if (projection) await projectTask(tx, event.taskId, projection, hooks);
 			return inserted;
 		}
-		return (await tx.select().from(taskEvents).where(and(eq(taskEvents.taskId, event.taskId), eq(taskEvents.dedupeKey, event.dedupeKey))).limit(1))[0]!;
+		const stored = (await tx.select().from(taskEvents).where(and(eq(taskEvents.taskId, event.taskId), eq(taskEvents.dedupeKey, event.dedupeKey))).limit(1))[0]!;
+		if (options.adoptStored !== true && !sameEvent(stored, event)) throw new DedupeKeyConflict(event.taskId, event.dedupeKey);
+		return stored;
 	}),
 	stream: async ({ below, after, limit, taskId, runId, type }: { below: string; after?: { commitXid: string; seq: bigint }; limit?: number; taskId?: string; runId?: string; type?: string }) => {
 		const conditions = [sql`${taskEvents.commitXid} < ${below}::xid8`];
@@ -236,6 +258,22 @@ export class StaleProjection extends Error {
 		super(["task", taskId, "row moved since the projection was decided"].join(" "));
 		this.taskId = taskId;
 		this.name = "StaleProjection";
+	}
+}
+
+/**
+ * A second event under a (task_id, dedupe_key) that already holds an event of another content: two writers share one key (the class of
+ * defect `decision-recorded:` was introduced to avoid). Never retried (the same call meets the same row) and never absorbed: the task
+ * answers a decision with refusal `dedupe_conflict` and a lifecycle step with the owner notice (temporal.md "Operations").
+ */
+export class DedupeKeyConflict extends Error {
+	readonly taskId: string;
+	readonly dedupeKey: string;
+	constructor(taskId: string, dedupeKey: string) {
+		super(["task", taskId, "event key", dedupeKey, "already holds an event of another content"].join(" "));
+		this.taskId = taskId;
+		this.dedupeKey = dedupeKey;
+		this.name = "DedupeKeyConflict";
 	}
 }
 

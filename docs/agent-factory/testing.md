@@ -16,6 +16,9 @@ fail: each has a pass criterion and a fail criterion, and a new check is first s
   outside a test marked `live`; live tests run by hand with `FACTORY_LIVE=1`, and the run states its cost beforehand.
 - Cap parallelism, leave one core free, run heavy container suites one at a time.
 - Probes of a recurring failure stay as tests under a `probe` category; one-off probes are deleted.
+- Waits for an outage are measured in virtual time (`env.sleep`, `env.currentTimeMs`): `task-infra-exhaustion` bounds the
+  rounds and the history events of a five-minute outage, `task-decision-recovery` checks the 1, 2, 4, 8, 16 pace backoff of a
+  decision, the one notice of a data conflict and the relay's refusal of a stale decision without burning an attempt.
 - Runner: Node's built-in test runner for Factory tests (call: fewest dependencies, D17 fixes the runtime).
 - CI: none (call). The suite, S1 to S6 where they apply, and the failure scenarios run by hand before a release; a
   release records the command, versions and result. A hosted or self-hosted runner is not planned until a server exists.
@@ -67,6 +70,9 @@ repair loop, review with findings, question, usage-limit wait, died to BLOCKED, 
 server) and fails naming the file when the code no longer replays it; it also checks that exactly these 12 files exist.
 `tests/replay/patch-gate.test.ts` proves the gate: a change behind `patchGate.isNew` replays clean on a history recorded before it, and
 the same change without the gate fails. This is the release check of temporal.md "Versioning" and it also runs in the normal suite.
+`tests/replay/recorded/*.json` holds histories recorded on OLD code, kept for one patch each; `recorded-replay.test.ts` replays them on the
+current code. `infra-conflict-fixed-pace.json` was recorded before `infra-backoff` (a lifecycle commit refused with StaleProjection, 14 rounds
+of a fixed pace, no notice): making the data-conflict notice ungated fails it with a nondeterminism error.
 
 The files are written by `tests/replay/generate.ts`, a script, not a test. From `factory/` run `node tests/replay/generate.ts` (all
 paths) or `node tests/replay/generate.ts <file name>` (one). It needs the Docker Postgres bench and the pinned time-skipping server

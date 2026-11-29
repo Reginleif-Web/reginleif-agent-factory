@@ -10,6 +10,8 @@ interface PersistTaskEventBase {
 	payload: unknown;
 	correlationId: string | null;
 	dedupeKey: string;
+	/** The key lets a concurrent twin's stored event win whatever its content (otherwise another content under the key raises DedupeKeyConflict). */
+	adoptStored?: true;
 }
 
 /**
@@ -26,7 +28,7 @@ export type PersistTaskEventInput = PersistTaskEventBase & (
 // Idempotent by (task_id, dedupe_key): a repeat returns the stored event and writes nothing (its projection committed with it).
 // Returns only the id: a local activity result goes through the JSON payload converter, and the stored row carries a bigint
 // `seq` and an xid8, which JSON cannot hold; a failed conversion would retry the activity forever.
-export const PersistTaskEvent = async (taskEvents: TaskEventWriter, { projection, expect, ...event }: PersistTaskEventInput): Promise<{ id: string }> => {
-	const stored = await taskEvents.persist(event, projection === undefined ? undefined : { to: projection, expect });
+export const PersistTaskEvent = async (taskEvents: TaskEventWriter, { projection, expect, adoptStored, ...event }: PersistTaskEventInput): Promise<{ id: string }> => {
+	const stored = await taskEvents.persist(event, projection === undefined ? undefined : { to: projection, expect }, adoptStored === true ? { adoptStored: true } : {});
 	return { id: stored.id };
 };

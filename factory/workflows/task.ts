@@ -18,7 +18,7 @@ import { allTimeoutKeys, createActivityCatalog, type ActivityName } from "../con
 import { patchGate } from "./patch-gate.ts";
 import { stableId } from "./stable-id.ts";
 import { applyCell, memoryRefusal, resolveCell } from "./task-matrix.ts";
-import { DEPENDENCY_CYCLE, LIFECYCLE_SETTING_KEYS, NO_ELIGIBLE_AGENT, failureType, infraPaceOf, runLifecycle, type LifecycleControl, type LifecycleEvent, type LifecycleHost } from "./task-lifecycle.ts";
+import { DATA_CONFLICT_TYPES, DEPENDENCY_CYCLE, LIFECYCLE_SETTING_KEYS, NO_ELIGIBLE_AGENT, failureType, infraWaitOf, runLifecycle, type LifecycleControl, type LifecycleEvent, type LifecycleHost } from "./task-lifecycle.ts";
 import {
 	UPDATE_KINDS, isFinal, initialState, normalizeCarried, projectionOf,
 	type DecisionUpdateInput, type HandledOutcome, type TaskState, type TaskWorkflowInput, type UpdateKind,
@@ -29,7 +29,8 @@ export const HISTORY_MAX_EVENTS_KEY = "history.maxEvents";
 
 // Failure types that retrying cannot cure (the type is the name the activity's error carries over the wire).
 // StaleProjection: the row of `tasks` moved away from what this workflow decided against; a repeat reads the same row (decisions.ts).
-const NON_RETRYABLE = ["DecisionNotFoundError", TASK_CLOSED, "UnknownTask", DEPENDENCY_CYCLE, NO_ELIGIBLE_AGENT, "StaleProjection"];
+// DedupeKeyConflict: the key already names an event with other content; a repeat finds the same stored event.
+const NON_RETRYABLE = ["DecisionNotFoundError", TASK_CLOSED, "UnknownTask", DEPENDENCY_CYCLE, NO_ELIGIBLE_AGENT, ...DATA_CONFLICT_TYPES];
 const KIND_MISMATCH = "DecisionKindMismatch";
 // Patch id of the durable decision handler (memory follows the committed event at once, activities wait out an outage); see patch-gate.ts.
 const DECISION_DURABLE_PATCH = "decision-durable-outcome";
@@ -112,14 +113,14 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 	// pace, not turned into a failed Update: a failed Update is stored by its id and every redelivery gets the same failure, even when the
 	// event behind it committed (temporal.md "Operations"). A failure that retrying cannot cure (NON_RETRYABLE) still surfaces at once.
 	const durably = async <T>(work: () => Promise<T>): Promise<T> => {
-		for (;;) {
+		for (let round = 0; ; round += 1) {
 			try {
 				return await work();
 			} catch (error) {
 				const infra = error instanceof ActivityFailure || error instanceof ApplicationFailure;
 				const type = failureType(error);
 				if (!infra || (type !== null && NON_RETRYABLE.includes(type))) throw error;
-				await condition(() => false, infraPaceOf(catalog as Catalog));
+				await condition(() => false, infraWaitOf(catalog as Catalog, round));
 			}
 		}
 	};

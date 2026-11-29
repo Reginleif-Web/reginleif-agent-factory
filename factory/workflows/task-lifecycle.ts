@@ -13,6 +13,7 @@ import {
 import type { ControlActivities } from "../control/activities/index.ts";
 import type { ActivityCatalog, ActivityName } from "../control/activity-catalog.ts";
 import { ATTEMPT_MAX_KEY, AUTO_FIX_MAX_KEY, REWORK_MAX_ROUNDS_KEY } from "../control/lifecycle-settings.ts";
+import { patchGate } from "./patch-gate.ts";
 import { stableId } from "./stable-id.ts";
 import { blockTask, FORWARD_EXITS, moveTo } from "./task-matrix.ts";
 import type { BlockCause } from "../rights/blocks.ts";
@@ -104,6 +105,25 @@ export const infraPaceOf = (catalog: ActivityCatalog): number => {
 	const t = catalog.timeouts("PersistTaskEvent" as ActivityName);
 	return Math.max(1000, Math.round((t.C ?? t.S ?? 0) * 1000));
 };
+
+/** Failure types of a write whose cause is the data, not the infrastructure: the same call asks the same question of the same rows, so a repeat cannot cure it. */
+export const DATA_CONFLICT_TYPES = ["StaleProjection", "DedupeKeyConflict"];
+
+/** Patch id of the backoff and of the data-conflict notice (patch-gate.ts): a history recorded before waited a fixed pace and sent no notice. */
+export const INFRA_BACKOFF_PATCH = "infra-backoff";
+/**
+ * The wait doubles from one pace up to this many paces. Source: a probe of one failed PersistTaskEvent round writes about 7 history events
+ * (workflow task, timer start and fire, local activity markers), so a fixed pace spends 51,200 events (the server's limit) in
+ * 51,200 / 7 rounds; at the 1 s minimum pace that is about 2 hours. A cap of 16 paces cuts the growth to 7 events per 16 paces once the
+ * ramp (1, 2, 4, 8 paces) is spent, and bounds the delay between the database coming back and the workflow noticing at 16 paces.
+ */
+export const BACKOFF_CAP_FACTOR = 16;
+/** The round (0-based) from which a data conflict is announced: after the ramp 1 + 2 + 4 + 8 paces, so a conflict that a decision resolves in the meantime stays quiet. */
+export const CONFLICT_NOTICE_ROUND = Math.log2(BACKOFF_CAP_FACTOR);
+
+/** The wait before round `round` (0-based) of asking again after an exhausted activity: one pace, doubling up to BACKOFF_CAP_FACTOR paces; the old fixed pace for a history recorded before the patch. */
+export const infraWaitOf = (catalog: ActivityCatalog, round: number): number =>
+	infraPaceOf(catalog) * (patchGate.isNew(INFRA_BACKOFF_PATCH) ? Math.min(2 ** Math.min(round, 30), BACKOFF_CAP_FACTOR) : 1);
 
 const limitOf = (settings: Readonly<Record<string, unknown>>, key: string): number => {
 	const value = settings[key];
@@ -207,16 +227,40 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	 * operator gave the database writer: the schedule-to-close of PersistTaskEvent (else its start-to-close), at least one second,
 	 * so a database that is down costs one failed round per budget and not a busy loop. The wait is a workflow timer (durable).
 	 */
-	const infraPaceMs = (): number => infraPaceOf(catalog);
+	const infraWaitMs = (round: number): number => infraWaitOf(catalog, round);
+
+	/**
+	 * A data conflict (StaleProjection, DedupeKeyConflict) cannot cure itself: the memory never re-reads the row, so the same write is refused
+	 * every round and BLOCKED, whose commit carries the same stale `expect`, is refused too. The task cannot be moved by the workflow, so the
+	 * owner is told once (`infrastructure_unavailable`, database.md notices) and the workflow keeps asking at the capped pace: it converges when
+	 * the row returns to what the workflow expects (an operator repair) or a decision moves the task. Nothing stalls silently.
+	 */
+	let conflictNoticed = false;
+	const noticeConflict = async (error: unknown): Promise<void> => {
+		if (conflictNoticed) return;
+		const dedupKey = `data_conflict:${taskId}:${failureType(error) ?? "conflict"}:${host.state().eventSeq}`;
+		try {
+			await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "infrastructure_unavailable", dedupKey, taskId });
+			conflictNoticed = true;
+		} catch (again) {
+			if (!isInfra(again)) throw again; // the database is down too: the next round asks again
+		}
+	};
+
+	/** One wait of round `round` after `error`: backs off, and announces a data conflict once the ramp is spent. `until` ends the wait early. */
+	const waitOut = async (round: number, error: unknown, until: () => boolean = () => false): Promise<void> => {
+		if (round >= CONFLICT_NOTICE_ROUND && DATA_CONFLICT_TYPES.includes(failureType(error) ?? "") && patchGate.isNew(INFRA_BACKOFF_PATCH)) await noticeConflict(error);
+		await condition(until, infraWaitMs(round));
+	};
 
 	/** Runs `work` again after each exhausted infra failure until it answers; a failure that retrying cannot cure (`invalid`) is not waited out. */
 	const durably = async <T>(work: () => Promise<T>): Promise<T> => {
-		for (;;) {
+		for (let round = 0; ; round += 1) {
 			try {
 				return await work();
 			} catch (error) {
 				if (!isInfra(error) || INVALID_TYPES.includes(failureType(error) ?? "")) throw error;
-				await condition(() => false, infraPaceMs());
+				await waitOut(round, error);
 			}
 		}
 	};
@@ -241,10 +285,16 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	 * A state with no BLOCKED exit (CREATED, READY, REWORK_REQUIRED, CANCELLING, or a stop in flight, whose landing must not be
 	 * interrupted) cannot be blocked: the step is simply asked again after a pace.
 	 */
+	// Failed rounds in a row across the steps of the driver: a state with no BLOCKED exit returns to the driver after one wait, which asks the
+	// step again, so the backoff must outlive one call of `settleInfraFailure`. A step that answers ends the streak.
+	let infraStreak = 0;
 	const settleInfraFailure = async (s: TaskState, error: unknown): Promise<void> => {
 		const stillHere = (cur: TaskState): boolean => cur.status === s.status && cur.executionId === s.executionId;
 		const blockable = (cur: TaskState): boolean => !cur.stopping && cur.status !== "CANCELLING" && FORWARD_EXITS[cur.status].includes("BLOCKED");
+		let last = error;
 		for (;;) {
+			const round = infraStreak;
+			infraStreak += 1;
 			const cur = host.state();
 			if (isFinal(cur.status) || !stillHere(cur)) return;
 			if (blockable(cur)) {
@@ -253,11 +303,12 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 					return;
 				} catch (again) {
 					if (!isInfra(again)) throw again;
+					last = again;
 				}
 			}
 			host.parked(true);
 			try {
-				await condition(() => !stillHere(host.state()), infraPaceMs());
+				await waitOut(round, last, () => !stillHere(host.state()));
 			} finally {
 				host.parked(false);
 			}
@@ -879,7 +930,9 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		if (isFinal(s.status)) break;
 		const seen = host.nudges();
 		try {
-			if (await step(s)) continue;
+			const more = await step(s);
+			infraStreak = 0;
+			if (more) continue;
 		} catch (error) {
 			// A control activity out of retries (temporal.md class `infra`) ends the step, never the workflow: the task blocks `execution`.
 			if (!isInfra(error)) throw error;

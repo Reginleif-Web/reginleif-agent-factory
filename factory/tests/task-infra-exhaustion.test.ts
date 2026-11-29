@@ -16,6 +16,7 @@ import { CHIEF_ENGINEER_AGENT_KEY } from "../control/activities/run-outcomes.ts"
 import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { stateQuery } from "../workflows/task.ts";
+import { BACKOFF_CAP_FACTOR } from "../workflows/task-lifecycle.ts";
 import type { TaskState } from "../workflows/task-state.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
 import { MACHINE_ACTIVITY_NAMES } from "./fakes/contracts.ts";
@@ -43,7 +44,13 @@ let counter = 100;
 const nextId = (): string => ids(counter++);
 
 /** The database as the lifecycle sees it: PersistTaskEvent fails `recoverAfter` times from the moment the implementer is assigned, then answers. */
-interface Outage { armed: boolean; down: boolean; failed: number; recoverAfter: number }
+interface Outage { armed: boolean; down: boolean; failed: number; recoverAfter: number; /** the outage ends this many virtual ms after it began, instead of after `recoverAfter` calls */ downMs?: number; until?: number }
+
+/** One pace of the lifecycle: the C of PersistTaskEvent set in `before` (one second, the floor of infraPaceOf). */
+const PACE_MS = 1_000;
+const OUTAGE_MS = 300_000;
+/** The events the task writes outside the failed rounds of the outage (start, the planner, the assignment, the block, the query polls): measured at 130, rounded up. */
+const EVENTS_AROUND = 200;
 
 const blockRow = async (taskId: string) => (await migratorClient<{ status: string; block_kind: string | null; block_handler: string | null }[]>`SELECT status, block_kind, block_handler FROM tasks WHERE id = ${taskId}`)[0]!;
 const eventTypes = async (taskId: string): Promise<string[]> =>
@@ -53,10 +60,15 @@ const controlActivities = (outage: Outage) => {
 	const real = createControlActivities(controlRepo, drizzle(controlClient));
 	const SelectAgent: ControlActivities["SelectAgent"] = async (input) => {
 		// The planner selects under a negative attempt; the implementer's selection is followed by the `agent_assigned` commit.
-		if (outage.armed && input.attempt >= 0) { outage.down = true; outage.armed = false; }
+		if (outage.armed && input.attempt >= 0) {
+			outage.down = true;
+			outage.armed = false;
+			if (outage.downMs !== undefined) outage.until = (await env.currentTimeMs()) + outage.downMs;
+		}
 		return { chosen: { agentId: agent, workerId: MACHINE } } as Awaited<ReturnType<ControlActivities["SelectAgent"]>>;
 	};
 	const PersistTaskEvent: ControlActivities["PersistTaskEvent"] = async (input) => {
+		if (outage.down && outage.until !== undefined && (await env.currentTimeMs()) >= outage.until) outage.down = false;
 		if (outage.down) {
 			outage.failed += 1;
 			if (outage.failed >= outage.recoverAfter) outage.down = false;
@@ -70,7 +82,7 @@ const controlActivities = (outage: Outage) => {
 };
 
 /** Polls the `state` query; unlike a plain wait it fails at once when the workflow execution has ended, which is the defect under test. */
-const untilAlive = async (handle: WorkflowHandle, label: string, done: (state: TaskState) => boolean): Promise<TaskState> => {
+const untilAlive = async (handle: WorkflowHandle, label: string, done: (state: TaskState) => boolean, stepMs = 1_100): Promise<TaskState> => {
 	let last = null as TaskState | null;
 	for (let round = 0; round < 400; round += 1) {
 		const status = (await handle.describe()).status.name;
@@ -78,7 +90,7 @@ const untilAlive = async (handle: WorkflowHandle, label: string, done: (state: T
 		last = await handle.query(stateQuery);
 		if (done(last)) return last;
 		// The fake clock passes the workflow's pace timer (one second, the C of PersistTaskEvent below); no wall-clock wait.
-		await env.sleep(1_100);
+		await env.sleep(stepMs);
 	}
 	assert.fail(`${label}: not reached, the last state was ${last?.status}`);
 };
@@ -162,6 +174,38 @@ describe("a control activity out of retries ends in BLOCKED execution, never in 
 			const closed = await sendUpdate(handle as never, "cancel", await decide("cancel", review.revision, {}));
 			assert.deepEqual({ outcome: closed.outcome, status: closed.status }, { outcome: "applied", status: "CANCELLED" });
 			await handle.result();
+		})()));
+	});
+});
+
+describe("waiting out an outage is bounded in history growth (temporal.md \"Retry classes and limits\", the backoff)", () => {
+	// The outage lasts a fixed virtual time, so the count of asked-again rounds measures the wait schedule, not the number of failures chosen by the test.
+	test("an outage of five virtual minutes costs a few rounds, not one per pace: the history stays far from the server's event limit", async () => {
+		const taskId = nextId();
+		await migratorRepo.tasks.create({ id: taskId, projectId: project, title: `infra-long-${taskId}`, priority: 1 }, { id: nextId(), requirements: "test", acceptanceCriteria: [], constraints: {} });
+		const fakes = createMachineFakes(MACHINE);
+		scriptPlannerRun(fakes);
+		const outage: Outage = { armed: true, down: false, failed: 0, recoverAfter: Number.POSITIVE_INFINITY, downMs: OUTAGE_MS };
+		const control = await Worker.create({
+			connection: env.nativeConnection, taskQueue: CONTROL_QUEUE, workflowBundle: await controlBundle(),
+			activities: controlActivities(outage), enableNonLocalActivities: false, maxCachedWorkflows: 0,
+		});
+		const activities: Record<string, (input: unknown) => Promise<unknown>> = {};
+		for (const name of MACHINE_ACTIVITY_NAMES) activities[name] = async (input) => { Context.current(); return fakes[name].run(input, { signal: new AbortController().signal }); };
+		const machine = await Worker.create({ connection: env.nativeConnection, taskQueue: fakes.PrepareWorkspace.queue!, activities });
+		await control.runUntil(machine.runUntil((async () => {
+			const handle = await env.client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(taskId), args: [{ taskId }] });
+			await untilAlive(handle, "execution block", (s) => s.status === "BLOCKED" && s.blockKind === "execution", 5_000);
+			const events = (await handle.fetchHistory()).events?.length ?? 0;
+			// Rounds: the ramp (one pace, then doubling) plus the capped pace for the rest of the outage, plus the round that meets the recovery
+			// and the one in flight when the outage began. A fixed pace would ask OUTAGE_MS / pace times.
+			const rounds = Math.log2(BACKOFF_CAP_FACTOR) + Math.ceil(OUTAGE_MS / (BACKOFF_CAP_FACTOR * PACE_MS)) + 2;
+			// The outage must have been lived through (a test that never meets it would pass for any schedule): the ramp alone is log2(cap) rounds.
+			assert.ok(outage.failed >= Math.log2(BACKOFF_CAP_FACTOR), `the outage was lived through: ${outage.failed} failed calls`);
+			assert.ok(outage.failed <= rounds, `the outage of ${OUTAGE_MS / 1000} s was asked again ${outage.failed} times, expected at most ${rounds}`);
+			// About 7 history events per round (task-lifecycle.ts BACKOFF_CAP_FACTOR) plus what the task writes around the outage.
+			assert.ok(events <= rounds * 8 + EVENTS_AROUND, `the history holds ${events} events for ${outage.failed} failed rounds (limit ${rounds * 8 + EVENTS_AROUND})`);
+			await handle.terminate("test done");
 		})()));
 	});
 });

@@ -6,7 +6,7 @@ import { allTimeoutKeys, createActivityCatalog } from "../control/activity-catal
 import { createControlActivities, DecisionNotFoundError, ReadDecision, RecordDecisionOutcome, refusalCodes, type RefusalCode } from "../control/activities/index.ts";
 import { TASK_CLOSED } from "../control/activities/refusal.ts";
 import { migrate } from "../db/migrate.ts";
-import { StaleProjection, TaskRowConflictError, taskEventRepo, type TaskProjection } from "../db/repo/decisions.ts";
+import { DedupeKeyConflict, StaleProjection, TaskRowConflictError, taskEventRepo, type TaskProjection } from "../db/repo/decisions.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
 import { startTimeSkipping, withWorker, workflowsPathOf } from "./temporal/bench.ts";
@@ -296,6 +296,21 @@ describe("projectTask row_version check (database)", () => {
 		await persistStep(taskId, "conflict:6", "task_moved", {}, target, controlRepo.taskEvents, decided);
 		assert.deepEqual({ version: (await versionOf(taskId)).version, status: (await versionOf(taskId)).status, events: await eventsOf(taskId, "conflict:5") }, { version: first.version, status: "PAUSED", events: 1 });
 	});
+
+	// A dedupe key names one event. The same key with other content is two different facts claiming one slot: it must never be answered
+	// with the stored row as if it were the caller's (the caller would believe its own content was written). The same content is a redelivery.
+	test("the same (task, key) with other content: a DedupeKeyConflict, nothing is written; the same content or adoptStored returns the stored row", async () => {
+		const taskId = await taskAt([]);
+		const first = await persistStep(taskId, "dedupe:1", "task_moved", { from: "CREATED", to: "PLANNING" }, row({ status: "PLANNING" }));
+		const after = await versionOf(taskId);
+		const again = await persistStep(taskId, "dedupe:1", "task_moved", { to: "PLANNING", from: "CREATED" }, row({ status: "PLANNING" }));
+		assert.equal(again.id, first.id);
+		await assert.rejects(persistStep(taskId, "dedupe:1", "task_moved", { from: "CREATED", to: "READY" }, row({ status: "PLANNING" })), (error: unknown) => error instanceof DedupeKeyConflict && error.dedupeKey === "dedupe:1" && error.taskId === taskId);
+		await assert.rejects(persistStep(taskId, "dedupe:1", "task_paused", { from: "CREATED", to: "PLANNING" }, row({ status: "PLANNING" })), DedupeKeyConflict);
+		const adopted = await controlRepo.taskEvents.persist({ id: ids(counter++), taskId, runId: null, eventType: "other", actorType: "workflow", actorId: null, payload: { other: true }, correlationId: null, dedupeKey: "dedupe:1" }, undefined, { adoptStored: true });
+		assert.equal(adopted.id, first.id);
+		assert.deepEqual({ events: await eventsOf(taskId, "dedupe:1"), version: (await versionOf(taskId)).version }, { events: 1, version: after.version });
+	});
 });
 
 // The remaining codes need task states and an engineer run that the bench database cannot reach without the workflow;
@@ -337,7 +352,7 @@ describe("ReadDecision refusals (stub rows)", () => {
 	});
 
 	test("every refusal code is a code the handler can name", () => {
-		const named: RefusalCode[] = ["not_allowed_in_state", "revision_stale", "actor_not_allowed", "already_resolved", "block_kind_mismatch", "block_handled", "task_closed", "invalid_payload"];
+		const named: RefusalCode[] = ["not_allowed_in_state", "revision_stale", "actor_not_allowed", "already_resolved", "block_kind_mismatch", "block_handled", "task_closed", "invalid_payload", "stale_projection", "dedupe_conflict"];
 		assert.deepEqual([...refusalCodes], named);
 	});
 });

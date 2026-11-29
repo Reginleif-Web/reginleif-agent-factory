@@ -180,14 +180,30 @@ notice, a lookup) whose Temporal retries ran out raises an activity failure into
 fail on it, and neither does it give up: the main loop catches the failure and settles it. When the state may be blocked
 (not stopping, not CANCELLING, and BLOCKED is one of its exits) it tries to commit BLOCKED `execution` with the failure
 as the reason; a failure of that commit is the same outage again. Otherwise (CREATED, READY, REWORK_REQUIRED, CANCELLING,
-a stop in flight) it only waits. Either way it waits one pace, a durable timer of the schedule-to-close of
-`PersistTaskEvent` (at least one second), and tries again; the state stays reachable meanwhile (the driver is parked, so a
-decision, a cancel or a force_close is handled and ends the wait). The block's notice and the publication tail (the task
-is already final or already blocked there, so a repeat of the caller would fail its guard) wait for the database the same way
-without a state change. The wait has no attempt limit, because the database coming back is the only exit and no state
-change is possible without it; the price is one timer in the history per pace during the outage, and continue-as-new
-carries the long ones. A bug that is not an activity failure fails the workflow task, not the execution: Temporal retries
-the task, and the history stays replayable.
+a stop in flight) it only waits. Either way it waits a durable timer and tries again; the state stays reachable meanwhile
+(the driver is parked, so a decision, a cancel or a force_close is handled and ends the wait). The block's notice and the
+publication tail (the task is already final or already blocked there, so a repeat of the caller would fail its guard) wait
+for the database the same way without a state change. The wait has no attempt limit, because the database coming back is
+the only exit and no state change is possible without it. The timer is one `infraPace` (the schedule-to-close of
+`PersistTaskEvent`, at least one second) for the first round and doubles each round up to 16 paces (`BACKOFF_CAP_FACTOR`).
+Why a backoff: one failed round writes about 7 history events (workflow task, timer start and fire, local-activity
+markers), so a fixed one-second pace spends the server's 51,200-event limit in about two hours of outage, and every wait
+is a round trip to the Temporal server; the cap keeps the delay between the database coming back and the workflow noticing
+at 16 paces. The same wait serves the lifecycle and the decision handler; the schedule is behind the patch `infra-backoff`
+(a history recorded before it waited a fixed pace). A bug that is not an activity failure fails the workflow task, not the
+execution: Temporal retries the task, and the history stays replayable.
+
+A data conflict (`StaleProjection`, `DedupeKeyConflict`: the write is refused because of what the rows say, not because the
+database is away) cannot cure itself: the memory never re-reads the row, and the BLOCKED commit carries the same stale
+baseline, so it is refused too. The workflow therefore keeps waiting at the same backoff, and after the ramp (1 + 2 + 4 + 8
+paces, so a conflict that a decision resolves in the meantime stays quiet) tells the owner once with an
+`infrastructure_unavailable` notice (dedup key `data_conflict:<task>:<type>:<event seq>`). It converges when the row returns
+to what the workflow expects (an operator repair) or a decision moves the task. There is no automatic reconciliation of the
+memory from the row: that is a known limit, and the notice is the way out of silence.
+
+The decision handler holds the task's mutex while it waits for the database. The consequence is limited to that task: its
+other Updates and its lifecycle commits queue behind the wait (they could not write either), and its continue-as-new waits
+for the handler to finish. Other tasks have their own workflows and are not affected, so the mutex is not released.
 
 A `failed` outbox row of a task is the owner's to close or requeue (below) and keeps blocking the later rows of that task,
 a force_close included: skipping a lost row would break the order, and the spec has no exception. The rows that used to
@@ -376,14 +392,17 @@ returned again on every redelivery, and the relay would end the outbox row `fail
 Therefore the handler (1) advances workflow memory (the state and `handled[decisionId]`) in the same step that follows
 the committed `PersistTaskEvent`, before `RecordDecisionOutcome`; (2) wraps `ReadDecision`, `PersistTaskEvent` and
 `RecordDecisionOutcome` in the same wait as the lifecycle commit: an infra failure after the activity's own retries
-waits one pace (`infraPace`) and asks again, never failing the Update, and the handler keeps its mutex while it waits;
+waits (the backoff above, from one `infraPace`) and asks again, never failing the Update, and the handler keeps its mutex while it waits;
 (3) hands the write the baseline it decided against (`expect`, see database.md), so a retry that finds a newer row gets
-`StaleProjection`, which is not infra and is not retried. A replayed decision returns its stored outcome from `handled`
+`StaleProjection`, which is not infra and is not retried (the relay resolves such a decision as refused, below). A replayed decision returns its stored outcome from `handled`
 and its result from the first commit. The change is behind the patch `decision-durable-outcome` (below): a history
 recorded before it replays the old handler, in which the memory followed the outcome write.
 
 Refusal codes: `not_allowed_in_state`, `revision_stale`, `actor_not_allowed`, `already_resolved`, `block_kind_mismatch`,
-`block_handled`, `task_closed`, `invalid_payload`. `invalid_payload` is a `change_priority` whose `priority` is not a finite
+`block_handled`, `task_closed`, `invalid_payload`, `stale_projection`, `dedupe_conflict`. The last two are written by the relay
+when its delivery of a decision fails with a data conflict (`StaleProjection` or `DedupeKeyConflict`): a repeat would meet the
+same rows, so the row is resolved at once as `refused` with a `decision_refused` notice, burns no `relay.maxAttempts`
+attempt, and does not end `failed`, so it does not hold back the task's later rows. `invalid_payload` is a `change_priority` whose `priority` is not a finite
 number or an `allow_agent` whose `agent_id` is not a non-empty string; the validator sees only the decision id, so the
 handler finds it after `ReadDecision`, as the last check, after the state, block kind and revision checks. The first four, `block_kind_mismatch` and `block_handled` (a `resolve_block` of the
 chief engineer after the owner took the block, or after `call_owner` made the owner the handler; the loser of the race
@@ -548,8 +567,8 @@ collected by the lookup, not repeated. External effects retry only after the tar
 tries again, and the task is BLOCKED `execution` as soon as the database answers ("An exhausted activity never ends the
 workflow"); a decision handler waits the same way, so the Update does not fail and no stored failure outlives the outage.
 A lifecycle commit whose expected baseline no longer matches the row (`StaleProjection`) is not infra: it writes
-nothing, parks the driver and asks the step again after a pace; a task in CREATED is not blockable, so no notice is
-raised and the row is never overwritten. (3) After recovery the relay re-sends outbox rows in `pending` (and closes `sent` rows once their effect is visible,
+nothing, parks the driver and asks the step again at the backoff above, and the row is never overwritten; the owner gets
+one `infrastructure_unavailable` notice after the ramp, because the BLOCKED commit is refused for the same reason. (3) After recovery the relay re-sends outbox rows in `pending` (and closes `sent` rows once their effect is visible,
 "Delivery order"); a row already applied is recognised by `handled` (or by the unique key), so no decision is lost or doubled. (4) The projection
 is rebuilt from the workflow's own events if a row version lags: the workflow is the writer.
 
@@ -601,7 +620,8 @@ continuation`.
 - Every release carries a deployment version (Worker Versioning); its general-availability status is to be checked
   (audit 8.5). Until confirmed, a code change on a live path uses `patched()`, removed by `deprecatePatch()` later.
   Live patch ids are the list `PATCHES` in `factory/workflows/patch-gate.ts`. Now: `decision-durable-outcome` (the
-  durable decision handler above). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
+  durable decision handler above) and `infra-backoff` (the wait schedule and the data-conflict notice of "An exhausted
+  activity never ends the workflow"). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
   drop the id from the list after the histories that carry it have closed.
 - Replay of saved histories (one per state path, from integration tests) runs against new code by hand before a release
   (there is no CI, see testing.md); a failed replay stops the release.
