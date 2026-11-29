@@ -17,7 +17,7 @@ import { Client, Connection, type WorkflowHandle } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { loadApiConfig, startApi } from "../api/main.ts";
 import { recordDecision } from "../api/decisions.ts";
-import { allTimeoutKeys } from "../control/activity-catalog.ts";
+import { ACTIVITIES, settingKey, type ActivityName, type TimeoutKind } from "../control/activity-catalog.ts";
 import { createControlActivities, type ControlActivities } from "../control/activities/index.ts";
 import { createOutboxRelay, type RelayRepo } from "../control/outbox-relay.ts";
 import { CONTROL_QUEUE, createWorkflowClient, taskWorkflowId } from "../control/workflow-client.ts";
@@ -44,8 +44,30 @@ const START_MS = 240_000;
 // 60 s, the rest is polling; same factor four.
 const RESTART_MS = 240_000;
 const TEST_MS = 600_000;
-// Every activity timeout of the product, in seconds. Real time, so no timeout may end a wait the test is making on purpose.
-const TIMEOUT_SECONDS = 600;
+// Activity timeouts of the scenarios, in seconds (real time). Each is the measured duration of the step in this file's runs
+// (F3 history, unloaded machine) times a stated factor, because a wait that spans an activity must cover the longest timeout
+// that can end a lost completion (temporal.md, scenario C: the server keeps an activity whose completion it never recorded
+// STARTED until its S, C or H expires, then the retry completes it).
+// Local activity (inside a workflow task): the slowest measured is 0.7 s; 5 s is a factor of 7 and stays below the 10 s
+// workflow-task bound the Control Worker enforces. Schedule-to-close is 3 attempts of it (retry.infra.maxAttempts below).
+const LOCAL_SECONDS = 5;
+// Machine activity (fake, not heartbeating): the slowest measured step is 0.5 s; 30 s is a factor of 60 for a loaded machine.
+const MACHINE_SECONDS = 30;
+// MonitorExecution is the one call the scenarios hold on purpose, without heartbeats: F3 holds it about 45 s (Temporal stop and
+// start, delivery); 150 s is a factor of 3.3 of that. F5 sets its heartbeat shorter, and restores this value.
+const MONITOR_SECONDS = 150;
+const ATTEMPTS = 3;
+/** Value of the setting `act.<name>.<kind>` for the scenarios; each kind of each activity of the catalog gets one. */
+const timeoutSeconds = (name: ActivityName, kind: TimeoutKind): number => {
+	const own = ACTIVITIES[name].place === "local" ? LOCAL_SECONDS : name === "MonitorExecution" ? MONITOR_SECONDS : MACHINE_SECONDS;
+	return kind === "S" || kind === "H" ? own : own * ATTEMPTS;
+};
+// The longest S, C or H an activity in flight can carry (Q is a wait for a worker, not a call in flight).
+const LONGEST_TIMEOUT_SECONDS = Math.max(...(Object.keys(ACTIVITIES) as ActivityName[]).flatMap((name) => ACTIVITIES[name].kinds.filter((kind) => kind !== "Q").map((kind) => timeoutSeconds(name, kind))));
+// The retry that completes the lost call: the default initial back-off of 1 s plus the step (0.5 s measured), four times that.
+const RETRY_MS = 6_000;
+// A wait that spans an activity: its lost completion ends at the longest timeout, then the retry runs.
+const ACTIVITY_WAIT_MS = LONGEST_TIMEOUT_SECONDS * 1000 + RETRY_MS;
 
 const ids = (n: number): string => `62000000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 const owner = ids(1);
@@ -135,7 +157,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 		scriptPlannerRun(fakes);
 		return { taskId, handle: null, fakes, gates: new Map(), seen: [], aborts: new Set() };
 	};
-	const isPlannerRun = (h: Harness, input: unknown): boolean => (input as { executionId?: string } | undefined)?.executionId === stableId("run", h.taskId, "plan", 1);
+	const isPlannerRun =(h: Harness, input: unknown): boolean => (input as { executionId?: string } | undefined)?.executionId === stableId("run", h.taskId, "plan", 1);
 
 	// Workflows the test started: stopped after each scenario so that none is left for the next scenario's workers (same task
 	// queues, different fakes) to pick up.
@@ -163,7 +185,8 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 							abort.signal.addEventListener("abort", () => reject(abort.signal.reason), { once: true });
 						});
 					}
-					return await h.fakes[name].run(input, { signal: abort.signal });
+					const result = await h.fakes[name].run(input, { signal: abort.signal });
+					return result;
 				} catch (error) {
 					if (error instanceof ActivityError) throw ApplicationFailure.create({ type: error.kind, nonRetryable: !error.retryable, message: error.message });
 					throw error;
@@ -208,7 +231,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 	};
 
 	/** Polls the `state` query until `done` holds; a query that fails (the server is not there yet) is a poll that has not succeeded. */
-	const until = async (handle: Handle, label: string, done: (state: TaskState) => boolean, timeoutMs = RESTART_MS): Promise<TaskState> => {
+	const until = async (handle: Handle, label: string, done: (state: TaskState) => boolean, timeoutMs = ACTIVITY_WAIT_MS): Promise<TaskState> => {
 		const deadline = realClock.now() + timeoutMs;
 		let last: TaskState | undefined;
 		let failure: unknown;
@@ -226,7 +249,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 
 	/** Waits for the `nth` call (1 by default) of a machine activity; the planner's run is the first call of each, so the implementer's is the 2nd. */
 	const seenCall = (h: Harness, name: string, nth = 1): Promise<void> =>
-		eventually(async () => { assert.ok(h.seen.filter((call) => call.name === name).length >= nth, `${name} has not been called ${nth} times yet`); }, RESTART_MS);
+		eventually(async () => { assert.ok(h.seen.filter((call) => call.name === name).length >= nth, `${name} has not been called ${nth} times yet`); }, ACTIVITY_WAIT_MS);
 
 	/**
 	 * A wait for a machine call ran out: the failure names what the workflow was doing, so that the cause of a stall shows in the
@@ -256,7 +279,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 			await relay().pressOnce();
 			const row = (await migratorClient<{ delivery_state: string }[]>`SELECT delivery_state FROM task_decisions WHERE id = ${decisionId}`)[0];
 			assert.equal(row?.delivery_state, "applied", `decision ${decisionId} is not applied yet`);
-		}, RESTART_MS);
+		}, RESTART_MS + ACTIVITY_WAIT_MS); // the delivery waits for the server's way back, then RecordDecisionOutcome is an activity
 
 	const record = async (taskId: string, kind: "approve" | "add_feedback", key: string) => {
 		const result = await recordDecision(apiRepo, {
@@ -315,7 +338,9 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 		await migratorClient`INSERT INTO owners (id, name) VALUES (${owner}, 'active owner')`;
 		await migratorClient`INSERT INTO agents (id, provider, enabled) VALUES (${agent}, 'implementer-provider', true), (${reviewerAgent}, 'reviewer-provider', true)`;
 		await migratorRepo.projects.create({ id: project, name: "failure scenarios", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
-		for (const key of allTimeoutKeys()) await migratorRepo.settings.set(key, TIMEOUT_SECONDS, null);
+		for (const name of Object.keys(ACTIVITIES) as ActivityName[]) {
+			for (const kind of ACTIVITIES[name].kinds) await migratorRepo.settings.set(settingKey(name, kind), timeoutSeconds(name, kind), null);
+		}
 		await migratorRepo.settings.set("attempt.max", 3, null);
 		await migratorRepo.settings.set("retry.infra.maxAttempts", 3, null);
 		await migratorRepo.settings.set("rework.maxRounds", 2, null);
@@ -414,7 +439,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 				assert.equal(rows[0]!.id, decision.id);
 
 				await delivered(decision.id);
-				await eventually(async () => assert.equal(await dbStatus(h.taskId), "ACCEPTED"), 60_000);
+				await eventually(async () => assert.equal(await dbStatus(h.taskId), "ACCEPTED"), ACTIVITY_WAIT_MS);
 				const types = await eventTypes(h.taskId);
 				assert.equal(countOf(types, "decision_approve"), 1, types.join(","));
 
@@ -432,8 +457,8 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 	it("F5 a long cut: every attempt of the call in flight times out by heartbeat, the retries run out, the task is BLOCKED execution", { timeout: TEST_MS }, async () => {
 		// The real server, not the time-skipping bench: the Java test server never times out attempt 2 after attempt 1 (see the
 		// comment in failure-scenarios-bench.test.ts), so the default retry.infra.maxAttempts (3) is checked only here.
-		// Heartbeat timeout of MonitorExecution: 5 s instead of the file's 600 s. Source: the attempts are real time (3 attempts,
-		// back-offs 1 s and 2 s of the default retry policy, about 20 s in all); 5 s is far below start-to-close (600 s), so a
+		// Heartbeat timeout of MonitorExecution: 5 s instead of the file's MONITOR_SECONDS (150 s). Source: the attempts are real time (3 attempts,
+		// back-offs 1 s and 2 s of the default retry policy, about 20 s in all); 5 s is far below start-to-close (MONITOR_SECONDS, 150 s), so a
 		// timeout that ends an attempt can only be the heartbeat one. Restored below: F3 holds MonitorExecution without heartbeats.
 		const HEARTBEAT_SECONDS = 5;
 		const MAX_ATTEMPTS = 3;
@@ -469,12 +494,12 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 						assert.equal(state.blockKind, "execution", JSON.stringify({ block: state.blockKind }));
 
 						// Every attempt ran on the machine and ended by the heartbeat timeout: it was started again after at least the heartbeat
-						// timeout, and long before start-to-close (600 s) could have ended it.
+						// timeout, and long before start-to-close (MONITOR_SECONDS, 150 s) could have ended it.
 						assert.equal(started.length, MAX_ATTEMPTS, JSON.stringify(started));
 						assert.deepEqual(started.map((s) => s.attempt), [1, 2, 3]);
 						for (let i = 1; i < started.length; i += 1) {
 							const gapMs = started[i]!.at - started[i - 1]!.at;
-							assert.ok(gapMs >= HEARTBEAT_SECONDS * 1000 && gapMs < TIMEOUT_SECONDS * 1000 / 2, `attempt ${i + 1} started ${gapMs} ms after the previous one`);
+							assert.ok(gapMs >= HEARTBEAT_SECONDS * 1000 && gapMs < MONITOR_SECONDS * 1000, `attempt ${i + 1} started ${gapMs} ms after the previous one`);
 						}
 						const events = (await handle.fetchHistory()).events ?? [];
 						const timedOut = events.find((e) => e.activityTaskTimedOutEventAttributes !== null && e.activityTaskTimedOutEventAttributes !== undefined);
@@ -499,7 +524,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 				await machineConnection.close();
 			}
 		} finally {
-			await migratorRepo.settings.set("act.MonitorExecution.H", TIMEOUT_SECONDS, null);
+			await migratorRepo.settings.set("act.MonitorExecution.H", MONITOR_SECONDS, null);
 		}
 	});
 

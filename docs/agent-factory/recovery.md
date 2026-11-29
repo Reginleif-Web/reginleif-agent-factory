@@ -262,6 +262,11 @@ which are in the backup. So the recovery of the Temporal part is the order below
 The workflows that were running at the time of the backup resume from their history in the restored database; what
 happened after the backup is lost with the rest of the data written after it (see "What a restore loses").
 
+The same holds after a Temporal persistence outage without a restore: a workflow does not resume at the moment the
+database answers if an activity finished during the outage and its result could not be recorded. That activity ends by
+its `S`, `C` or `H` timeout and then retries or blocks the task as for any other failure (`temporal.md` scenario C, item
+5). The longest of these values is how long the operator waits.
+
 ## TLS proxy and worker certificates
 
 The proxy keeps no data. Its files are in the secrets directory (`proxy`), which is not in the backup (`deployment.md`
