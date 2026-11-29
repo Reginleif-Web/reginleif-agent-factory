@@ -29,6 +29,7 @@ import type { TaskState } from "../workflows/task-state.ts";
 import { connectBench } from "./database-bench.ts";
 import { ActivityError, MACHINE_ACTIVITY_NAMES } from "./fakes/contracts.ts";
 import { createMachineFakes, type MachineFakes } from "./fakes/machine-activities.ts";
+import { collected, reviewPass } from "./fakes/outcomes.ts";
 import { Cleanups, newBenchStackInfo, type SharedStackInfo } from "./helpers.ts";
 import { controlBundle } from "./temporal/task-stub.ts";
 
@@ -48,6 +49,8 @@ const ids = (n: number): string => `62000000-0000-7000-8000-${String(n).padStart
 const owner = ids(1);
 const project = ids(2);
 const agent = ids(3);
+// The reviewer is another agent of another provider: the database refuses a review by the implementer's own provider (D20).
+const reviewerAgent = ids(4);
 const MACHINE = "m1";
 let counter = 100;
 const nextId = (): string => ids(counter++);
@@ -162,7 +165,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 			h.seen.push({ name: "SelectAgent", db: await dbStatus(h.taskId) });
 			return { chosen: { agentId: agent, workerId: MACHINE } };
 		}) as unknown as ControlActivities["SelectAgent"];
-		const RequestReview = (async () => ({ kind: "reviewer", agentId: agent, provider: "test", existingReviewId: null })) as unknown as ControlActivities["RequestReview"];
+		const RequestReview = (async () => ({ kind: "reviewer", agentId: reviewerAgent, provider: "reviewer-provider", existingReviewId: null })) as unknown as ControlActivities["RequestReview"];
 		return { ...real, SelectAgent, RequestReview };
 	};
 
@@ -207,7 +210,10 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 		eventually(async () => { assert.ok(h.seen.some((call) => call.name === name), `${name} has not been called yet`); }, RESTART_MS);
 
 	const monitorExits = (h: Harness): void => {
-		h.fakes.MonitorExecution.script({ outcome: { kind: "succeed", output: { state: "exited", logOffset: 0 } } });
+		// One answer for the implementer's run, one for the review run that follows it; the first run is collected as a report, the review run as a pass.
+		const exited = { outcome: { kind: "succeed", output: { state: "exited", logOffset: 0 } } } as const;
+		h.fakes.MonitorExecution.script(exited, exited);
+		h.fakes.CollectResults.script({ outcome: { kind: "succeed", output: collected() } }, { outcome: { kind: "succeed", output: reviewPass() } });
 	};
 
 	const relay = () => createOutboxRelay({ repo: controlRepo as unknown as RelayRepo, workflows: createWorkflowClient(client), owner: "failure-relay" });
@@ -273,7 +279,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 		apiClient = connectBench(await urlFor("af_api"));
 		apiRepo = createRepo(drizzle(apiClient));
 		await migratorClient`INSERT INTO owners (id, name) VALUES (${owner}, 'active owner')`;
-		await migratorClient`INSERT INTO agents (id) VALUES (${agent})`;
+		await migratorClient`INSERT INTO agents (id, provider) VALUES (${agent}, 'implementer-provider'), (${reviewerAgent}, 'reviewer-provider')`;
 		await migratorRepo.projects.create({ id: project, name: "failure scenarios", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
 		for (const key of allTimeoutKeys()) await migratorRepo.settings.set(key, TIMEOUT_SECONDS, null);
 		await migratorRepo.settings.set("attempt.max", 3, null);
@@ -330,7 +336,8 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 			// The workflow itself survived the restart: it goes on when the agent is done.
 			working.open();
 			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
-			assert.equal(h.fakes.StartAgentExecution.executed(), 1, "the continuation started no second agent");
+			// The implementer's run and the review run that follows it; the continuation started no second implementer.
+			assert.equal(h.fakes.StartAgentExecution.executed(), 2, "the continuation started no second agent");
 		});
 	});
 

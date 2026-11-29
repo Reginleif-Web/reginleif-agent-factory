@@ -26,6 +26,7 @@ import type { TaskState } from "../workflows/task-state.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
 import { createFakeAgentAdapter, type FakeAgentAdapter } from "./fakes/agent-adapter.ts";
 import { ActivityError, MACHINE_ACTIVITY_NAMES } from "./fakes/contracts.ts";
+import { collected, reviewPass } from "./fakes/outcomes.ts";
 import { createMachineFakes, type MachineFakes } from "./fakes/machine-activities.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
 import { controlBundle, sendUpdate } from "./temporal/task-stub.ts";
@@ -44,6 +45,8 @@ const ids = (n: number): string => `61000000-0000-7000-8000-${String(n).padStart
 const owner = ids(1);
 const project = ids(2);
 const agent = ids(3);
+// The reviewer is another agent of another provider: the database refuses a review by the implementer's own provider (D20).
+const reviewerAgent = ids(4);
 const MACHINE = "m1";
 let counter = 100;
 const nextId = (): string => ids(counter++);
@@ -86,6 +89,8 @@ interface Harness {
 	gates: Map<string, { promise: Promise<void>; open: () => void }>;
 	seen: { name: string; db: string }[];
 	aborts: Set<AbortController>;
+	/** Executions the fake agent adapter runs (the implementer's); any other run is a review run that has already finished. */
+	adapterRuns: Set<string>;
 }
 
 const harness = async (): Promise<Harness> => {
@@ -94,7 +99,7 @@ const harness = async (): Promise<Harness> => {
 	return {
 		taskId: await newTask(), handle: null, fakes: createMachineFakes(MACHINE), adapter: createFakeAgentAdapter(), launchId: null,
 		ghostTaken: false, ghostEntered: entered.promise, ghostEnter: entered.open, ghostReleased: released.promise, ghostRelease: released.open,
-		gates: new Map(), seen: [], aborts: new Set(),
+		gates: new Map(), seen: [], aborts: new Set(), adapterRuns: new Set(),
 	};
 };
 
@@ -117,7 +122,7 @@ const machineActivities = (h: Harness, options: MachineOptions): Record<string, 
 			context.cancellationSignal.addEventListener("abort", relay, { once: true });
 			try {
 				h.seen.push({ name, db: await dbStatus(h.taskId) });
-				if (options.ghost && name === "MonitorExecution" && !h.ghostTaken) {
+								if (options.ghost && name === "MonitorExecution" && !h.ghostTaken) {
 					// The process that held this call is gone: the call never heartbeats and does not hear the cancellation.
 					h.ghostTaken = true;
 					h.ghostEnter();
@@ -131,10 +136,16 @@ const machineActivities = (h: Harness, options: MachineOptions): Record<string, 
 						abort.signal.addEventListener("abort", () => reject(abort.signal.reason), { once: true });
 					});
 				}
-				if (options.adapter && name === "StartAgentExecution") {
+				if (options.adapter && name === "StartAgentExecution" && (input as { role: string }).role === "implement") {
+					h.adapterRuns.add((input as { executionId: string }).executionId);
 					await h.fakes.StartAgentExecution.run(input, { signal: abort.signal });
 					h.launchId = await h.adapter.start((input as { executionId: string }).executionId);
 					return { launchId: h.launchId };
+				}
+				// A review run (its own execution, the machine contract carries a role) is a short one: finished by its first poll.
+				if (options.adapter && name === "MonitorExecution" && !h.adapterRuns.has((input as { executionId: string }).executionId)) {
+					await h.fakes.MonitorExecution.run(input, { signal: abort.signal });
+					return { state: "exited", logOffset: 0 };
 				}
 				if (options.adapter && name === "MonitorExecution") {
 					const status = await h.adapter.getStatus((input as { executionId: string }).executionId);
@@ -159,7 +170,7 @@ const controlActivities = (h: Harness): ControlActivities => {
 		h.seen.push({ name: "SelectAgent", db: await dbStatus(h.taskId) });
 		return { chosen: { agentId: agent, workerId: MACHINE } };
 	}) as unknown as ControlActivities["SelectAgent"];
-	const RequestReview = (async () => ({ kind: "reviewer", agentId: agent, provider: "test", existingReviewId: null })) as unknown as ControlActivities["RequestReview"];
+	const RequestReview = (async () => ({ kind: "reviewer", agentId: reviewerAgent, provider: "reviewer-provider", existingReviewId: null })) as unknown as ControlActivities["RequestReview"];
 	return { ...real, SelectAgent, RequestReview };
 };
 
@@ -256,7 +267,15 @@ const until = async (handle: Handle, label: string, done: (state: TaskState) => 
 };
 
 const monitorExits = (h: Harness): void => {
-	h.fakes.MonitorExecution.script({ outcome: { kind: "succeed", output: { state: "exited", logOffset: 0 } } });
+	// One answer for the implementer's run, one for the review run that follows it.
+	const exited = { outcome: { kind: "succeed", output: { state: "exited", logOffset: 0 } } } as const;
+	h.fakes.MonitorExecution.script(exited, exited);
+	collectsThenReviews(h);
+};
+
+/** The implementer's run is collected as a report, the review run that follows it as a passing review. */
+const collectsThenReviews = (h: Harness): void => {
+	h.fakes.CollectResults.script({ outcome: { kind: "succeed", output: collected() } }, { outcome: { kind: "succeed", output: reviewPass() } });
 };
 
 const relay = () => createOutboxRelay({ repo: controlRepo as unknown as RelayRepo, workflows: createWorkflowClient(env.client), owner: "failure-relay" });
@@ -278,7 +297,7 @@ before(async () => {
 	apiClient = connectBench(bench.apiUrl);
 	apiRepo = createRepo(drizzle(apiClient));
 	await migratorClient`INSERT INTO owners (id, name) VALUES (${owner}, 'active owner')`;
-	await migratorClient`INSERT INTO agents (id) VALUES (${agent})`;
+	await migratorClient`INSERT INTO agents (id, provider) VALUES (${agent}, 'implementer-provider'), (${reviewerAgent}, 'reviewer-provider')`;
 	await migratorRepo.projects.create({ id: project, name: "failure scenarios", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
 	// Every timeout 7 s (the bench value: below the 10 s workflow task timeout), so one env.sleep passes any of them.
 	for (const key of allTimeoutKeys()) await migratorRepo.settings.set(key, 7, null);
@@ -356,7 +375,8 @@ describe("F1 the local worker stops", () => {
 		const h = await harness();
 		await withControl(h, async () => {
 			const handle = await startLifecycle(h);
-			let launchId: string | null = null;
+			collectsThenReviews(h);
+		let launchId: string | null = null;
 			let executionId: string | null = null;
 			await withDyingMachine(h, async (die) => {
 				await h.ghostEntered;
@@ -383,8 +403,9 @@ describe("F1 the local worker stops", () => {
 
 			assert.equal(h.adapter.launches(), 1, "no second start");
 			assert.equal(h.launchId, launchId, "the run is the same one");
-			assert.equal(h.fakes.StartAgentExecution.executed(), 1);
-			assert.equal(h.fakes.CollectResults.executed(), 1);
+			// The implementer's run and the review run that follows it, each started and collected once.
+			assert.equal(h.fakes.StartAgentExecution.executed(), 2);
+			assert.equal(h.fakes.CollectResults.executed(), 2);
 			assert.equal(h.fakes.UploadResults.executed(), 1);
 			const events = await eventTypes(h.taskId);
 			assert.equal(countOf(events, "lifecycle_run_started"), 1, events.join(","));
@@ -400,7 +421,8 @@ describe("F5 the worker is cut from the server", () => {
 		const h = await harness();
 		await withControl(h, async () => {
 			const handle = await startLifecycle(h);
-			let executionId = "";
+			collectsThenReviews(h);
+		let executionId = "";
 			// The cut: the worker no longer answers and no other worker serves the queue; the fake clock runs on.
 			await withDyingMachine(h, async (die) => {
 				await h.ghostEntered;
@@ -429,8 +451,9 @@ describe("F5 the worker is cut from the server", () => {
 				await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
 			});
 			assert.equal(h.adapter.launches(), 1);
-			assert.equal(h.fakes.StartAgentExecution.executed(), 1);
-			assert.equal(h.fakes.CollectResults.executed(), 1);
+			// The implementer's run and the review run that follows it, each started and collected once.
+			assert.equal(h.fakes.StartAgentExecution.executed(), 2);
+			assert.equal(h.fakes.CollectResults.executed(), 2);
 			assert.equal(h.fakes.UploadResults.executed(), 1);
 		});
 	});

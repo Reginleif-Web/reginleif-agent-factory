@@ -7,14 +7,15 @@
 // it meanwhile), writes the event and the `tasks` projection with PersistTaskEvent and only then changes the memory. A step whose
 // commit lost the race simply reports progress: the loop reads the new state and decides again.
 import {
-	ActivityFailure, ApplicationFailure, CancellationScope, condition, isCancellation, proxyActivities, uuid4,
+	ActivityFailure, ApplicationFailure, CancellationScope, condition, isCancellation, proxyActivities,
 	type ActivityOptions,
 } from "@temporalio/workflow";
 import type { ControlActivities } from "../control/activities/index.ts";
 import type { ActivityCatalog, ActivityName } from "../control/activity-catalog.ts";
+import { stableId } from "./stable-id.ts";
 import { blockTask, moveTo } from "./task-matrix.ts";
 import type { BlockCause } from "../rights/blocks.ts";
-import { CONTRACT_VERSION, isFinal, type BlockKind, type TaskState, type TaskStatus } from "./task-state.ts";
+import { CONTRACT_VERSION, hasLiveRun, isFinal, type BlockKind, type RunRole, type TaskState, type TaskStatus } from "./task-state.ts";
 
 /** Settings of the lifecycle (database.md policy columns, read as settings): absent means 0, so a missing limit fails closed. */
 export const ATTEMPT_MAX_KEY = "attempt.max";
@@ -38,7 +39,7 @@ const CHECK_ID = "unit";
 
 /** A finding of a review run (D25); the mirror of `ReviewFinding` in the machine contract. */
 interface ReviewFindingOut { readonly key: string; readonly kind: "defect" | "requirement_change" | "suggestion"; readonly text: string }
-/** The typed outcome of a run (temporal.md "Run outcomes"); the mirror of `CollectOutcome` in the machine contract (contract version 2). */
+/** The typed outcome of a run (temporal.md "Run outcomes"); the mirror of `CollectOutcome` in the machine contract (contract version 3). */
 type CollectOutcome =
 	| { status: "collected"; report: { finalStatus: "done" | "partial" | "failed"; findingAnswers?: { key: string; answer: "accepted" | "disputed"; scope: "technical" | "requirements"; reason: string }[] } }
 	| { status: "schemaFinding"; findings: string[] }
@@ -52,7 +53,7 @@ type CollectOutcome =
 // The machine contracts as the workflow sees them (the zod contracts live with the fakes and the machine worker, not in workflow code).
 interface MachineIO {
 	PrepareWorkspace: { in: { executionId: string; repo: string; baseRef: string }; out: { worktreePath: string; baseCommit: string } };
-	StartAgentExecution: { in: { executionId: string; worktreePath: string }; out: { launchId: string } };
+	StartAgentExecution: { in: { executionId: string; worktreePath: string; role: RunRole; agentId: string }; out: { launchId: string } };
 	MonitorExecution: { in: { executionId: string; logOffset: number }; out: { state: "starting" | "running" | "exited" | "lost"; logOffset: number } };
 	StopExecution: { in: { executionId: string }; out: { confirmed: boolean } };
 	CollectResults: { in: { executionId: string }; out: CollectOutcome };
@@ -194,23 +195,39 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		return true;
 	};
 
-	const stopRun = async (s: TaskState): Promise<boolean> => {
-		const target = s.afterStop ?? "CANCELLED";
-		if (s.executionId === null || s.machineId === null) {
-			await host.commit((cur) => cur.executionId === s.executionId && cur.status === s.status, (cur) => landing(runEnded(cur), target), note("stopped", { target }));
-			return true;
-		}
-		let confirmed = false;
+	/** Asks the machine to stop one run; whether it confirmed (a failed call after Temporal's retries is an unconfirmed stop). */
+	const stopOnMachine = async (machineId: string, executionId: string): Promise<boolean> => {
 		try {
-			confirmed = (await call("StopExecution", s.machineId, { executionId: s.executionId })).confirmed;
+			return (await call("StopExecution", machineId, { executionId })).confirmed;
 		} catch (error) {
 			if (!(error instanceof ActivityFailure)) throw error;
-		}
-		if (!confirmed) {
-			await host.commit((cur) => cur.executionId === s.executionId, null, note("stop_unconfirmed", { executionId: s.executionId }));
 			return false;
 		}
-		await host.commit((cur) => cur.executionId === s.executionId, (cur) => landing(runEnded(cur), cur.afterStop ?? target), note("stopped", { target }));
+	};
+
+	const withoutSideRun = (cur: TaskState, executionId: string): TaskState =>
+		({ ...cur, sideRuns: Object.fromEntries(Object.entries(cur.sideRuns).filter(([id]) => id !== executionId)) });
+
+	const stopRun = async (s: TaskState): Promise<boolean> => {
+		const target = s.afterStop ?? "CANCELLED";
+		// Every live run is stopped, the reviewer's and the settler's as well as the implementer's; the task lands only when each stop was confirmed.
+		let unconfirmed = 0;
+		for (const [executionId, side] of Object.entries(s.sideRuns)) {
+			if (await stopOnMachine(side.machineId, executionId)) {
+				await host.commit(() => true, (cur) => withoutSideRun(cur, executionId), note("side_run_stopped", { executionId, role: side.role }));
+			} else {
+				unconfirmed += 1;
+			}
+		}
+		if (s.executionId !== null && s.machineId !== null && !(await stopOnMachine(s.machineId, s.executionId))) unconfirmed += 1;
+		if (unconfirmed > 0) {
+			await host.commit((cur) => cur.executionId === s.executionId, null, note("stop_unconfirmed", { executionId: s.executionId, unconfirmed }));
+			return false;
+		}
+		await host.commit(
+			(cur) => cur.executionId === s.executionId && cur.status === s.status && Object.keys(cur.sideRuns).length === 0,
+			(cur) => landing(runEnded(cur), cur.afterStop ?? target), note("stopped", { target }),
+		);
 		return true;
 	};
 
@@ -230,7 +247,8 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		const before = host.state();
 		const committed = await host.commit(guard, (cur) => blocking(change(cur), kind, reason), event);
 		if (committed && decision.notifyOwner) {
-			await control.NotifyUser({ id: uuid4(), eventType: "task_blocked", dedupKey: `task_blocked:${taskId}:${kind}:${before.attempt}:${before.rework}`, taskId });
+			const dedupKey = `task_blocked:${taskId}:${kind}:${before.attempt}:${before.rework}`;
+				await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "task_blocked", dedupKey, taskId });
 		}
 		return committed;
 	};
@@ -260,7 +278,8 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	 * land). True when the run was stopped or changed before the timer fired; false when the reset time has come.
 	 */
 	const sleepToReset = async (who: string, waitSeconds: number, alive: (s: TaskState) => boolean): Promise<boolean> => {
-		await control.NotifyUser({ id: uuid4(), eventType: "usage_limit_wait", dedupKey: `usage_limit_wait:${taskId}:${who}`, taskId });
+		const dedupKey = `usage_limit_wait:${taskId}:${who}`;
+		await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "usage_limit_wait", dedupKey, taskId });
 		return condition(() => !alive(host.state()), Math.max(1, Math.round(waitSeconds * 1000)));
 	};
 
@@ -268,9 +287,11 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	 * One run of an agent on the machine that holds the task's worktree: start, watch to the end, collect the typed outcome. A stop of
 	 * the run (`alive` turning false) abandons the activity at once and asks the machine to stop it. Machine failures propagate.
 	 */
-	const runOnMachine = async (machineId: string, executionId: string, worktreePath: string, alive: (s: TaskState) => boolean) => {
+	const runOnMachine = async (
+		machineId: string, executionId: string, worktreePath: string, role: RunRole, agentId: string, alive: (s: TaskState) => boolean,
+	): Promise<{ stopped: true; confirmed: boolean } | { stopped: false; value: CollectOutcome }> => {
 		const raced = await raceStop(alive, async (): Promise<CollectOutcome> => {
-			await call("StartAgentExecution", machineId, { executionId, worktreePath });
+			await call("StartAgentExecution", machineId, { executionId, worktreePath, role, agentId });
 			let logOffset = 0;
 			for (;;) {
 				const monitored = await call("MonitorExecution", machineId, { executionId, logOffset });
@@ -279,9 +300,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				if (monitored.state === "exited") return call("CollectResults", machineId, { executionId });
 			}
 		});
-		if (raced.stopped) {
-			try { await call("StopExecution", machineId, { executionId }); } catch (error) { if (!(error instanceof ActivityFailure)) throw error; }
-		}
+		if (raced.stopped) return { stopped: true, confirmed: await stopOnMachine(machineId, executionId) };
 		return raced;
 	};
 
@@ -289,24 +308,39 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	 * A reviewer run (D20), or the settling run of a dispute (D25): a fresh run row with no attempt number (the attempts are the
 	 * implementer's), a usage limit waited out as for an implementer. The reviewer works in the implementer's worktree.
 	 */
-	const reviewerRun = async (machineId: string, agentId: string, worktreePath: string, alive: (s: TaskState) => boolean, round: number): Promise<ReviewerEnd> => {
+	const reviewerRun = async (
+		machineId: string, agentId: string, worktreePath: string, alive: (s: TaskState) => boolean, round: number, role: "review" | "settle",
+	): Promise<ReviewerEnd> => {
 		for (;;) {
-			const executionId = uuid4();
+			// The run is registered in the workflow state before it starts, under an id made of the task, the role and the run number: a
+			// repeat of this step gives the same id, and the stop of the task reaches the run through `sideRuns`.
+			const runSeq = host.state().runSeq + 1;
+			const executionId = stableId("run", taskId, role, runSeq);
+			const registered = await host.commit(
+				alive, (cur) => ({ ...cur, runSeq, sideRuns: { ...cur.sideRuns, [executionId]: { role, agentId, machineId } } }),
+				note("side_run_started", { executionId, role, agentId, machineId }),
+			);
+			if (!registered) return { kind: "stopped" };
 			const row = { taskId, executionId, role: "reviewer" as const, agentId, attemptNumber: null };
-			await control.RecordRun({ ...row, status: "starting" });
+			const release = (): Promise<boolean> => host.commit(() => true, (cur) => withoutSideRun(cur, executionId), note("side_run_ended", { executionId, role }));
 			let raced;
 			try {
-				raced = await runOnMachine(machineId, executionId, worktreePath, alive);
+				await control.RecordRun({ ...row, status: "starting" });
+				raced = await runOnMachine(machineId, executionId, worktreePath, role, agentId, alive);
 			} catch (error) {
 				await control.RecordRun({ ...row, status: "failed", errorCode: "machine_failure" });
+				await release();
 				throw error;
 			}
 			if (raced.stopped) {
 				await control.RecordRun({ ...row, status: "cancelled" });
+				// A stop the machine did not confirm stays in the state: the stop of the task asks it again. Without a stop asked, nobody would.
+				if (raced.confirmed || !host.state().stopping) await release();
 				return { kind: "stopped" };
 			}
 			const outcome = raced.value;
 			await control.RecordRun({ ...row, ...endRow(outcome) });
+			await release();
 			if (outcome.status !== "limit") return { kind: "outcome", outcome, executionId };
 			if (!canWait(outcome.waitSeconds)) return { kind: "limit" };
 			if (await sleepToReset(`reviewer:${round}`, outcome.waitSeconds, alive)) return { kind: "stopped" };
@@ -327,7 +361,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			await blockHere("check_environment", "no workspace to review in", note("review_unavailable", { reason: "no workspace" }));
 			return;
 		}
-		const ended = await reviewerRun(s.machineId, reviewerId, s.worktree, alive, round);
+		const ended = await reviewerRun(s.machineId, reviewerId, s.worktree, alive, round, "review");
 		if (ended.kind === "stopped") return;
 		if (ended.kind === "limit") {
 			await blockHere("usage_limit", "the reviewer hit a usage limit", note("usage_limit", { round, role: "reviewer" }));
@@ -338,7 +372,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			await blockHere("check_environment", `the reviewer run ended as ${outcome.status}`, note("review_unavailable", { reason: outcome.status }));
 			return;
 		}
-		const reviewId = uuid4();
+		const reviewId = stableId("review", ended.executionId);
 		await control.RecordReview({ step: "review", taskId, reviewId, executionId: ended.executionId, reviewerId, round, verdict: outcome.verdict, findings: outcome.findings });
 		if (outcome.verdict === "pass") {
 			await host.commit(still, (cur) => landing({ ...cur, autoFix: 0 }, "AWAITING_APPROVAL"), note("review_passed", { round, reviewId }));
@@ -354,7 +388,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			await blockHere("rework_limit", `rework.maxRounds ${reworkMax} reached: the review found defects`, note("rework_limit", { round }), (cur) => ({ ...cur, autoFix: 0, openReview }));
 			return;
 		}
-		await host.commit(still, (cur) => ({ ...moveTo(cur, "REWORK_REQUIRED"), rework: cur.rework + 1, autoFix: 0, openReview }), note("rework_required", { round, reviewId, defects }));
+		await host.commit(still, (cur) => ({ ...landing(cur, "REWORK_REQUIRED"), rework: cur.rework + 1, autoFix: 0, openReview }), note("rework_required", { round, reviewId, defects }));
 	};
 
 	/**
@@ -421,7 +455,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 					if (disputed.length > 0) {
 						// D25: a technical dispute goes to one fresh run of the reviewer; its word is final.
 						if (s.worktree === null) return lostRun(s, "no workspace for the settling review");
-						const ended = await reviewerRun(machineId, open.reviewerId, s.worktree, runAlive(executionId), s.rework);
+						const ended = await reviewerRun(machineId, open.reviewerId, s.worktree, runAlive(executionId), s.rework, "settle");
 						if (ended.kind === "stopped") return true;
 						if (ended.kind === "limit") {
 							return raiseBlock(here, (cur) => ({ ...runEnded(cur), openReview: null, attemptsInRound: 0 }), "usage_limit", "the reviewer hit a usage limit settling a dispute", note("usage_limit", { executionId, role: "reviewer" }));
@@ -430,7 +464,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 							return raiseBlock(here, (cur) => ({ ...runEnded(cur), openReview: null, attemptsInRound: 0 }), "check_environment", `the settling run ended as ${ended.outcome.status}`, note("review_unavailable", { reason: ended.outcome.status }));
 						}
 						const settledOutcomes = ended.outcome.outcomes;
-						await control.RecordReview({ step: "settled", taskId, reviewId: uuid4(), disputesReviewId: open.reviewId, executionId: ended.executionId, reviewerId: open.reviewerId, round: s.rework, outcomes: settledOutcomes });
+						await control.RecordReview({ step: "settled", taskId, reviewId: stableId("review", ended.executionId), disputesReviewId: open.reviewId, executionId: ended.executionId, reviewerId: open.reviewerId, round: s.rework, outcomes: settledOutcomes });
 						const confirmed = settledOutcomes.filter((item) => item.outcome === "confirmed").map((item) => item.key);
 						if (confirmed.length > 0) {
 							if (s.rework >= reworkMax) {
@@ -499,16 +533,18 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				if (failureType(error) !== NO_ELIGIBLE_AGENT) throw error;
 				noAgentWakes = host.wakes();
 				if (s.noAgentNoticeAttempt !== s.attempt) {
-					await control.NotifyUser({ id: uuid4(), eventType: "no_eligible_agent", dedupKey: `no_eligible_agent:${taskId}`, taskId });
+					const dedupKey = `no_eligible_agent:${taskId}`;
+						await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "no_eligible_agent", dedupKey, taskId });
 					await host.commit((cur) => cur.status === "ASSIGNED", (cur) => ({ ...cur, noAgentNoticeAttempt: s.attempt }), note("no_eligible_agent", { attempt: s.attempt }));
 				}
 				return true;
 			}
-			const executionId = uuid4();
+			// The id follows the run's number, so a re-run of the same start after a lost workflow task gives the same id.
+			const executionId = stableId("run", taskId, "implement", s.runSeq + 1);
 			await host.commit(
 				(cur) => cur.status === "ASSIGNED" && cur.executionId === null && cur.selectionSeq === s.selectionSeq,
 				(cur) => ({
-					...cur, executionId, lastExecutionId: executionId, agentId: chosen.agentId, machineId: chosen.workerId, attempt: cur.attempt + 1,
+					...cur, executionId, lastExecutionId: executionId, agentId: chosen.agentId, machineId: chosen.workerId, attempt: cur.attempt + 1, runSeq: cur.runSeq + 1,
 					attemptsInRound: cur.attemptsInRound + 1, selectionSeq: cur.selectionSeq + 1, reselectAgent: false,
 				}),
 				note("agent_assigned", { executionId, agentId: chosen.agentId, machineId: chosen.workerId }),
@@ -526,7 +562,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				return false;
 			}
 			const workspace = await call("PrepareWorkspace", machineId, { executionId, repo: task.repositoryUrl, baseRef: task.defaultBranch ?? "main" });
-			await call("StartAgentExecution", machineId, { executionId, worktreePath: workspace.worktreePath });
+			await call("StartAgentExecution", machineId, { executionId, worktreePath: workspace.worktreePath, role: "implement", agentId: s.agentId as string });
 			await host.commit(
 				(cur) => cur.status === "ASSIGNED" && cur.executionId === executionId,
 				(cur) => moveTo({ ...cur, worktree: workspace.worktreePath }, "RUNNING"),
@@ -547,17 +583,18 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			// D26: a mandatory check that did not run first gets an agent run to repair its cause (autoFix.max of them); only then it blocks.
 			const repairAttempted = first.status === "not_run" && s.autoFix >= autoFixMax;
 			const review = await control.RequestReview({ taskId, round, repairAttempted, checks: [{ name: CHECK_ID, mandatory: true, status: first.status }] });
-			const still = (cur: TaskState): boolean => cur.status === "VERIFYING" && cur.rework === s.rework;
+			// A stop asked while the checks or the review run (`stopping`) ends this verification: the step then goes to `stopRun`, which stops every live run.
+				const still = (cur: TaskState): boolean => cur.status === "VERIFYING" && cur.rework === s.rework && !cur.stopping;
 			switch (review.kind) {
 				case "reviewer":
 					await runReview(s, review.agentId, round, still);
 					break;
 				case "repair":
-					await host.commit(still, (cur) => ({ ...moveTo(cur, "REWORK_REQUIRED"), autoFix: cur.autoFix + 1 }), note("check_repair", { round, names: review.names, autoFix: s.autoFix + 1 }));
+					await host.commit(still, (cur) => ({ ...landing(cur, "REWORK_REQUIRED"), autoFix: cur.autoFix + 1 }), note("check_repair", { round, names: review.names, autoFix: s.autoFix + 1 }));
 					break;
 				case "failed":
 					if (s.rework >= reworkMax) await host.commit(still, (cur) => blocking({ ...cur, autoFix: 0 }, "rework_limit", `rework.maxRounds ${reworkMax} reached: ${review.names.join(", ")}`), note("rework_limit", { round }));
-					else await host.commit(still, (cur) => ({ ...moveTo(cur, "REWORK_REQUIRED"), rework: cur.rework + 1, autoFix: 0 }), note("rework_required", { round, names: review.names }));
+					else await host.commit(still, (cur) => ({ ...landing(cur, "REWORK_REQUIRED"), rework: cur.rework + 1, autoFix: 0 }), note("rework_required", { round, names: review.names }));
 					break;
 				case "none":
 					await host.commit(still, (cur) => blocking(cur, "check_environment", review.reason), note("review_unavailable", { reason: review.reason }));
@@ -619,7 +656,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			case "CANCELLING":
 				return stopRun(s);
 			case "VERIFYING":
-				return verify(s);
+				return s.stopping ? stopRun(s) : verify(s);
 			case "REWORK_REQUIRED":
 				await host.commit((cur) => cur.status === "REWORK_REQUIRED", (cur) => ({ ...moveTo(cur, "ASSIGNED"), attemptsInRound: 0 }), note("rework_assigned", { rework: s.rework }));
 				return true;
@@ -654,7 +691,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			if (!(error instanceof ActivityFailure)) throw error;
 			const message = error.cause?.message ?? error.message;
 			// A failed publish is a run row of its own (temporal.md: external class), not only an event.
-			await control.RecordRun({ taskId, executionId: uuid4(), role: "implementer", agentId: done.agentId, attemptNumber: done.attempt + 1, status: "failed", errorCode: failureType(error) ?? undefined, errorMessage: message });
+			await control.RecordRun({ taskId, executionId: stableId("run", taskId, "publish", done.attempt), role: "implementer", agentId: done.agentId, attemptNumber: done.attempt + 1, status: "failed", errorCode: failureType(error) ?? undefined, errorMessage: message });
 			await host.commit(() => true, null, note("publish_failed", { branch, type: failureType(error), message }));
 		}
 	}

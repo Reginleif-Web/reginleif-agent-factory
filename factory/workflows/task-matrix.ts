@@ -3,7 +3,7 @@
 // the table the test walks is the table the workflow runs.
 import type { RefusalCode } from "../control/activities/refusal.ts";
 import {
-	BLOCK_KINDS, REVISION_KINDS, UPDATE_KINDS, isBlockKind, isFinal,
+	BLOCK_KINDS, REVISION_KINDS, UPDATE_KINDS, hasLiveRun, isBlockKind, isFinal,
 	type BlockKind, type TaskState, type TaskStatus, type UpdateKind,
 } from "./task-state.ts";
 
@@ -97,10 +97,10 @@ export const blockTask = (state: TaskState, kind: BlockKind, reason: string): Ta
 
 // Rule L: a live run is stopped first; the move waits for the machine to confirm the end (`stopping`, `afterStop`).
 const stopThenMove = (state: TaskState, to: TaskStatus): TaskState =>
-	state.executionId !== null ? { ...state, stopping: true, afterStop: to } : moveTo(state, to);
+	hasLiveRun(state) ? { ...state, stopping: true, afterStop: to } : moveTo(state, to);
 
 const storeOnly = (state: TaskState): boolean =>
-	state.blockKind !== null && (PHYSICAL_KINDS.includes(state.blockKind) || (state.blockKind === "execution" && state.executionId !== null));
+	state.blockKind !== null && (PHYSICAL_KINDS.includes(state.blockKind) || (state.blockKind === "execution" && hasLiveRun(state)));
 
 const payloadField = (payload: unknown, key: string): unknown =>
 	typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>)[key] : undefined;
@@ -131,9 +131,9 @@ export const applyCell = (state: TaskState, kind: UpdateKind, cell: Cell, payloa
 		case "flag": return { state: { ...base, pauseRequested: true }, effect: "pause_requested" };
 		case "unflag": return { state: { ...base, pauseRequested: false }, effect: "pause_cancelled" };
 		case "L":
-			return base.executionId !== null ? { state: moveTo(base, "CANCELLING"), effect: "cancelling" } : { state: moveTo(base, "CANCELLED"), effect: "moved" };
+			return hasLiveRun(base) ? { state: moveTo(base, "CANCELLING"), effect: "cancelling" } : { state: moveTo(base, "CANCELLED"), effect: "moved" };
 		case "P":
-			return base.executionId !== null ? { state: { ...base, pauseRequested: true }, effect: "pause_requested" } : { state: moveTo(base, "PAUSED"), effect: "moved" };
+			return hasLiveRun(base) ? { state: { ...base, pauseRequested: true }, effect: "pause_requested" } : { state: moveTo(base, "PAUSED"), effect: "moved" };
 		case "resume": return { state: moveTo(base, base.resumeTo ?? "PLANNING"), effect: "moved" };
 		case "force": return { state: { ...moveTo(base, "CANCELLED"), endUnconfirmed: true }, effect: "closed_unconfirmed" };
 		case "allow": {

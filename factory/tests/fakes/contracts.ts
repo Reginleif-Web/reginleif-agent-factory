@@ -139,7 +139,7 @@ export const MACHINE_CONTRACTS = {
 		remember: null,
 	}),
 	StartAgentExecution: contract({
-		input: z.strictObject({ contractVersion: version, executionId: ref, worktreePath: ref }),
+		input: z.strictObject({ contractVersion: version, executionId: ref, worktreePath: ref, role: z.enum(["implement", "review", "settle", "plan"]), agentId: ref }),
 		output: z.strictObject({ launchId: ref }),
 		heartbeat: null,
 		errors: ["HeartbeatTimeout", "ValidationError", "PermissionDenied", "BudgetExceeded", "BadInput"],
@@ -230,7 +230,7 @@ export type ActivityHeartbeat<K extends MachineActivityName> = OutputOf<(typeof 
 export const SAMPLE_INPUTS: { readonly [K in MachineActivityName]: ActivityInput<K> } = {
 	PrepareWorkspace: { contractVersion: CONTRACT_VERSION, executionId: "exec-1", repo: "repo", baseRef: "main" },
 	InspectWorkspace: { contractVersion: CONTRACT_VERSION, worktreePath: "/work/exec-1" },
-	StartAgentExecution: { contractVersion: CONTRACT_VERSION, executionId: "exec-1", worktreePath: "/work/exec-1" },
+	StartAgentExecution: { contractVersion: CONTRACT_VERSION, executionId: "exec-1", worktreePath: "/work/exec-1", role: "implement", agentId: "agent-1" },
 	MonitorExecution: { contractVersion: CONTRACT_VERSION, executionId: "exec-1", logOffset: 0 },
 	StopExecution: { contractVersion: CONTRACT_VERSION, executionId: "exec-1" },
 	CollectResults: { contractVersion: CONTRACT_VERSION, executionId: "exec-1" },

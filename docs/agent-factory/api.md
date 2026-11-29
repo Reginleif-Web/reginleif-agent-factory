@@ -750,7 +750,7 @@ Every error is `application/problem+json` with `type`, `title`, `status`, `code`
   carries the expiry so an unrotated token is noticed before it fails. Revocation is immediate. Using a revoked token is
   an audit row and a notice.
 - Temporal access is separate (mTLS; the worker may not start workflows or send Updates).
-- `X-Factory-Contract` on worker calls carries the contract version; the current and the previous are supported.
+- `X-Factory-Contract` on worker calls carries the contract version; the current and the previous are supported. The current version is 3: `StartAgentExecution` carries the run's `role` (`implement`, `review`, `settle`, `plan`) and the `agentId` it runs as; the typed run outcome came with 2.
 
 ## Endpoints an agent can never call
 

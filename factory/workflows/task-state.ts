@@ -108,7 +108,31 @@ export interface TaskState {
 	 * from before this field existed lacks it (read as null).
 	 */
 	readonly openReview: { readonly reviewId: string; readonly keys: readonly string[]; readonly reviewerId: string } | null;
+	/**
+	 * Count of runs started so far, of every role: the number in the id of the next run (`stableId("run", taskId, role, runSeq)`), so a
+	 * repeat of the same start gives the same id and two runs never share one. A state carried from before this field existed gets 0.
+	 */
+	readonly runSeq: number;
+	/**
+	 * The live runs besides the implementer's (which is `executionId`/`machineId`): the reviewer's and the settler's, by execution id.
+	 * Every stop or cancel reaches each of them; an entry is removed only when its end or its stop was confirmed. A carried state
+	 * from before this field existed gets {}.
+	 */
+	readonly sideRuns: Readonly<Record<string, SideRun>>;
 }
+
+/** The role a run has on the machine (the contract's `role`): the implementer's work, a review, the settling of a disputed review, a plan. */
+export type RunRole = "implement" | "review" | "settle" | "plan";
+
+/** A live run that is not the implementer's (see `TaskState.sideRuns`). */
+export interface SideRun {
+	readonly role: Exclude<RunRole, "implement">;
+	readonly agentId: string;
+	readonly machineId: string;
+}
+
+/** Whether any run of the task is alive: the implementer's or a side run. The matrix and the driver stop and cancel by this, not by `executionId` alone. */
+export const hasLiveRun = (state: TaskState): boolean => state.executionId !== null || Object.keys(state.sideRuns).length > 0;
 
 /** The start argument of the workflow (`[{taskId}]`); `carried` is set only by Continue-As-New. */
 export interface TaskWorkflowInput {
@@ -146,5 +170,8 @@ export const initialState = (taskId: string): TaskState => ({
 	allowedAgents: [], dependencyIds: [], childIds: [], handled: {}, settings: null,
 	regulationVersionId: null, budgetUsed: 0, contractVersion: CONTRACT_VERSION,
 	agentId: null, eventSeq: 0, noAgentNoticeAttempt: null, runOutcome: null, attemptsInRound: 0, selectionSeq: 0,
-	lastExecutionId: null, openReview: null,
+	lastExecutionId: null, openReview: null, runSeq: 0, sideRuns: {},
 });
+
+/** A state carried over Continue-As-New: the fields added since it was written take their initial values. */
+export const normalizeCarried = (carried: TaskState): TaskState => ({ ...initialState(carried.taskId), ...carried });

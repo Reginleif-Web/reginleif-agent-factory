@@ -14,6 +14,7 @@ import { createControlActivities, type ControlActivities } from "../control/acti
 import { CONTROL_QUEUE, taskWorkflowId } from "../control/workflow-client.ts";
 import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
+import { stableId } from "../workflows/stable-id.ts";
 import { stateQuery, wakeSignal } from "../workflows/task.ts";
 import type { TaskState, UpdateKind } from "../workflows/task-state.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
@@ -68,7 +69,7 @@ interface Harness {
 	fakes: MachineFakes;
 	agentAvailable: boolean;
 	gates: Map<string, { promise: Promise<void>; open: () => void }>;
-	seen: { name: string; db: string; wf: string | null }[];
+	seen: { name: string; db: string; wf: string | null; executionId: string | undefined }[];
 	aborts: Set<AbortController>;
 }
 
@@ -82,10 +83,10 @@ const harness = async (): Promise<Harness> => ({
 	taskId: await newTask(), handle: null, fakes: createMachineFakes(MACHINE), agentAvailable: true, gates: new Map(), seen: [], aborts: new Set(),
 });
 
-const observe = async (h: Harness, name: string): Promise<void> => {
+const observe = async (h: Harness, name: string, executionId: string | undefined): Promise<void> => {
 	const db = (await dbRow(h.taskId)).status;
 	const wf = h.handle === null ? null : (await h.handle.query(stateQuery)).status;
-	h.seen.push({ name, db, wf });
+	h.seen.push({ name, db, wf, executionId });
 };
 
 const machineActivities = (h: Harness): Record<string, (input: unknown) => Promise<unknown>> => {
@@ -98,8 +99,11 @@ const machineActivities = (h: Harness): Record<string, (input: unknown) => Promi
 			const relay = (): void => abort.abort(context.cancellationSignal.reason);
 			context.cancellationSignal.addEventListener("abort", relay, { once: true });
 			try {
-				await observe(h, name);
-				const hold = h.gates.get(name);
+				// A gate is set for the activity (`MonitorExecution`) or for one run (`MonitorExecution:<executionId>`); the run's gate wins, so
+				// a retried call of the same run meets the same gate.
+				const executionId = (input as { executionId?: string }).executionId;
+				const hold = h.gates.get(`${name}:${executionId}`) ?? h.gates.get(name);
+				await observe(h, name, executionId);
 				if (hold !== undefined) {
 					await new Promise<void>((resolve, reject) => {
 						void hold.promise.then(resolve);
@@ -122,7 +126,7 @@ const machineActivities = (h: Harness): Record<string, (input: unknown) => Promi
 const controlActivities = (h: Harness) => {
 	const real = createControlActivities(controlRepo, drizzle(controlClient));
 	const SelectAgent: ControlActivities["SelectAgent"] = async (input) => {
-		h.seen.push({ name: "SelectAgent", db: (await dbRow(h.taskId)).status, wf: null });
+		h.seen.push({ name: "SelectAgent", db: (await dbRow(h.taskId)).status, wf: null, executionId: undefined });
 		if (!h.agentAvailable) throw ApplicationFailure.nonRetryable("no agent allowed by profile", "NoEligibleAgent");
 		void input;
 		return { chosen: { agentId: agent, workerId: MACHINE } } as Awaited<ReturnType<ControlActivities["SelectAgent"]>>;
@@ -237,7 +241,7 @@ describe("TaskWorkflow lifecycle", () => {
 		];
 		assert.deepEqual(h.seen.filter((s) => s.name !== "SelectAgent").map((s) => [s.name, s.db]), expected);
 		for (const seen of h.seen) if (seen.wf !== null) assert.equal(seen.wf, seen.db, `${seen.name}: workflow and tasks row agree`);
-		assert.deepEqual(h.seen.find((s) => s.name === "SelectAgent"), { name: "SelectAgent", db: "ASSIGNED", wf: null });
+		assert.deepEqual(h.seen.find((s) => s.name === "SelectAgent"), { name: "SelectAgent", db: "ASSIGNED", wf: null, executionId: undefined });
 
 		const publish = h.fakes.PublishArtifacts.calls()[0] as { branch: string; target: string };
 		assert.equal(publish.branch, `task/${h.taskId}`);
@@ -376,5 +380,107 @@ describe("TaskWorkflow lifecycle", () => {
 		for (const name of MACHINE_ACTIVITY_NAMES) {
 			assert.equal(after[name], name === "PublishArtifacts" ? 1 : before[name], `${name} after the restart`);
 		}
+	});
+
+	/**
+	 * Starts the workflow; the implementer's run ends at once, and the reviewer's monitor (the second run of the task, by its stable id) is
+	 * held until `release()`. Returns once the review run is live: the task is VERIFYING and its reviewer run is registered in the state.
+	 */
+	const holdReview = async (h: Harness): Promise<{ handle: Handle; state: TaskState; release: () => void }> => {
+		const held = gate();
+		const reviewRun = stableId("run", h.taskId, "review", 2);
+		// The gate is bound to the run before the workflow starts, so no call of that run, a retry included, can pass it.
+		// (The fake counts a call only once the gate is open, so the held call is seen through `h.seen`, not `calls()`.)
+		h.gates.set(`MonitorExecution:${reviewRun}`, held);
+		const handle = await startLifecycle(h);
+		const state = await until(handle, "review run live", (s) => s.status === "VERIFYING" && Object.keys(s.sideRuns).length === 1);
+		await until(handle, "reviewer monitor started", () => h.seen.some((s) => s.name === "MonitorExecution" && s.executionId === reviewRun));
+		return { handle, state, release: held.open };
+	};
+
+	test("run ids come from the task identity and the run number, and a worker lost mid-review re-runs to the same ones", async () => {
+		const h = await harness();
+		monitorExits(h);
+		let live: TaskState | null = null;
+		let release: () => void = () => undefined;
+		await withWorkers(h, async () => {
+			const held = await holdReview(h);
+			live = held.state;
+			release = held.release;
+		});
+		const reviewRun = stableId("run", h.taskId, "review", 2);
+		assert.deepEqual(Object.keys((live as TaskState | null)!.sideRuns), [reviewRun], "the reviewer run: task, role, run number");
+		assert.equal((live as TaskState | null)!.lastExecutionId, stableId("run", h.taskId, "implement", 1));
+
+		// The workers are gone mid-review; new ones replay the history and carry on. Nothing hands the review another id.
+		release();
+		await withWorkers(h, async () => {
+			const handle = reopen(h);
+			const replayed = await handle.query(stateQuery);
+			assert.deepEqual(Object.keys(replayed.sideRuns), [reviewRun]);
+			const parked = await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+			await assertRowFollows(h.taskId, parked);
+		});
+		const starts = h.fakes.StartAgentExecution.calls() as { executionId: string }[];
+		assert.deepEqual([...new Set(starts.map((call) => call.executionId))].sort(), [stableId("run", h.taskId, "implement", 1), reviewRun].sort());
+
+		// Every event the workflow writes has the id of its dedupe key; a re-run of the same step writes the same row.
+		const events = await migratorClient<{ id: string; dedupe_key: string }[]>`SELECT id, dedupe_key FROM task_events WHERE task_id = ${h.taskId} AND (dedupe_key LIKE 'lifecycle:%' OR dedupe_key LIKE 'decision:%')`;
+		assert.ok(events.length > 0);
+		for (const row of events) assert.equal(row.id, stableId("event", h.taskId, row.dedupe_key), row.dedupe_key);
+		const reviews = await migratorClient<{ id: string }[]>`SELECT id FROM task_reviews WHERE task_id = ${h.taskId}`;
+		assert.deepEqual(reviews.map((row) => row.id), [stableId("review", reviewRun)]);
+	});
+
+	test("two runs never share an id: the implementer, the reviewer and the next attempt each have their own", async () => {
+		const h = await harness();
+		const exited = { outcome: { kind: "succeed", output: { state: "exited", logOffset: 0 } } } as const;
+		h.fakes.MonitorExecution.script(exited, exited, exited, exited);
+		// The review asks for rework once, so the implementer runs a second time and is reviewed again.
+		h.fakes.CollectResults.script(
+			{ outcome: { kind: "succeed", output: collected() } }, { outcome: { kind: "succeed", output: reviewPass() } },
+			{ outcome: { kind: "succeed", output: collected() } }, { outcome: { kind: "succeed", output: reviewPass() } },
+		);
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+			await sendUpdate(handle as never, "request_changes", await seedDecision(h.taskId, "request_changes", { revisionNumber: 1, payload: { feedback: "again" } }));
+			await until(handle, "second approval wait", (s) => s.status === "AWAITING_APPROVAL" && s.runSeq >= 4);
+		});
+		const ids4 = (h.fakes.StartAgentExecution.calls() as { executionId: string; role: string }[]).map((call) => [call.role, call.executionId]);
+		assert.ok(ids4.length >= 4);
+		assert.equal(new Set(ids4.map(([, id]) => id)).size, ids4.length, `every run has its own id: ${JSON.stringify(ids4)}`);
+		assert.deepEqual(ids4.slice(0, 4).map(([role]) => role), ["implement", "review", "implement", "review"]);
+	});
+
+	test("a cancel in VERIFYING stops the reviewer run too, and the task is CANCELLED after the machine confirms both", async () => {
+		const h = await harness();
+		monitorExits(h);
+		await withWorkers(h, async () => {
+			const { handle, state } = await holdReview(h);
+			const reviewRun = Object.keys(state.sideRuns)[0]!;
+			const outcome = await sendUpdate(handle as never, "cancel", await seedDecision(h.taskId, "cancel"));
+			assert.equal(outcome.outcome, "applied");
+			const done = await until(handle, "cancelled", (s) => s.status === "CANCELLED");
+			await assertRowFollows(h.taskId, done);
+			assert.deepEqual(done.sideRuns, {}, "the stopped reviewer run is no longer live");
+			const stopped = (h.fakes.StopExecution.calls() as { executionId: string }[]).map((call) => call.executionId);
+			assert.ok(stopped.includes(reviewRun), `StopExecution reached the reviewer run ${reviewRun}: ${JSON.stringify(stopped)}`);
+		});
+	});
+
+	test("the review run carries role review and the agent RequestReview chose; the implementer run carries role implement", async () => {
+		const h = await harness();
+		monitorExits(h);
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+		});
+		const starts = h.fakes.StartAgentExecution.calls() as { role: string; agentId: string; executionId: string }[];
+		assert.deepEqual(starts.map((call) => [call.role, call.agentId]), [["implement", agent], ["review", reviewer]]);
+		const runs = await migratorClient<{ execution_id: string; role: string; agent_id: string }[]>`SELECT execution_id, role, agent_id FROM task_runs WHERE task_id = ${h.taskId}`;
+		assert.deepEqual(runs.map((run) => [run.execution_id, run.role, run.agent_id]).sort((a, b) => a[1]!.localeCompare(b[1]!)), [
+			[starts[0]!.executionId, "implementer", agent], [starts[1]!.executionId, "reviewer", reviewer],
+		]);
 	});
 });

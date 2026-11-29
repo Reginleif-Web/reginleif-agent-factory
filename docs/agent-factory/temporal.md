@@ -24,7 +24,8 @@ of one task are delivered in insertion order, a delivery has a limit of attempts
 PostgreSQL shows its effect: see "Delivery order" below.
 
 `TaskWorkflow` keeps in memory: status, `revision`, counters (`attempt`, `rework`, `autoFix`), `executionId` and machine of
-the current run (empty when no run is alive), worktree reference, `pauseRequested`, `stopping`, `endUnconfirmed`,
+the current run (empty when no run is alive), `runSeq` and `sideRuns` (the counter of started runs and the live review or
+settling runs, see "Runs, their roles and their ids"), worktree reference, `pauseRequested`, `stopping`, `endUnconfirmed`,
 `resumeTo`, `blockKind`, `blockHandler`, `blockReason`, `allowedAgents` (agents the owner allowed for this task), the map
 `handled` (decision id to outcome), the settings snapshot, `regulationVersionId` (the version the current run
 started with, stored as `task_runs.regulation_version_id`; rules are always read from the active version, G10 of
@@ -59,7 +60,40 @@ Main path by state (all moves follow the architecture's table; each arrow is one
 9. After a final state the workflow completes. `CleanupWorkspace` runs only through the owner's cleanup command or the chief engineer's grant (D24, G15),
    delivered as an outbox row of kind `cleanup`; nothing runs by itself.
 
-### Run outcome (machine contract 2)
+### Runs, their roles and their ids
+
+Every run is a first-class run: an implementer run, a review run, a settling run and a planner run each have a `role`
+in the machine contract (`StartAgentExecution` carries `role`: `implement`, `review`, `settle` or `plan`, and the
+`agentId` it runs as), their own execution id and their own record in the workflow state. The implementer's run is the
+`executionId` and machine above; a review or settling run lives in `sideRuns` (execution id to role, agent and machine)
+from its start to its confirmed end, written as a lifecycle event (`side_run_started`, `side_run_ended`). The review run
+uses the reviewer agent `RequestReview` selected, never the implementer's, and the worker gives each role its own
+worktree, so a reviewer never reuses the implementer's machine process or worktree.
+
+Every stop reaches every live run. A run is alive while `executionId` is set or `sideRuns` is not empty (rule L); every
+decision that stops a live run (cancel, `revise_requirements`, a pause that must stop it) stops every `sideRuns` entry
+on its machine and then the implementer's run, and the move waits for the confirmation of each. VERIFYING with `stopping` set goes to the stop path
+at once, so a stop in the middle of a review stops the reviewer's run. A stop that a machine does not confirm leaves the
+entry in `sideRuns`, and the stop is tried again.
+
+Ids are never drawn at random in a workflow. Every id the workflow passes to an activity or to the state machine is a
+version 5 UUID over a fixed namespace of a stable identity (the code is `workflows/stable-id.ts`, with a pure SHA-1
+because workflow code cannot import `node:crypto`):
+
+| Id | Identity |
+|---|---|
+| execution id of an implementer, review or settling run | task id, role, `runSeq` (a counter in the state, one per started run) |
+| execution id of the publishing `RecordRun` | task id, `publish`, attempt |
+| review id | execution id of the review run |
+| notice id (`NotifyUser`) | task id and its dedupe key |
+| lifecycle and decision event id | task id and `lifecycle:<eventSeq>` or `decision:<decisionId>` |
+| routed-agent event id (`SelectAgent`) | task id and `select-agent:<task>:<attempt>` |
+
+A workflow task that is lost and run again therefore hands the same id to the same object and a different id to a
+different one. `PersistTaskEvent` is idempotent by (task, dedupe key) only; an event id that already belongs to another
+event is a primary key violation and fails loudly, it is never replaced by a fresh id.
+
+### Run outcome (machine contract 3)
 
 `CollectResults` returns one value, a union on `status`; the contract validator refuses any other shape, so a worker that
 invents an outcome fails at the boundary, not inside the workflow.
@@ -76,10 +110,11 @@ invents an outcome fails at the boundary, not inside the workflow.
 | `settled` | per disputed finding `confirmed` or `dismissed` | settling run only: see below |
 
 Every run is recorded by `RecordRun` (by execution id, so a replay writes it once) with its status and error code; a
-review or settling run is a `reviewer` run with no attempt number. `RecordReview` writes the review row, the finding
+review or settling run is recorded with the row role `reviewer` and no attempt number (the machine role `review` or
+`settle` tells the two apart). `RecordReview` writes the review row, the finding
 answers and the settling outcomes. `ChooseBlockHandler` decides the owner notice of a block (owner-handled kinds raise one
-`task_blocked` notice; chief-engineer kinds raise none). The contract version is 2; a machine of version 1 is still accepted
-(current and previous, api.md).
+`task_blocked` notice; chief-engineer kinds raise none). The contract version is 3 (3 added `role` and `agentId` to
+`StartAgentExecution`); a machine of version 2 is still accepted (current and previous, api.md).
 
 ### Verification, review and mandatory checks (D20, D25, D26)
 
@@ -251,7 +286,7 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
 | `ChooseBlockHandler` | local, pure | block kind + cause | S | infra | none | none; decides the owner notice |
 | `PrepareWorkspace` | `machine-<id>` | execution id | S Q C | workerLost | repo missing, dirty base | BLOCKED `execution` |
 | `InspectWorkspace` | machine | read only | S Q | workerLost | none | BLOCKED `execution` |
-| `StartAgentExecution` | machine | execution id (intent file first) | S Q C | workerLost | `invalid` | BLOCKED `execution` |
+| `StartAgentExecution` | machine | execution id (intent file first), `role` and `agentId` in the input | S Q C | workerLost | `invalid` | BLOCKED `execution` |
 | `MonitorExecution` | machine | execution id | S Q H | workerLost | none; returns outcome | per outcome |
 | `StopExecution` | machine | execution id | S Q C | workerLost | none | stays CANCELLING, notice |
 | `CollectResults` | machine | execution id | S Q C | workerLost | returns the typed run outcome (contract 2); a report schema invalid becomes a `schemaFinding`, not an error | per outcome, see Run outcome |
@@ -308,7 +343,8 @@ the workflow is already closed or the task is final in PostgreSQL (the relay mar
 `RecordDecisionOutcome` through the API path, not a workflow).
 
 Rules that hold in the whole matrix:
-- **L (live run).** A run is alive when `executionId` is set and the machine has not confirmed its end. Cancel goes to
+- **L (live run).** A run is alive when `executionId` is set or a `sideRuns` entry exists (a review or settling run) and
+  the machine has not confirmed its end. Cancel goes to
   CANCELLING while a run is alive, else to CANCELLED. Pause is a flag while a run is alive, else it moves at once.
 - **Cancel from CANCELLING.** A note: the task is already ending. `force_close` is open only here (D21): CANCELLED with
   `endUnconfirmed` set; on reconnect the worker stops such a run before anything else (`ReconcileMachine`).

@@ -5,19 +5,21 @@
 // machine activities on the queue of the chosen machine. `decisionsOnly` runs the matrix without the driver (package 54's bench).
 //
 // Workflow code: imports only `@temporalio/workflow`, types and other workflow modules; no clock, randomness, network or env
-// (`uuid4()` of the SDK is deterministic).
+// (ids come from `stableId`, derived from the task id and a dedupe key or run number: `uuid4()` of the SDK is deterministic per replay
+// but not stable when a lost workflow task re-runs in another order, so it names no object).
 import {
 	ActivityFailure, ApplicationFailure, allHandlersFinished, condition, continueAsNew, defineQuery, defineSignal, defineUpdate,
-	proxyLocalActivities, setHandler, uuid4, workflowInfo,
+	proxyLocalActivities, setHandler, workflowInfo,
 	type LocalActivityOptions,
 } from "@temporalio/workflow";
 import type { ControlActivities } from "../control/activities/index.ts";
 import { TASK_CLOSED } from "../control/activities/refusal.ts";
 import { allTimeoutKeys, createActivityCatalog, type ActivityName } from "../control/activity-catalog.ts";
+import { stableId } from "./stable-id.ts";
 import { applyCell, memoryRefusal, resolveCell } from "./task-matrix.ts";
 import { DEPENDENCY_CYCLE, LIFECYCLE_SETTING_KEYS, NO_ELIGIBLE_AGENT, runLifecycle, type LifecycleControl, type LifecycleEvent, type LifecycleHost } from "./task-lifecycle.ts";
 import {
-	UPDATE_KINDS, isFinal, initialState, projectionOf,
+	UPDATE_KINDS, isFinal, initialState, normalizeCarried, projectionOf,
 	type DecisionUpdateInput, type HandledOutcome, type TaskState, type TaskWorkflowInput, type UpdateKind,
 } from "./task-state.ts";
 
@@ -35,7 +37,7 @@ type DecisionActivities = Pick<ControlActivities, "ReadDecision" | "RecordDecisi
 type Catalog = ReturnType<typeof createActivityCatalog>;
 
 export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState> {
-	let state: TaskState = input.carried ?? initialState(input.taskId);
+	let state: TaskState = input.carried ? normalizeCarried(input.carried) : initialState(input.taskId);
 	const decisionsOnly = input.decisionsOnly === true;
 	// Decisions handled by this run: in `decisionsOnly` mode Continue-As-New waits for at least one, so a small bound cannot loop on an empty run.
 	let handledHere = 0;
@@ -133,7 +135,7 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 					next = applied.state;
 					outcome = { outcome: "applied", refusal: null, status: next.status };
 					await PersistTaskEvent({
-						id: uuid4(), taskId: state.taskId, runId: null, eventType: `decision_${kind}`,
+						id: stableId("event", state.taskId, `decision:${decisionId}`), taskId: state.taskId, runId: null, eventType: `decision_${kind}`,
 						actorType: read.actorId === null ? "system" : "owner", actorId: read.actorId,
 						payload: { decisionId, kind, from: state.status, to: next.status, effect: applied.effect, revision: next.revision },
 						correlationId: decisionId, dedupeKey: `decision:${decisionId}`,
@@ -172,7 +174,7 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 			const before = state;
 			const next = change === null ? before : change(before);
 			await PersistTaskEvent({
-				id: uuid4(), taskId: before.taskId, runId: null, eventType: `lifecycle_${event.type}`,
+				id: stableId("event", before.taskId, `lifecycle:${before.eventSeq}`), taskId: before.taskId, runId: null, eventType: `lifecycle_${event.type}`,
 				actorType: "workflow", actorId: null,
 				payload: { ...event.payload, from: before.status, to: next.status },
 				correlationId: `lifecycle-${before.taskId}`, dedupeKey: `lifecycle:${before.eventSeq}`,

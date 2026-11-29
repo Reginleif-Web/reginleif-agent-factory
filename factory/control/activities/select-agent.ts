@@ -2,8 +2,8 @@
 // that key before anything else uses it, so a retry (also after a crash between the two steps) returns the stored one
 // and never routes again on changed load. No eligible agent: the decision is stored too, then the activity fails
 // non-retryably ("no agent allowed by profile"); the workflow leaves the task ASSIGNED and notifies (`no_eligible_agent`).
-import { randomUUID } from "node:crypto";
 import { ApplicationFailure } from "@temporalio/activity";
+import { stableId } from "../../workflows/stable-id.ts";
 import type { Repo } from "../../db/repo/index.ts";
 import type { routingReadRepo } from "../../db/repo/routing-reads.ts";
 import { route, type RoutingDecision } from "../routing.ts";
@@ -43,7 +43,7 @@ export const SelectAgent = async (deps: SelectAgentDeps, { taskId, attempt }: Se
 	});
 	// persist is idempotent on (task, dedupe key): a concurrent twin gets the row that won, and its decision is used.
 	const row = await deps.taskEvents.persist({
-		id: randomUUID(), taskId, runId: null, eventType: ROUTED_EVENT, actorType: "workflow", actorId: null,
+		id: stableId("event", taskId, dedupeKey), taskId, runId: null, eventType: ROUTED_EVENT, actorType: "workflow", actorId: null,
 		payload: decision, correlationId: null, dedupeKey,
 	});
 	return settle(row.payload as RoutingDecision);

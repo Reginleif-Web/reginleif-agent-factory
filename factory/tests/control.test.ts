@@ -43,23 +43,25 @@ test("PersistTaskEvent writes one event and retry returns it without another row
 	assert.equal((await controlRepo.taskEvents.stream({ below: "18446744073709551615", taskId })).filter((row) => row.dedupeKey === event.dedupeKey).length, 1);
 });
 
-// A task event is identified by (task_id, dedupe_key); the id the workflow supplies comes from a replayed uuid sequence that is not
-// stable when a lost workflow task re-runs in another order, so the same id may arrive for a different dedupe key. That event must
-// still be stored (a duplicate-key error here is retried forever and the workflow stays RUNNING), and its retry must not add a row.
-test("PersistTaskEvent stores two events that share an id under different dedupe keys, once each", async () => {
+// A task event is identified by (task_id, dedupe_key) and the workflow derives its id from that key (stable-id.ts), so an id that
+// already belongs to another event is a defect of the caller. It must fail loudly (a primary-key violation), never be stored under a
+// fresh id, and it must leave no second row.
+test("PersistTaskEvent refuses an id that belongs to another event, loudly", async () => {
 	const shared = "26000000-0000-7000-8000-000000000005";
 	const make = (dedupeKey: string) => ({
 		id: shared, taskId, runId: null, eventType: "phase2_shared_id", actorType: "workflow" as const, actorId: null,
 		payload: { dedupeKey }, correlationId: null, dedupeKey,
 	});
 	const first = await PersistTaskEvent(controlRepo.taskEvents, make("shared-id-a"));
-	const second = await PersistTaskEvent(controlRepo.taskEvents, make("shared-id-b"));
-	const retry = await PersistTaskEvent(controlRepo.taskEvents, make("shared-id-b"));
+	await assert.rejects(PersistTaskEvent(controlRepo.taskEvents, make("shared-id-b")), (error: unknown) => {
+		const wrapped = error as { code?: string; cause?: { code?: string } };
+		return (wrapped.cause?.code ?? wrapped.code) === "23505";
+	});
+	const retry = await PersistTaskEvent(controlRepo.taskEvents, make("shared-id-a"));
 	assert.equal(first.id, shared);
-	assert.notEqual(second.id, shared);
-	assert.equal(retry.id, second.id);
+	assert.equal(retry.id, shared);
 	const rows = (await controlRepo.taskEvents.stream({ below: "18446744073709551615", taskId, type: "phase2_shared_id" }));
-	assert.deepEqual(rows.map((row) => row.dedupeKey).sort(), ["shared-id-a", "shared-id-b"]);
+	assert.deepEqual(rows.map((row) => row.dedupeKey), ["shared-id-a"]);
 });
 
 test("af_control is refused a forbidden delete statement", async () => {
