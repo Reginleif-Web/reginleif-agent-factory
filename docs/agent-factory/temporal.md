@@ -123,8 +123,10 @@ review or settling run is recorded with the row role `reviewer` and no attempt n
 answers and the settling outcomes. `ChooseBlockHandler` decides the owner notice of a block (owner-handled kinds raise one
 `task_blocked` notice; chief-engineer kinds raise none). It is the only source of a block's handler in the workflow (the default handler in
 `blockTask` serves only the pure matrix tests), and it reads from data whether the chief engineer is available: the agent
-named by the setting `chiefEngineer.agentId` (a placeholder until the position tables of phase 5) exists, is enabled and
-has no open rights suspension; capacity and usage limits are not checked, and an empty setting means unavailable. A
+named by the setting `chiefEngineer.agentId` (a placeholder until the position tables of phase 5) exists and passes the agent-level
+filters of routing (the same functions `SelectAgent` uses: enabled, usage-limit gate not set, within the cost ceiling, an online
+machine that runs its adapter) and has no open rights suspension. A spent usage limit or no online machine for the adapter
+makes it unavailable until the gate is cleared or the machine returns; task load and concurrency are not availability. An empty setting means unavailable. A
 chief-engineer block with no available engineer is `waiting`. Review findings reach the workflow by a read of PostgreSQL
 (D25); the spec asks for no other delivery. The contract version is 3 (3 added `role` and `agentId` to
 `StartAgentExecution`); a machine of version 2 is still accepted (current and previous, api.md).

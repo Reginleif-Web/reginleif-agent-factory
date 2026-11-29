@@ -46,6 +46,7 @@ const defaultProject = ids(2);
 const agent = ids(3);
 const reviewer = ids(4);
 const chief = ids(5);
+const engineerWorker = randomUUID();
 const MACHINE = "m1";
 let counter = 100;
 const nextId = (): string => ids(counter++);
@@ -221,6 +222,9 @@ before(async () => {
 	controlRepo = createRepo(drizzle(controlClient));
 	await migratorClient`INSERT INTO owners (id, name) VALUES (${owner}, 'active owner')`;
 	await migratorClient`INSERT INTO agents (id, provider, enabled) VALUES (${agent}, 'implementer-provider', true), (${reviewer}, 'reviewer-provider', true), (${chief}, 'chief-provider', true)`;
+	// The chief engineer must be routable to count as available (routing's agent filters): an adapter type, and an online machine that lists it.
+	await migratorClient`UPDATE agents SET adapter_type = 'cli' WHERE id = ${chief}`;
+	await migratorClient`INSERT INTO workers (id, name, platform, status, capabilities) VALUES (${engineerWorker}, 'engineer-machine', 'linux', 'online', ${JSON.stringify({ adapters: ["cli"] })}::jsonb)`;
 	await migratorRepo.projects.create({ id: defaultProject, name: "planning-default", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
 	await migratorRepo.policies.create({ id: nextId(), projectId: defaultProject, allowedCommands: ["node"], autoAcceptLowRisk: false, ...ROOMY, maxAttempts: 3, maxReworkRounds: 2, maxAutoFixes: 0 });
 	// Same bench settings as task-outcomes.test.ts: every timeout 7 s (below the 10 s workflow task timeout), the lifecycle limits the
@@ -447,12 +451,42 @@ describe("the chief engineer's availability comes from data (ChooseBlockHandler)
 	test("an agent with an open rights suspension is unavailable", async () => {
 		// A suspension is not removable (migration 0007 makes it append-only), so this agent exists for this test alone.
 		const suspended = nextId();
-		await migratorClient`INSERT INTO agents (id, provider, enabled) VALUES (${suspended}, 'suspended-provider', true)`;
+		await migratorClient`INSERT INTO agents (id, provider, adapter_type, enabled) VALUES (${suspended}, 'suspended-provider', 'cli', true)`;
 		await withChief(suspended, async () => {
 			assert.equal(await waiting(), false, "available before the suspension");
 			await migratorClient`INSERT INTO rights_suspensions(id, agent_id, event_key, reason) VALUES (${randomUUID()}, ${suspended}, ${randomUUID()}, 'owner_stop')`;
 			assert.equal(await waiting(), true);
 		});
+	});
+
+	// Limit and outage are the routing filters `gate` (the usage-limit gate, cleared when the limit resets) and `worker_online` /
+	// `adapter_on_worker` (no online machine runs the adapter): availability uses the same functions as SelectAgent.
+	test("an engineer at a usage limit is unavailable, the request waits; when the limit resets the engineer is available again", async () => {
+		const limited = nextId();
+		await migratorClient`INSERT INTO agents (id, provider, adapter_type, enabled) VALUES (${limited}, 'limited-provider', 'cli', true)`;
+		await withChief(limited, async () => {
+			assert.equal(await waiting(), false, "available before the limit");
+			await migratorClient`UPDATE agents SET configuration = ${JSON.stringify({ gateBlocked: true })}::jsonb WHERE id = ${limited}`;
+			assert.equal(await waiting(), true, "the limit is spent: the request waits");
+			await migratorClient`UPDATE agents SET configuration = ${JSON.stringify({ gateBlocked: false })}::jsonb WHERE id = ${limited}`;
+			assert.equal(await waiting(), false, "the limit reset: available again");
+		});
+	});
+
+	test("an engineer whose machine is offline is unavailable, and available again when the machine returns", async () => {
+		try {
+			await migratorClient`UPDATE workers SET status = 'offline' WHERE id = ${engineerWorker}`;
+			assert.equal(await waiting(), true, "no online machine: the request waits");
+		} finally {
+			await migratorClient`UPDATE workers SET status = 'online' WHERE id = ${engineerWorker}`;
+		}
+		assert.equal(await waiting(), false);
+	});
+
+	test("an engineer whose adapter no online machine runs is unavailable", async () => {
+		const other = nextId();
+		await migratorClient`INSERT INTO agents (id, provider, adapter_type, enabled) VALUES (${other}, 'other-provider', 'unlisted-adapter', true)`;
+		await withChief(other, async () => assert.equal(await waiting(), true));
 	});
 
 	test("an unavailable engineer: the block handler stays chief_engineer and waits (G13), the workflow row says chief_engineer", async () => {

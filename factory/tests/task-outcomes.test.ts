@@ -4,6 +4,7 @@
 // activities on queue `machine-m1` that return the scripted outcomes. No wall-clock sleeps: the usage-limit wait is crossed with
 // the time-skipping clock (`env.sleep`).
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { ApplicationFailure, Context } from "@temporalio/activity";
@@ -193,7 +194,9 @@ before(async () => {
 	await migratorRepo.settings.set("autoFix.max", 0, null);
 	// The chief engineer post is assigned to a live enabled agent (the placeholder setting until the position tables of phase 5), so
 	// the chief_engineer handler is reachable; the tests of an unassigned or suspended post are in task-planning.test.ts.
-	await migratorClient`INSERT INTO agents (id, provider, enabled) VALUES (${chief}, 'chief-provider', true)`;
+	await migratorClient`INSERT INTO agents (id, provider, adapter_type, enabled) VALUES (${chief}, 'chief-provider', 'cli', true)`;
+	// The chief engineer counts as available only when routing could run it: an online machine that lists its adapter.
+	await migratorClient`INSERT INTO workers (id, name, platform, status, capabilities) VALUES (${randomUUID()}, 'engineer-machine', 'linux', 'online', ${JSON.stringify({ adapters: ["cli"] })}::jsonb)`;
 	// Infra retries of a machine activity are bounded at 2 attempts (a bench value: the smallest bound that still retries once), so a
 	// scripted HeartbeatTimeout that repeats surfaces as a failed activity instead of being retried until the schedule-to-close ends it.
 	await migratorRepo.settings.set("retry.infra.maxAttempts", 2, null);

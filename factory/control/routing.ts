@@ -97,6 +97,32 @@ const ruleMatches = (match: unknown, role: string, capability: string | null, pr
 	return true;
 };
 
+// The agent-level hard filters that say "this agent can act now", whatever the task. `route` applies them in its own order and
+// `agentUnavailableFilter` (the chief engineer's availability, temporal.md) applies the same functions: one rule, two callers.
+
+/** The account and model gate: set while the agent's usage limit is spent, cleared when it resets. */
+export const gateBlocked = (agent: Pick<RoutingAgent, "configuration">): boolean => obj(agent.configuration).gateBlocked === true;
+
+/** The agent's declared cost is above the effective policy's cost ceiling. */
+export const overBudget = (agent: Pick<RoutingAgent, "capabilities">, policy: Pick<RoutingPolicy, "maxCost"> | null): boolean => {
+	const cost = obj(agent.capabilities).cost;
+	return policy?.maxCost != null && typeof cost === "number" && cost > Number(policy.maxCost);
+};
+
+/** The machine is online and lists the agent's adapter type. */
+export const workerRunsAdapter = (agent: Pick<RoutingAgent, "adapterType">, worker: Pick<RoutingWorker, "status" | "capabilities">): boolean =>
+	worker.status === "online" && agent.adapterType !== null && (strings(obj(worker.capabilities).adapters) ?? []).includes(agent.adapterType);
+
+/** The first agent-level filter that stops the agent from acting now, or null when none does. */
+export const agentUnavailableFilter = (agent: RoutingAgent, workers: readonly RoutingWorker[], policy: Pick<RoutingPolicy, "maxCost"> | null): FilterName | null => {
+	if (agent.enabled !== true) return "agent_enabled";
+	if (gateBlocked(agent)) return "gate";
+	if (overBudget(agent, policy)) return "budget";
+	if (!workers.some((w) => w.status === "online")) return "worker_online";
+	if (!workers.some((w) => workerRunsAdapter(agent, w))) return "adapter_on_worker";
+	return null;
+};
+
 export const route = (input: RoutingInput): RoutingDecision => {
 	const constraints = obj(input.task.constraints);
 	const role = constraints.role === "reviewer" ? "reviewer" : "implementer";
@@ -123,15 +149,14 @@ export const route = (input: RoutingInput): RoutingDecision => {
 	const ranking: Candidate[] = [];
 	for (const agent of input.agents) {
 		const caps = obj(agent.capabilities);
-		const config = obj(agent.configuration);
-		if (agent.enabled !== true) { fail(agent.id, null, "agent_enabled"); continue; }
+				if (agent.enabled !== true) { fail(agent.id, null, "agent_enabled"); continue; }
 		if (capability !== null && !(strings(caps.verified) ?? []).includes(capability)) { fail(agent.id, null, "capability"); continue; }
 		const tools = strings(caps.tools) ?? [];
 		if (policy?.allowedTools != null && !tools.every((t) => policy.allowedTools!.includes(t))) { fail(agent.id, null, "profile_tools"); continue; }
 		if (caps.needsNetwork === true && obj(policy?.network).mode === "none") { fail(agent.id, null, "profile_network"); continue; }
-		if (config.gateBlocked === true) { fail(agent.id, null, "gate"); continue; }
+		if (gateBlocked(agent)) { fail(agent.id, null, "gate"); continue; }
 		const cost = typeof caps.cost === "number" ? caps.cost : null;
-		if (policy?.maxCost != null && cost !== null && cost > Number(policy.maxCost)) { fail(agent.id, null, "budget"); continue; }
+		if (overBudget(agent, policy)) { fail(agent.id, null, "budget"); continue; }
 		if (role === "reviewer" && input.allowedAgents !== null && !input.allowedAgents.includes(agent.id)) { fail(agent.id, null, "allowed_agents"); continue; }
 		if (role === "reviewer" && agent.provider !== null && input.implementerProviders.includes(agent.provider)) { fail(agent.id, null, "provider_differs"); continue; }
 		const agentActive = input.load.agentActive[agent.id] ?? 0;
@@ -141,8 +166,7 @@ export const route = (input: RoutingInput): RoutingDecision => {
 		if (online.length === 0) { fail(agent.id, null, "worker_online"); continue; }
 		const agentPlatforms = strings(caps.platforms);
 		for (const worker of online) {
-			const adapters = strings(obj(worker.capabilities).adapters) ?? [];
-			if (agent.adapterType === null || !adapters.includes(agent.adapterType)) { fail(agent.id, worker.id, "adapter_on_worker"); continue; }
+						if (!workerRunsAdapter(agent, worker)) { fail(agent.id, worker.id, "adapter_on_worker"); continue; }
 			if ((platform !== null && worker.platform !== platform) || (agentPlatforms !== null && (worker.platform === null || !agentPlatforms.includes(worker.platform)))) { fail(agent.id, worker.id, "platform"); continue; }
 			const workerActive = input.load.workerActive[worker.id] ?? 0;
 			if (worker.concurrencyLimit != null && workerActive >= worker.concurrencyLimit) { fail(agent.id, worker.id, "worker_concurrency"); continue; }

@@ -221,7 +221,9 @@ before(async () => {
 	await migratorClient`INSERT INTO owners (id, name) VALUES (${owner}, 'active owner')`;
 	// provA implements; the reviewer is the lowest-id enabled agent with the reviewer role from another provider.
 	const roles = (names: string[]): string => jsonb({ roles: names });
-	await migratorClient`INSERT INTO agents (id, provider, capabilities, enabled) VALUES (${agent}, 'provA', ${roles(["implementer"])}::text::jsonb, true)`;
+	await migratorClient`INSERT INTO agents (id, provider, adapter_type, capabilities, enabled) VALUES (${agent}, 'provA', 'cli', ${roles(["implementer"])}::text::jsonb, true)`;
+	// The chief engineer (this agent) counts as available only when routing could run it: an online machine that lists its adapter.
+	await migratorClient`INSERT INTO workers (id, name, platform, status, capabilities) VALUES (${randomUUID()}, 'engineer-machine', 'linux', 'online', ${JSON.stringify({ adapters: ["cli"] })}::jsonb)`;
 	await migratorClient`INSERT INTO agents (id, provider, capabilities, enabled) VALUES (${sameProvider}, 'provA', ${roles(["reviewer"])}::text::jsonb, true)`;
 	await migratorClient`INSERT INTO agents (id, provider, capabilities, enabled) VALUES (${reviewerB}, 'provB', ${roles(["reviewer"])}::text::jsonb, true)`;
 	await migratorClient`INSERT INTO agents (id, provider, capabilities, enabled) VALUES (${reviewerC}, 'provC', ${roles(["reviewer"])}::text::jsonb, true)`;

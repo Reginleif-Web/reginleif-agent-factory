@@ -5,6 +5,7 @@ import type { Repo } from "../../db/repo/index.ts";
 import { reviewFindingOutcomes, taskProposals, taskReviews } from "../../db/schema/reviews.ts";
 import { taskRuns } from "../../db/schema/runs.ts";
 import { createRegistrySearch } from "../../registry/search.ts";
+import { agentUnavailableFilter } from "../routing.ts";
 import { ChooseBlockHandler as chooseBlockHandler, type ChooseBlockHandlerInput } from "./block-handler.ts";
 import { PersistTaskEvent } from "./persist-task-event.ts";
 import { createQuestionGate, type QuestionGateInput } from "./question-gate.ts";
@@ -65,11 +66,14 @@ export const AskQuestionGate = async (repo: Repo, db: PostgresJsDatabase<any>, i
  */
 export const CHIEF_ENGINEER_AGENT_KEY = "chiefEngineer.agentId";
 
-// An agent can act when its row is live and enabled and no rights suspension of it is open (governance.md: a suspended agent acts nowhere).
-// Capacity and usage limits are not recorded anywhere yet, so they are not part of the answer.
+// An agent can act when routing's agent-level filters pass (enabled, usage-limit gate, budget, an online machine that runs its
+// adapter: `agentUnavailableFilter`, the same functions SelectAgent routes by) and no rights suspension of it is open
+// (governance.md: a suspended agent acts nowhere). Task load and concurrency are not availability: a busy agent still answers later.
 const agentCanAct = async (repo: Repo, agentId: string): Promise<boolean> => {
 	const agent = await repo.agents.get(agentId);
-	if (agent === undefined || agent.enabled !== true) return false;
+	if (agent === undefined) return false;
+	const [workers, policy] = await Promise.all([repo.workers.list(), repo.policies.effective(null)]);
+	if (agentUnavailableFilter(agent, workers, policy ?? null) !== null) return false;
 	return (await repo.rightsSuspensions.openForAgent(agentId)) === undefined;
 };
 
