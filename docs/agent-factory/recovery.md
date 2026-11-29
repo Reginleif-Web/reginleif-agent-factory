@@ -253,3 +253,18 @@ which are in the backup. So the recovery of the Temporal part is the order below
 
 The workflows that were running at the time of the backup resume from their history in the restored database; what
 happened after the backup is lost with the rest of the data written after it (see "What a restore loses").
+
+## TLS proxy and worker certificates
+
+The proxy keeps no data. Its files are in the secrets directory (`proxy`), which is not in the backup (`deployment.md`
+"Not covered"): a lost directory means a new CA and new worker certificates, not a restore.
+
+- A leaked worker key: revoke its id (`npm --prefix factory run proxy-certs -- revoke --dir "$secrets/proxy" --id worker-1`, with the leaked worker's id in place of `worker-1`),
+  then start the proxy again with `--force-recreate` (the revoke takes effect at that start and also drops the open
+  connections), and issue a new certificate under a new id to a new `--out` directory. An id is never issued again.
+- A leaked `ca.key`: nothing short of replacing the CA helps; make the CA, the server certificate and every worker
+  certificate again and start the proxy again (`deployment.md` "TLS proxy", "Revoking").
+- A CA made before the allowlist existed: the proxy refuses to start until `proxy-certs -- allowlist --dir "$secrets/proxy"`
+  has written `workers.allow`; it lists the ids issued since the registry began.
+- There is no revocation list and no network-level guard beyond this: the loopback Temporal port and the UI are open to
+  any process of the same Windows user (`security.md` T8).

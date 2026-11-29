@@ -295,7 +295,9 @@ Numbers (attempts, timeouts, budgets, depth) are settings with defaults set in t
   before it leaves the PC. PostgreSQL and the UI are never published. The one entrance from outside is the TLS proxy
   (an Envoy container, [deployment.md](deployment.md), "TLS proxy"): Temporal gRPC with mTLS and the API with TLS of the
   PC's own certificate; Temporal and the API process stay on loopback behind it, and the proxy's external address is a
-  setting that defaults to loopback.
+  setting that defaults to loopback. Loopback is the owner's side and is not authenticated: any process of the same
+  Windows user reaches the Temporal frontend and the UI there (D13, D4), and the Control Worker uses the frontend in
+  plaintext on it (D6). Only the proxy checks an identity, and a test fails when a port is published beyond 127.0.0.1.
 - API tokens are stored as hashes and carry a role: owner, worker, relay, reader, registry. An agent process gets no
   token that can decide; the only token it may hold is `registry` (search, inquiry, verdict, draft; security.md T5). The Telegram client has the relay role: it may submit a decision (dangerous ones after the hub's second press) only with the hub's press id and a Telegram user
   that is mapped to an owner, and each press id works once. The client holds a device session, a revocable token that
@@ -304,11 +306,14 @@ Numbers (attempts, timeouts, budgets, depth) are settings with defaults set in t
   event revokes every token of the agent at once (personnel.md, Critical).
 - The hub's local endpoints have no authentication today. The new generic mechanism needs a per-client key; a button press
   is checked against the hub's allowed users and works once; dangerous actions need a second press.
-- Temporal roles are separate: a proxy in front of the frontend allows the worker's certificate only the methods for
-  polling, heartbeating and completing activities; starting workflows, Updates and workflow tasks are refused (S6).
-  The proxy sees methods, not queue names, so any worker certificate can take and answer an activity of any queue
-  (S6 showed it on another machine's queue). D28 answers it: server steps never enter a queue, and a second machine
-  waits for the gateway. A machine's result is never a decision.
+- Temporal roles are separate: a proxy in front of the frontend allows a worker certificate only the methods for
+  polling, heartbeating and completing activities; starting workflows, Updates and workflow tasks are refused (S6). It
+  accepts only the certificates the command issued and did not revoke, one exact identity each (F2/F3); a revoked id is
+  refused from the next proxy start, there is no revocation list (security.md, "Revoking a worker certificate"). The
+  proxy sees identity and method, not queue names, so any listed worker certificate can take and answer an activity of
+  any queue (S6 showed it on another machine's queue). D28 answers it: server steps never enter a queue, so with one
+  machine the binding is not needed, and a second machine waits for the gateway that does it. A machine's result is
+  never a decision.
 - Profiles: built from the rights of the participant's role, the active `permission` records and the chief engineer's
   grants (D31): Claude gets a permission mode, tool and directory lists; Codex its sandbox, fixed at start (it has no
   hook); the worker checks repository, directories, Git operations and limits itself. Push and publication are done by the worker after the owner's decision;
@@ -347,7 +352,7 @@ saved histories.
 | S3 | Claude and Codex under a profile refuse what it forbids, push included; which user hooks load | attempts outside the directory and tool lists, a push to a disposable remote |
 | S4 | The wrapper stops an agent at its limit with the worker gone | kill the worker, wait on an injected short limit |
 | S5 | ComfyUI job can be found after a worker restart | restart between queueing and completion |
-| S6 | The worker's Temporal credentials cannot start a workflow, send an Update or poll workflow tasks; no server step enters a queue (D28) | the calls with the worker's certificate are refused; a history with server steps holds no activity task of the `control` queue |
+| S6 | The worker's Temporal credentials cannot start a workflow, send an Update or poll workflow tasks; a certificate that was not issued or was revoked reaches nothing; no server step enters a queue (D28) | the calls with the worker's certificate are refused, in a table of methods outside the allowlist; an unlisted certificate is refused every call, a revoked one after the proxy start; a history with server steps holds no activity task of the `control` queue |
 
 ## Order of work
 

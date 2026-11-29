@@ -19,7 +19,7 @@ import { after, before, describe, it } from "node:test";
 import { Client, Connection } from "@temporalio/client";
 import { bundleWorkflowCode, NativeConnection, Worker, type WorkflowBundle } from "@temporalio/worker";
 import { createApiServer } from "../api/server.ts";
-import { writeCa, writeServer, writeWorker } from "../deploy/proxy/certs.ts";
+import { issueWorker, readCa, revokeWorker, writeCa, writeServer, writeWorker } from "../deploy/proxy/certs.ts";
 import { freePort, realClock, run, runChecked, stackArgs, stackEnv, waitHealthy } from "../deploy/lib.ts";
 import { Cleanups, newBenchStackInfo } from "./helpers.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
@@ -63,6 +63,11 @@ describe("tls proxy", { concurrency: false }, () => {
 	let caCert = Buffer.alloc(0);
 	let worker: Identity;
 	let foreignWorker: Identity;
+	// w2: issued and listed like w1 (revoked by the last test). ghost: signed by the proxy's own CA but never issued through
+	// certs.ts, so the registry does not list it (F2/F3: a CA-signed certificate is not enough).
+	let secondWorker: Identity;
+	let ghost: Identity;
+	let proxyDir = "";
 	let echoBundle: WorkflowBundle;
 	let remoteBundle: WorkflowBundle;
 	let proxyContainer = "";
@@ -123,7 +128,26 @@ describe("tls proxy", { concurrency: false }, () => {
 			await call();
 			return false;
 		} catch (error) {
-			return (error as { message?: unknown }).message === "RBAC: access denied";
+			// The grpc error carries the proxy's text as `details`; its `message` has "7 PERMISSION_DENIED: " before it.
+			const { details, message } = error as { details?: unknown; message?: unknown };
+			return details === "RBAC: access denied" || (typeof message === "string" && message.endsWith(": RBAC: access denied"));
+		}
+	};
+	// Whether the proxy's rule refuses the identity. The client's own connect calls GetSystemInfo, so a refused identity fails
+	// inside connect, with the proxy's answer as the cause; any other failure (no handshake, no route) is rethrown.
+	const refusedByRule = async (who: Identity): Promise<boolean> => {
+		let connection: Connection;
+		try {
+			connection = await throughProxy(who);
+		} catch (error) {
+			const cause = (error as { cause?: { details?: unknown } }).cause;
+			if (cause?.details === "RBAC: access denied") return true; // the proxy's own text, not a failed handshake
+			throw error;
+		}
+		try {
+			return await rbacRefused(() => connection.workflowService.getSystemInfo({}));
+		} finally {
+			await connection.close();
 		}
 	};
 	const identityFrom = async (dir: string, id: string): Promise<Identity> => ({ crt: await readFile(join(dir, `worker-${id}.crt`)), key: await readFile(join(dir, `worker-${id}.key`)) });
@@ -139,19 +163,27 @@ describe("tls proxy", { concurrency: false }, () => {
 
 		// Certificates: the proxy's CA, server and one worker in the secrets directory (removed with it); a worker of a second,
 		// unrelated CA in a scratch directory of its own.
-		const proxyDir = join(info.secretsDir, "proxy");
+		proxyDir = join(info.secretsDir, "proxy");
 		writeCa(proxyDir);
 		writeServer(proxyDir, ["localhost", "127.0.0.1"]);
 		const workerDir = join(info.secretsDir, "worker-out");
 		writeWorker(proxyDir, "w1", workerDir);
+		writeWorker(proxyDir, "w2", workerDir);
 		caCert = await readFile(join(proxyDir, "ca.crt"));
 		worker = await identityFrom(workerDir, "w1");
+		secondWorker = await identityFrom(workerDir, "w2");
+		const unlisted = issueWorker(readCa(proxyDir), "ghost");
+		ghost = { crt: Buffer.from(unlisted.certPem), key: Buffer.from(unlisted.keyPem) };
+		// The second CA's directory and, apart from it, the directory of its worker (the key never goes next to ca.key).
 		let otherDir: Awaited<ReturnType<typeof makeScratch>> | undefined;
+		let otherOut: Awaited<ReturnType<typeof makeScratch>> | undefined;
 		cleanups.add(() => disposeScratch(otherDir));
+		cleanups.add(() => disposeScratch(otherOut));
 		otherDir = await makeScratch("af-proxy-other-ca-");
+		otherOut = await makeScratch("af-proxy-other-worker-");
 		writeCa(otherDir.path);
-		writeWorker(otherDir.path, "w1");
-		foreignWorker = await identityFrom(otherDir.path, "w1");
+		writeWorker(otherDir.path, "w1", otherOut.path);
+		foreignWorker = await identityFrom(otherOut.path, "w1");
 
 		echoBundle = await bundleWorkflowCode({ workflowsPath: workflowsPathOf(new URL("./temporal/echo-workflow.ts", import.meta.url).href) });
 		remoteBundle = await bundleWorkflowCode({ workflowsPath: workflowsPathOf(new URL("./temporal/remote-echo-workflow.ts", import.meta.url).href) });
@@ -310,6 +342,38 @@ describe("tls proxy", { concurrency: false }, () => {
 		}, "the proxy must drop a certificate its CA did not sign");
 	});
 
+	it("F2/F3: each issued identity is accepted, and a certificate of the proxy's CA that was never issued is refused by the rule", { timeout: TEST_MS }, async () => {
+		assert.equal(await refusedByRule(worker), false, "control: w1 is on the allowlist");
+		assert.equal(await refusedByRule(secondWorker), false, "control: w2 is on the allowlist");
+		assert.equal(await refusedByRule(ghost), true, "a certificate the CA signed for an identity that was never issued is answered PERMISSION_DENIED by the proxy");
+		await eventually(async () => {
+			assert.match(await proxyLog(), /peer=spiffe:\/\/agent-factory\/worker\/ghost path=\S+GetSystemInfo .*grpc=PermissionDenied/, "the proxy log names the refused identity");
+		});
+	});
+
+	it("S6: a listed worker certificate cannot call a method outside the activity allowlist; the owner's direct calls are answered by the server", { timeout: TEST_MS }, async () => {
+		const owner = await direct();
+		const viaProxy = await throughProxy(worker);
+		try {
+			const execution = { workflowId: "no-such-workflow" };
+			const calls: Record<string, (service: Connection) => Promise<unknown>> = {
+				ListNamespaces: (service) => service.workflowService.listNamespaces({}),
+				DescribeWorkflowExecution: (service) => service.workflowService.describeWorkflowExecution({ namespace: NAMESPACE, execution }),
+				GetWorkflowExecutionHistory: (service) => service.workflowService.getWorkflowExecutionHistory({ namespace: NAMESPACE, execution }),
+				ListWorkflowExecutions: (service) => service.workflowService.listWorkflowExecutions({ namespace: NAMESPACE, query: "" }),
+				SignalWorkflowExecution: (service) => service.workflowService.signalWorkflowExecution({ namespace: NAMESPACE, workflowExecution: execution, signalName: "anything", requestId: `signal-${Math.random()}` }),
+				TerminateWorkflowExecution: (service) => service.workflowService.terminateWorkflowExecution({ namespace: NAMESPACE, workflowExecution: execution, reason: "test" }),
+			};
+			for (const [method, call] of Object.entries(calls)) {
+				assert.equal(await rbacRefused(() => call(owner)), false, `control: the proxy's rule is not what answers ${method} on the owner's connection`);
+				assert.equal(await rbacRefused(() => call(viaProxy)), true, `${method} is refused to a worker certificate`);
+			}
+		} finally {
+			await viaProxy.close();
+			await owner.close();
+		}
+	});
+
 	it("T25: the API answers through the proxy and on no other address", { timeout: TEST_MS }, async () => {
 		// Through the proxy: TLS with the proxy's certificate and no client certificate; the answer is the API's own (it sets X-Request-Id).
 		const response = await new Promise<{ status: number; type: string; requestId: string | undefined }>((resolve, reject) => {
@@ -334,6 +398,22 @@ describe("tls proxy", { concurrency: false }, () => {
 		const server = await containerOf("temporal");
 		const temporalBindings = JSON.parse(await runChecked("docker", ["inspect", "--format", "{{json .HostConfig.PortBindings}}", server])) as Record<string, Array<{ HostIp: string }>>;
 		for (const list of Object.values(temporalBindings)) for (const binding of list) assert.equal(binding.HostIp, "127.0.0.1");
+	});
+
+	// Last: it restarts the proxy. Revoking takes the id off the allowlist; the proxy reads that list when it starts, so the
+	// change applies at the next start (security.md S6), and a revoked id is not issued again.
+	it("F5: a revoked identity is refused after the proxy is started again, the others keep working, and the id cannot be re-issued", { timeout: TEST_MS * 2 }, async () => {
+		const status = refusedByRule;
+		assert.equal(await status(secondWorker), false, "control: w2 is accepted before the revocation");
+		assert.deepEqual(revokeWorker(proxyDir, "w2"), ["w1"]);
+		assert.equal(await status(secondWorker), false, "the running proxy has not read the new list yet: the revocation applies at the next start");
+		await composeChecked("up", "-d", "--force-recreate", "proxy");
+		proxyContainer = await containerOf("proxy");
+		await healthy(proxyContainer);
+		assert.equal(await status(secondWorker), true, "the revoked w2 is refused");
+		assert.equal(await status(worker), false, "w1 is still accepted");
+		assert.equal(await status(ghost), true, "the unissued identity is still refused");
+		assert.throws(() => writeWorker(proxyDir, "w2", join(info.secretsDir, "worker-out-again")), /revoked/);
 	});
 });
 

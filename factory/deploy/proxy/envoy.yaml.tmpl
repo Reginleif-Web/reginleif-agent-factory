@@ -1,11 +1,12 @@
 # Envoy configuration of the TLS front (phase 3, package 49). The wrapper deploy/proxy/entrypoint.sh renders it into tmpfs,
-# replacing the API port marker (it stands once, in the cluster "api" below) by the API port of the host; everything else
-# is read as written.
+# replacing two markers: the API port marker (it stands once, in the cluster "api" below) by the API port of the host, and
+# the worker marker (one line, once, in the RBAC policy below) by one principal per identity of the worker allowlist;
+# everything else is read as written.
 # Rules and the reasons: docs/agent-factory/security.md (S6, T25, D28) and docs/agent-factory/deployment.md, "TLS proxy".
 #
 #  - Listener "temporal" (container port 7234): mTLS. A connection without a client certificate from the proxy's CA is
-#    refused in the handshake. The caller's identity is the URI SAN of its certificate; only the identities named below are
-#    allowed, and only the methods named for them. Everything else is answered PERMISSION_DENIED (HTTP 403, gRPC status 7).
+#    refused in the handshake. The caller's identity is the URI SAN of its certificate; only the identities on the allowlist
+#    (rendered below) are allowed, and only the methods named for them. Everything else is answered PERMISSION_DENIED (HTTP 403, gRPC status 7).
 #  - Listener "api" (container port 8443): TLS with the proxy's own server certificate and no client certificate; the API
 #    authenticates by device token (security.md D5). Reaches the API process on the host loopback.
 #  - Admin interface: 127.0.0.1 inside the container only (health check), never published.
@@ -80,8 +81,16 @@ static_resources:
                                     - url_path: { path: { exact: /temporal.api.workflowservice.v1.WorkflowService/RespondActivityTaskCanceledById } }
                                     - url_path: { path: { exact: /temporal.api.workflowservice.v1.WorkflowService/RecordActivityTaskHeartbeat } }
                                     - url_path: { path: { exact: /temporal.api.workflowservice.v1.WorkflowService/RecordActivityTaskHeartbeatById } }
+                            # One exact principal per worker identity on the allowlist (security.md S6, F2/F3): a certificate the
+                            # CA signed but whose identity is not listed (never issued, or revoked) is let through the handshake
+                            # and answered PERMISSION_DENIED here. The wrapper replaces the worker marker line below by one
+                            # principal line per allowlist entry; "not_id any" matches nothing and keeps the list valid when
+                            # the allowlist is empty (then nobody is accepted).
                             principals:
-                              - authenticated: { principal_name: { prefix: "spiffe://agent-factory/worker/" } }
+                              - or_ids:
+                                  ids:
+                                    - not_id: { any: true }
+                                    __AF_WORKER_PRINCIPALS__
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
