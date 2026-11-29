@@ -12,18 +12,16 @@ import {
 } from "@temporalio/workflow";
 import type { ControlActivities } from "../control/activities/index.ts";
 import type { ActivityCatalog, ActivityName } from "../control/activity-catalog.ts";
+import { ATTEMPT_MAX_KEY, AUTO_FIX_MAX_KEY, REWORK_MAX_ROUNDS_KEY } from "../control/lifecycle-settings.ts";
 import { stableId } from "./stable-id.ts";
 import { blockTask, moveTo } from "./task-matrix.ts";
 import type { BlockCause } from "../rights/blocks.ts";
-import { CONTRACT_VERSION, hasLiveRun, isFinal, type BlockKind, type RunRole, type TaskState, type TaskStatus } from "./task-state.ts";
+import { CONTRACT_VERSION, hasLiveRun, isFinal, type BlockHandler, type BlockKind, type RunRole, type TaskState, type TaskStatus } from "./task-state.ts";
 
-/** Settings of the lifecycle (database.md policy columns, read as settings): absent means 0, so a missing limit fails closed. */
-export const ATTEMPT_MAX_KEY = "attempt.max";
-export const REWORK_MAX_ROUNDS_KEY = "rework.maxRounds";
+/** Settings of the lifecycle (database.md policy columns, read as settings): absent means 0, so a missing limit fails closed; the Control Worker start check requires them (control/lifecycle-settings.ts). */
+export { ATTEMPT_MAX_KEY, REWORK_MAX_ROUNDS_KEY, AUTO_FIX_MAX_KEY };
 /** Optional bound of Temporal's retries of one infra failure (temporal.md retry classes); absent means only schedule-to-close bounds them. */
 export const RETRY_INFRA_MAX_ATTEMPTS_KEY = "retry.infra.maxAttempts";
-/** How many repair runs of a mandatory check that did not run (D26) before BLOCKED `check_environment`; policy column `max_auto_fixes`. */
-export const AUTO_FIX_MAX_KEY = "autoFix.max";
 /** The longest the workflow sleeps to a known usage-limit reset (seconds, temporal.md retry class `usageLimit`); absent means it does not sleep. */
 export const LIMIT_MAX_WAIT_KEY = "limit.maxWait";
 export const LIFECYCLE_SETTING_KEYS = [ATTEMPT_MAX_KEY, REWORK_MAX_ROUNDS_KEY, RETRY_INFRA_MAX_ATTEMPTS_KEY, AUTO_FIX_MAX_KEY, LIMIT_MAX_WAIT_KEY];
@@ -41,7 +39,7 @@ const CHECK_ID = "unit";
 interface ReviewFindingOut { readonly key: string; readonly kind: "defect" | "requirement_change" | "suggestion"; readonly text: string }
 /** The typed outcome of a run (temporal.md "Run outcomes"); the mirror of `CollectOutcome` in the machine contract (contract version 3). */
 type CollectOutcome =
-	| { status: "collected"; report: { finalStatus: "done" | "partial" | "failed"; findingAnswers?: { key: string; answer: "accepted" | "disputed"; scope: "technical" | "requirements"; reason: string }[] } }
+	| { status: "collected"; report: { finalStatus: "done" | "partial" | "failed"; findingAnswers?: { key: string; answer: "accepted" | "disputed"; scope: "technical" | "requirements"; reason: string }[]; proposals?: { id: string; title: string; requirements: string; covers: string[] }[] } }
 	| { status: "schemaFinding"; findings: string[] }
 	| { status: "died"; reason: string }
 	| { status: "limit"; waitSeconds: number | null }
@@ -60,11 +58,12 @@ interface MachineIO {
 	UploadResults: { in: { executionId: string; fileHash: string }; out: { uploadedHash: string } };
 	RunAutomatedChecks: { in: { executionId: string; checkId: string }; out: { checkId: string; status: "passed" | "failed" | "not_run"; exitCode: number | null; logRef: string } };
 	PublishArtifacts: { in: { branch: string; target: string }; out: { url: string; created: boolean } };
+	InspectWorkspace: { in: { worktreePath: string }; out: { clean: boolean; head: string } };
 }
 type MachineName = keyof MachineIO;
 
 export type LifecycleControl = Pick<ControlActivities,
-	"PrepareTask" | "ResolveDependencies" | "SelectAgent" | "NotifyUser" | "RequestReview" | "RecordRun" | "RecordReview" | "AskQuestionGate" | "ChooseBlockHandler">;
+	"PrepareTask" | "ResolveDependencies" | "SelectAgent" | "NotifyUser" | "RequestReview" | "RecordRun" | "RecordReview" | "AskQuestionGate" | "ChooseBlockHandler" | "CreateChildTasks">;
 
 export interface LifecycleEvent {
 	readonly type: string;
@@ -106,8 +105,9 @@ const landing = (state: TaskState, to: TaskStatus): TaskState =>
 	state.pauseRequested && !isFinal(to) ? { ...moveTo(state, "PAUSED"), resumeTo: to } : moveTo(state, to);
 
 // A block raised while a pause is pending: the task goes to PAUSED that will resume into BLOCKED, holding the block (the flag is not left set).
-const blocking = (state: TaskState, kind: Parameters<typeof blockTask>[1], reason: string): TaskState =>
-	state.pauseRequested ? { ...moveTo(blockTask(state, kind, reason), "PAUSED"), resumeTo: "BLOCKED" } : blockTask(state, kind, reason);
+// The handler is the one ChooseBlockHandler returned for this entry; no other code decides it (temporal.md block rule).
+const blocking = (state: TaskState, kind: BlockKind, reason: string, handler: BlockHandler): TaskState =>
+	state.pauseRequested ? { ...moveTo(blockTask(state, kind, reason, handler), "PAUSED"), resumeTo: "BLOCKED" } : blockTask(state, kind, reason, handler);
 
 const runEnded = (state: TaskState): TaskState => ({ ...state, executionId: null, stopping: false, afterStop: null });
 
@@ -136,6 +136,8 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	const autoFixMax = limitOf(settings, AUTO_FIX_MAX_KEY);
 	// Driver-local, rebuilt by replay: where the `no_eligible_agent` wait of this selection started, and the Monitor's log offset.
 	let noAgentWakes: number | null = null;
+	// The same wait for the planner's selection (PLANNING has its own key space, see `TaskState.planSelectionSeq`).
+	let planWakes: number | null = null;
 
 	const call = <N extends MachineName>(name: N, machineId: string, input: MachineIO[N]["in"]): Promise<MachineIO[N]["out"]> => {
 		const t = catalog.timeouts(name as ActivityName);
@@ -191,7 +193,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		const event = note("machine_failure", { where, type, message: reason });
 		const stillHere = (cur: TaskState): boolean => cur.status === s.status && cur.executionId === s.executionId;
 		if (INVALID_TYPES.includes(type)) await host.commit(stillHere, (cur) => moveTo({ ...runEnded(cur) }, "FAILED"), event);
-		else await host.commit(stillHere, (cur) => blocking(cur, "execution", reason), event);
+		else await raiseBlock(stillHere, (cur) => cur, "execution", reason, event);
 		return true;
 	};
 
@@ -233,7 +235,8 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 
 	/**
 	 * Raises a BLOCKED kind through its handler (temporal.md block rule): ChooseBlockHandler decides who is told first, the commit
-	 * moves the task (the handler stored on the row is the kind's own, `BLOCK_KINDS`), and an owner-handled block gets one notice.
+	 * moves the task (the handler stored on the row is the one ChooseBlockHandler returned, the only source of it), and an owner-handled
+	 * block gets one notice.
 	 * The notice goes after the commit, keyed by the attempt and rework round, so a replayed step repeats the same key.
 	 */
 	const raiseBlock = async (
@@ -245,10 +248,10 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			...(extra.raisedByQuestion === undefined ? {} : { raisedByQuestion: extra.raisedByQuestion }),
 		});
 		const before = host.state();
-		const committed = await host.commit(guard, (cur) => blocking(change(cur), kind, reason), event);
+		const committed = await host.commit(guard, (cur) => blocking(change(cur), kind, reason, decision.handler), event);
 		if (committed && decision.notifyOwner) {
-			const dedupKey = `task_blocked:${taskId}:${kind}:${before.attempt}:${before.rework}`;
-				await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "task_blocked", dedupKey, taskId });
+			const dedupKey = `task_blocked:${taskId}:${kind}:${before.attempt}:${before.rework}:${before.runSeq}`;
+			await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "task_blocked", dedupKey, taskId });
 		}
 		return committed;
 	};
@@ -409,8 +412,27 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			case "review":
 			case "settled":
 				return lostRun(s, "an implementer run returned the outcome of a review");
-			case "unclear":
-				return raiseBlock(here, (cur) => ({ ...runEnded(cur), runOutcome: outcome.reason, attemptsInRound: 0 }), "execution", `run outcome unclear: ${outcome.reason}`, note("run_unclear", { executionId, reason: outcome.reason }));
+			case "unclear": {
+				// D16: never a second run. A read-only inspection of the workspace; if it settles the state the matching row applies, else
+				// BLOCKED `execution` (handled first by the chief engineer). A failed inspection is the same block.
+				let inspected: { clean: boolean; head: string } | null = null;
+				if (s.worktree !== null) {
+					try {
+						inspected = await call("InspectWorkspace", machineId, { worktreePath: s.worktree });
+					} catch (error) {
+						if (!(error instanceof ActivityFailure)) throw error;
+					}
+				}
+				// Settled: the work was committed (a clean tree whose head moved past the commit the run started from).
+				const settled = inspected !== null && inspected.clean && s.baseCommit !== null && inspected.head !== s.baseCommit;
+				const seen = { executionId, reason: outcome.reason, inspected: inspected !== null, clean: inspected?.clean ?? null, head: inspected?.head ?? null };
+				if (settled) {
+					await host.commit(here, (cur) => landing({ ...runEnded(cur), openReview: null }, "VERIFYING"), note("run_unclear_settled", seen));
+					return true;
+				}
+				const why = inspected === null ? "the workspace could not be inspected" : inspected.clean ? "the workspace holds no new commit" : "the workspace has uncommitted changes";
+				return raiseBlock(here, (cur) => ({ ...runEnded(cur), runOutcome: outcome.reason, attemptsInRound: 0 }), "execution", `run outcome unclear: ${outcome.reason} (${why})`, note("run_unclear", seen));
+			}
 			case "limit": {
 				if (!canWait(outcome.waitSeconds)) {
 					return raiseBlock(here, (cur) => ({ ...runEnded(cur), runOutcome: "usage limit", attemptsInRound: 0 }), "usage_limit", "the agent hit a usage limit", note("usage_limit", { executionId, waitSeconds: outcome.waitSeconds }));
@@ -437,6 +459,9 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				if (outcome.report.finalStatus === "failed") return lostRun(s, "the agent reported a failed run");
 				// The hash of the report file is the machine's to compute; the run's own id stands in for it until the machine returns one.
 				await call("UploadResults", machineId, { executionId, fileHash: executionId });
+				// D25: the findings the agent answers are not sent in the contract (StartAgentExecution carries no findings): the machine reads
+				// the open review's defects from the registry (`review_finding_outcomes`) and the report answers them by key. The workflow
+				// holds only the keys (`openReview.keys`) and checks that every one was answered.
 				const open = s.openReview;
 				if (open !== null && open.keys.length > 0) {
 					const answers = outcome.report.findingAnswers ?? [];
@@ -565,13 +590,125 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			await call("StartAgentExecution", machineId, { executionId, worktreePath: workspace.worktreePath, role: "implement", agentId: s.agentId as string });
 			await host.commit(
 				(cur) => cur.status === "ASSIGNED" && cur.executionId === executionId,
-				(cur) => moveTo({ ...cur, worktree: workspace.worktreePath }, "RUNNING"),
+				(cur) => moveTo({ ...cur, worktree: workspace.worktreePath, baseCommit: workspace.baseCommit }, "RUNNING"),
 				note("run_started", { executionId, machineId }),
 			);
 			return true;
 		} catch (error) {
 			return onMachineFailure(s, error, "start");
 		}
+	};
+
+	// A planner run that did not produce a plan (temporal.md "Planning", retry class `attempt`): input no attempt can make valid fails the
+	// task; any other failure is counted, and the planner's own `attempt.max` budget spent blocks `execution`.
+	const planning = (cur: TaskState): boolean => cur.status === "PLANNING" && !cur.stopping;
+	const planFailed = async (why: string, type: string | null): Promise<boolean> => {
+		if (type !== null && INVALID_TYPES.includes(type)) {
+			await host.commit(planning, (cur) => moveTo({ ...cur, planAttempts: 0 }, "FAILED"), note("plan_invalid", { why, type }));
+			return true;
+		}
+		const failures = host.state().planAttempts + 1;
+		if (failures >= attemptMax) {
+			await raiseBlock(planning, (cur) => ({ ...cur, planAttempts: 0 }), "execution", `${why}; attempt.max reached`, note("plan_attempts_exhausted", { why }));
+		} else {
+			await host.commit(planning, (cur) => ({ ...cur, planAttempts: failures }), note("plan_retry", { why, failures }));
+		}
+		return true;
+	};
+
+	/**
+	 * PLANNING (temporal.md "Planning"): one planner run (role `plan`, a side run of the task like a reviewer's), then its decomposition
+	 * proposals go through CreateChildTasks (D19). Proposals outside the requirements block `scope`; otherwise the task goes to READY.
+	 * The run is registered in `sideRuns` before it starts, so a stop of the task reaches it, and its id comes from the run number.
+	 */
+	const plan = async (s: TaskState): Promise<boolean> => {
+		if (planWakes !== null) {
+			if (host.wakes() === planWakes) return false;
+			planWakes = null;
+			await host.commit(
+				(cur) => cur.status === "PLANNING" && cur.planSelectionSeq === s.planSelectionSeq,
+				(cur) => ({ ...cur, planSelectionSeq: cur.planSelectionSeq + 1 }), note("agent_reselect", { reason: "wake", role: "plan" }),
+			);
+			return true;
+		}
+		const task = await control.PrepareTask({ taskId, revision: s.revision });
+		if (task.repositoryUrl === null) {
+			await host.commit(planning, null, note("no_repository", { projectId: task.projectId, role: "plan" }));
+			return false;
+		}
+		const repo = task.repositoryUrl;
+		let chosen;
+		try {
+			chosen = (await control.SelectAgent({ taskId, attempt: -(s.planSelectionSeq + 1) })).chosen;
+		} catch (error) {
+			if (failureType(error) !== NO_ELIGIBLE_AGENT) throw error;
+			planWakes = host.wakes();
+			const dedupKey = `no_eligible_agent:${taskId}:plan`;
+			await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "no_eligible_agent", dedupKey, taskId });
+			await host.commit(planning, null, note("no_eligible_agent", { role: "plan" }));
+			return true;
+		}
+		const runSeq = s.runSeq + 1;
+		const executionId = stableId("run", taskId, "plan", runSeq);
+		const machineId = chosen.workerId;
+		const agentId = chosen.agentId;
+		const registered = await host.commit(
+			(cur) => planning(cur) && cur.runSeq === s.runSeq && cur.planSelectionSeq === s.planSelectionSeq,
+			(cur) => ({ ...cur, runSeq, planSelectionSeq: cur.planSelectionSeq + 1, sideRuns: { ...cur.sideRuns, [executionId]: { role: "plan", agentId, machineId } } }),
+			note("side_run_started", { executionId, role: "plan", agentId, machineId }),
+		);
+		if (!registered) return true;
+		const row = { taskId, executionId, role: "planner" as const, agentId, attemptNumber: null };
+		const release = (): Promise<boolean> => host.commit(() => true, (cur) => withoutSideRun(cur, executionId), note("side_run_ended", { executionId, role: "plan" }));
+		let raced;
+		try {
+			await control.RecordRun({ ...row, status: "starting" });
+			const prepared = await raceStop(planning, () => call("PrepareWorkspace", machineId, { executionId, repo, baseRef: task.defaultBranch ?? "main" }));
+			raced = prepared.stopped
+				? { stopped: true as const, confirmed: await stopOnMachine(machineId, executionId) }
+				: await runOnMachine(machineId, executionId, prepared.value.worktreePath, "plan", agentId, planning);
+		} catch (error) {
+			await control.RecordRun({ ...row, status: "failed", errorCode: "machine_failure" });
+			await release();
+			if (!(error instanceof ActivityFailure || error instanceof ApplicationFailure)) throw error;
+			return planFailed(`planner: ${error instanceof ActivityFailure ? (error.cause?.message ?? error.message) : error.message}`, failureType(error));
+		}
+		if (raced.stopped) {
+			await control.RecordRun({ ...row, status: "cancelled" });
+			// A stop the machine did not confirm stays in the state: the stop of the task asks it again.
+			if (raced.confirmed || !host.state().stopping) await release();
+			return true;
+		}
+		const outcome = raced.value;
+		await control.RecordRun({ ...row, ...endRow(outcome) });
+		await release();
+		if (outcome.status === "limit") {
+			// Not a failure of the planner: the wait (or the block) spends none of its attempts.
+			if (!canWait(outcome.waitSeconds)) {
+				await raiseBlock(planning, (cur) => ({ ...cur, planAttempts: 0 }), "usage_limit", "the planner hit a usage limit", note("usage_limit", { role: "plan" }));
+			} else {
+				await sleepToReset(`planner:${runSeq}`, outcome.waitSeconds, planning);
+			}
+			return true;
+		}
+		if (outcome.status !== "collected") return planFailed(`the planner run ended as ${outcome.status}`, null);
+		if (outcome.report.finalStatus === "failed") return planFailed("the planner reported failure", null);
+		const proposals = outcome.report.proposals ?? [];
+		let outcomes: Awaited<ReturnType<LifecycleControl["CreateChildTasks"]>> = [];
+		if (proposals.length > 0) outcomes = await control.CreateChildTasks({ parentTaskId: taskId, executionId, proposals });
+		const created = outcomes.flatMap((item) => (item.childTaskId !== null && item.state === "auto_created" ? [item.childTaskId] : []));
+		const open = outcomes.filter((item) => item.state === "open").map((item) => ({ proposalId: item.proposalId, reason: item.reason }));
+		const outOfScope = open.filter((item) => item.reason === "covers_empty" || item.reason === "covers_unknown");
+		const withChildren = (cur: TaskState): TaskState =>
+			({ ...cur, planAttempts: 0, childIds: [...cur.childIds, ...created.filter((id) => !cur.childIds.includes(id))] });
+		const detail = { executionId, created, open };
+		if (outOfScope.length > 0) {
+			const reason = `the plan has proposals outside the requirements: ${outOfScope.map((item) => `${item.proposalId} (${item.reason})`).join(", ")}`;
+			await raiseBlock(planning, withChildren, "scope", reason, note("plan_out_of_scope", detail));
+			return true;
+		}
+		await host.commit(planning, (cur) => landing(withChildren(cur), "READY"), note("planned", detail));
+		return true;
 	};
 
 	const verify = async (s: TaskState): Promise<boolean> => {
@@ -593,14 +730,14 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 					await host.commit(still, (cur) => ({ ...landing(cur, "REWORK_REQUIRED"), autoFix: cur.autoFix + 1 }), note("check_repair", { round, names: review.names, autoFix: s.autoFix + 1 }));
 					break;
 				case "failed":
-					if (s.rework >= reworkMax) await host.commit(still, (cur) => blocking({ ...cur, autoFix: 0 }, "rework_limit", `rework.maxRounds ${reworkMax} reached: ${review.names.join(", ")}`), note("rework_limit", { round }));
+					if (s.rework >= reworkMax) await raiseBlock(still, (cur) => ({ ...cur, autoFix: 0 }), "rework_limit", `rework.maxRounds ${reworkMax} reached: ${review.names.join(", ")}`, note("rework_limit", { round }));
 					else await host.commit(still, (cur) => ({ ...landing(cur, "REWORK_REQUIRED"), rework: cur.rework + 1, autoFix: 0 }), note("rework_required", { round, names: review.names }));
 					break;
 				case "none":
-					await host.commit(still, (cur) => blocking(cur, "check_environment", review.reason), note("review_unavailable", { reason: review.reason }));
+					await raiseBlock(still, (cur) => cur, "check_environment", review.reason, note("review_unavailable", { reason: review.reason }));
 					break;
 				case "blocked":
-					await host.commit(still, (cur) => blocking({ ...cur, autoFix: 0 }, "check_environment", `checks not run: ${review.names.join(", ")}`), note("checks_not_run", { names: review.names }));
+					await raiseBlock(still, (cur) => ({ ...cur, autoFix: 0 }), "check_environment", `checks not run: ${review.names.join(", ")}`, note("checks_not_run", { names: review.names }));
 					break;
 			}
 			return true;
@@ -616,7 +753,8 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			({ open, failed } = await control.ResolveDependencies({ taskId }));
 		} catch (error) {
 			if (failureType(error) !== DEPENDENCY_CYCLE) throw error;
-			await host.commit((cur) => cur.status === s.status, (cur) => (s.status === "READY" ? moveTo(cur, "WAITING_DEPENDENCIES") : blockTask(cur, "dependency", "dependency cycle")), note("dependency_cycle"));
+			if (s.status === "READY") await host.commit((cur) => cur.status === s.status, (cur) => moveTo(cur, "WAITING_DEPENDENCIES"), note("dependency_cycle"));
+			else await raiseBlock((cur) => cur.status === s.status, (cur) => cur, "dependency", "dependency cycle", note("dependency_cycle"));
 			return true;
 		}
 		const here = (cur: TaskState): boolean => cur.status === s.status;
@@ -625,7 +763,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			return true;
 		}
 		if (failed.length > 0) {
-			await host.commit(here, (cur) => blockTask(cur, "dependency", `failed dependencies: ${failed.join(", ")}`), note("dependency_failed", { failed }));
+			await raiseBlock(here, (cur) => cur, "dependency", `failed dependencies: ${failed.join(", ")}`, note("dependency_failed", { failed }));
 			return true;
 		}
 		if (open.length === 0) {
@@ -636,15 +774,15 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	};
 
 	const step = async (s: TaskState): Promise<boolean> => {
+		if (s.status !== "PLANNING") planWakes = null;
 		switch (s.status) {
 			case "CREATED":
 				await control.PrepareTask({ taskId, revision: s.revision });
 				await host.commit((cur) => cur.status === "CREATED", (cur) => moveTo(cur, "PLANNING"), note("prepared"));
 				return true;
 			case "PLANNING":
-				// The planner run is not driven yet: a task is planned as soon as it is prepared.
-				await host.commit((cur) => cur.status === "PLANNING", (cur) => moveTo(cur, "READY"), note("planned"));
-				return true;
+				// A stop of the task (stopping is set, the planner is a side run) lands through stopRun, back in PLANNING or where afterStop says.
+				return s.stopping ? stopRun(s) : plan(s);
 			case "READY":
 				return waitForDependencies(s, false);
 			case "WAITING_DEPENDENCIES":

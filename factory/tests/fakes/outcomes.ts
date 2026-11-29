@@ -15,6 +15,9 @@ const checked = (value: CollectOutcomeValue): CollectOutcomeValue => CollectOutc
 export const collected = (over: Partial<Report> = {}): CollectOutcomeValue =>
 	checked({ status: "collected", report: { ...(SAMPLE_OUTPUTS.CollectResults as Collected).report, ...over } });
 
+/** A finished planner run (role `plan`): a collected report whose `proposals` are the decomposition (none: the task is ready as it is). */
+export const planned = (proposals: NonNullable<Report["proposals"]> = []): CollectOutcomeValue => collected({ finalStatus: "done", proposals });
+
 export const reviewPass = (): CollectOutcomeValue => checked({ status: "review", verdict: "pass", findings: [] });
 
 export const reviewFail = (findings: Finding[]): CollectOutcomeValue => checked({ status: "review", verdict: "fail", findings });

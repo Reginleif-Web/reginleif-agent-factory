@@ -7,6 +7,7 @@ import { WithStartWorkflowOperation, type Client, type WorkflowHandle } from "@t
 import type { TaskWorkflow as TaskWorkflowType } from "../../workflows/task.ts";
 import { allTimeoutKeys } from "../../control/activity-catalog.ts";
 import { LIVENESS_SETTING_KEYS } from "../../control/liveness-settings.ts";
+import { REQUIRED_LIFECYCLE_KEYS } from "../../control/lifecycle-settings.ts";
 import { CONTROL_WORKFLOWS_PATH } from "../../control/worker.ts";
 import { CONTROL_QUEUE, taskWorkflowId } from "../../control/workflow-client.ts";
 import type { ReadDecisionResult, PersistTaskEventInput, RecordDecisionOutcomeInput } from "../../control/activities/index.ts";
@@ -14,9 +15,13 @@ import { DecisionNotFoundError, TASK_CLOSED } from "../../control/activities/ref
 import { HISTORY_MAX_EVENTS_KEY } from "../../workflows/task.ts";
 import { initialState, type HandledOutcome, type TaskState, type UpdateKind } from "../../workflows/task-state.ts";
 
-/** Every timeout and liveness setting at 7 s (bench values; the stubs never wait, no real time passes; 7 s is below the 10 s workflow task timeout). */
+/**
+ * Every timeout and liveness setting at 7 s (bench values; the stubs never wait, no real time passes; 7 s is below the 10 s workflow task
+ * timeout), and every required lifecycle loop bound at 7 (a bench value: any positive number passes the Control Worker start check; 7 is only
+ * the same filler, no scenario here counts rounds against it).
+ */
 export const stubSettings = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
-	...Object.fromEntries([...allTimeoutKeys(), ...LIVENESS_SETTING_KEYS].map((key) => [key, 7])),
+	...Object.fromEntries([...allTimeoutKeys(), ...LIVENESS_SETTING_KEYS, ...REQUIRED_LIFECYCLE_KEYS].map((key) => [key, 7])),
 	...extra,
 });
 

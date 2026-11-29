@@ -17,12 +17,15 @@ import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { checkForSubject } from "../rights/check.ts";
 import { assignRole, roleForParticipant } from "../rights/roles.ts";
+import { stableId } from "../workflows/stable-id.ts";
 import { stateQuery } from "../workflows/task.ts";
 import type { TaskState, UpdateKind } from "../workflows/task-state.ts";
 import { connectBench, createDatabaseBench, jsonb } from "./database-bench.ts";
 import { ActivityError, MACHINE_ACTIVITY_NAMES } from "./fakes/contracts.ts";
 import { collected, reviewPass } from "./fakes/outcomes.ts";
 import { createMachineFakes, type MachineFakes } from "./fakes/machine-activities.ts";
+import { scriptPlannerRun } from "./fakes/planner.ts";
+import { CHIEF_ENGINEER_AGENT_KEY } from "../control/activities/run-outcomes.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
 import { controlBundle, sendUpdate } from "./temporal/task-stub.ts";
 
@@ -114,7 +117,12 @@ const gate = (): { promise: Promise<void>; open: () => void } => {
 	return { promise, open };
 };
 
-const harness = async (): Promise<Harness> => ({ taskId: await newTask(), handle: null, fakes: createMachineFakes(MACHINE), gates: new Map(), aborts: new Set() });
+/** Every task crosses PLANNING first, so the planner run (no proposals) is scripted ahead of the test's own implementation-path scripts. */
+const harness = async (): Promise<Harness> => {
+	const fakes = createMachineFakes(MACHINE);
+	scriptPlannerRun(fakes);
+	return { taskId: await newTask(), handle: null, fakes, gates: new Map(), aborts: new Set() };
+};
 
 const machineActivities = (h: Harness): Record<string, (input: unknown) => Promise<unknown>> => {
 	const activities: Record<string, (input: unknown) => Promise<unknown>> = {};
@@ -126,7 +134,9 @@ const machineActivities = (h: Harness): Record<string, (input: unknown) => Promi
 			const relay = (): void => abort.abort(context.cancellationSignal.reason);
 			context.cancellationSignal.addEventListener("abort", relay, { once: true });
 			try {
-				const hold = h.gates.get(name);
+				// A gate holds the implementation path; the planner's run (the task's first, run 1, role plan) always passes.
+				const executionId = (input as { executionId?: string } | undefined)?.executionId;
+				const hold = executionId === stableId("run", h.taskId, "plan", 1) ? undefined : h.gates.get(name);
 				if (hold !== undefined) {
 					await new Promise<void>((resolve, reject) => {
 						void hold.promise.then(resolve);
@@ -217,7 +227,9 @@ before(async () => {
 	await migratorClient`INSERT INTO agents (id, provider, capabilities, enabled) VALUES (${reviewerC}, 'provC', ${roles(["reviewer"])}::text::jsonb, true)`;
 	await migratorRepo.projects.create({ id: project, name: "offpath-test", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
 	for (const key of allTimeoutKeys()) await migratorRepo.settings.set(key, 7, null);
-	env = await startTimeSkipping();
+	// The chief engineer is the agent this setting names (a phase-5 placeholder, run-outcomes.ts); with it set and enabled, a block's handler is the chief engineer.
+	await migratorRepo.settings.set(CHIEF_ENGINEER_AGENT_KEY, agent, null);
+	env =await startTimeSkipping();
 });
 
 after(async () => {
@@ -396,7 +408,7 @@ describe("role-rights: the workflow gives runs no role; only the chief engineer'
 		});
 		const repo = controlRepo;
 		const runs = await migratorClient`SELECT role, participant FROM task_runs WHERE task_id = ${h.taskId}`;
-		assert.ok(runs.length > 0 && runs.every((r) => (r.role === "implementer" || r.role === "reviewer") && r.participant === null));
+		assert.ok(runs.length > 0 && runs.every((r) => (r.role === "planner" || r.role === "implementer" || r.role === "reviewer") && r.participant === null));
 		assert.equal((await migratorClient`SELECT 1 FROM role_assignments WHERE task_id = ${h.taskId}`).length, 0, "the workflow assigns no role");
 		assert.equal(await repo.transaction((tx) => roleForParticipant(tx, h.taskId, "builder")), undefined);
 

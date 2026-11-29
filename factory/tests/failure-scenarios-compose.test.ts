@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { after, afterEach, before, describe, it } from "node:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { ApplicationFailure, Context } from "@temporalio/activity";
 import { Client, Connection, type WorkflowHandle } from "@temporalio/client";
@@ -25,11 +25,13 @@ import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { freePort, realClock, runChecked, stackArgs, stackEnv, waitHealthy, findContainer } from "../deploy/lib.ts";
 import { stateQuery } from "../workflows/task.ts";
+import { stableId } from "../workflows/stable-id.ts";
 import type { TaskState } from "../workflows/task-state.ts";
 import { connectBench } from "./database-bench.ts";
 import { ActivityError, MACHINE_ACTIVITY_NAMES } from "./fakes/contracts.ts";
 import { createMachineFakes, type MachineFakes } from "./fakes/machine-activities.ts";
 import { collected, reviewPass } from "./fakes/outcomes.ts";
+import { scriptPlannerRun } from "./fakes/planner.ts";
 import { Cleanups, newBenchStackInfo, type SharedStackInfo } from "./helpers.ts";
 import { controlBundle } from "./temporal/task-stub.ts";
 
@@ -125,7 +127,22 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 		aborts: Set<AbortController>;
 	}
 
-	const harness = async (): Promise<Harness> => ({ taskId: await newTask(), handle: null, fakes: createMachineFakes(MACHINE), gates: new Map(), seen: [], aborts: new Set() });
+	// Every task crosses PLANNING first: the planner's run (run 1) is scripted first, so the scripts a scenario adds after it
+	// belong to the implementer's run and the review run. A gate or a cut holds the implementer's run, never the planner's.
+	const harness = async (): Promise<Harness> => {
+		const taskId = await newTask();
+		const fakes = createMachineFakes(MACHINE);
+		scriptPlannerRun(fakes);
+		return { taskId, handle: null, fakes, gates: new Map(), seen: [], aborts: new Set() };
+	};
+	const isPlannerRun = (h: Harness, input: unknown): boolean => (input as { executionId?: string } | undefined)?.executionId === stableId("run", h.taskId, "plan", 1);
+
+	// Workflows the test started: stopped after each scenario so that none is left for the next scenario's workers (same task
+	// queues, different fakes) to pick up.
+	const startedHandles: Handle[] = [];
+	afterEach(async () => {
+		for (const handle of startedHandles.splice(0)) await handle.terminate("test ended").catch(() => undefined);
+	});
 
 	/** One call of a machine activity as the local worker would run it. A gate holds it; the abort of its signal releases it. */
 	const machineActivities = (h: Harness): Record<string, (input: never) => Promise<unknown>> => {
@@ -139,7 +156,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 				context.cancellationSignal.addEventListener("abort", relay, { once: true });
 				try {
 					h.seen.push({ name, db: await dbStatus(h.taskId) });
-					const hold = h.gates.get(name);
+					const hold = isPlannerRun(h, input) ? undefined : h.gates.get(name);
 					if (hold !== undefined) {
 						await new Promise<void>((resolve, reject) => {
 							void hold.promise.then(resolve);
@@ -186,6 +203,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 
 	const startLifecycle = async (h: Harness): Promise<Handle> => {
 		h.handle = await client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(h.taskId), args: [{ taskId: h.taskId }] });
+		startedHandles.push(h.handle);
 		return h.handle;
 	};
 
@@ -206,11 +224,12 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 		return assert.fail(`${label}: not reached, the last state was ${last?.status}${failure === undefined ? "" : `, the last query error was ${String(failure)}`}`);
 	};
 
-	const seenCall = (h: Harness, name: string): Promise<void> =>
-		eventually(async () => { assert.ok(h.seen.some((call) => call.name === name), `${name} has not been called yet`); }, RESTART_MS);
+	/** Waits for the `nth` call (1 by default) of a machine activity; the planner's run is the first call of each, so the implementer's is the 2nd. */
+	const seenCall = (h: Harness, name: string, nth = 1): Promise<void> =>
+		eventually(async () => { assert.ok(h.seen.filter((call) => call.name === name).length >= nth, `${name} has not been called ${nth} times yet`); }, RESTART_MS);
 
 	const monitorExits = (h: Harness): void => {
-		// One answer for the implementer's run, one for the review run that follows it; the first run is collected as a report, the review run as a pass.
+		// One answer for the implementer's run, one for the review run that follows it (the planner's run is scripted by the harness); the first run is collected as a report, the review run as a pass.
 		const exited = { outcome: { kind: "succeed", output: { state: "exited", logOffset: 0 } } } as const;
 		h.fakes.MonitorExecution.script(exited, exited);
 		h.fakes.CollectResults.script({ outcome: { kind: "succeed", output: collected() } }, { outcome: { kind: "succeed", output: reviewPass() } });
@@ -279,12 +298,14 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 		apiClient = connectBench(await urlFor("af_api"));
 		apiRepo = createRepo(drizzle(apiClient));
 		await migratorClient`INSERT INTO owners (id, name) VALUES (${owner}, 'active owner')`;
-		await migratorClient`INSERT INTO agents (id, provider) VALUES (${agent}, 'implementer-provider'), (${reviewerAgent}, 'reviewer-provider')`;
+		await migratorClient`INSERT INTO agents (id, provider, enabled) VALUES (${agent}, 'implementer-provider', true), (${reviewerAgent}, 'reviewer-provider', true)`;
 		await migratorRepo.projects.create({ id: project, name: "failure scenarios", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
 		for (const key of allTimeoutKeys()) await migratorRepo.settings.set(key, TIMEOUT_SECONDS, null);
 		await migratorRepo.settings.set("attempt.max", 3, null);
 		await migratorRepo.settings.set("retry.infra.maxAttempts", 3, null);
 		await migratorRepo.settings.set("rework.maxRounds", 2, null);
+		// 0: no repair runs of a mandatory check; the scenarios here never need one (the lifecycle bound is required, 0 is valid).
+		await migratorRepo.settings.set("autoFix.max", 0, null);
 		// A delivery that fails because the server is away is retried by the relay; a short back-off keeps the polls of the tests short.
 		await migratorRepo.settings.set("relay.retrySeconds", 1, null);
 		await migratorRepo.settings.set("relay.retryMaxSeconds", 2, null);
@@ -309,9 +330,9 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 		h.gates.set("MonitorExecution", working);
 		await withWorkers(h, async () => {
 			const handle = await startLifecycle(h);
-			await seenCall(h, "MonitorExecution");
+			await seenCall(h, "MonitorExecution", 2);
 			assert.equal(await dbStatus(h.taskId), "RUNNING");
-			assert.equal(h.fakes.StartAgentExecution.executed(), 1);
+			assert.equal(h.fakes.StartAgentExecution.executed(), 2, "the planner's run and the implementer's run");
 
 			// One decision is in the outbox, not delivered; the server goes away and comes back.
 			const first = await record(h.taskId, "add_feedback", "f3-key-feedback-1");
@@ -325,7 +346,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 			assert.equal(countOf(types, "decision_add_feedback"), 1, types.join(","));
 			assert.equal((await decisionRows(h.taskId)).filter((row) => row.delivery_state === "applied").length, 1);
 			assert.equal(await outboxCount(first.body.id), 1);
-			assert.equal(h.fakes.StartAgentExecution.executed(), 1, "no external effect was repeated");
+			assert.equal(h.fakes.StartAgentExecution.executed(), 2, "no external effect was repeated");
 			assert.equal(await dbStatus(h.taskId), "RUNNING");
 			assert.equal((await until(handle, "running", (s) => s.status === "RUNNING")).status, "RUNNING");
 
@@ -336,8 +357,8 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 			// The workflow itself survived the restart: it goes on when the agent is done.
 			working.open();
 			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
-			// The implementer's run and the review run that follows it; the continuation started no second implementer.
-			assert.equal(h.fakes.StartAgentExecution.executed(), 2, "the continuation started no second agent");
+			// The planner's run, the implementer's run and the review run that follows it; the continuation started no second implementer.
+			assert.equal(h.fakes.StartAgentExecution.executed(), 3,"the continuation started no second agent");
 		});
 	});
 
@@ -409,7 +430,9 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 			// The machine process is cut: the call starts, never heartbeats and never answers; every retry starts and hangs the same way.
 			const cut = (): Record<string, (input: never) => Promise<unknown>> => ({
 				...machineActivities(h),
-				MonitorExecution: async () => {
+				MonitorExecution: async (input: never) => {
+					// The planner's run (run 1) is not part of the cut: it ends before the implementer starts.
+					if (isPlannerRun(h, input)) return machineActivities(h).MonitorExecution!(input);
 					started.push({ attempt: Context.current().info.attempt, at: realClock.now() });
 					h.seen.push({ name: "MonitorExecution", db: await dbStatus(h.taskId) });
 					await hang.promise;
@@ -449,8 +472,8 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 						// The database row agrees with the workflow, and nothing new started or was collected while cut.
 						const row = (await migratorClient<{ status: string; block_kind: string | null }[]>`SELECT status, block_kind FROM tasks WHERE id = ${h.taskId}`)[0]!;
 						assert.deepEqual({ status: row.status, kind: row.block_kind }, { status: "BLOCKED", kind: "execution" });
-						assert.equal(h.fakes.StartAgentExecution.executed(), 1, "no new start while cut");
-						assert.equal(h.fakes.CollectResults.executed(), 0);
+						assert.equal(h.fakes.StartAgentExecution.executed(), 2, "no new start while cut (the planner's run and the implementer's)");
+						assert.equal(h.fakes.CollectResults.executed(), 1, "only the planner's run was collected");
 						assert.equal(h.fakes.UploadResults.executed(), 0);
 					} finally {
 						hang.open();

@@ -12,6 +12,7 @@ import type { TestWorkflowEnvironment } from "@temporalio/testing";
 import type { WorkflowHandle } from "@temporalio/client";
 import { allTimeoutKeys } from "../control/activity-catalog.ts";
 import { createControlActivities, type ControlActivities } from "../control/activities/index.ts";
+import { CHIEF_ENGINEER_AGENT_KEY } from "../control/activities/run-outcomes.ts";
 import { CONTROL_QUEUE, taskWorkflowId } from "../control/workflow-client.ts";
 import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
@@ -21,6 +22,7 @@ import { connectBench, createDatabaseBench } from "./database-bench.ts";
 import { ActivityError, CollectOutcome, MACHINE_ACTIVITY_NAMES } from "./fakes/contracts.ts";
 import type { CollectOutcomeValue } from "./fakes/contracts.ts";
 import { createMachineFakes, type MachineFakes } from "./fakes/machine-activities.ts";
+import { scriptPlannerRun } from "./fakes/planner.ts";
 import { collected, died, limited, questioned, reviewFail, reviewPass, settled, unclear } from "./fakes/outcomes.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
 import { controlBundle } from "./temporal/task-stub.ts";
@@ -38,6 +40,7 @@ const owner = ids(1);
 const project = ids(2);
 const agent = ids(3);
 const reviewer = ids(4);
+const chief = ids(5);
 const MACHINE = "m1";
 let counter = 100;
 const nextId = (): string => ids(counter++);
@@ -61,7 +64,12 @@ interface Harness {
 	aborts: Set<AbortController>;
 }
 
-const harness = async (): Promise<Harness> => ({ taskId: await newTask(), handle: null, fakes: createMachineFakes(MACHINE), aborts: new Set() });
+/** Every task crosses PLANNING first: its planner run is scripted to succeed with no proposals, so the test's own scripts queue behind it. */
+const harness = async (): Promise<Harness> => {
+	const fakes = createMachineFakes(MACHINE);
+	scriptPlannerRun(fakes);
+	return { taskId: await newTask(), handle: null, fakes, aborts: new Set() };
+};
 
 const machineActivities = (h: Harness): Record<string, (input: unknown) => Promise<unknown>> => {
 	const activities: Record<string, (input: unknown) => Promise<unknown>> = {};
@@ -148,9 +156,9 @@ const assertInOrder = (actual: string[], expected: string[]): void => {
 	assert.equal(at, expected.length, `events ${JSON.stringify(actual)} hold ${JSON.stringify(expected)} in order`);
 };
 
-/** The task's runs as sorted "role:status" strings (an error code is appended when the run has one). */
+/** The task's implementation-path runs as sorted "role:status" strings (an error code is appended when the run has one); the planner run is task-planning.test.ts's. */
 const runs = async (taskId: string): Promise<string[]> => {
-	const rows = await migratorClient<{ role: string; status: string; error_code: string | null }[]>`SELECT role, status, error_code FROM task_runs WHERE task_id = ${taskId}`;
+	const rows = await migratorClient<{ role: string; status: string; error_code: string | null }[]>`SELECT role, status, error_code FROM task_runs WHERE task_id = ${taskId} AND role <> 'planner'`;
 	return rows.map((r) => `${r.role}:${r.status}${r.error_code === null ? "" : `:${r.error_code}`}`).sort();
 };
 
@@ -174,13 +182,22 @@ before(async () => {
 	controlClient = connectBench(bench.controlUrl);
 	controlRepo = createRepo(drizzle(controlClient));
 	await migratorClient`INSERT INTO owners (id, name) VALUES (${owner}, 'active owner')`;
-	await migratorClient`INSERT INTO agents (id, provider) VALUES (${agent}, 'implementer-provider'), (${reviewer}, 'reviewer-provider')`;
+	// `enabled` has no default (database.md agents): a seeded agent that is meant to act says so.
+	await migratorClient`INSERT INTO agents (id, provider, enabled) VALUES (${agent}, 'implementer-provider', true), (${reviewer}, 'reviewer-provider', true)`;
 	await migratorRepo.projects.create({ id: project, name: "outcomes-test", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
 	// Every timeout 7 s (below the 10 s workflow task timeout); the limits fail closed at 0, so they are set: 3 runs a round, 2 rework
 	// rounds, a usage-limit wait up to 100 s, the question gate's search budget (the search is unavailable in the bench: the gate fails open).
 	for (const key of allTimeoutKeys()) await migratorRepo.settings.set(key, 7, null);
 	await migratorRepo.settings.set("attempt.max", 3, null);
 	await migratorRepo.settings.set("rework.maxRounds", 2, null);
+	await migratorRepo.settings.set("autoFix.max", 0, null);
+	// The chief engineer post is assigned to a live enabled agent (the placeholder setting until the position tables of phase 5), so
+	// the chief_engineer handler is reachable; the tests of an unassigned or suspended post are in task-planning.test.ts.
+	await migratorClient`INSERT INTO agents (id, provider, enabled) VALUES (${chief}, 'chief-provider', true)`;
+	// Infra retries of a machine activity are bounded at 2 attempts (a bench value: the smallest bound that still retries once), so a
+	// scripted HeartbeatTimeout that repeats surfaces as a failed activity instead of being retried until the schedule-to-close ends it.
+	await migratorRepo.settings.set("retry.infra.maxAttempts", 2, null);
+	await migratorRepo.settings.set(CHIEF_ENGINEER_AGENT_KEY, chief, null);
 	await migratorRepo.settings.set("limit.maxWait", 100, null);
 	await migratorRepo.settings.set("registry.gateTimeoutMs", 100, null);
 	env = await startTimeSkipping();
@@ -285,10 +302,19 @@ describe("typed run outcomes reach their handlers", () => {
 		assertInOrder(await events(h.taskId), ["run_lost", "run_lost", "attempts_exhausted"]);
 	});
 
-	test("unclear: BLOCKED execution at once, without a retry", async () => {
+	// D16: an unclear run is never run twice; InspectWorkspace (read-only) decides. The fake's sample inspection is a clean tree at
+	// head `abc123`, the same commit PrepareWorkspace's sample starts from, so "nothing was committed".
+	const unclearBlocks = async (inspection: { outcome: { kind: "succeed"; output: { clean: boolean; head: string } } } | null, // null: the inspection fails
+ expected: { clean: boolean | null; head: string | null; inspected: boolean }): Promise<void> => {
 		const h = await harness();
 		monitorExits(h, 1);
-		collects(h, unclear());
+		collects(h, unclear("the worker lost the report"));
+		if (inspection !== null) h.fakes.InspectWorkspace.script(inspection);
+		else {
+			// HeartbeatTimeout is the only error the contract allows and it is an infra failure: Temporal retries it, up to retry.infra.maxAttempts (2).
+			const silent = { outcome: { kind: "fail", error: "HeartbeatTimeout", message: "the inspection stopped answering" } } as const;
+			h.fakes.InspectWorkspace.script(silent, silent);
+		}
 		await withWorkers(h, async () => {
 			const handle = await startLifecycle(h);
 			await until(handle, "blocked", (s) => s.status === "BLOCKED");
@@ -296,8 +322,42 @@ describe("typed run outcomes reach their handlers", () => {
 		const row = await dbRow(h.taskId);
 		assert.equal(row.block_kind, "execution");
 		assert.equal(row.block_handler, "chief_engineer");
+		assert.match(row.block_reason ?? "", /^run outcome unclear: the worker lost the report \(/);
 		assert.deepEqual(await runs(h.taskId), ["implementer:unclear"]);
 		assertInOrder(await events(h.taskId), ["run_unclear"]);
+		const payload = (await migratorClient<{ payload: Record<string, unknown> }[]>`SELECT payload FROM task_events WHERE task_id = ${h.taskId} AND event_type = 'lifecycle_run_unclear'`)[0]!.payload;
+		assert.equal(payload.inspected, expected.inspected);
+		assert.equal(payload.clean, expected.clean);
+		assert.equal(payload.head, expected.head);
+		assert.equal(h.fakes.InspectWorkspace.calls().length, inspection === null ? 2 : 1, "one inspection (a failing one retried once by Temporal), no second run");
+		assert.equal(h.fakes.StartAgentExecution.calls().length, 2, "planner and implementer: the unclear run was not run again");
+	};
+
+	test("unclear with nothing committed (the head is the base commit): BLOCKED execution, without a retry", async () => {
+		await unclearBlocks({ outcome: { kind: "succeed", output: { clean: true, head: "abc123" } } }, { inspected: true, clean: true, head: "abc123" });
+	});
+
+	test("unclear with a dirty tree: BLOCKED execution, the half-done work is not taken as finished", async () => {
+		await unclearBlocks({ outcome: { kind: "succeed", output: { clean: false, head: "def456" } } }, { inspected: true, clean: false, head: "def456" });
+	});
+
+	test("unclear when the inspection itself fails: BLOCKED execution, the failure counts as not inspected", async () => {
+		await unclearBlocks(null, { inspected: false, clean: null, head: null });
+	});
+
+	test("unclear with a clean tree whose head moved past the base commit: the run is settled and the task goes on to verification", async () => {
+		const h = await harness();
+		monitorExits(h, 2);
+		collects(h, unclear("the worker lost the report"), reviewPass());
+		h.fakes.InspectWorkspace.script({ outcome: { kind: "succeed", output: { clean: true, head: "def456" } } });
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+		});
+		assert.equal((await dbRow(h.taskId)).block_kind, null);
+		assertInOrder(await events(h.taskId), ["run_unclear_settled", "review_passed"]);
+		assert.equal(h.fakes.InspectWorkspace.calls().length, 1);
+		assert.equal(h.fakes.StartAgentExecution.calls().length, 3, "planner, implementer, reviewer: the unclear run was not run again");
 	});
 });
 

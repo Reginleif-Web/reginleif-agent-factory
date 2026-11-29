@@ -64,6 +64,8 @@ export interface TaskState {
 	readonly executionId: string | null;
 	readonly machineId: string | null;
 	readonly worktree: string | null;
+	/** The commit the worktree started from (PrepareWorkspace's `baseCommit`): the inspection of an `unclear` run compares the head with it. A carried state without it reads null. */
+	readonly baseCommit: string | null;
 	readonly pauseRequested: boolean;
 	/** A stop of the live run was asked; `afterStop` is where the task goes when the machine confirms its end. */
 	readonly stopping: boolean;
@@ -99,6 +101,18 @@ export interface TaskState {
 	readonly attemptsInRound: number;
 	/** Counts the SelectAgent calls made so far: the `attempt` field of its key, so a wake or `allow_agent` selects again under a new key. */
 	readonly selectionSeq: number;
+	/**
+	 * Counts the SelectAgent calls the planner made: its key is `attempt = -(planSelectionSeq + 1)`, a space apart from the implementer's
+	 * (which counts up from 0), so a wake of the planner's wait selects again under a new key and never collides with `selectionSeq`.
+	 * A carried state without it reads 0.
+	 */
+	readonly planSelectionSeq: number;
+	/**
+	 * Planner runs that failed since PLANNING was entered: bounded by `attempt.max`, as `attemptsInRound` bounds the implementer's. A run
+	 * that was stopped or waited out a usage limit is not a failure, so a stop that lands back in PLANNING does not spend the budget.
+	 * Reset when the task leaves PLANNING for READY or a block. A carried state without it reads 0.
+	 */
+	readonly planAttempts: number;
 	/** The last run's execution id, kept after `executionId` is cleared: the publish after ACCEPTED goes to that run's machine. */
 	readonly lastExecutionId: string | null;
 	/**
@@ -164,12 +178,12 @@ export { CONTRACT_VERSION };
 
 export const initialState = (taskId: string): TaskState => ({
 	taskId, status: "CREATED", revision: 1, attempt: 0, rework: 0, autoFix: 0, priority: null,
-	executionId: null, machineId: null, worktree: null,
+	executionId: null, machineId: null, worktree: null, baseCommit: null,
 	pauseRequested: false, stopping: false, afterStop: null, endUnconfirmed: false, resumeTo: null,
 	blockKind: null, blockHandler: null, blockReason: null, revisionStored: false, reselectAgent: false,
 	allowedAgents: [], dependencyIds: [], childIds: [], handled: {}, settings: null,
 	regulationVersionId: null, budgetUsed: 0, contractVersion: CONTRACT_VERSION,
-	agentId: null, eventSeq: 0, noAgentNoticeAttempt: null, runOutcome: null, attemptsInRound: 0, selectionSeq: 0,
+	agentId: null, eventSeq: 0, noAgentNoticeAttempt: null, runOutcome: null, attemptsInRound: 0, selectionSeq: 0, planSelectionSeq: 0, planAttempts: 0,
 	lastExecutionId: null, openReview: null, runSeq: 0, sideRuns: {},
 });
 

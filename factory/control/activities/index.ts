@@ -9,6 +9,7 @@ import { PrepareTask, type PrepareTaskInput } from "./prepare-task.ts";
 import { ReadDecision, type ReadDecisionInput } from "./read-decision.ts";
 import { RecordDecisionOutcome, type RecordDecisionOutcomeInput } from "./record-decision-outcome.ts";
 import { RecordRun, type RecordRunInput } from "./record-run.ts";
+import { CreateChildTasks, type CreateChildTasksInput } from "./create-child-tasks.ts";
 import { RequestReview, type RequestReviewInput } from "./request-review.ts";
 import type { ChooseBlockHandlerInput } from "./block-handler.ts";
 import { ResolveDependencies } from "./resolve-dependencies.ts";
@@ -45,8 +46,11 @@ export const createControlActivities = (repo: Repo, db: PostgresJsDatabase<any>)
 	RecordRun: (input: RecordRunInput) => RecordRun(db, input),
 	// The typed run outcomes (temporal.md "Run outcomes"): the question gate, the block handler choice and the review record.
 	AskQuestionGate: (input: AskQuestionGateInput) => AskQuestionGate(repo, db, input),
-	ChooseBlockHandler: (input: Omit<ChooseBlockHandlerInput, "engineerAvailable">) => ChooseBlockHandler(input),
+	ChooseBlockHandler: (input: Omit<ChooseBlockHandlerInput, "engineerAvailable">) => ChooseBlockHandler(repo, input),
 	RecordReview: (input: RecordReviewInput) => RecordReview(db, input),
+	// The planner run's decomposition proposals (temporal.md "Planning"): children inside the limits, the rest left open. The
+	// outcomes are JSON-plain (strings, booleans, null).
+	CreateChildTasks: (input: CreateChildTasksInput) => CreateChildTasks(db, input),
 });
 
 export type ControlActivities = ReturnType<typeof createControlActivities>;

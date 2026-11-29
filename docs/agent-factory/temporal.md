@@ -36,9 +36,16 @@ session has no workflow (database.md) and none of this applies to it.
 
 Main path by state (all moves follow the architecture's table; each arrow is one `PersistTaskEvent`):
 1. CREATED: `PrepareTask` (loads task and requirements revision) then PLANNING.
-2. PLANNING: planner run (same machine activities as any run); `CreateChildTasks` creates children that are inside the
-   requirements (D19). The scope check is in PostgreSQL; out of scope goes to BLOCKED `scope`. Input that no attempt can
-   make valid goes to FAILED. Then READY.
+2. PLANNING: planner run (a run of role `plan`, run number 1, the same machine activities as any run except that
+   `UploadResults` is skipped; it is registered as a side run); `CreateChildTasks` creates children that are inside the
+   requirements (D19). The scope check is in PostgreSQL; a proposal outside the requirements (`covers_empty`,
+   `covers_unknown`) goes to BLOCKED `scope`. Input that no attempt can make valid goes to FAILED. Otherwise READY, with
+   the created children in `childIds` and the proposals kept open for the owner in the `planned` event. A planner run that
+   fails (reported failure, death, question, unclear, schema finding) is counted and retried within `attempt.max`; when
+   the count is spent the task is BLOCKED `execution` (`plan_attempts_exhausted`). A usage limit the wait limit cannot
+   cover is BLOCKED `usage_limit` and spends no attempt. No eligible agent keeps the task in PLANNING with one notice
+   (`no_eligible_agent`, key `no_eligible_agent:<task>:plan`) until `wake`. The planner's selection attempt numbers are
+   negative so they never meet the implementer's.
 3. READY: `ResolveDependencies`; open dependencies go to WAITING_DEPENDENCIES, none go on to ASSIGNED.
 4. WAITING_DEPENDENCIES: waits for the Signal `wake`; each wake re-runs `ResolveDependencies` (a read of PostgreSQL). A
    dependency that ended in a final state other than ACCEPTED goes to BLOCKED `dependency` (D15).
@@ -49,7 +56,8 @@ Main path by state (all moves follow the architecture's table; each arrow is one
    repeats it, see Open, decided in its phase).
 6. RUNNING: `MonitorExecution` until an outcome; then `CollectResults`, `UploadResults`. Outcome `finished` goes to
    VERIFYING (or PAUSED if `pauseRequested`); `died` starts a new attempt in the same worktree within `attempt.max` and
-   budget limits (ASSIGNED, D16); `unclear` goes to BLOCKED `execution` after the read-only inspection settles nothing;
+   budget limits (ASSIGNED, D16); `unclear` runs the read-only `InspectWorkspace` and settles to VERIFYING only when the worktree is clean and its head
+   differs from the run's `baseCommit`; otherwise (or when the inspection fails) it goes to BLOCKED `execution`;
    `limit` to BLOCKED `usage_limit`; `question` to BLOCKED `agent_question` after the question gate (below); a
    non-retryable error to FAILED. The outcome is a typed value of `CollectResults` (below), not an exception.
 7. VERIFYING: `RunAutomatedChecks`, then `RequestReview` (picks a reviewer of another provider than the implementer, D20;
@@ -113,7 +121,12 @@ Every run is recorded by `RecordRun` (by execution id, so a replay writes it onc
 review or settling run is recorded with the row role `reviewer` and no attempt number (the machine role `review` or
 `settle` tells the two apart). `RecordReview` writes the review row, the finding
 answers and the settling outcomes. `ChooseBlockHandler` decides the owner notice of a block (owner-handled kinds raise one
-`task_blocked` notice; chief-engineer kinds raise none). The contract version is 3 (3 added `role` and `agentId` to
+`task_blocked` notice; chief-engineer kinds raise none). It is the only source of a block's handler in the workflow (the default handler in
+`blockTask` serves only the pure matrix tests), and it reads from data whether the chief engineer is available: the agent
+named by the setting `chiefEngineer.agentId` (a placeholder until the position tables of phase 5) exists, is enabled and
+has no open rights suspension; capacity and usage limits are not checked, and an empty setting means unavailable. A
+chief-engineer block with no available engineer is `waiting`. Review findings reach the workflow by a read of PostgreSQL
+(D25); the spec asks for no other delivery. The contract version is 3 (3 added `role` and `agentId` to
 `StartAgentExecution`); a machine of version 2 is still accepted (current and previous, api.md).
 
 ### Verification, review and mandatory checks (D20, D25, D26)
@@ -514,7 +527,13 @@ Checked in `CreateChildTasks` inside one PostgreSQL transaction, not in workflow
 kind `decomposition` whose `covers` ids all exist in the parent's acceptance criteria and that is inside the limits
 becomes a task by itself. Everything else, every `requirement_change` and `suggestion`, is a `task_proposals` row in
 `open` for the owner; a limit reached leaves the proposal `open` with the reason and does not block the parent.
-Dependency cycles are refused at creation. FAILED is final (call): work goes on in a new task with `origin_type =
+A limit that is not set (null, in the policy columns `maxChildDepth`, `maxChildrenPerTask`, `maxTokens`, `maxCost`,
+`maxAttempts`, `maxReworkRounds`, `maxAutoFixes`; 0 counts as set) leaves the proposal `open` as `limit_unset`, and a tree
+whose spend is not recorded leaves it `open` as `budget_unmeasured`. The workflow does not record run usage yet (no
+usage input in `RecordRun`), so until the adapters report it every decomposition proposal that passes the earlier checks
+stays `open` with `budget_unmeasured` (database.md, agent-adapters.md). The Control Worker start check refuses to start
+without `attempt.max`, `rework.maxRounds` (positive) and `autoFix.max` (non-negative, 0 is valid).
+Dependency cycles are refused at creation (children of a decomposition have no dependency rows). FAILED is final (call): work goes on in a new task with `origin_type =
 continuation`.
 
 ## Replay and versions

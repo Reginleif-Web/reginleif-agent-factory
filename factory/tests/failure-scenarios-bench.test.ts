@@ -28,6 +28,8 @@ import { createFakeAgentAdapter, type FakeAgentAdapter } from "./fakes/agent-ada
 import { ActivityError, MACHINE_ACTIVITY_NAMES } from "./fakes/contracts.ts";
 import { collected, reviewPass } from "./fakes/outcomes.ts";
 import { createMachineFakes, type MachineFakes } from "./fakes/machine-activities.ts";
+import { scriptPlannerRun } from "./fakes/planner.ts";
+import { stableId } from "../workflows/stable-id.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
 import { controlBundle, sendUpdate } from "./temporal/task-stub.ts";
 
@@ -96,12 +98,20 @@ interface Harness {
 const harness = async (): Promise<Harness> => {
 	const entered = gate();
 	const released = gate();
+	const taskId = await newTask();
+	// Every task crosses PLANNING first: its planner run is the first of each machine activity, scripted to succeed before the scenario's own scripts.
+	// Each scenario builds its own fakes, so its queue (the machine queue its worker serves) is its own and no failure leaks to another scenario.
+	const fakes = createMachineFakes(MACHINE);
+	scriptPlannerRun(fakes);
 	return {
-		taskId: await newTask(), handle: null, fakes: createMachineFakes(MACHINE), adapter: createFakeAgentAdapter(), launchId: null,
+		taskId, handle: null, fakes, adapter: createFakeAgentAdapter(), launchId: null,
 		ghostTaken: false, ghostEntered: entered.promise, ghostEnter: entered.open, ghostReleased: released.promise, ghostRelease: released.open,
 		gates: new Map(), seen: [], aborts: new Set(), adapterRuns: new Set(),
 	};
 };
+
+/** The planner's run: the first run of the task (stable id, role plan, run 1). It is not the run a scenario cuts or holds. */
+const isPlannerRun = (h: Harness, executionId: string): boolean => executionId === stableId("run", h.taskId, "plan", 1);
 
 interface MachineOptions {
 	/** The first MonitorExecution call hangs without heartbeats and holds the worker's only slot. */
@@ -122,7 +132,7 @@ const machineActivities = (h: Harness, options: MachineOptions): Record<string, 
 			context.cancellationSignal.addEventListener("abort", relay, { once: true });
 			try {
 				h.seen.push({ name, db: await dbStatus(h.taskId) });
-								if (options.ghost && name === "MonitorExecution" && !h.ghostTaken) {
+								if (options.ghost && name === "MonitorExecution" && !h.ghostTaken && !isPlannerRun(h, (input as { executionId: string }).executionId)) {
 					// The process that held this call is gone: the call never heartbeats and does not hear the cancellation.
 					h.ghostTaken = true;
 					h.ghostEnter();
@@ -298,6 +308,8 @@ before(async () => {
 	apiRepo = createRepo(drizzle(apiClient));
 	await migratorClient`INSERT INTO owners (id, name) VALUES (${owner}, 'active owner')`;
 	await migratorClient`INSERT INTO agents (id, provider) VALUES (${agent}, 'implementer-provider'), (${reviewerAgent}, 'reviewer-provider')`;
+		// agents.enabled has no default (database.md): an agent that is to act is enabled explicitly.
+		await migratorClient`UPDATE agents SET enabled = true WHERE id IN (${agent}, ${reviewerAgent})`;
 	await migratorRepo.projects.create({ id: project, name: "failure scenarios", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
 	// Every timeout 7 s (the bench value: below the 10 s workflow task timeout), so one env.sleep passes any of them.
 	for (const key of allTimeoutKeys()) await migratorRepo.settings.set(key, 7, null);
@@ -305,6 +317,8 @@ before(async () => {
 	// Without a cap the waiting call is retried for ever while the machine is cut (the default 0 means unlimited); three attempts end the wait.
 	await migratorRepo.settings.set("retry.infra.maxAttempts", 3, null);
 	await migratorRepo.settings.set("rework.maxRounds", 2, null);
+	// No automatic fix runs in these scenarios; 0 is a configured value, not an unset one (the settings have no defaults).
+	await migratorRepo.settings.set("autoFix.max", 0, null);
 	env = await startTimeSkipping();
 });
 
@@ -393,7 +407,8 @@ describe("F1 the local worker stops", () => {
 			// The heartbeat timeout passes (7 s) and the retried call waits in the queue (it would expire at about 15 s).
 			await env.sleep(9_000);
 			assert.equal((await handle.query(stateQuery)).status, "RUNNING");
-			assert.equal(h.fakes.CollectResults.executed(), 0);
+			// Only the planner's run (run 1) has been collected; the implementer's collect is the queued call.
+			assert.equal(h.fakes.CollectResults.executed(), 1);
 
 			// The worker is started again and takes the queued call.
 			await withMachine(h, { ghost: false, adapter: true }, async () => {
@@ -403,9 +418,9 @@ describe("F1 the local worker stops", () => {
 
 			assert.equal(h.adapter.launches(), 1, "no second start");
 			assert.equal(h.launchId, launchId, "the run is the same one");
-			// The implementer's run and the review run that follows it, each started and collected once.
-			assert.equal(h.fakes.StartAgentExecution.executed(), 2);
-			assert.equal(h.fakes.CollectResults.executed(), 2);
+			// The planner's run, the implementer's run and the review run that follows it, each started and collected once.
+			assert.equal(h.fakes.StartAgentExecution.executed(), 3);
+			assert.equal(h.fakes.CollectResults.executed(), 3);
 			assert.equal(h.fakes.UploadResults.executed(), 1);
 			const events = await eventTypes(h.taskId);
 			assert.equal(countOf(events, "lifecycle_run_started"), 1, events.join(","));
@@ -432,8 +447,9 @@ describe("F5 the worker is cut from the server", () => {
 			await env.sleep(10_000);
 			assert.equal((await handle.query(stateQuery)).status, "RUNNING");
 			assert.equal(h.adapter.launches(), 1, "no new start while cut");
-			assert.equal(h.fakes.StartAgentExecution.executed(), 1);
-			assert.equal(h.fakes.CollectResults.executed(), 0);
+			// Only the planner's run has been started and collected; the implementer's run is the one in flight (the start counted above).
+			assert.equal(h.fakes.StartAgentExecution.executed(), 2);
+			assert.equal(h.fakes.CollectResults.executed(), 1);
 			assert.equal(h.fakes.UploadResults.executed(), 0);
 
 			// A decision that conflicts with the state is recorded and shown as refused, never applied silently.
@@ -451,9 +467,9 @@ describe("F5 the worker is cut from the server", () => {
 				await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
 			});
 			assert.equal(h.adapter.launches(), 1);
-			// The implementer's run and the review run that follows it, each started and collected once.
-			assert.equal(h.fakes.StartAgentExecution.executed(), 2);
-			assert.equal(h.fakes.CollectResults.executed(), 2);
+			// The planner's run, the implementer's run and the review run that follows it, each started and collected once.
+			assert.equal(h.fakes.StartAgentExecution.executed(), 3);
+			assert.equal(h.fakes.CollectResults.executed(), 3);
 			assert.equal(h.fakes.UploadResults.executed(), 1);
 		});
 	});

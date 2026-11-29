@@ -4,6 +4,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { tasks } from "../../db/schema/tasks.ts";
 import { taskRevisions } from "../../db/schema/decisions.ts";
 import { taskProposals } from "../../db/schema/reviews.ts";
+import { taskRuns } from "../../db/schema/runs.ts";
 import { executionPolicies } from "../../db/schema/execution-policies.ts";
 import { policyRepo } from "../../db/repo/policies.ts";
 
@@ -13,6 +14,8 @@ import { policyRepo } from "../../db/repo/policies.ts";
 // else stays `open` for the owner. The limits are the columns of the effective execution policy (project's latest
 // version, else the global one), never constants of this file. A limit the policy leaves null is not configured, and an
 // unconfigured limit cannot show the proposal is inside it, so the proposal stays open.
+// Dependency cycles (temporal.md): a decomposition child is created with no dependency rows (a fresh task id nothing points at),
+// so it cannot close a cycle here; the cycle refusal belongs to the code that adds a dependency edge.
 // Idempotency key: origin task + proposal id. The proposal row id is the proposal id and the child id is derived from
 // both, so a retry finds its row and returns it without a second child.
 
@@ -28,6 +31,14 @@ export interface ChildLimits {
 	readonly maxChildren: number | null;
 	readonly maxTokens: number | null;
 	readonly maxCost: number | null;
+	/**
+	 * The loop bounds a child runs under (temporal.md "Child limits": attempt.max, rework.maxRounds, autoFix.max). They are not
+	 * compared with anything here: a child must never start with an unbounded loop, so a policy that leaves one null cannot
+	 * show the proposal is inside the limits. 0 is a configured value (autoFix.max = 0 turns auto-fixing off).
+	 */
+	readonly maxAttempts: number | null;
+	readonly maxReworkRounds: number | null;
+	readonly maxAutoFixes: number | null;
 }
 
 export interface ChildContext {
@@ -47,11 +58,12 @@ export type ChildDecision = { readonly inside: true } | { readonly inside: false
 export const decideChild = (limits: ChildLimits, context: ChildContext, covers: readonly string[]): ChildDecision => {
 	if (covers.length === 0) return { inside: false, reason: "covers_empty" };
 	if (!covers.every((id) => context.criteriaIds.has(id))) return { inside: false, reason: "covers_unknown" };
-	if (limits.maxDepth === null || limits.maxChildren === null || limits.maxTokens === null || limits.maxCost === null) return { inside: false, reason: "limit_unset" };
-	if (context.parentDepth + 1 > limits.maxDepth) return { inside: false, reason: "depth" };
-	if (context.existingChildren + 1 > limits.maxChildren) return { inside: false, reason: "children" };
+	const unset = [limits.maxDepth, limits.maxChildren, limits.maxTokens, limits.maxCost, limits.maxAttempts, limits.maxReworkRounds, limits.maxAutoFixes];
+	if (unset.some((value) => value === null)) return { inside: false, reason: "limit_unset" };
+	if (context.parentDepth + 1 > limits.maxDepth!) return { inside: false, reason: "depth" };
+	if (context.existingChildren + 1 > limits.maxChildren!) return { inside: false, reason: "children" };
 	if (context.spent === null) return { inside: false, reason: "budget_unmeasured" };
-	if (context.spent.tokens >= limits.maxTokens || context.spent.cost >= limits.maxCost) return { inside: false, reason: "budget" };
+	if (context.spent.tokens >= limits.maxTokens! || context.spent.cost >= limits.maxCost!) return { inside: false, reason: "budget" };
 	return { inside: true };
 };
 
@@ -61,6 +73,9 @@ export const limitsOf = (policy: Policy | undefined): ChildLimits => ({
 	maxChildren: policy?.maxChildrenPerTask ?? null,
 	maxTokens: policy?.maxTokens ?? null,
 	maxCost: policy?.maxCost == null ? null : Number(policy.maxCost),
+	maxAttempts: policy?.maxAttempts ?? null,
+	maxReworkRounds: policy?.maxReworkRounds ?? null,
+	maxAutoFixes: policy?.maxAutoFixes ?? null,
 });
 
 /** A stable uuid from the idempotency key, so the child of (parent, proposal) is the same row on every retry. */
@@ -69,11 +84,14 @@ export const childId = (parentTaskId: string, proposalId: string, part: "task" |
 	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-7${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 };
 
-export interface CreateChildTasksInput {
+/**
+ * The planner run the proposals come from: its task_runs row id, or the machine execution id of that run. The workflow knows only the
+ * execution id (RecordRun's row id is a random uuid it never sees), so the activity resolves the row from it.
+ */
+export type CreateChildTasksInput = {
 	readonly parentTaskId: string;
-	readonly runId: string;
 	readonly proposals: readonly ChildProposal[];
-}
+} & ({ readonly runId: string } | { readonly executionId: string });
 
 export interface ChildOutcome {
 	readonly proposalId: string;
@@ -110,6 +128,13 @@ const spentOverTree = async (db: PostgresJsDatabase<any>, taskId: string): Promi
 };
 
 export const CreateChildTasks = async (db: PostgresJsDatabase<any>, input: CreateChildTasksInput): Promise<ChildOutcome[]> => db.transaction(async (tx) => {
+	let runId: string;
+	if ("runId" in input) runId = input.runId;
+	else {
+		const run = (await tx.select({ id: taskRuns.id }).from(taskRuns).where(eq(taskRuns.executionId, input.executionId)).limit(1))[0];
+		if (!run) throw new Error(`no task_runs row for execution ${input.executionId}`);
+		runId = run.id;
+	}
 	const parent = (await tx.select().from(tasks).where(eq(tasks.id, input.parentTaskId)).limit(1).for("no key update"))[0];
 	if (!parent) throw new Error(`task ${input.parentTaskId} was not found`);
 	const revision = (await tx.select().from(taskRevisions).where(and(eq(taskRevisions.taskId, parent.id), eq(taskRevisions.revisionNumber, parent.currentRevision!))).limit(1))[0];
@@ -126,7 +151,7 @@ export const CreateChildTasks = async (db: PostgresJsDatabase<any>, input: Creat
 		const existingChildren = (await tx.select({ n: count() }).from(tasks).where(eq(tasks.parentTaskId, parent.id)))[0]!.n;
 		const spent = await spentOverTree(tx, parent.id);
 		const decision = decideChild(limits, { parentDepth: parent.depth, existingChildren, spent, criteriaIds }, proposal.covers);
-		const row = { id: proposal.id, taskId: parent.id, runId: input.runId, kind: "decomposition", title: proposal.title, requirements: proposal.requirements, covers: [...proposal.covers] };
+		const row = { id: proposal.id, taskId: parent.id, runId, kind: "decomposition", title: proposal.title, requirements: proposal.requirements, covers: [...proposal.covers] };
 		if (!decision.inside) {
 			await tx.insert(taskProposals).values({ ...row, state: "open" });
 			outcomes.push({ proposalId: proposal.id, state: "open", childTaskId: null, reason: decision.reason, replayed: false });
@@ -136,7 +161,7 @@ export const CreateChildTasks = async (db: PostgresJsDatabase<any>, input: Creat
 		await tx.insert(tasks).values({
 			id: taskId, projectId: parent.projectId, parentTaskId: parent.id, title: proposal.title, description: null, priority: parent.priority,
 			status: "CREATED", currentRevision: 1, workflowId: ["task", taskId].join("-"), depth: parent.depth + 1,
-			originType: "decomposition", originTaskId: parent.id, originRunId: input.runId, originActor: "workflow",
+			originType: "decomposition", originTaskId: parent.id, originRunId: runId, originActor: "workflow",
 			pauseRequested: false, stopping: false, endUnconfirmed: false,
 		});
 		await tx.insert(taskRevisions).values({

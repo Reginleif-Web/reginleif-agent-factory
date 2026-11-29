@@ -44,7 +44,7 @@ test("gateMandatoryChecks: failed beats not_run, optional checks are ignored, al
 	assert.equal(gateMandatoryChecks([{ name: "a", mandatory: true, status: "passed" }], false).kind, "proceed");
 });
 
-const limits: ChildLimits = { maxDepth: 2, maxChildren: 2, maxTokens: 1000, maxCost: 10 };
+const limits: ChildLimits = { maxDepth: 2, maxChildren: 2, maxTokens: 1000, maxCost: 10, maxAttempts: 3, maxReworkRounds: 2, maxAutoFixes: 0 };
 const context = (over: Partial<ChildContext> = {}): ChildContext => ({ parentDepth: 0, existingChildren: 0, spent: { tokens: 0, cost: 0 }, criteriaIds: new Set(["c1", "c2"]), ...over });
 
 test("decideChild accepts a proposal inside every limit", () => {
@@ -67,6 +67,11 @@ test("decideChild refuses the budget when the spend is unmeasured (a run without
 test("decideChild: a limit the policy leaves unset cannot prove the proposal is inside", () => {
 	assert.deepEqual(decideChild({ ...limits, maxDepth: null }, context(), ["c1"]), { inside: false, reason: "limit_unset" });
 	assert.deepEqual(decideChild(limitsOf(undefined), context(), ["c1"]), { inside: false, reason: "limit_unset" });
+	// The loop bounds a child runs under must be configured too; autoFix 0 is a configured value, null is not.
+	for (const key of ["maxAttempts", "maxReworkRounds", "maxAutoFixes"] as const) {
+		assert.deepEqual(decideChild({ ...limits, [key]: null }, context(), ["c1"]), { inside: false, reason: "limit_unset" }, key);
+	}
+	assert.deepEqual(decideChild({ ...limits, maxAutoFixes: 0 }, context(), ["c1"]), { inside: true });
 });
 
 test("childId is stable per (parent, proposal, part) and differs between them", () => {

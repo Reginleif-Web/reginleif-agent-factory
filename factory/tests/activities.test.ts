@@ -45,7 +45,7 @@ before(async () => {
 	await createRepo(admin).projects.create({ id: project, name: "activities-test", workspacePolicy: "worktree" });
 	await admin.insert(agents).values({ id: planner, name: "planner", provider: "gamma", enabled: true });
 	// Source: the limits below are test inputs chosen small enough to hit each boundary once.
-	await createRepo(admin).policies.create({ id: id(2), projectId: project, allowedCommands: ["node"], autoAcceptLowRisk: false, maxChildDepth: 1, maxChildrenPerTask: 2, maxTokens: 1000, maxCost: "10" });
+	await createRepo(admin).policies.create({ id: id(2), projectId: project, allowedCommands: ["node"], autoAcceptLowRisk: false, maxChildDepth: 1, maxChildrenPerTask: 2, maxTokens: 1000, maxCost: "10", maxAttempts: 3, maxReworkRounds: 2, maxAutoFixes: 0 });
 	controlClient = connectBench(bench.controlUrl);
 	control = drizzle(controlClient);
 });

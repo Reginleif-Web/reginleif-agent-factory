@@ -4,7 +4,7 @@
 import type { RefusalCode } from "../control/activities/refusal.ts";
 import {
 	BLOCK_KINDS, REVISION_KINDS, UPDATE_KINDS, hasLiveRun, isBlockKind, isFinal,
-	type BlockKind, type TaskState, type TaskStatus, type UpdateKind,
+	type BlockHandler, type BlockKind, type TaskState, type TaskStatus, type UpdateKind,
 } from "./task-state.ts";
 
 /**
@@ -91,9 +91,13 @@ export const moveTo = (state: TaskState, to: TaskStatus): TaskState => {
 	return next;
 };
 
-/** The workflow's own move into BLOCKED with a kind (package 55 and 56 call it; the state-exit test uses it too). */
-export const blockTask = (state: TaskState, kind: BlockKind, reason: string): TaskState =>
-	({ ...moveTo(state, "BLOCKED"), blockKind: kind, blockHandler: BLOCK_KINDS[kind].handler, blockReason: reason });
+/**
+ * The workflow's own move into BLOCKED with a kind (the state-exit test uses it too). The handler is the one ChooseBlockHandler
+ * chose at the entry (temporal.md block rule); without it the kind's own default from `BLOCK_KINDS` applies, which only the pure
+ * matrix tests rely on.
+ */
+export const blockTask = (state: TaskState, kind: BlockKind, reason: string, handler: BlockHandler = BLOCK_KINDS[kind].handler): TaskState =>
+	({ ...moveTo(state, "BLOCKED"), blockKind: kind, blockHandler: handler, blockReason: reason });
 
 // Rule L: a live run is stopped first; the move waits for the machine to confirm the end (`stopping`, `afterStop`).
 const stopThenMove = (state: TaskState, to: TaskStatus): TaskState =>

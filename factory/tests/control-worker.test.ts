@@ -8,6 +8,7 @@ import { startTimeSkipping } from "./temporal/bench.ts";
 import type { SettingsReader } from "../db/repo/settings.ts";
 import { WORKFLOW_TASK_TIMEOUT_SECONDS, allTimeoutKeys, createActivityCatalog, invalidTimeoutKeys, localTimeoutViolations } from "../control/activity-catalog.ts";
 import { controlSettingsProblems, createControlWorker } from "../control/worker.ts";
+import { ATTEMPT_MAX_KEY, AUTO_FIX_MAX_KEY, REWORK_MAX_ROUNDS_KEY, invalidLifecycleKeys } from "../control/lifecycle-settings.ts";
 import type { ControlActivities } from "../control/activities/index.ts";
 import { makeStub, stubSettings } from "./temporal/task-stub.ts";
 
@@ -55,6 +56,31 @@ describe("Control Worker start check", () => {
 		const other = allTimeoutKeys().find((key) => key.endsWith(".S") && !local.has(key));
 		assert.ok(other !== undefined, "the catalog has a non-local activity with an S");
 		assert.deepEqual(controlSettingsProblems(stubSettings({ [other]: 3600 })), []);
+	});
+
+	it("an unset or non-positive lifecycle loop bound stops the start, all of them named at once", () => {
+		const snapshot = stubSettings({ [REWORK_MAX_ROUNDS_KEY]: 0 });
+		delete snapshot[ATTEMPT_MAX_KEY];
+		assert.deepEqual(invalidLifecycleKeys(snapshot), [ATTEMPT_MAX_KEY, REWORK_MAX_ROUNDS_KEY]);
+		assert.deepEqual(controlSettingsProblems(snapshot), [`unset or invalid settings: ${ATTEMPT_MAX_KEY}, ${REWORK_MAX_ROUNDS_KEY}`]);
+		assert.equal(controlSettingsProblems({}).length, 3, "an empty table: one line each for the timeout, liveness and lifecycle keys");
+	});
+
+	it("autoFix.max = 0 is a configured value (auto-fixing off); only an absent or negative one stops the start", () => {
+		assert.deepEqual(controlSettingsProblems(stubSettings({ [AUTO_FIX_MAX_KEY]: 0 })), []);
+		const absent = stubSettings();
+		delete absent[AUTO_FIX_MAX_KEY];
+		assert.deepEqual(controlSettingsProblems(absent), [`unset or invalid settings: ${AUTO_FIX_MAX_KEY}`]);
+		assert.deepEqual(controlSettingsProblems(stubSettings({ [AUTO_FIX_MAX_KEY]: -1 })), [`unset or invalid settings: ${AUTO_FIX_MAX_KEY}`]);
+	});
+
+	it("createControlWorker reads the lifecycle keys and refuses to start without them", async () => {
+		const snapshot = stubSettings();
+		delete snapshot[ATTEMPT_MAX_KEY];
+		await assert.rejects(
+			createControlWorker({ connection: null as never, client: null as never, settings: readerOf(snapshot), activities: makeStub({}).activities as unknown as ControlActivities }),
+			(error: Error) => error.message === `Control Worker does not start: unset or invalid settings: ${ATTEMPT_MAX_KEY}`,
+		);
 	});
 
 	it("unset and invalid keys are all listed in one problem", () => {

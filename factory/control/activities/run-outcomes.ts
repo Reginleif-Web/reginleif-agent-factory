@@ -59,9 +59,42 @@ export const AskQuestionGate = async (repo: Repo, db: PostgresJsDatabase<any>, i
 	return answer.gated && !answer.pass ? { ...answer, records: jsonSafe(answer.records) as unknown[] } : answer;
 };
 
-// No chief-engineer wiring exists yet, so the engineer counts as available: a chief_engineer block is not held back as waiting.
-export const ChooseBlockHandler = async (input: Omit<ChooseBlockHandlerInput, "engineerAvailable">) =>
-	chooseBlockHandler({ ...input, engineerAvailable: true });
+/**
+ * Setting that names the agent holding the chief engineer's post. Positions and their assignments are a later phase's tables
+ * (database.md `positions`); until they exist the post is read from this setting, and the assignment replaces it there.
+ */
+export const CHIEF_ENGINEER_AGENT_KEY = "chiefEngineer.agentId";
+
+// An agent can act when its row is live and enabled and no rights suspension of it is open (governance.md: a suspended agent acts nowhere).
+// Capacity and usage limits are not recorded anywhere yet, so they are not part of the answer.
+const agentCanAct = async (repo: Repo, agentId: string): Promise<boolean> => {
+	const agent = await repo.agents.get(agentId);
+	if (agent === undefined || agent.enabled !== true) return false;
+	return (await repo.rightsSuspensions.openForAgent(agentId)) === undefined;
+};
+
+/** The chief engineer is available when the post is assigned and its agent can act; an unassigned post is unavailable (the block waits, G13). */
+export const engineerAvailable = async (repo: Repo): Promise<boolean> => {
+	const assigned = (await repo.settings.snapshot([CHIEF_ENGINEER_AGENT_KEY]))[CHIEF_ENGINEER_AGENT_KEY];
+	return typeof assigned === "string" && assigned.length > 0 && await agentCanAct(repo, assigned);
+};
+
+const noEnabledAgentCanRun = async (repo: Repo): Promise<boolean> => {
+	for (const agent of await repo.agents.list({ enabled: true })) if (await agentCanAct(repo, agent.id)) return false;
+	return true;
+};
+
+/**
+ * The block handler choice over real data (temporal.md block rule): the chief engineer's availability comes from the setting and the
+ * agent rows, and for `usage_limit` the owner is reached only when no enabled agent of any provider can run. A caller's own `cause`
+ * facts stay; the data fills only what the caller did not say.
+ */
+export const ChooseBlockHandler = async (repo: Repo, input: Omit<ChooseBlockHandlerInput, "engineerAvailable">) => {
+	const cause = input.kind === "usage_limit" && input.cause?.noEnabledAgentCanRun === undefined
+		? { ...input.cause, noEnabledAgentCanRun: await noEnabledAgentCanRun(repo) }
+		: input.cause;
+	return chooseBlockHandler({ ...input, ...(cause === undefined ? {} : { cause }), engineerAvailable: await engineerAvailable(repo) });
+};
 
 export type FindingKind = "defect" | "requirement_change" | "suggestion";
 export interface ReviewFindingInput { readonly key: string; readonly kind: FindingKind; readonly text: string }

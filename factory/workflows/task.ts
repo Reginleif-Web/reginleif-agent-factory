@@ -86,6 +86,7 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 			RecordReview: proxyLocalActivities<Pick<ControlActivities, "RecordReview">>(optionsOf("RecordReview")).RecordReview,
 			AskQuestionGate: proxyLocalActivities<Pick<ControlActivities, "AskQuestionGate">>(optionsOf("AskQuestionGate")).AskQuestionGate,
 			ChooseBlockHandler: proxyLocalActivities<Pick<ControlActivities, "ChooseBlockHandler">>(optionsOf("ChooseBlockHandler")).ChooseBlockHandler,
+			CreateChildTasks: proxyLocalActivities<Pick<ControlActivities, "CreateChildTasks">>(optionsOf("CreateChildTasks")).CreateChildTasks,
 		};
 		const bound = settings[HISTORY_MAX_EVENTS_KEY];
 		maxEvents = typeof bound === "number" && Number.isFinite(bound) && bound > 0 ? bound : null;
