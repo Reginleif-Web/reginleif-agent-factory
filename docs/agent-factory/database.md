@@ -402,7 +402,9 @@ own project. An `origin_run_id` must belong to the `origin_task_id`.
   `max_cost` and `max_tokens`; the sum is taken over the `task_runs.usage_metrics` keys `tokens_in + tokens_out` and
   `cost_estimate` of every run in the root's tree; a run without the keys makes the spend unmeasured and the proposal
   stays open, reason `budget_unmeasured`). `CreateChildTasks` then creates the child (`origin_type = decomposition`) without the
-  owner. Everything else, every `requirement_change` and `suggestion`, is a `task_proposals` row in `open` for the owner;
+  owner, in the same transaction with its `start_workflow` outbox row and, when the proposal states `dependsOn` (earlier
+  proposals of the same plan), its `requires_accepted` rows in `task_dependencies`; a target that is not yet a child leaves
+  the proposal open, reason `dependency_unresolved`. Everything else, every `requirement_change` and `suggestion`, is a `task_proposals` row in `open` for the owner;
   accepting it creates a child with `origin_type = agent_proposal`, declining keeps the row.
 - **FAILED is final (call).** Work goes on in a new task created by the owner with `origin_type = continuation` and
   `origin_task_id` set to the failed task; nothing is copied, requirements are the owner's.

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
+import { taskDependencies } from "../db/schema/task-dependencies.ts";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "../db/migrate.ts";
 import { createRepo } from "../db/repo/index.ts";
 import { agents } from "../db/schema/agents.ts";
-import { notifications } from "../db/schema/decisions.ts";
+import { notifications, outboxEvents } from "../db/schema/decisions.ts";
 import { taskRuns } from "../db/schema/runs.ts";
 import { taskReviews, taskProposals } from "../db/schema/reviews.ts";
 import { tasks } from "../db/schema/tasks.ts";
@@ -107,6 +108,40 @@ test("CreateChildTasks: covered proposal inside the limits becomes a child; retr
 	assert.equal(retry[0]!.replayed, true);
 	assert.equal(retry[0]!.childTaskId, child.id);
 	assert.equal((await admin.select().from(tasks).where(eq(tasks.parentTaskId, parent))).length, 1);
+});
+
+const startRows = (taskId: string) => admin.select().from(outboxEvents).where(and(eq(outboxEvents.taskId, taskId), eq(outboxEvents.kind, "start_workflow")));
+
+test("CreateChildTasks: a child gets one start_workflow row, a retry adds none", async () => {
+	const parent = await seedTask(110, [{ id: "c1" }]);
+	const proposal = { id: id(111), title: "child", requirements: "do c1", covers: ["c1"] };
+	const [first] = await CreateChildTasks(control, { parentTaskId: parent, runId: runOf(110), proposals: [proposal] });
+	const rows = await startRows(first!.childTaskId!);
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0]!.state, "pending");
+	assert.deepEqual(rows[0]!.payload, { task_id: first!.childTaskId });
+	await CreateChildTasks(control, { parentTaskId: parent, runId: runOf(110), proposals: [proposal] });
+	assert.equal((await startRows(first!.childTaskId!)).length, 1);
+});
+
+test("CreateChildTasks: dependsOn writes requires_accepted rows once; an open or unknown target leaves the proposal open", async () => {
+	const parent = await seedTask(115, [{ id: "c1" }]);
+	const a = { id: id(116), title: "a", requirements: "x", covers: ["c1"] };
+	const b = { id: id(117), title: "b", requirements: "x", covers: ["c1"], dependsOn: [a.id, a.id] };
+	const [outA, outB] = await CreateChildTasks(control, { parentTaskId: parent, runId: runOf(115), proposals: [a, b] });
+	const edges = await admin.select().from(taskDependencies).where(eq(taskDependencies.taskId, outB!.childTaskId!));
+	assert.deepEqual(edges.map((edge) => [edge.dependsOnTaskId, edge.dependencyType]), [[outA!.childTaskId, "requires_accepted"]]);
+	assert.equal((await admin.select().from(taskDependencies).where(eq(taskDependencies.taskId, outA!.childTaskId!))).length, 0);
+	await CreateChildTasks(control, { parentTaskId: parent, runId: runOf(115), proposals: [a, b] });
+	assert.equal((await admin.select().from(taskDependencies).where(eq(taskDependencies.taskId, outB!.childTaskId!))).length, 1);
+	assert.equal((await startRows(outB!.childTaskId!)).length, 1);
+
+	const parent2 = await seedTask(120, [{ id: "c1" }]);
+	const unknown = { id: id(121), title: "u", requirements: "x", covers: ["c1"], dependsOn: [id(129)] };
+	const [open] = await CreateChildTasks(control, { parentTaskId: parent2, runId: runOf(120), proposals: [unknown] });
+	assert.equal(open!.state, "open");
+	assert.equal(open!.reason, "dependency_unresolved");
+	assert.equal((await admin.select().from(tasks).where(eq(tasks.parentTaskId, parent2))).length, 0);
 });
 
 test("CreateChildTasks: covers outside the parent's criteria stays open and creates no child", async () => {

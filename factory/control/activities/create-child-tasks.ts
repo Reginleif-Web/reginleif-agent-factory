@@ -7,6 +7,8 @@ import { taskProposals } from "../../db/schema/reviews.ts";
 import { taskRuns } from "../../db/schema/runs.ts";
 import { executionPolicies } from "../../db/schema/execution-policies.ts";
 import { policyRepo } from "../../db/repo/policies.ts";
+import { outboxRepo } from "../../db/repo/decisions.ts";
+import { taskDependencies } from "../../db/schema/task-dependencies.ts";
 
 // CreateChildTasks (database.md D19). A `decomposition` proposal is inside the requirements when every id in `covers`
 // is in the parent's current acceptance criteria and the limits hold: depth, count per parent, the root's budget. Then
@@ -14,8 +16,11 @@ import { policyRepo } from "../../db/repo/policies.ts";
 // else stays `open` for the owner. The limits are the columns of the effective execution policy (project's latest
 // version, else the global one), never constants of this file. A limit the policy leaves null is not configured, and an
 // unconfigured limit cannot show the proposal is inside it, so the proposal stays open.
-// Dependency cycles (temporal.md): a decomposition child is created with no dependency rows (a fresh task id nothing points at),
-// so it cannot close a cycle here; the cycle refusal belongs to the code that adds a dependency edge.
+// Workflow start: the child gets a `start_workflow` outbox row in the same transaction (outboxRepo.queueStart, the one path every
+// task insert uses), so the relay starts its TaskWorkflow like an API-created task's.
+// Dependencies (temporal.md): the planner states them as `dependsOn` proposal ids. They are written as requires_accepted rows in
+// the child's transaction, only to earlier proposals of this parent that became children (so no cycle can form: a new child has no
+// incoming edge); the child then waits in WAITING_DEPENDENCIES. A dependency that cannot be written leaves the proposal open.
 // Idempotency key: origin task + proposal id. The proposal row id is the proposal id and the child id is derived from
 // both, so a retry finds its row and returns it without a second child.
 
@@ -24,6 +29,8 @@ export interface ChildProposal {
 	readonly title: string;
 	readonly requirements: string;
 	readonly covers: readonly string[];
+	/** Ids of earlier proposals of the same plan this one waits for (requires_accepted). Absent or empty: no order stated. */
+	readonly dependsOn?: readonly string[];
 }
 
 export interface ChildLimits {
@@ -52,7 +59,7 @@ export interface ChildContext {
 	readonly criteriaIds: ReadonlySet<string>;
 }
 
-export type OpenReason = "covers_empty" | "covers_unknown" | "limit_unset" | "depth" | "children" | "budget" | "budget_unmeasured";
+export type OpenReason = "covers_empty" | "covers_unknown" | "limit_unset" | "depth" | "children" | "budget" | "budget_unmeasured" | "dependency_unresolved";
 export type ChildDecision = { readonly inside: true } | { readonly inside: false; readonly reason: OpenReason };
 
 export const decideChild = (limits: ChildLimits, context: ChildContext, covers: readonly string[]): ChildDecision => {
@@ -157,6 +164,21 @@ export const CreateChildTasks = async (db: PostgresJsDatabase<any>, input: Creat
 			outcomes.push({ proposalId: proposal.id, state: "open", childTaskId: null, reason: decision.reason, replayed: false });
 			continue;
 		}
+		// The planner's depends-on, as proposal ids of earlier proposals of this parent that became children. A dependency on a
+		// proposal that is open, unknown or not yet listed cannot be written, and creating the child without it would run it out
+		// of order, so the proposal stays open for the owner.
+		const dependencyIds: string[] = [];
+		let unresolved = false;
+		for (const dependencyProposalId of new Set(proposal.dependsOn ?? [])) {
+			const target = (await tx.select().from(taskProposals).where(and(eq(taskProposals.id, dependencyProposalId), eq(taskProposals.taskId, parent.id))).limit(1))[0];
+			if (!target || target.state !== "auto_created" || !target.childTaskId) { unresolved = true; break; }
+			dependencyIds.push(target.childTaskId);
+		}
+		if (unresolved) {
+			await tx.insert(taskProposals).values({ ...row, state: "open" });
+			outcomes.push({ proposalId: proposal.id, state: "open", childTaskId: null, reason: "dependency_unresolved", replayed: false });
+			continue;
+		}
 		const taskId = childId(parent.id, proposal.id, "task");
 		await tx.insert(tasks).values({
 			id: taskId, projectId: parent.projectId, parentTaskId: parent.id, title: proposal.title, description: null, priority: parent.priority,
@@ -169,6 +191,8 @@ export const CreateChildTasks = async (db: PostgresJsDatabase<any>, input: Creat
 			acceptanceCriteria: criteria.filter((item) => typeof item.id === "string" && proposal.covers.includes(item.id)), constraints: {}, changeReason: "decomposition", authorId: null,
 		});
 		await tx.insert(taskProposals).values({ ...row, state: "auto_created", childTaskId: taskId });
+		if (dependencyIds.length > 0) await tx.insert(taskDependencies).values(dependencyIds.map((dependsOnTaskId) => ({ taskId, dependsOnTaskId, dependencyType: "requires_accepted" as const })));
+		await outboxRepo(tx).queueStart(taskId);
 		outcomes.push({ proposalId: proposal.id, state: "auto_created", childTaskId: taskId, reason: null, replayed: false });
 	}
 	return outcomes;

@@ -18,7 +18,8 @@ import type { WorkflowHandle } from "@temporalio/client";
 import { allTimeoutKeys } from "../control/activity-catalog.ts";
 import { createControlActivities, type ControlActivities } from "../control/activities/index.ts";
 import { CHIEF_ENGINEER_AGENT_KEY, ChooseBlockHandler } from "../control/activities/run-outcomes.ts";
-import { CONTROL_QUEUE, taskWorkflowId } from "../control/workflow-client.ts";
+import { createOutboxRelay, type RelayRepo } from "../control/outbox-relay.ts";
+import { CONTROL_QUEUE, createWorkflowClient, taskWorkflowId } from "../control/workflow-client.ts";
 import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { stateQuery, wakeSignal } from "../workflows/task.ts";
@@ -210,7 +211,7 @@ const proposalRows = async (taskId: string): Promise<{ id: string; state: string
 const notices = async (taskId: string): Promise<{ event_type: string; dedup_key: string; occurrences: number }[]> =>
 	[...(await migratorClient<{ event_type: string; dedup_key: string; occurrences: number }[]>`SELECT event_type, dedup_key, occurrences FROM notifications WHERE task_id = ${taskId} ORDER BY event_type, dedup_key`)];
 
-const proposal = (covers: string[], over: Partial<{ id: string; title: string; requirements: string }> = {}) => ({ id: randomUUID(), title: "part", requirements: "do the part", covers, ...over });
+const proposal = (covers: string[], over: Partial<{ id: string; title: string; requirements: string; dependsOn: string[] }> = {}) => ({ id: randomUUID(), title: "part", requirements: "do the part", covers, ...over });
 
 before(async () => {
 	bench = await benchPromise;
@@ -284,6 +285,49 @@ describe("the planner run and its proposals", () => {
 		assertInOrder(await events(h.taskId), ["side_run_started", "side_run_ended", "planned"]);
 		const [planned1] = await eventPayloads(h.taskId, "planned");
 		assert.equal((planned1!.created as string[]).length, 2);
+	});
+
+	test("children get a start_workflow row: the relay starts them, a stated order makes the second wait; a repeat adds no row of either kind", async () => {
+		const first = proposal(["c1"]);
+		const second = proposal(["c2"], { dependsOn: [first.id] });
+		const h = await harness({ planner: [planned([first, second])] });
+		implementationPath(h);
+		await withWorkers(h, async () => {
+			await until(await startLifecycle(h), "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+			// The scripts are one queue per activity: the children's planner runs (no proposals) are queued only now, after the parent used its own.
+			scriptPlannerRun(h.fakes, planned());
+			scriptPlannerRun(h.fakes, planned());
+			const rows = await proposalRows(h.taskId);
+			const [a, b] = [first.id, second.id].map((id) => rows.find((r) => r.id === id)!.child_task_id!) as [string, string];
+			try {
+				const startRows = async () => [...(await migratorClient<{ task_id: string; state: string }[]>`SELECT task_id, state FROM outbox_events WHERE kind = 'start_workflow' AND task_id IN (${a}, ${b}) ORDER BY task_id`)];
+				assert.deepEqual((await startRows()).map((r) => r.state), ["pending", "pending"]);
+				const edges = () => migratorClient<{ task_id: string; depends_on_task_id: string; dependency_type: string }[]>`SELECT task_id, depends_on_task_id, dependency_type FROM task_dependencies WHERE task_id IN (${a}, ${b})`;
+				assert.deepEqual([...(await edges())].map((r) => ({ ...r })), [{ task_id: b, depends_on_task_id: a, dependency_type: "requires_accepted" }]);
+				// A repeat of the same call is a replay of the proposal rows: no second task, outbox or dependency row.
+				await migratorClient`UPDATE outbox_events SET state = 'done' WHERE kind = 'start_workflow' AND state = 'pending' AND task_id NOT IN (${a}, ${b})`;
+				await controlActivities(h).CreateChildTasks({ parentTaskId: h.taskId, runId: rows[0]!.run_id!, proposals: [first, second] });
+				assert.equal((await startRows()).length, 2);
+				assert.equal((await edges()).length, 1);
+				const relay = createOutboxRelay({ repo: controlRepo as unknown as RelayRepo, workflows: createWorkflowClient(env.client), owner: "planning-relay" });
+					// The relay presses twice so the two children never compete for the one control worker (an unscripted run answers at once and spins): the second goes first.
+					await migratorClient`UPDATE outbox_events SET state = 'done' WHERE kind = 'start_workflow' AND task_id = ${a}`;
+					await relay.pressOnce();
+					// The database row is polled, not the workflow state query: a parked child re-runs its dependency check on every replay.
+					for (let round = 0; round < 30000 && (await dbRow(b)).status !== "WAITING_DEPENDENCIES"; round += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+					assert.equal((await dbRow(b)).status, "WAITING_DEPENDENCIES", "the second child waits for the first, which has not been started");
+					assert.equal((await dbRow(a)).status, "CREATED");
+					await migratorClient`UPDATE outbox_events SET state = 'pending' WHERE kind = 'start_workflow' AND task_id = ${a}`;
+					await relay.pressOnce();
+					assert.equal((await env.client.workflow.getHandle(taskWorkflowId(a)).describe()).status.name, "RUNNING", "the first child's workflow runs once the relay has started it");
+					assert.notEqual((await dbRow(a)).status, "ACCEPTED");
+					assert.equal((await dbRow(b)).status, "WAITING_DEPENDENCIES", "the second child is not started before the first is ACCEPTED");
+			} finally {
+				// The children run on the bench's unscripted fakes and would block the workers' shutdown: end them and their activities first.
+				for (const id of [a, b]) await env.client.workflow.getHandle(taskWorkflowId(id)).terminate("test ended").catch(() => undefined);
+				for (const abort of h.aborts) abort.abort(new Error("test ended"));
+			}
+		});
 	});
 
 	// Each scenario has its own project and so its own policy (policies are immutable and versioned per project).

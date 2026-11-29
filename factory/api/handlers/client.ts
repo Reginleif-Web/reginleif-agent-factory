@@ -342,6 +342,7 @@ function registerConversations(register: Register, repo: Repo, options: Options)
         const task = await tx.tasks.create({
           id: randomUUID(), projectId: current.projectId, title: current.title ?? body.text, priority: 0, createdBy: actor.ownerId,
         }, { id: randomUUID(), requirements: body.text, acceptanceCriteria: [] });
+        await tx.outbox.queueStart(task.id);
         taskId = task.id;
       }
       const row = await tx.messages.append({
