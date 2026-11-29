@@ -228,6 +228,19 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 	const seenCall = (h: Harness, name: string, nth = 1): Promise<void> =>
 		eventually(async () => { assert.ok(h.seen.filter((call) => call.name === name).length >= nth, `${name} has not been called ${nth} times yet`); }, RESTART_MS);
 
+	/**
+	 * A wait for a machine call ran out: the failure names what the workflow was doing, so that the cause of a stall shows in the
+	 * failure itself (what each machine call saw, the `state` query, the history as "eventId:eventType" with seconds since the start;
+	 * type 8 is a workflow-task timeout, 25 a local activity, 10-12 a remote activity) and not only "has not been called".
+	 */
+	const explainStall = async (h: Harness, handle: Handle, error: unknown): Promise<never> => {
+		const events = await handle.fetchHistory().then((history) => history.events ?? []).catch(() => []);
+		const start = Number(events[0]?.eventTime?.seconds ?? 0);
+		const history = events.map((e) => `${e.eventId}:${e.eventType}@${Number(e.eventTime?.seconds ?? 0) - start}s`).join(" ");
+		const state = await handle.query(stateQuery).then((s) => JSON.stringify(s), (queryError) => String(queryError));
+		throw new Error(`${String(error)}; calls seen ${JSON.stringify(h.seen)}; state ${state}; history ${history}`, { cause: error });
+	};
+
 	const monitorExits = (h: Harness): void => {
 		// One answer for the implementer's run, one for the review run that follows it (the planner's run is scripted by the harness); the first run is collected as a report, the review run as a pass.
 		const exited = { outcome: { kind: "succeed", output: { state: "exited", logOffset: 0 } } } as const;
@@ -332,7 +345,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 		h.gates.set("MonitorExecution", working);
 		await withWorkers(h, async () => {
 			const handle = await startLifecycle(h);
-			await seenCall(h, "MonitorExecution", 2);
+			await seenCall(h, "MonitorExecution", 2).catch((error) => explainStall(h, handle, error));
 			assert.equal(await dbStatus(h.taskId), "RUNNING");
 			assert.equal(h.fakes.StartAgentExecution.executed(), 2, "the planner's run and the implementer's run");
 
