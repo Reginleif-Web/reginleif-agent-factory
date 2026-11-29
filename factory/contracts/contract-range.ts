@@ -6,8 +6,11 @@
  * True when a worker on `version` may take work at the `current` contract. `version` is the `x-factory-contract` header or the
  * worker row's contract_version. An absent value (no header, no recorded version) is not supported.
  */
+export const contractRange = (current: number): { min: number; max: number } => ({ min: current > 1 ? current - 1 : current, max: current });
+
 export const isContractSupported = (version: string | number | null | undefined, current: number): boolean => {
 	if (version === null || version === undefined) return false;
+	const { min, max } = contractRange(current);
 	const text = String(version);
-	return text === String(current) || (current > 1 && text === String(current - 1));
+	return text === String(max) || text === String(min);
 };

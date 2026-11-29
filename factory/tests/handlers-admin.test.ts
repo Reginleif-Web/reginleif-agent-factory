@@ -228,8 +228,8 @@ test('second-machine-refused: a second machine needs the queue gateway; never a 
   const machine = (id: string) => ({ machine_id: id, name: id, platform: 'linux', capabilities: {}, version: '1.0.0', contract_version: CONTRACT_VERSION });
   const first = await call(off, 'POST', '/workers/register', worker, { body: machine('machine-a') });
   assert.equal(first.status, 200);
-  // The answer echoes the version the machine registered with.
-  assert.deepEqual(first.json.contract_range, { min: String(CONTRACT_VERSION), max: String(CONTRACT_VERSION) });
+  // The answer reports the range the server supports, not the version the machine sent.
+  assert.deepEqual(first.json.contract_range, { min: String(Math.max(1, CONTRACT_VERSION - 1)), max: String(CONTRACT_VERSION) });
   const again = await call(off, 'POST', '/workers/register', worker, { body: machine('machine-a') });
   assert.equal(again.status, 200);
   assert.equal(again.json.worker_id, first.json.worker_id);
