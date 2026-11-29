@@ -120,15 +120,17 @@ There is no border between an agent and the Windows user who runs it (D4, D13).
 | robot (`B`, D34; not the client's device session) | report state, receipts, safety events and telemetry artifacts; fetch and acknowledge the commands of its active lease (never an expired, recalled or other-lease one), confirm the end of a lease | create or end a lease or an assignment, qualify a skill, change its own configuration or limits, read another robot's data, read a secret, start a task, call any route but its own report and command routes (api.md, Robotics); the independent stop and the hardware limits do not depend on it at all |
 | agent | nothing else against the API | holds a token of any role except `registry`; reach a robot route, a lease, a qualification, a limit or a motor |
 
-Temporal roles follow this table (T2). Temporal admin and UI access are held by the owner only and are not reachable
-from the PC.
+Temporal roles follow this table (T2). The owner's tools, Temporal admin and the UI sit on the loopback of the server
+(`127.0.0.1`, ports 7233 and 8233, no credential), so any process of the same Windows user can reach them; this is
+accepted under D13/D4 and is not a control (T8). Workers do not use these ports: they reach Temporal only through the
+proxy, with the few calls its allowlist gives them.
 
 ## Secrets and rotation
 
 | Secret | Where it lives | Rotation |
 |---|---|---|
 | API tokens | hash in PostgreSQL; plain value shown once | owner creates a new token, old one revoked; two valid at once during a short overlap |
-| Worker certificate and key | Windows credential storage on the PC, restricted files on the server | issue a new one for a new id and restart the worker; then `revoke` the old id (see Revoking a worker certificate below) |
+| Worker certificate and key | Windows credential storage on the PC, restricted files on the server | issue a new one for a new id with `--replaces <old id>` (the old id leaves the allowlist in the same write) and restart the worker (see Revoking a worker certificate below) |
 | Temporal CA and server certificates | server files, restricted rights | planned reissue before expiry; the expiry date is checked by diagnose |
 | PostgreSQL passwords (two accounts) | server secret files, never in Compose text | change on the server, restart the two consumers |
 | Hub per-client key | PC, restricted file | regenerate, restart hub and client |
@@ -148,6 +150,12 @@ allowlist. `certs.ts` keeps a registry of the ids it issued (`workers.json`, in 
 (`workers.allow`) from it; the proxy reads the allowlist when it starts.
 
 - Issuing registers the id; a certificate the CA signed outside `certs.ts` is refused by the rule, as is one of another CA.
+- A credential grants only what its registration allows. The proxy cannot bind a certificate to its own queue, and a
+  second machine is refused at registration (409 `queue_isolation_required`, D28, T26); so without a queue gateway
+  `certs.ts` keeps at most one live id: issuing a second is refused, naming `revoke`, and writes nothing, and `allowlist`
+  refuses a registry that holds two. `worker --replaces <old id>` renews under a new id and revokes the old one in the
+  same write. A queue gateway is declared in `workers.json` (`queueGateway`, set by `declareQueueGateway`; there is no
+  command yet) and lifts the rule.
 - `revoke --id <id>` removes the id from the allowlist and keeps it in the registry as revoked: that id is never issued
   again. It takes effect at the next proxy start (`docker compose up -d --force-recreate proxy`), which also drops the open
   connections; until then the running proxy still accepts the id.

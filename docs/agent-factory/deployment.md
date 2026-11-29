@@ -747,6 +747,10 @@ id, not by waiting ("Revoking").
 
    `npm --prefix factory run proxy-certs -- worker --dir "$secrets/proxy" --id worker-1 --out "$secrets/worker-1"`
 
+   Without a queue gateway there is one live worker id: issuing a second is refused (the message names `revoke`) and
+   writes nothing, because a second machine's certificate would be on the allowlist although its registration is
+   refused (D28). `--replaces <old id>` renews under a new id and revokes the old one in the same write.
+
    A CA made before the allowlist existed has none, and the proxy refuses to start until it is written from the CA's
    registry (it names the ids issued since then, so a worker made earlier is issued again):
 
@@ -780,13 +784,14 @@ body, which its rule does not read), so it cannot refuse a worker a queue; what 
 workers is that no activity task is ever put on it: the server steps are local activities of the workflow worker
 (`security.md` D28, T26). With one machine every identity is that machine's, so binding a certificate to its queues is
 not needed now; with a second machine any worker certificate could take another's activities, which is why a second
-machine is refused until a gateway does the binding. Each call is logged to the container's output with the
+machine is refused until a gateway does the binding, and the certificate command refuses a second live worker id for the same reason. Each call is logged to the container's output with the
 certificate identity, the method, the HTTP status and the gRPC status (`docker compose -p agent-factory -f factory/deploy/compose.yml logs proxy`).
 
 **Rotation.** The proxy reads its files once, at the start; a changed file takes effect with
 the "Start" line run again with `--force-recreate` added before `proxy` (and the same proof).
 A worker certificate is renewed before its 90 days end: issue a new one under a new id and copy it to the worker
-machine, then revoke the old id. An id is never issued twice: a revoked id stays in the registry. The server certificate
+machine with `proxy-certs -- worker ... --id <new id> --out <dir> --replaces <old id>`: the old id leaves the allowlist in
+the same write and stops being accepted at the proxy restart. An id is never issued twice: a revoked id stays in the registry. The server certificate
 is renewed before its year ends (remove the old `server.*` files and issue it again); clients that pin `ca.crt` need no
 change while the CA stays.
 

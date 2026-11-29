@@ -6,7 +6,9 @@
 //   node deploy/proxy/certs.ts ca --dir <proxy dir>                                 ca.crt, ca.key, workers.json, workers.allow
 //   node deploy/proxy/certs.ts server --dir <proxy dir> --names <name,name,...>     server.crt, server.key
 //   node deploy/proxy/certs.ts worker --dir <proxy dir> --id <worker id> --out <d>  worker-<id>.crt, worker-<id>.key, ca.crt
-//                                                                                   in --out (never in or below <proxy dir>)
+//                                              [--replaces <old id>]                in --out (never in or below <proxy dir>)
+//     Without a declared queue gateway at most one worker id is live (D28, T26): a second live id is refused, naming revoke;
+//     --replaces revokes the old id in the same write (a renewal under a new id).
 //   node deploy/proxy/certs.ts revoke --dir <proxy dir> --id <worker id>           takes the id off workers.allow
 //   node deploy/proxy/certs.ts allowlist --dir <proxy dir>                          rewrites workers.allow from workers.json
 //
@@ -260,13 +262,34 @@ const ALLOWLIST_HEADER = "# Worker identities the proxy accepts (written by cert
 interface Registry {
 	issued: Array<{ id: string; issuedAt: string; notAfter: string }>;
 	revoked: Array<{ id: string; revokedAt: string }>;
+	// Set once the deployment has a queue gateway that binds each certificate to the queues of its own worker (D28, T26).
+	// Until then the proxy cannot refuse a worker a queue, so at most one worker id may be live: a certificate issued for a
+	// second machine (whose registration is refused 409 queue_isolation_required) could otherwise poll the first machine's queue.
+	queueGateway?: true;
 }
 
 export const readRegistry = (dir: string): Registry => {
 	const file = join(dir, REGISTRY_FILE);
 	if (!existsSync(file)) return { issued: [], revoked: [] };
 	const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<Registry>;
-	return { issued: parsed.issued ?? [], revoked: parsed.revoked ?? [] };
+	return { issued: parsed.issued ?? [], revoked: parsed.revoked ?? [], ...(parsed.queueGateway === true ? { queueGateway: true as const } : {}) };
+};
+
+// The gateway is future work and has no command; the declaration is a function so the day it exists (and the tests of the
+// multi-worker proxy) have one place that lifts the single-worker rule.
+export const declareQueueGateway = (dir: string): void => {
+	readCa(dir);
+	saveRegistry(dir, { ...readRegistry(dir), queueGateway: true });
+};
+
+// Refuses an allowlist of more than one live id while no queue gateway is declared. The paths that can add an id to the
+// allowlist are issuing (writeWorker, checked before any file is written) and the allowlist command (writeAllowlist, which
+// rewrites the list from workers.json); revoking only removes ids and is never refused.
+const assertSingleWorker = (registry: Registry): void => {
+	const live = allowedWorkers(registry);
+	if (registry.queueGateway !== true && live.length > 1) {
+		throw new UsageError(`${live.length} worker ids are live (${live.join(", ")}) and no queue gateway is declared: the proxy cannot keep one machine off another's queue, so only one id may be live (D28, T26). Revoke the others first: proxy-certs revoke --id <id>`);
+	}
 };
 
 // Replaced atomically (a file of the same directory, then rename): the proxy never reads a half-written list.
@@ -292,19 +315,30 @@ const saveRegistry = (dir: string, registry: Registry): string[] => {
 // accepts nobody until a worker is issued again). Returns the identities the proxy will accept.
 export const writeAllowlist = (dir: string): string[] => {
 	readCa(dir);
-	return saveRegistry(dir, readRegistry(dir));
+	const registry = readRegistry(dir);
+	assertSingleWorker(registry);
+	return saveRegistry(dir, registry);
 };
 
 // `out` is where the worker machine's files go and is required: it is never the CA directory (nor inside it), because
 // ca.key, which can sign any worker, must not sit next to a key that leaves for another machine. ca.crt, the public half,
 // is put next to the worker's files. The identity is registered (and the allowlist rewritten) after its files are written.
-export const writeWorker = (dir: string, id: string, out: string, now: Date = new Date()): string[] => {
+// `replaces` names the live id this certificate takes over from (a renewal under a new id): that id is revoked in the same
+// registry write, so there is never a second live id without a queue gateway.
+export const writeWorker = (dir: string, id: string, out: string, now: Date = new Date(), replaces?: string): string[] => {
 	const caDir = resolve(dir);
 	const target = resolve(out);
 	if (target === caDir || target.startsWith(`${caDir}${sep}`)) throw new UsageError(`--out ${out} is the CA directory or inside it; the worker's key must go to a directory of its own, away from ca.key`);
 	const ca = readCa(dir);
 	const registry = readRegistry(dir);
 	if (registry.revoked.some((entry) => entry.id === id)) throw new UsageError(`the worker id ${id} was revoked; a revoked id is never issued again, use a new id`);
+	if (replaces !== undefined) {
+		if (replaces === id) throw new UsageError("--replaces names the old id; a new certificate of the same id needs no replacing");
+		if (!allowedWorkers(registry).includes(replaces)) throw new UsageError(`--replaces ${replaces} is not a live worker id`);
+		registry.revoked.push({ id: replaces, revokedAt: now.toISOString() });
+	}
+	// Checked before anything is written: a refused issue leaves no key file behind.
+	assertSingleWorker({ ...registry, issued: [...registry.issued, { id, issuedAt: "", notAfter: "" }] });
 	const issued = issueWorker(ca, id, now);
 	prepareDirectory(out);
 	writeNew(join(out, `worker-${id}.key`), issued.keyPem, true);
@@ -330,7 +364,7 @@ if (import.meta.main) {
 	const usage = [
 		"usage: node deploy/proxy/certs.ts ca --dir <proxy dir>",
 		"       node deploy/proxy/certs.ts server --dir <proxy dir> --names <name,name,...>",
-		"       node deploy/proxy/certs.ts worker --dir <proxy dir> --id <worker id> --out <directory of the worker machine, not the proxy dir>",
+		"       node deploy/proxy/certs.ts worker --dir <proxy dir> --id <worker id> --out <directory of the worker machine, not the proxy dir> [--replaces <live id to revoke>]",
 		"       node deploy/proxy/certs.ts revoke --dir <proxy dir> --id <worker id>",
 		"       node deploy/proxy/certs.ts allowlist --dir <proxy dir>",
 	].join("\n");
@@ -343,8 +377,8 @@ if (import.meta.main) {
 			const { values } = parseCliArgs(process.argv.slice(3), { flags: { "--dir": "value", "--names": "value" }, required: ["--dir", "--names"] });
 			console.log(`written: ${writeServer(resolve(values["--dir"] as string), (values["--names"] as string).split(",")).join(", ")}`);
 		} else if (command === "worker") {
-			const { values } = parseCliArgs(process.argv.slice(3), { flags: { "--dir": "value", "--id": "value", "--out": "value" }, required: ["--dir", "--id", "--out"] });
-			console.log(`written: ${writeWorker(resolve(values["--dir"] as string), values["--id"] as string, resolve(values["--out"] as string)).join(", ")}`);
+			const { values } = parseCliArgs(process.argv.slice(3), { flags: { "--dir": "value", "--id": "value", "--out": "value", "--replaces": "value" }, required: ["--dir", "--id", "--out"] });
+			console.log(`written: ${writeWorker(resolve(values["--dir"] as string), values["--id"] as string, resolve(values["--out"] as string), new Date(), values["--replaces"] as string | undefined).join(", ")}`);
 		} else if (command === "revoke") {
 			const { values } = parseCliArgs(process.argv.slice(3), { flags: { "--dir": "value", "--id": "value" }, required: ["--dir", "--id"] });
 			const ids = revokeWorker(resolve(values["--dir"] as string), values["--id"] as string);

@@ -19,7 +19,7 @@ import { after, before, describe, it } from "node:test";
 import { Client, Connection } from "@temporalio/client";
 import { bundleWorkflowCode, NativeConnection, Worker, type WorkflowBundle } from "@temporalio/worker";
 import { createApiServer } from "../api/server.ts";
-import { issueWorker, readCa, revokeWorker, writeCa, writeServer, writeWorker } from "../deploy/proxy/certs.ts";
+import { declareQueueGateway, issueWorker, readCa, revokeWorker, writeCa, writeServer, writeWorker } from "../deploy/proxy/certs.ts";
 import { freePort, realClock, run, runChecked, stackArgs, stackEnv, waitHealthy } from "../deploy/lib.ts";
 import { Cleanups, newBenchStackInfo } from "./helpers.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
@@ -167,6 +167,8 @@ describe("tls proxy", { concurrency: false }, () => {
 		writeCa(proxyDir);
 		writeServer(proxyDir, ["localhost", "127.0.0.1"]);
 		const workerDir = join(info.secretsDir, "worker-out");
+		// This test revokes one of two live workers; two live ids exist only once a queue gateway is declared (D28).
+		declareQueueGateway(proxyDir);
 		writeWorker(proxyDir, "w1", workerDir);
 		writeWorker(proxyDir, "w2", workerDir);
 		caCert = await readFile(join(proxyDir, "ca.crt"));
