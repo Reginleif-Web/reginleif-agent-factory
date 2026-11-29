@@ -192,6 +192,17 @@ describe("the authentication checks in the list of checks", () => {
 		}
 	});
 
+	it("the wrong-password probe of the Temporal role names one of the Temporal databases, not the role's name as a database", () => {
+		const probe = CHECKS.find((c) => c.kind === "login" && c.role === TEMPORAL_ROLE && c.wrongPassword === true);
+		assert.ok(probe !== undefined && probe.kind === "login");
+		assert.ok((TEMPORAL_DATABASES as readonly string[]).includes(probe.database ?? ""), `database ${probe.database}`);
+		// The application roles' probes go into the application database (the default), never a Temporal one.
+		for (const role of APPLICATION_ROLES) {
+			const check = CHECKS.find((c) => c.kind === "login" && c.role === role && c.wrongPassword === true);
+			assert.ok(check !== undefined && check.kind === "login" && !(TEMPORAL_DATABASES as readonly string[]).includes(check.database ?? ""), role);
+		}
+	});
+
 	it("the superuser check of the role attributes is not repeated by a second check", () => {
 		assert.equal(CHECKS.filter((c) => c.name === "no other role is a superuser").length, 0, "derived from the role attributes check");
 		assert.equal(CHECKS.filter((c) => c.name.startsWith("role attributes:")).length, 1);

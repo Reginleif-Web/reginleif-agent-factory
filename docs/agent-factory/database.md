@@ -542,7 +542,7 @@ application account has one on Temporal's, see "The Temporal databases").
 The server also has one superuser, `af_bootstrap`. Only the init script and recovery use it, and only on the local socket
 inside the container (its network `pg_hba` line is a reject). No service, script, backup or person uses it in daily work:
 the backup and the restore check run as `af_backup`; only the scratch container of a restore check uses the superuser, to
-restore into a database nobody else reads.
+restore the application dump into a database nobody else reads (the Temporal dumps are restored as `af_temporal`).
 
 | Account | Rights |
 |---|---|
@@ -704,22 +704,37 @@ poll, takes the `pending` rows of `poll_answer_requests` and confirms or refuses
   preceded by an automatic backup, and its documented rollback is restore from that backup into a new database.
 - A failed migration leaves the previous schema (transaction) and the services unstarted; this is the failure scenario
   "migration error" and its check.
-- Backup (spec 18.1): `pg_dump` custom format of the application database, taken with `af_backup`, plus the artifact
-  files. Order: artifact files are copied first, then the dump, so every artifact row of the dump has its file (storage
-  keys are content-addressed and files are never changed). The two Temporal databases are dumped after the application
+- Backup (spec 18.1): `pg_dump` custom format of the application database, taken with `af_backup`. The tooling copies
+  no artifact files yet: `task_artifacts` rows are in the dump, their files (content-addressed, never changed) are not.
+  Copying them first, then the dump, so that every artifact row has its file, is open (see "Open, decided in its phase").
+  The two Temporal databases are dumped after the application
   database, each with `pg_dump` custom format as `af_temporal` and in its own snapshot (the one account that may read
   them), into `<name>.<database>.dump` files with a checksum each; the manifest lists them in an optional `temporal`
   section with the row counts read in the same snapshot. Both databases are in a backup or neither: a server that has
   only one is refused and repaired by the bootstrap command first, so a backup never quietly drops half of Temporal's
   history. The Temporal dumps are not one snapshot with the application dump; the reconciliation below covers that gap.
-  A backup is not proof: the restore check loads it into a separate environment, restores the Temporal dumps into the
-  empty databases that init made there (owned by `af_temporal`), runs the migrations to head, checks foreign keys, row
-  counts of both kinds of database, artifact checksums, and the reconciliation below. Restore does the same into a new
-  project.
+  A backup is not proof: the restore check loads it into a separate environment, restores the Temporal dumps as
+  `af_temporal` into the empty databases that init made there, and proves, per property:
+  - the files: the dump, every Temporal dump and the manifest (the completion marker) by content and sha256;
+  - the foreign keys and the row counts of both kinds of database against the manifest (a key the backup recorded as
+    NOT VALID may restore NOT VALID; one recorded valid must not);
+  - the server image and major version against the manifest;
+  - the owner of the restored Temporal objects (tables, sequences, schemas): all `af_temporal`, as in the live system;
+  - the migrations: after the comparison it runs the migrations to head over the restored database and fails when the
+    recorded history differs from the migration files.
+
+  The check does not prove two things, and does not claim to. Artifact checksums: there are no artifact files in a
+  backup (above), so the only checksums are those of the backup's own files. Reconciliation: it needs a running Temporal
+  server and the owner's decision, so it is the operator step below, not part of the check; the guarantee that a replay
+  is safe is in the idempotency of the writers (below). Restore does the same comparisons into a new project; the
+  migrations to head are not run there, they are the next step of the switch-over (`recovery.md`). A manifest without a
+  `temporal` section next to Temporal dump files of its own name is refused, so a Temporal history cannot be dropped
+  unnoticed.
 - Reconciliation after a restore (scenario D): a restored database may lag Temporal. Outbox rows that were `done` after
   the backup are unknown, so decisions may be redelivered; this is safe because the Update id is the decision id (1:1 with its outbox row) and the
   workflow checks `used` from the decision row. `PersistTaskEvent` is idempotent by `(task_id, dedupe_key)`, so the
-  workflow replays what the projection lacks. A decision confirmed to an owner after the backup point is lost with it:
+  workflow replays what the projection lacks (the code: `persist-task-event.ts`, the `(task_id, dedupe_key)` conflict rule in
+  `db/repo/decisions.ts`, and the skip of an already applied or refused decision in `outbox-relay.ts`). A decision confirmed to an owner after the backup point is lost with it:
   the restore procedure says so and lists the owner's decisions by the Temporal history.
 
 ## Open, decided in its phase
@@ -727,3 +742,4 @@ poll, takes the `pending` rows of `poll_answer_requests` and confirms or refuses
 | Point | Why it is the owner's | Phase | Until then |
 |---|---|---|---|
 | Interval at which an open notice is repeated (`notice.repeatHours`) | what the owner sees and how often | 6 (Telegram client) | never repeated while open |
+| Copy of the artifact files into a backup, and their checksum check in the restore check | where the files live and how long a backup keeps them is a storage and cost choice | with the artifact store | a backup holds the artifact rows only; the files are not covered |

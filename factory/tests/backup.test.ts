@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { copyFile, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 import { restrictDirectory } from "../deploy/acl.ts";
 import { backup, type Manifest } from "../deploy/backup/backup.ts";
-import { restoreCheck, startScratch, type ScratchServer } from "../deploy/backup/restore-check.ts";
+import { compareTemporalRestored, restoreCheck, startScratch, verifyBackupFiles, type ScratchServer } from "../deploy/backup/restore-check.ts";
 import { psql, run } from "../deploy/lib.ts";
 import { OwnedDir } from "../deploy/owned.ts";
 import { createTestStack, leftovers, type TestStack } from "./helpers.ts";
@@ -318,6 +319,130 @@ describe("backup and restore check", () => {
 		const result = await check(copy.manifestPath);
 		assert.equal(result.ok, false);
 		assert.match(result.problems.join("\n"), /public\.child: 199 rows in the backup, 200 after restore/);
+	});
+
+	// A manifest of the good backup, changed by `change`, in a copy of the backup directory.
+	const editedBackup = async (name: string, change: (manifest: Record<string, unknown>) => Record<string, unknown>) => {
+		const copy = await copyBackup(name);
+		const manifest = JSON.parse(await readFile(copy.manifestPath, "utf8")) as Record<string, unknown>;
+		await writeFile(copy.manifestPath, JSON.stringify(change(manifest)));
+		return copy;
+	};
+
+	// A backup of the test stack while `setup` holds, with `teardown` run afterwards whatever happened (the stack is shared).
+	const backupWhile = async (name: string, setup: () => Promise<void>, teardown: () => Promise<void>) => {
+		try {
+			await setup();
+			return await backup({ project: stack.project, target: join(work, name) });
+		} finally {
+			await teardown();
+		}
+	};
+
+	it("restore check restores the Temporal dumps as af_temporal and lists the migrations it applied to the restored database", async () => {
+		const result = await check(good.manifestPath);
+		assert.deepEqual(result.problems, []);
+		const files = (await readdir(fileURLToPath(new URL("../db/migrations/", import.meta.url)))).filter((name) => name.endsWith(".sql")).sort();
+		assert.ok(files.length > 0);
+		assert.deepEqual(result.migrated, files);
+	});
+
+	it("restore check fails when the restored migration history does not match the migration files", async () => {
+		const made = await backupWhile(
+			"badhistory",
+			async () => {
+				await psql(stack.container, "af_migrator", [
+					"CREATE TABLE public.af_migrations (number integer PRIMARY KEY, name text NOT NULL, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());",
+					"INSERT INTO public.af_migrations (number, name, sha256) VALUES (1, 'not_the_first_migration.sql', 'abc');",
+				].join("\n"));
+			},
+			async () => {
+				await psql(stack.container, "af_migrator", "DROP TABLE IF EXISTS public.af_migrations;");
+			},
+		);
+		const result = await check(made.manifestPath);
+		assert.equal(result.ok, false);
+		assert.match(result.problems.join("\n"), /migrations to head failed: applied migration name changed: not_the_first_migration\.sql/);
+	});
+
+	it("restore check names an object of a Temporal database that another role than af_temporal owns", async () => {
+		await scratch.prepare();
+		await psql(scratch.container, "af_bootstrap", "CREATE TABLE stray (id int); CREATE SEQUENCE stray_seq; CREATE SCHEMA stray_schema;", { database: TEMPORAL_DATABASES[0] });
+		const problems = (await compareTemporalRestored(scratch.container, good.manifest)).join("\n");
+		assert.match(problems, new RegExp(`${TEMPORAL_DATABASES[0]}: table public\\.stray is owned by af_bootstrap, not af_temporal`));
+		assert.match(problems, new RegExp(`${TEMPORAL_DATABASES[0]}: sequence public\\.stray_seq is owned by af_bootstrap, not af_temporal`));
+		assert.match(problems, new RegExp(`${TEMPORAL_DATABASES[0]}: schema stray_schema is owned by af_bootstrap, not af_temporal`));
+	});
+
+	it("restore check fails on a Temporal dump whose objects another role than af_temporal owns (the restore runs as af_temporal)", async () => {
+		const database = TEMPORAL_DATABASES[0];
+		const made = await backupWhile(
+			"wrongowner",
+			async () => {
+				await psql(stack.container, "af_bootstrap", `CREATE TABLE stray (id int); GRANT SELECT ON stray TO af_temporal;`, { database });
+			},
+			async () => {
+				await psql(stack.container, "af_bootstrap", "DROP TABLE IF EXISTS stray;", { database });
+			},
+		);
+		const result = await check(made.manifestPath);
+		assert.equal(result.ok, false);
+		assert.match(result.problems.join("\n"), /af_bootstrap/);
+	});
+
+	it("restore check passes a foreign key the backup recorded as not validated, and fails one recorded valid that restores not validated", async () => {
+		const made = await backupWhile(
+			"notvalid",
+			async () => {
+				await psql(stack.container, "af_migrator", "ALTER TABLE child ADD CONSTRAINT child_parent_nv FOREIGN KEY (parent_id) REFERENCES parent (id) NOT VALID;");
+			},
+			async () => {
+				await psql(stack.container, "af_migrator", "ALTER TABLE child DROP CONSTRAINT IF EXISTS child_parent_nv;");
+			},
+		);
+		const nv = made.manifest.foreignKeys.find((fk) => fk.name === "child_parent_nv");
+		assert.equal(nv?.validated, false);
+		const healthy = await check(made.manifestPath);
+		assert.deepEqual(healthy.problems, []);
+		assert.equal(healthy.ok, true);
+
+		const dir = join(work, "notvalid");
+		const lying = JSON.parse(await readFile(made.manifestPath, "utf8")) as Manifest;
+		const copyDir = join(work, "notvalid-lying");
+		await mkdir(copyDir);
+		for (const file of await readdir(dir)) await copyFile(join(dir, file), join(copyDir, file));
+		const manifestFile = made.manifestPath.slice(dir.length + 1);
+		await writeFile(join(copyDir, manifestFile), JSON.stringify({ ...lying, foreignKeys: lying.foreignKeys.map((fk) => ({ ...fk, validated: true })) }));
+		const result = await check(join(copyDir, manifestFile));
+		assert.equal(result.ok, false);
+		assert.match(result.problems.join("\n"), /foreign key not validated after restore: .*child_parent_nv/);
+	});
+
+	it("restore check refuses a manifest without a temporal section that sits next to Temporal dump files of its own backup", async () => {
+		const copy = await editedBackup("notemporal", ({ temporal: _dropped, ...rest }) => rest);
+		const result = await check(copy.manifestPath);
+		assert.equal(result.ok, false);
+		const text = result.problems.join("\n");
+		for (const database of TEMPORAL_DATABASES) assert.match(text, new RegExp(`\\.${database}\\.dump is in the backup directory but the manifest has no temporal section`));
+	});
+
+	it("a manifest without a temporal section is fine when the Temporal dumps next to it belong to another backup", async () => {
+		const copy = await editedBackup("otherbackup", ({ temporal: _dropped, ...rest }) => rest);
+		// The Temporal dump files in the directory get the name of another backup (a different stamp and id).
+		for (const file of await readdir(copy.dir)) {
+			if (TEMPORAL_DATABASES.some((database) => file.includes(`.${database}.dump`))) {
+				await rename(join(copy.dir, file), join(copy.dir, file.replace(/^af-\d{8}T\d{6}Z-[0-9a-f]{8}/, "af-20000101T000000Z-00000000")));
+			}
+		}
+		const verified = await verifyBackupFiles(copy.manifestPath);
+		assert.deepEqual(verified.temporalDumps, []);
+	});
+
+	it("restore check fails when the manifest's image is not the scratch server's image", async () => {
+		const copy = await editedBackup("otherimage", (manifest) => ({ ...manifest, image: "pgvector/pgvector:0.0.0-other" }));
+		const result = await check(copy.manifestPath);
+		assert.equal(result.ok, false);
+		assert.match(result.problems.join("\n"), /server image differs: backup pgvector\/pgvector:0\.0\.0-other, scratch pgvector\/pgvector:/);
 	});
 
 	// Last: closes the shared scratch server, then lists by its run label (the listing must succeed to count as empty).

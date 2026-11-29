@@ -4,25 +4,29 @@
 //
 // Steps: verify the backup files (every completion artifact is required and checked by content); start a scratch server
 // (same image, same compose file, own project name, own throw-away secrets, a free loopback port); restore the dump into
-// an empty database there; compare the row counts and the foreign keys with the manifest; remove the scratch server
-// whatever happened. The scratch server is the one place the superuser is used (over its local socket): it holds no data
-// of the real stack. Exits 1 on any difference or error, listing every problem found.
+// an empty database there (the Temporal dumps as af_temporal, the owner they have in the live system); compare the row
+// counts, the foreign keys (a key the backup recorded as NOT VALID may restore NOT VALID), the server's image and major
+// version and, for Temporal, the owner of every restored object with the manifest; run the migrations to head over the
+// restored database; remove the scratch server whatever happened. The scratch server is the one place the superuser is
+// used (over its local socket, for the application dump and the comparison): it holds no data of the real stack. Exits 1
+// on any difference or error, listing every problem found.
 //
 // The pieces that restore.ts (the real recovery command) shares with the check live here, so both do the same thing:
 // verifyBackupFiles, restoreDump, applyDatabaseGrants and compareCatalog.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { parseCliArgs, reportCliFailure } from "../cli-args.ts";
 import { createSecrets } from "../setup-secrets.ts";
 import { applyTemporalSql } from "../bootstrap-temporal.ts";
-import { TEMPORAL_DATABASES } from "../init-postconditions.ts";
+import { TEMPORAL_DATABASES, TEMPORAL_ROLE } from "../init-postconditions.ts";
+import { migrate } from "../../db/migrate.ts";
 import { MANIFEST_FORMAT, streamDump, type DumpFile, type Manifest } from "./backup.ts";
-import { DATABASE, FOREIGN_KEYS_SQL, ROW_COUNTS_SQL, execArgs, freePort, newRunId, psql, removeOwned, startStack, type ForeignKey } from "../lib.ts";
+import { DATABASE, FOREIGN_KEYS_SQL, ROW_COUNTS_SQL, execArgs, freePort, newRunId, psql, removeOwned, runChecked, startStack, type ForeignKey } from "../lib.ts";
 import { OwnedDir } from "../owned.ts";
 
 // The names a finished backup has (backup.ts): <stamp>-<8 hex>. Only the final manifest counts; a `.partial` is not one.
@@ -43,6 +47,9 @@ export interface RestoreCheckOptions {
 export interface RestoreCheckResult {
 	readonly ok: boolean;
 	readonly problems: string[];
+	// The migrations the check applied to the restored database ("migrations to head"): empty when the restored database was
+	// already at head. Absent when the check stopped before that step.
+	readonly migrated?: string[];
 }
 
 const sha256OfFile = async (file: string): Promise<string> => {
@@ -174,6 +181,18 @@ const dumpFileProblems = async (dumpPath: string, dump: DumpFile, label: string)
 	return problems;
 };
 
+// A manifest with no `temporal` section next to Temporal dump files of the same backup (same <stamp>-<8 hex> as the
+// application dump) is a backup that would silently drop the Temporal databases: the section was removed or never
+// written. Each such file is a problem. Dumps of other backups in the directory share no stem and are none of this
+// manifest's business.
+const unlistedTemporalDumps = async (directory: string, manifest: Manifest): Promise<string[]> => {
+	const stem = basename(manifest.dump.file).replace(/\.dump$/, "");
+	const names = new Set(await readdir(directory));
+	return TEMPORAL_DATABASES.map((database) => `${stem}.${database}.dump`)
+		.filter((name) => names.has(name))
+		.map((name) => `${name} is in the backup directory but the manifest has no temporal section`);
+};
+
 // Verifies the files of a backup and returns what restore needs. Rejects with the full list of problems when anything
 // is missing or wrong: the manifest (shape and every field), the dump (present, not empty, size and sha256 as the
 // manifest says) and the checksum file (required, exactly "<64 hex>  <dump file>\n", with the real sum), and the same
@@ -184,6 +203,7 @@ export const verifyBackupFiles = async (manifestPath: string): Promise<VerifiedB
 	const manifest = await readManifest(path);
 	const dumpPath = join(dirname(path), basename(manifest.dump.file));
 	const problems = await dumpFileProblems(dumpPath, manifest.dump, "");
+	if (manifest.temporal === undefined) problems.push(...(await unlistedTemporalDumps(dirname(path), manifest)));
 	const temporalDumps: TemporalDumpPath[] = [];
 	for (const entry of manifest.temporal?.databases ?? []) {
 		const temporalPath = join(dirname(path), basename(entry.dump.file));
@@ -212,10 +232,14 @@ export interface RestoreDumpHooks {
 // ends both) and hashes THE BYTES THAT pg_restore CONSUMES while they pass. The restore counts only when those bytes are
 // the ones the manifest names: a file that changed after verifyBackupFiles read it is caught here, because the check
 // is on what was consumed, not on an earlier read of the same path. Resolves with an error text ("" on success).
-export const restoreDump = async (container: string, dumpPath: string, expected: DumpDigestExpectation, hooks: RestoreDumpHooks = {}, database: string = DATABASE): Promise<string> => {
-	const program = `pg_restore --exit-on-error --no-password -U af_bootstrap -d ${database}`;
+//
+// `role` is the account the restore runs as. The application database is restored as the superuser (its dump carries the
+// ownership of af_migrator's objects, which only a superuser may set); a Temporal database is restored as af_temporal,
+// the role that owns it in the live system, so that a dump holding an object of any other owner is refused here.
+export const restoreDump = async (container: string, dumpPath: string, expected: DumpDigestExpectation, hooks: RestoreDumpHooks = {}, database: string = DATABASE, role: string = "af_bootstrap"): Promise<string> => {
+	const program = `pg_restore --exit-on-error --no-password -U ${role} -d ${database}`;
 	await hooks.beforeFeed?.();
-	const child = spawn("docker", execArgs(container, "af_bootstrap", program), { stdio: ["pipe", "ignore", "pipe"] });
+	const child = spawn("docker", execArgs(container, role, program), { stdio: ["pipe", "ignore", "pipe"] });
 	let stderr = "";
 	child.stderr.on("data", (chunk: Buffer) => {
 		stderr += chunk.toString("utf8");
@@ -256,11 +280,12 @@ export const applyDatabaseGrants = async (container: string): Promise<void> => {
 	]);
 };
 
-// Restores each Temporal dump into its database (made by init, owned by af_temporal; the dump carries the ownership of
-// its objects). Resolves with the first error text, "" when all went through.
+// Restores each Temporal dump into its database (made by init, owned by af_temporal) AS af_temporal, the role that owns
+// the objects in the live system (deployment.md, "Temporal in backup and recovery"). Resolves with the first error text,
+// "" when all went through.
 export const restoreTemporalDumps = async (container: string, dumps: readonly TemporalDumpPath[], hooks: RestoreDumpHooks = {}): Promise<string> => {
 	for (const entry of dumps) {
-		const error = await restoreDump(container, entry.path, entry.dump, hooks, entry.database);
+		const error = await restoreDump(container, entry.path, entry.dump, hooks, entry.database, TEMPORAL_ROLE);
 		if (error) return `${entry.database}: ${error}`;
 	}
 	return "";
@@ -288,7 +313,10 @@ export const compareCatalog = (manifest: Manifest, counts: Record<string, number
 	const actualKeys = new Set(keys.map(keyOf));
 	for (const key of expectedKeys) if (!actualKeys.has(key)) problems.push(`foreign key missing after restore: ${key}`);
 	for (const key of actualKeys) if (!expectedKeys.has(key)) problems.push(`foreign key not in the manifest: ${key}`);
-	for (const fk of keys) if (!fk.validated) problems.push(`foreign key not validated after restore: ${fk.table} ${fk.name}`);
+	// A key the backup recorded as NOT VALID restores NOT VALID: that is the same state, not a defect of the restore. Only a
+	// key the backup recorded as valid that restores not validated is one.
+	const recordedValid = new Map(manifest.foreignKeys.map((fk) => [keyOf(fk), fk.validated]));
+	for (const fk of keys) if (!fk.validated && recordedValid.get(keyOf(fk)) === true) problems.push(`foreign key not validated after restore: ${fk.table} ${fk.name}`);
 	return problems;
 };
 
@@ -297,15 +325,18 @@ export const compareRestored = async (container: string, manifest: Manifest): Pr
 	const problems: string[] = [];
 	const major = (versionNum: number): number => Math.floor(versionNum / 10_000);
 	// Three independent reads of the restored database: asked side by side, not one after another.
-	const [versionText, countsText, keysText] = await Promise.all([
+	const [versionText, countsText, keysText, image] = await Promise.all([
 		psql(container, "af_bootstrap", "SELECT current_setting('server_version_num');"),
 		psql(container, "af_bootstrap", ROW_COUNTS_SQL),
 		psql(container, "af_bootstrap", FOREIGN_KEYS_SQL),
+		runChecked("docker", ["inspect", "--format", "{{.Config.Image}}", container]),
 	]);
 	const restoredNum = Number(versionText);
 	if (major(restoredNum) !== major(manifest.serverVersionNum)) {
 		problems.push(`server major version differs: backup ${manifest.serverVersion}, scratch ${restoredNum}`);
 	}
+	// The same image, as the manifest names it (tag and digest): another build of the server is another restore target.
+	if (image.trim() !== manifest.image) problems.push(`server image differs: backup ${manifest.image}, scratch ${image.trim()}`);
 	const counts = JSON.parse(countsText) as Record<string, number>;
 	const keys = JSON.parse(keysText) as ForeignKey[];
 	problems.push(...compareCatalog(manifest, counts, keys));
@@ -313,16 +344,66 @@ export const compareRestored = async (container: string, manifest: Manifest): Pr
 	return problems;
 };
 
-// The Temporal databases of a restored server against the manifest's row counts (read as the superuser over the socket).
-// Nothing to compare when the backup has no Temporal section. A Temporal database that has data the manifest does not
-// know, or lost a table it names, is a problem like in the application database.
+// Every object of a Temporal database that is not owned by af_temporal (docs/agent-factory/deployment.md "Restore"): the
+// live system's Temporal schema tool runs as af_temporal, so a restored object another role owns would be a different
+// server than the one the backup came from. System schemas and TOAST tables are not looked at; schema public belongs to
+// pg_database_owner (the database's owner) since PostgreSQL 15, which is af_temporal.
+// Relations (tables, sequences, views, indexes), functions, types and schemas are checked for their owner, the database
+// for its owner, and relations for a privilege granted to anyone but their owner.
+export const TEMPORAL_OWNERSHIP_SQL = `
+SELECT coalesce(json_agg(problem ORDER BY problem), '[]'::json) FROM (
+  SELECT format('%s %s.%s is owned by %s, not ${TEMPORAL_ROLE}',
+           CASE c.relkind WHEN 'r' THEN 'table' WHEN 'p' THEN 'table' WHEN 'S' THEN 'sequence' WHEN 'v' THEN 'view'
+             WHEN 'm' THEN 'materialized view' WHEN 'i' THEN 'index' WHEN 'I' THEN 'index' WHEN 'f' THEN 'foreign table'
+             ELSE 'relation' END, n.nspname, c.relname, pg_get_userbyid(c.relowner)) AS problem
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%'
+     AND c.relkind <> 'c' AND pg_get_userbyid(c.relowner) <> '${TEMPORAL_ROLE}'
+  UNION ALL
+  SELECT format('function %s.%s is owned by %s, not ${TEMPORAL_ROLE}', n.nspname, p.proname, pg_get_userbyid(p.proowner))
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%'
+     AND pg_get_userbyid(p.proowner) <> '${TEMPORAL_ROLE}'
+  UNION ALL
+  SELECT format('type %s.%s is owned by %s, not ${TEMPORAL_ROLE}', n.nspname, t.typname, pg_get_userbyid(t.typowner))
+    FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%'
+     AND t.typtype IN ('e', 'd', 'r', 'm') AND pg_get_userbyid(t.typowner) <> '${TEMPORAL_ROLE}'
+  UNION ALL
+  SELECT format('schema %s is owned by %s, not ${TEMPORAL_ROLE}', nspname, pg_get_userbyid(nspowner))
+    FROM pg_namespace
+   WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp%'
+     AND pg_get_userbyid(nspowner) NOT IN ('${TEMPORAL_ROLE}', 'pg_database_owner')
+  UNION ALL
+  SELECT format('database %s is owned by %s, not ${TEMPORAL_ROLE}', datname, pg_get_userbyid(datdba))
+    FROM pg_database WHERE datname = current_database() AND pg_get_userbyid(datdba) <> '${TEMPORAL_ROLE}'
+  UNION ALL
+  SELECT format('relation %s.%s has a privilege granted to %s, not only to ${TEMPORAL_ROLE}', n.nspname, c.relname,
+           CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END)
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, aclexplode(c.relacl) a
+   WHERE c.relacl IS NOT NULL AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%'
+     AND a.grantee <> c.relowner
+) found;`;
+
+// The Temporal databases of a restored server against the manifest's row counts and the owner of their objects (read as
+// the superuser over the socket). Nothing to compare when the backup has no Temporal section. A Temporal database that
+// has data the manifest does not know, or lost a table it names, is a problem like in the application database; so is an
+// object af_temporal does not own.
 export const compareTemporalRestored = async (container: string, manifest: Manifest): Promise<string[]> => {
 	const problems: string[] = [];
 	for (const entry of manifest.temporal?.databases ?? []) {
 		const countsText = await psql(container, "af_bootstrap", ROW_COUNTS_SQL, { database: entry.database });
 		problems.push(...compareRowCounts(entry.rowCounts, JSON.parse(countsText) as Record<string, number>, `${entry.database}: `));
+		const foreign = JSON.parse(await psql(container, "af_bootstrap", TEMPORAL_OWNERSHIP_SQL, { database: entry.database })) as string[];
+		problems.push(...foreign.map((problem) => `${entry.database}: ${problem}`));
 	}
 	return problems;
+};
+
+// The URL of the scratch server for the migration runner: af_migrator, its password from the scratch's own secret file.
+const migratorUrl = async (scratch: ScratchServer): Promise<string> => {
+	const password = (await readFile(join(scratch.secretsDir, "af_migrator"), "utf8")).replace(/[\r\n]+$/, "");
+	return `postgres://af_migrator:${encodeURIComponent(password)}@127.0.0.1:${scratch.port}/${DATABASE}`;
 };
 
 export const restoreCheck = async (options: RestoreCheckOptions): Promise<RestoreCheckResult> => {
@@ -347,7 +428,16 @@ export const restoreCheck = async (options: RestoreCheckOptions): Promise<Restor
 		if (temporalError) return { ok: false, problems: [temporalError] };
 		await applyDatabaseGrants(scratch.container);
 		const problems = await compareRestored(scratch.container, manifest);
-		return { ok: problems.length === 0, problems };
+		// The migrations to head, as the live system runs them (db/migrate.ts as af_migrator over TCP): a restored history that
+		// does not match the migration files on disk (a changed, missing or out of order migration) fails here, and what the
+		// backup was missing is applied and listed. Run after the comparison: it changes the restored data.
+		let migrated: string[] = [];
+		try {
+			migrated = await migrate({ url: await migratorUrl(scratch) });
+		} catch (error) {
+			problems.push(`migrations to head failed: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		return { ok: problems.length === 0, problems, migrated };
 	} catch (error) {
 		return { ok: false, problems: [error instanceof Error ? error.message : String(error)] };
 	} finally {
@@ -362,6 +452,10 @@ export interface ScratchServer {
 	readonly container: string;
 	readonly project: string;
 	readonly runId: string;
+	/** The host port the server is published on (the migration runner reaches it over TCP as af_migrator). */
+	readonly port: number;
+	/** The private directory that holds this server's secret files. */
+	readonly secretsDir: string;
 	prepare(): Promise<void>;
 	close(): Promise<void>;
 }
@@ -392,11 +486,14 @@ export const startScratch = async (prefix: string): Promise<ScratchServer> => {
 		createSecrets(secretsDir);
 		await secrets.adoptChildren();
 		recorded = true;
-		const container = await startStack({ project, secretsDir, port: await freePort(), runId });
+		const port = await freePort();
+		const container = await startStack({ project, secretsDir, port, runId });
 		return {
 			container,
 			project,
 			runId,
+			port,
+			secretsDir,
 			close,
 			prepare: async () => {
 				if (dirty) {
@@ -420,7 +517,7 @@ if (import.meta.main) {
 	try {
 		const { values } = parseCliArgs(process.argv.slice(2), { flags: { "--manifest": "value", "--prefix": "value" }, required: ["--manifest"] });
 		const result = await restoreCheck({ manifestPath: values["--manifest"] as string, prefix: values["--prefix"] });
-		if (result.ok) console.log("restore check passed: checksum, row counts and foreign keys match the backup (the Temporal databases too, when it holds them)");
+		if (result.ok) console.log(`restore check passed: checksum, row counts, foreign keys and image match the backup (the Temporal databases and their owner too, when it holds them); migrations to head ran (${result.migrated?.length ?? 0} applied)`);
 		else {
 			console.error("restore check FAILED:");
 			for (const problem of result.problems) console.error(`  - ${problem}`);

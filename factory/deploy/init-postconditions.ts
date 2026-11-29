@@ -477,7 +477,7 @@ export const buildChecks = (withTemporal: boolean): readonly Check[] => [
 					name: `authentication: a login as ${TEMPORAL_ROLE} over TCP with a password that is in no secret file is refused`,
 					covers: [],
 					role: TEMPORAL_ROLE,
-					database: TEMPORAL_ROLE,
+					database: TEMPORAL_DATABASES[0],
 					wrongPassword: true,
 				},
 			]

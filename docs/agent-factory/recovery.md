@@ -40,8 +40,11 @@ empty directory, and the applications must receive the new passwords.
 
 ## Before relying on a backup
 
-Run the restore check on it (`deployment.md` "Restore check"). Exit 0 means the file restores into a clean server and
-the row counts and foreign keys equal those recorded at backup time. The newest backup is checked right after it is
+Run the restore check on it (`deployment.md` "Restore check"). Exit 0 means the files match their checksums, the dump
+restores into a clean server (the Temporal dumps as `af_temporal`, so every Temporal object has its live owner), the row
+counts, foreign keys and server image equal those recorded at backup time, and the migrations run to head over the
+restored database. It does not check artifact files (a backup holds none yet) and does not reconcile with Temporal;
+that is step 4 below. The newest backup is checked right after it is
 taken, and again before a real restore. Check the secrets directory too, without changing it:
 
 `node factory/deploy/setup-secrets.ts --check $secrets`
@@ -72,9 +75,10 @@ uses a passfile that exists only while the command runs.
    The paths must be absolute, because npm runs the script inside `factory/`. The command verifies the checksum file and the
    manifest by content, starts the new project from an empty volume (init creates the roles and empty databases, the
    Temporal ones included), restores the dump with `pg_restore --exit-on-error` (an object that already exists stops
-   it), restores the Temporal dumps of the backup into the empty Temporal databases the same way, re-applies the
-   database-level rights that a dump does not carry, and compares row counts and foreign keys with the manifest (and the
-   row counts of every Temporal table). On
+   it), restores the Temporal dumps of the backup into the empty Temporal databases the same way, as `af_temporal`,
+   re-applies the database-level rights that a dump does not carry, and compares row counts, foreign keys and server image
+   with the manifest (and the row counts and the owner of every Temporal table). It does not run the migrations; see
+   step 4. On
    success it prints `restored and verified in project agent-factory-restored-<hex> (loopback port <n>); the old stack
    was not touched` and keeps the project running. On failure it removes only what carries its own run label and
    prints the problems; exit code 1 (2 on a usage error). It never touches the old stack. Write the project name down
@@ -103,6 +107,10 @@ uses a passfile that exists only while the command runs.
    Wait until this prints `healthy` (run it again until it does), and point the applications at `127.0.0.1:55432`:
 
    `docker inspect --format '{{.State.Health.Status}}' "agent-factory-restored-$hex-postgres-1"`
+
+   If the backup is older than the code, bring the schema to head with the stack's own migration command (the restore
+   check proved that this works on this backup): with `$env:AF_SECRETS_DIR = $secrets` set, `node factory/db/migrate.ts`
+   prints `applied <name>` for each step it takes.
 
    Then reconcile the restored Temporal state with the application tables (`database.md` "The Temporal databases") and
    only then bring the Temporal server up in this project (the order of the Temporal part of a recovery is in "Temporal

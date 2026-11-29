@@ -810,9 +810,13 @@ given Temporal) is backed up as before, with no `temporal` section. A server tha
 before a backup is written, with the advice to repair it with `node factory/deploy/bootstrap-temporal.ts`.
 
 The restore check restores the Temporal dumps into the empty databases its scratch server made at its own init, as the
-role `af_temporal`, and compares the row counts with the manifest, exactly as it does for the application database;
-`restore.ts` does the same in the new project. A backup with a `temporal` section whose file is missing or whose checksum
-does not match is refused by content, like the application dump.
+role `af_temporal` (the owner the objects have in the live system, not the superuser), compares the row counts with the
+manifest, exactly as it does for the application database, and reads the owner of every restored table, sequence and
+schema: any object not owned by `af_temporal` fails the check. `restore.ts` does the same in the new project. A backup
+with a `temporal` section whose file is missing or whose checksum does not match is refused by content, like the
+application dump. A manifest without a `temporal` section that has `<name>.af_temporal.dump` or
+`<name>.af_temporal_visibility.dump` files next to it is refused too, so a Temporal history cannot be left out of a
+restore unnoticed.
 
 The three dumps are not one snapshot: the application database and the two Temporal databases are read at slightly
 different moments, so after a restore the workflow state that Temporal holds and the application tables it refers to
@@ -875,7 +879,9 @@ The manifest file name must be exactly `af-<UTC stamp>-<8 hex>.manifest.json` (a
 without the hex part is refused). The scratch project is named `af-restore-check-<hex>`; the `--prefix` argument followed by a name replaces the
 `af-restore-check` part, as a separate run of the same command with that argument added. The command verifies the manifest, the dump and the checksum file by content, starts
 a scratch server (own project `af-restore-check-<hex>`, own throw-away secrets in a temporary directory, a free
-loopback port), restores into it, compares major version, row counts and foreign keys, and removes the scratch server
+loopback port), restores into it, compares the server image and major version, row counts and foreign keys (a key the
+backup recorded as NOT VALID may restore NOT VALID; one recorded valid must restore valid), runs the migrations to head over
+the restored database (the recorded history must match the migration files), and removes the scratch server
 and its volume and network whatever happened. Everything it creates carries the label `af.run=<hex>` and removal
 selects only by that label, so nothing else on the machine can be removed. It takes about 40 seconds. Exit code 0
 means all matched; 1 lists the differences or errors; 2 means a usage error.
@@ -883,7 +889,10 @@ means all matched; 1 lists the differences or errors; 2 means a usage error.
 The check also covers the tables of the applied migrations: row counts and foreign keys are compared per table, so
 a backup of a migrated database is proven table by table. A backup with a `temporal` section is checked the same way for
 each Temporal database: its dump and checksum by content, the restore into the scratch server's empty Temporal
-databases, and the row counts.
+databases (as `af_temporal`, with the owner of every object checked), and the row counts.
+
+The check does not prove artifact checksums (a backup holds no artifact files yet, see `database.md`) and does not run
+the reconciliation with Temporal (it needs a running Temporal server; it is an operator step in `recovery.md`).
 
 ## Restore
 
@@ -893,7 +902,8 @@ root, with `$manifest` set as above:
 `npm --prefix factory run restore -- --manifest $manifest --secrets $secrets`
 
 A backup with a `temporal` section is restored into the new project's Temporal databases too, and their row counts are
-compared with the manifest. It picks a free loopback port itself; to choose one, run the same command with `--port` and a port number added at the end. The
+compared with the manifest, as the restore check does (same image, row counts, foreign keys and Temporal ownership
+checks); the migrations to head are not run by this command, they are a step of the switch-over. It picks a free loopback port itself; to choose one, run the same command with `--port` and a port number added at the end. The
 whole procedure, including the manual switch-over, is in `recovery.md`.
 
 ## Tests

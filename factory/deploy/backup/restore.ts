@@ -8,7 +8,10 @@
 // exists (a failed listing is an error, never "nothing there"), labels everything it creates with the run id, and on
 // failure removes only what carries that label. It does not name an existing project, and it never drops or empties a
 // database: the new server's init makes an empty application database and the dump is restored into that one. The same
-// holds for the Temporal databases of a backup that has them (init makes them empty, the dumps go into them).
+// holds for the Temporal databases of a backup that has them (init makes them empty, the dumps go into them, restored as
+// af_temporal, the owner they have in the live system). The proof is the restore check's comparison (row counts, foreign
+// keys, image, owner of the Temporal objects); the migrations to head are not run here: they are the next step of the
+// switch-over, run by the stack's own migration command (docs/agent-factory/recovery.md).
 //
 // The old stack and its volume are never touched, and no command removes the old volume. After success a person
 // switches over (docs/agent-factory/recovery.md): stop the old stack, start the new project on the real port.
@@ -76,7 +79,8 @@ export const restore = async (options: RestoreOptions): Promise<RestoreResult> =
 		const container = await startStack(stack);
 		const restoreError = await restoreDump(container, verified.dumpPath, verified.manifest.dump);
 		if (restoreError) throw new Error(restoreError);
-		// The Temporal databases the backup holds go into the empty ones the new server's init made (owned by af_temporal).
+		// The Temporal databases the backup holds go into the empty ones the new server's init made (owned by af_temporal),
+		// restored as af_temporal.
 		const temporalError = await restoreTemporalDumps(container, verified.temporalDumps);
 		if (temporalError) throw new Error(temporalError);
 		await applyDatabaseGrants(container);
