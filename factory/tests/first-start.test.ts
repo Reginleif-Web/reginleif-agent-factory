@@ -108,7 +108,7 @@ describe("first start", () => {
 		// starts and the gate holds the initialisation, the samplers attach and say they are ready, and only then does it begin.
 		const override = join(scratch, "gate.yml");
 		await writeFile(override, GATE_OVERRIDE);
-		await runChecked("docker", ownedComposeArgs(project, runId, "-f", override, "create"), { env });
+		await runChecked("docker", ownedComposeArgs(project, runId, "-f", override, "create", "postgres"), { env });
 		const created = (await ownedResources(runId)).containers;
 		assert.equal(created.length, 1);
 		container = created[0] as string;

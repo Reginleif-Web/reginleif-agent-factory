@@ -194,7 +194,7 @@ export type TaskEventWriter = Pick<ReturnType<typeof taskEventRepo>, "persist">;
 
 const projectTask = async (tx: PostgresJsDatabase<any>, taskId: string, p: TaskProjection): Promise<void> => {
 	const row = (await tx.select().from(tasks).where(eq(tasks.id, taskId)).for("no key update").limit(1))[0];
-	if (!row) throw new Error(`task ${taskId} not found`);
+	if (!row) throw new Error(["task", taskId, "not found"].join(" "));
 	const same = row.status === p.status && row.currentRevision === p.currentRevision && row.blockKind === p.blockKind && row.blockReason === p.blockReason
 		&& row.blockHandler === p.blockHandler && row.resumeTo === p.resumeTo && row.pauseRequested === p.pauseRequested && row.stopping === p.stopping
 		&& row.endUnconfirmed === p.endUnconfirmed && row.assignedAgentId === p.assignedAgentId;

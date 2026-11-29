@@ -253,11 +253,13 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 		return result;
 	};
 
-	const docker = (...args: string[]): Promise<string> => runChecked("docker", args);
+	// Only these two verbs run docker here, each as a literal array: neither can create an object (tests/owned-creation-guard.test.ts).
+	const dockerStart = (container: string): Promise<string> => runChecked("docker", ["start", container]);
+	const dockerStop = (container: string): Promise<string> => runChecked("docker", ["stop", container]);
 	const restartPostgresAndTemporal = async (): Promise<void> => {
-		await docker("start", postgresContainer);
+		await dockerStart(postgresContainer);
 		await waitHealthy(postgresContainer, RESTART_MS);
-		await docker("start", temporalContainer);
+		await dockerStart(temporalContainer);
 		await waitHealthy(temporalContainer, RESTART_MS);
 	};
 
@@ -337,8 +339,8 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 			// One decision is in the outbox, not delivered; the server goes away and comes back.
 			const first = await record(h.taskId, "add_feedback", "f3-key-feedback-1");
 			assert.equal(first.replayed, false);
-			await docker("stop", temporalContainer);
-			await docker("start", temporalContainer);
+			await dockerStop(temporalContainer);
+			await dockerStart(temporalContainer);
 			await waitHealthy(temporalContainer, RESTART_MS);
 
 			await delivered(first.body.id);
@@ -376,7 +378,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 				const handle = await startLifecycle(h);
 				await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
 
-				await docker("stop", postgresContainer);
+				await dockerStop(postgresContainer);
 				const key = "f4-key-accept-1";
 				const down = await approve(key);
 				const downBody = await down.text();
@@ -500,8 +502,8 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 		assert.equal(before0.status, "AWAITING_APPROVAL");
 
 		// The whole server stack is off: the workers (stopped above), Temporal and Postgres.
-		await docker("stop", temporalContainer);
-		await docker("stop", postgresContainer);
+		await dockerStop(temporalContainer);
+		await dockerStop(postgresContainer);
 		await restartPostgresAndTemporal();
 		const callsBefore = h.seen.length;
 

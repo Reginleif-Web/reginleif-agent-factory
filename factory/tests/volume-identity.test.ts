@@ -99,7 +99,7 @@ describe("volume identity: the doc proves the data volume before it acts on it",
 			// The stack's own: created by compose itself, not started.
 			const own = trackedProject(cleanups);
 			const options = { project: own.project, runId: own.runId, secretsDir, port };
-			await runChecked("docker", stackArgs(options, "create"), { env: stackEnv(options) });
+			await runChecked("docker", stackArgs(options, "create", "postgres"), { env: stackEnv(options) });
 			const ok = await runPs([`& $proveVolume '${own.project}'`], { prelude: [definition] });
 			assert.equal(ok.code, 0, ok.stderr);
 		} finally {

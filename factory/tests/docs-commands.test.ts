@@ -171,7 +171,7 @@ describe("docs: commands", () => {
 			const secretsDir = await newSecretsDir(cleanups);
 			const port = await freePort();
 			const options = { project, runId, secretsDir, port };
-			await runChecked("docker", stackArgs(options, "create"), { env: stackEnv(options) });
+			await runChecked("docker", stackArgs(options, "create", "postgres"), { env: stackEnv(options) });
 			await runContainer(runId, "--rm", "-v", `${project}_pgdata:/d`, "-e", "S=sentinel-of-the-copy", "alpine", "sh", "-c", "echo $S > /d/SENTINEL");
 			const scratch = await makeScratch("af-copyline-");
 			cleanups.add(() => disposeScratch(scratch));

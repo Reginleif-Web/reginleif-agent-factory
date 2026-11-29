@@ -109,7 +109,7 @@ uses a passfile that exists only while the command runs.
    server" below). Naming the service `temporal` starts the schema step
    first, which waits for the database and moves the restored schema forward if the backup was older than the images:
 
-   `docker compose -p "agent-factory-restored-$hex" -f factory/deploy/compose.yml -f factory/deploy/compose.run.yml up -d temporal`
+   `& $proveVolume "agent-factory-restored-$hex"; docker compose -p "agent-factory-restored-$hex" -f factory/deploy/compose.yml -f factory/deploy/compose.run.yml up -d temporal`
 
    From now on the project is `agent-factory-restored-<hex>`: every later command that names `agent-factory` (stop,
    start, `down`, and `backup.ts --project agent-factory`) must name this project instead, for example

@@ -261,7 +261,7 @@ describe("interrupted initialisation: a scratch project whose init script fails"
 		const port = await freePort();
 		const { project, runId } = trackedProject(cleanups);
 		const env = stackEnv({ project, secretsDir, port, runId });
-		await runChecked("docker", ownedComposeArgs(project, runId, "create"), { env });
+		await runChecked("docker", ownedComposeArgs(project, runId, "create", "postgres"), { env });
 		const created = (await ownedResources(runId)).containers;
 		assert.equal(created.length, 1);
 		container = created[0] as string;
