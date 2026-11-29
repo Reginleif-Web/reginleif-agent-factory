@@ -149,7 +149,7 @@ queue (call: the confirmation is the server's, so no channel can skip it).
 | `POST /agents`, `PATCH /agents/{id}`, `DELETE /agents/{id}` | O | Agent fields (no secret values; credential references only); `If-Match`; delete is soft. |
 | `GET /workers`, `GET /workers/{id}` | O R | Filters `status`, `platform`. `outdated` shows the contract version. |
 | `PATCH /workers/{id}` | O | `status: disabled\|online`, `concurrency_limit`. |
-| `POST /workers/register` | W | `machine_id`, `name`, `platform`, `capabilities`, `version`, `contract_version`. 200 with the worker id and the supported contract range. Repeating it is safe. A machine beyond the first is refused `409 queue_isolation_required` until the deployment declares the queue gateway (D28). |
+| `POST /workers/register` | W | `machine_id`, `name`, `platform`, `capabilities`, `version`, `contract_version`. 200 with the worker id, its `status` (`online`, or `outdated` when its contract version is outside the range, so it must upgrade) and the supported contract range. Repeating it is safe. A machine beyond the first is refused `409 queue_isolation_required` until the deployment declares the queue gateway (D28). |
 | `POST /workers/{id}/heartbeat` | W | `capabilities` (changed only), run ids alive. 200 with server time and token expiry. Own id only. |
 | `GET /tokens` | O | Prefix, role, bound worker, times; never the secret. |
 | `POST /tokens` | O | `name`, `role`, `worker_id`, `expires_at`. 201 with the secret, shown once. |
@@ -564,7 +564,7 @@ the writable columns and `If-Match`. Required fields are the table's `not null` 
 - **AgentCreate**: `name, provider, adapter_type, capabilities?, enabled?, concurrency_limit?, configuration?`;
   **AgentPatch** is the same, all optional.
 - **WorkerPatch**: `{status?: E(disabled|online), concurrency_limit?: int}`.
-- **WorkerRegister**: `{machine_id, name, platform, capabilities: json, version, contract_version}`; answers 200 `{worker_id,
+- **WorkerRegister**: `{machine_id, name, platform, capabilities: json, version, contract_version}`; answers 200 `{worker_id, status: E(online|outdated),
   contract_range: {min: string, max: string}}`. **Heartbeat**: `{capabilities?: json (only when changed), run_ids: uuid[]}`;
   answers 200 `{server_time: ts, token_expires_at: ts|null}`.
 - **TokenCreate**: `{name, role, worker_id?, expires_at?}` (and `owner_id`, `session_ref`, `run_id` where the role needs

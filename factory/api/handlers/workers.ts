@@ -1,6 +1,7 @@
 import type { HandlerDeps, HandlerRegistrar } from './shared.ts';
 import { apiRow, apiRows, id, query, response, writeAudit } from './shared.ts';
-import { isContractSupported } from '../../contracts/contract-range.ts';
+import { MachineRegistrationRefused } from '../../db/repo/workers.ts';
+import { contractRange, isContractSupported } from '../../contracts/contract-range.ts';
 import { CONTRACT_VERSION } from '../../contracts/contract-version.ts';
 
 export function registerWorkerHandlers(api: HandlerRegistrar, { repo, now = () => new Date(), queueGatewayEnabled = false, contractVersion = CONTRACT_VERSION }: HandlerDeps): void {
@@ -33,28 +34,29 @@ export function registerWorkerHandlers(api: HandlerRegistrar, { repo, now = () =
     const ownId = context.identity?.workerId;
     if (!ownId) return response(403, { code: 'forbidden' });
     // Registration updates the worker the token was issued for (never inserts), so one machine cannot get two rows.
-    const known = await repo.workers.list();
-    const own = known.find(worker => worker.id === ownId);
-    if (!own) return response(404, { code: 'not_found' });
-    if (own.machineId !== null && own.machineId !== input.machine_id) return response(409, { code: 'machine_mismatch' });
-    if (known.some(worker => worker.id !== ownId && worker.machineId === input.machine_id)) return response(409, { code: 'machine_conflict' });
-    // api.md:149, :676 and security.md:72 (T26): one machine only; a second one is refused with
-    // 409 queue_isolation_required until the deployment declares the queue gateway (D28). Registering
-    // an already bound machine again is safe (api.md:149), so only a new machine binding is refused.
-    const firstMachine = !known.some(worker => worker.id !== ownId && worker.machineId !== null);
-    if (own.machineId === null && !firstMachine && !queueGatewayEnabled) return response(409, { code: 'queue_isolation_required' });
-    const worker = await repo.transaction(async tx => {
-      const registered = await tx.workers.register({
-        id: ownId, machineId: input.machine_id,
-        name: input.name, platform: input.platform, capabilities: input.capabilities, version: input.version,
-        contractVersion: input.contract_version, status: isContractSupported(input.contract_version, contractVersion) ? 'online' : 'outdated', concurrencyLimit: own.concurrencyLimit,
+    // api.md (T26): one machine only; a second one is refused with 409 queue_isolation_required until the deployment declares the
+    // queue gateway (D28). The checks and the bind are one write under a lock in the repo (db/repo/workers.ts), never a read here.
+    const status = isContractSupported(input.contract_version, contractVersion) ? 'online' : 'outdated';
+    let worker;
+    try {
+      worker = await repo.transaction(async tx => {
+        const registered = await tx.workers.register({
+          id: ownId, machineId: input.machine_id,
+          name: input.name, platform: input.platform, capabilities: input.capabilities, version: input.version,
+          contractVersion: input.contract_version, status,
+        }, { allowSecondMachine: queueGatewayEnabled });
+        if (!registered) return null;
+        await writeAudit(tx, context, 'worker.register', 'worker', registered.id, 'ok', { machine_id: input.machine_id });
+        return registered;
       });
-      if (!registered) return null;
-      await writeAudit(tx, context, 'worker.register', 'worker', registered.id, 'ok', { machine_id: input.machine_id });
-      return registered;
-    });
+    } catch (error) {
+      if (error instanceof MachineRegistrationRefused) return response(409, { code: error.code });
+      throw error;
+    }
     if (!worker) return response(404, { code: 'not_found' });
-    return response(200, { worker_id: worker.id, contract_range: { min: String(worker.contractVersion), max: String(worker.contractVersion) } });
+    // The server's supported range (current and the one before it), and the status it judged: an outdated worker must upgrade.
+    const range = contractRange(contractVersion);
+    return response(200, { worker_id: worker.id, status, contract_range: { min: String(range.min), max: String(range.max) } });
   });
   api.register('POST', '/workers/{id}/heartbeat', async context => {
     const { params, body, identity } = context;
