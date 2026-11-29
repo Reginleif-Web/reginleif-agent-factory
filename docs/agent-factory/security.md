@@ -36,22 +36,28 @@ text only; never counted as a defence). A threat with only prompt text is listed
 | Generated files (rules, settings, policy written by Rig or Factory) | being regenerated | being edited by an agent in a task |
 | Temporal UI | diagnostics for the owner | being published |
 
-Borders that carry authentication: client to API (device session, see Roles), worker to API and Temporal (certificate plus token),
-Control Worker to Temporal (own certificate), relay to API (token with role relay), API to PostgreSQL (own account).
+Borders that carry authentication: client to API (device session, see Roles), worker to API and Temporal (a certificate the CA
+issued and did not revoke, plus token; the proxy checks the certificate and the method), relay to API (token with role relay),
+API to PostgreSQL (own account).
+Borders that do not: the Control Worker to Temporal and the owner's tools to Temporal, which use plaintext on loopback
+(127.0.0.1:7233) with no credential (D6). Temporal has no authorizer, and the Temporal UI (127.0.0.1:8233, profile `ui`) has no
+login. Both are published on loopback only, so any process of the same Windows user reaches them: it can start, signal or
+terminate a workflow, complete an activity and read every history, whatever the proxy allows a worker. This is covered by D13
+(and D4), not by a control (T8).
 There is no border between an agent and the Windows user who runs it (D4, D13).
 
 ## Threats
 
 | # | Threat (class) | Defence | Enforced in | Proof |
 |---|---|---|---|---|
-| T1 | Anyone reaching the Temporal frontend (no authorizer by default) | mTLS with required client certificates, private network, port not published | config | `deploy-ports`, S6 |
-| T2 | The worker's credentials start a workflow or send an Update | separate certificates and a proxy with a method allowlist: the worker may poll, heartbeat and complete activities; workflow-task polling and completion stay off the list (without it they were accepted in the trial) | config | S6 |
+| T1 | Anyone reaching the Temporal frontend (no authorizer by default) | from another machine: only the proxy is reachable (mTLS, a client certificate required, and only one the CA issued and did not revoke is let in), and Temporal's own port is published on loopback only, never on another address. From a process of the same Windows user: nothing; loopback Temporal and the UI carry no credential (D13, T8) | config | `deploy-ports` (nothing is published beyond loopback), S6 |
+| T2 | The worker's credentials start a workflow or send an Update | separate certificates and a proxy with a method allowlist: the worker may poll, heartbeat and complete activities; workflow-task polling and completion stay off the list (without it they were accepted in the trial). Holds for a connection through the proxy only; a process on the loopback port is T8 | config | S6 |
 | T3 | Forged decision: sent as a Temporal message, or as the answer to the workflow's own read of it | the Update carries only a decision id; the workflow reads the decision from PostgreSQL in a local activity (D28), so the read is never in a queue, and checks actor, revision and single use | code | `wf-forged-update`, `control-no-queue`, S6 |
 | T4 | Forged or replayed API call | token hash, role check on every route, unique idempotency key, revision check | code | `api-authz-matrix`, F6 |
-| T5 | An agent holding a deciding token | agent environment is built from an allowlist; no Temporal credential, no push credential, and no API token except one: the `registry` token, bound to one session or run, which can only search, open an inquiry, give a verdict, propose a draft, ask the rights check and file a right request; it decides nothing, activates nothing and gives itself no right | code | `env-allowlist`, `api-authz-matrix` |
+| T5 | An agent holding a deciding token | agent environment is built from an allowlist; no Temporal certificate is handed to it (Temporal on loopback needs none, so a process that dials 127.0.0.1:7233 is T8 and is not stopped here), no push credential, and no API token except one: the `registry` token, bound to one session or run, which can only search, open an inquiry, give a verdict, propose a draft, ask the rights check and file a right request; it decides nothing, activates nothing and gives itself no right | code | `env-allowlist`, `api-authz-matrix` |
 | T6 | An agent pushes or publishes | push and publication done by the worker after an owner decision; profile denies Git remote operations; no credentials in the agent environment | code plus profile | S3. Not stopped: saved credentials of the same Windows user (T8) |
 | T7 | An agent leaves its directory or uses a forbidden tool | permission mode, tool and directory lists (Claude), sandbox (Codex), worker checks of repository, directories, Git operations | profile plus code | S3, `path-escape` |
-| T8 | A process of the same Windows user reads files, saved credentials, the hub key, the worker's credentials | none in version one (D13); untrusted repositories must not run | undefended | none possible on one user |
+| T8 | A process of the same Windows user reads files, saved credentials, the hub key, the worker's credentials, or uses the loopback Temporal frontend and UI, which have no credential (D6) | none in version one (D13); untrusted repositories must not run | undefended | none possible on one user |
 | T9 | Local process speaks to the unauthenticated hub endpoints | fork adds a per-client key, a button press is checked against allowed users and works once | code in the fork | `hub-key`, `hub-once`. The unmodified hub stays open; a local process of the same user is T8 |
 | T10 | Replayed or forged Telegram button | the relay submits a decision only with the hub's press id and a Telegram user mapped to an owner (`owners.telegram_user_id`); each `press_id` works once (unique in `task_decisions`); expiry on an injected clock | code | `button-replay`, `relay-press-once` |
 | T11 | One stray press does something dangerous | second press in the same channel, a `confirmations` row issued by the API (see Dangerous operations, D23) | code | `second-confirm` |
@@ -69,7 +75,7 @@ There is no border between an agent and the Windows user who runs it (D4, D13).
 | T23 | Database or UI reachable from outside | only loopback or internal network binding | config | `deploy-ports` |
 | T24 | Backup exposes secrets | backups encrypted; key stored apart from the backup. Off-host copy needs a server | config | open until a server exists |
 | T25 | Device session theft, or reaching the API from outside the home network (D6, D33) | cleartext on loopback only; the API process never leaves loopback (it refuses a non-loopback bind): the TLS proxy (the PC's own certificate, pinned by the device) is what is published, on an address that defaults to loopback and is changed by the owner's switch, home network first, outside only by another switch; the device secret is in the system key storage, never in the build, cache, log or stream, and a session is revoked alone, at once | config plus code | `client-no-secret`, `client-approval`, `deploy-ports`; outside access open until a server exists |
-| T26 | A worker certificate takes another machine's activity and answers it with a forged result (the method allowlist does not see queue names; accepted in the S6 trial) | one machine only: the API refuses a second one until a gateway that binds a certificate to its own queues is in place (D28) | code | `second-machine-refused`; the gateway gets its own proof before it is switched on |
+| T26 | A worker certificate takes another machine's activity and answers it with a forged result (the method allowlist does not see queue names; accepted in the S6 trial) | one machine only: the API refuses a second one until a gateway that binds a certificate to its own queues is in place (D28). The proxy does not do that binding and is not meant to: it decides by identity and method, and the queue name is in the message body, which Envoy's rule does not read. With one machine every issued identity belongs to that machine, so the binding adds nothing now; with a second machine each certificate could poll the other's queue (residual risk, closed only by the gateway) | code | `second-machine-refused`; the gateway gets its own proof before it is switched on |
 | T27 | A record is used as a permission: similar text, a `decision` record or a search result makes the check let something through (G7, D31) | a right comes only from a `permission` record matched exactly (action, target, arguments, project); a refusal (guard or deny rule) wins and no record overrides it; similar text, a `decision` record, an unreadable call, a consumed `once` record and the search give nothing; a draft in conflict with the list of guards is refused activation, also for the owner (`guard_conflict`) | code | `permission-by-record`, `registry-authority` |
 | T28 | A forged press creates a wrong project record, or tries to make a permission (same Windows user, T8, D13) | the press names a poll the hub registered before sending, never text of its own, and is checked like a relay decision (T10: press id, mapped Telegram user, once); the category an agent gave is not trusted; only an offered option pressed in Telegram becomes active (G8); a `permission` record is made only by the owner's button, never by a poll press (the database refuses another source); every dangerous operation keeps its second press, with a record or a grant (D23); the result of a press is listed with its source | code; the forgery itself is undefended (T8) | `registry-capture`, `permission-second-press` |
 | T29 | Prompt injection through text in records: a record steers a later agent | only what the owner pressed or confirmed by the button binds (a poll's question, options and pressed option word for word; a draft's shown text); fields the owner was not shown (summary, tags) serve the search and never bind; a precedent is advice; a verdict `applies` cites a record, it does not copy its text into a command | code plus prompt | `registry-capture`, `registry-authority`. Injection into the agent's reading stays T13 |
@@ -122,7 +128,7 @@ from the PC.
 | Secret | Where it lives | Rotation |
 |---|---|---|
 | API tokens | hash in PostgreSQL; plain value shown once | owner creates a new token, old one revoked; two valid at once during a short overlap |
-| Worker certificate and key | Windows credential storage on the PC, restricted files on the server | reissue, restart worker; the old certificate is revoked on the authorizer |
+| Worker certificate and key | Windows credential storage on the PC, restricted files on the server | issue a new one for a new id and restart the worker; then `revoke` the old id (see Revoking a worker certificate below) |
 | Temporal CA and server certificates | server files, restricted rights | planned reissue before expiry; the expiry date is checked by diagnose |
 | PostgreSQL passwords (two accounts) | server secret files, never in Compose text | change on the server, restart the two consumers |
 | Hub per-client key | PC, restricted file | regenerate, restart hub and client |
@@ -131,7 +137,24 @@ from the PC.
 | Backup key | apart from the backups | rotate with a fresh backup |
 
 Never in PostgreSQL, events, logs or `state.json`. Proof: `secret-canary`, and `rotation-old-refused` (after rotation the
-old token and certificate are refused, the new ones work). A leak is handled by revoking first, then rotating.
+old token is refused; after a revoke and a proxy start the revoked certificate is refused, the new ones work). A leak is
+handled by revoking first, then rotating.
+
+### Revoking a worker certificate
+
+There is no certificate revocation list and no Temporal authorizer. The proxy accepts a worker certificate only when it is
+signed by the proxy's CA and its identity (`spiffe://agent-factory/worker/<id>`, one exact id per certificate) is in the
+allowlist. `certs.ts` keeps a registry of the ids it issued (`workers.json`, in the CA directory) and writes the allowlist
+(`workers.allow`) from it; the proxy reads the allowlist when it starts.
+
+- Issuing registers the id; a certificate the CA signed outside `certs.ts` is refused by the rule, as is one of another CA.
+- `revoke --id <id>` removes the id from the allowlist and keeps it in the registry as revoked: that id is never issued
+  again. It takes effect at the next proxy start (`docker compose up -d --force-recreate proxy`), which also drops the open
+  connections; until then the running proxy still accepts the id.
+- A certificate of an id that is still listed stays valid until it expires (90 days); a lost key of a listed id is cut
+  off only by revoking the id, so each worker has its own id and its own certificate.
+- Replacing the CA ends every certificate at once.
+- The worker's key is written where `--out` says and never into the CA directory (which holds `ca.key` only).
 
 ## Permission profiles and what they do not stop
 
@@ -151,14 +174,14 @@ Windows user or a container, which is not planned for version one.
 
 | Risk | Decision | Status |
 |---|---|---|
-| Same-user compromise (steals keys, accepts its own task through a stolen token) | D4, D13 | accepted; untrusted repositories must not run |
+| Same-user compromise (steals keys, accepts its own task through a stolen token) | D4, D13 | accepted, the loopback Temporal frontend and UI included (no credential, T8); untrusted repositories must not run |
 | Forged results between machines (T26) | D28 | absent with one machine; the gateway is a condition of the second |
 | Hub endpoints unauthenticated for the unmodified hub | D5 | fork fixes the Factory path only |
 | Failure notices and buttons stop when the PC is off | D5, D6 | open until a second hub on a server |
 | Decision recorded but not yet applied | D10 | by design; clients show the delivery state |
 | Release directory writable by the same user | D11, D13 | detected at start, not prevented |
 | Codex launcher survives a reboot looking alive | D3 | closed by the identity change; test T19 |
-| Cleartext traffic until TLS exists | D6 | acceptable only on loopback; any other address takes TLS (T25) |
+| Cleartext traffic until TLS exists | D6 | acceptable only on loopback (the Control Worker and the owner's tools reach Temporal on 127.0.0.1:7233 in plaintext); any other address takes TLS (T25) |
 | A lost or stolen device holds a live session until it is revoked | D33 | the owner revokes it from the PC or another device; the secret is in the system key storage |
 | Push through Google is an outside service | D33 | off until the owner orders it; Telegram and the open client deliver |
 | Automatic acceptance | architecture, last section | off; turning it on is a dangerous operation |
@@ -233,7 +256,10 @@ RESUME undoes it (call).
 - The specification asks for TLS and Temporal UI access control (15.3). TLS is the proxy of `deployment.md` ("TLS
   proxy"): mTLS for Temporal, server-only TLS for the API. The Temporal UI is published on loopback only and is not
   behind the proxy.
-- The proxy sees method names, not task queue names (T26), and has no revocation list: a worker certificate stops
-  working by expiry (90 days) or by replacing the CA. The owner's tools use the loopback Temporal port and are not on
-  the proxy's allowlist, so the allowlist never grants the owner anything. The proxy's own keys sit in the secrets
+- The proxy sees method names and the certificate's identity, not task queue names (T26), so it cannot bind a certificate
+  to a queue; with one machine (D28) that is not needed. It has no revocation list: a revoked id is dropped from the
+  allowlist and refused from the next proxy start, an id still listed works until its certificate expires (90 days), and
+  replacing the CA ends all of them (Revoking a worker certificate). The owner's tools and the Control Worker use the
+  loopback Temporal port in plaintext and are not on the proxy's allowlist, so the allowlist never grants the owner anything
+  and also never restricts a local process (T8). The proxy's own keys sit in the secrets
   directory with the same rights as the other secrets (Windows file rights only).

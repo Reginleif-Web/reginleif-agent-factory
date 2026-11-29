@@ -77,7 +77,8 @@ only (`AF_PG_PORT` changes the port). Restart policy `unless-stopped`. Idle memo
 Next to it the same compose file holds the Temporal services, started separately (see "Temporal server"): the
 one-shot schema step `temporal-setup` and the server `temporal` (`temporalio/server`, pinned by digest, published on
 `127.0.0.1:7233` only), and the web UI `temporal-ui`, which belongs to the compose profile `ui` and does not start unless
-that profile is asked for.
+that profile is asked for. Loopback is not a credential: the Temporal frontend and the UI have no authentication, so any
+process of the same Windows user can use them (`security.md` D13, D4, T8); only the TLS proxy checks an identity.
 
 Nothing else on the machine is touched: the stack neither uses nor removes other containers, volumes or networks.
 
@@ -649,7 +650,9 @@ way the Postgres image is:
 The ports of Postgres and Temporal are published on `127.0.0.1` only; the only service that can be published on another
 address is the TLS proxy ("TLS proxy", `AF_PROXY_BIND`). `AF_TEMPORAL_PORT` and `AF_TEMPORAL_UI_PORT` change the two host ports (the
 same way `AF_PG_PORT` does for Postgres). The Python and TypeScript SDK of the application connects to
-`127.0.0.1:7233`. The stack creates no namespace: the application registers its own.
+`127.0.0.1:7233`, and so does the Control Worker, in plaintext and without the proxy (`security.md` D6): the loopback
+port is the owner's, not a worker's. `factory/tests/deploy-ports.test.ts` fails when a port is published on any address
+but `127.0.0.1`. The stack creates no namespace: the application registers its own.
 
 **Start.** The `af_temporal` secret and the role and databases must exist (Install, or "Adding Temporal to an existing
 installation"). Then, from the repository root, with `AF_SECRETS_DIR` set as above:
@@ -723,8 +726,9 @@ loopback, so a loopback-bound API is not reachable from the container there; tha
 files are written into `proxy` under the secrets directory, the key files restricted the way the secrets directory is
 (a key file that cannot be restricted is not written), and nothing is overwritten: to issue again, remove the old file
 first. The algorithm is ECDSA P-256 with SHA-256; the lifetimes are 5 years for the CA, 1 year for the server
-certificate and 90 days for a worker certificate (a short life is the only way to retire a worker certificate, see
-"Rotation").
+certificate and 90 days for a worker certificate. A worker certificate works only while its id is in the allowlist
+(`workers.allow`, kept by the command from a registry of the ids it issued), so a certificate is retired by revoking its
+id, not by waiting ("Revoking").
 
 1. The CA, once. `ca.key` stays in this directory only; it is not given to the proxy container or to any worker:
 
@@ -736,14 +740,21 @@ certificate and 90 days for a worker certificate (a short life is the only way t
    `npm --prefix factory run proxy-certs -- server --dir "$secrets/proxy" --names "192.168.1.20,af.example.lan"`
 
 3. One worker certificate per worker machine. Its identity is the URI `spiffe://agent-factory/worker/<id>` in the
-   certificate, and the allowlist is written on the prefix `spiffe://agent-factory/worker/`. `--out` is the directory
-   to copy to the worker machine: it receives `worker-<id>.crt`, `worker-<id>.key` and `ca.crt` (the public half):
+   certificate; the proxy accepts exactly the ids of the allowlist, one principal per id, and no other identity even
+   when the CA signed it. `--out` is required: it is the directory to copy to the worker machine and receives
+   `worker-<id>.crt`, `worker-<id>.key` and `ca.crt` (the public half). It cannot be the CA directory or inside it, so
+   a worker's key is never written beside `ca.key`; the command also adds the id to the registry and the allowlist:
 
    `npm --prefix factory run proxy-certs -- worker --dir "$secrets/proxy" --id worker-1 --out "$secrets/worker-1"`
 
+   A CA made before the allowlist existed has none, and the proxy refuses to start until it is written from the CA's
+   registry (it names the ids issued since then, so a worker made earlier is issued again):
+
+   `npm --prefix factory run proxy-certs -- allowlist --dir "$secrets/proxy"`
+
 A worker connects to `<name>:7234` with TLS, `ca.crt` as the root, and its certificate and key as the client pair.
 
-**Start.** The three files the proxy reads (`ca.crt`, `server.crt`, `server.key`) are compose secrets of the `proxy`
+**Start.** The four files the proxy reads (`ca.crt`, `server.crt`, `server.key` and the allowlist `workers.allow`) are compose secrets of the `proxy`
 service only: `up -d postgres` and `up -d temporal` work before they exist, and `up -d proxy` without them refuses to
 start the proxy. They are copied into tmpfs at the start and the wrapper `factory/deploy/proxy/entrypoint.sh` renders
 the configuration (`factory/deploy/proxy/envoy.yaml.tmpl`) there, so no key is in the image, in `docker inspect` or in
@@ -753,28 +764,39 @@ a command line. From the repository root:
 
 The proxy starts after the Temporal server is `healthy` and becomes `healthy` itself when its listeners are up (the
 admin port, `127.0.0.1` inside the container, is not published). Starting the stack without naming a service starts
-the proxy too, so that start needs the three files.
+the proxy too, so that start needs the four files.
 
 **Allowlist (`security.md` S6).** The rule is default deny: a call that matches no entry is answered
-`PERMISSION_DENIED` (HTTP 403, gRPC status 7). The identities with an entry are the worker certificates. A worker may
+`PERMISSION_DENIED` (HTTP 403, gRPC status 7). The identities with an entry are the worker certificates of the
+allowlist, one exact principal per id; a certificate the CA signed whose id is not listed passes the handshake and is
+refused every call. A worker may
 call `PollActivityTaskQueue`, the `RespondActivityTask` calls (`Completed`, `Failed`, `Canceled`, each also by id),
 `RecordActivityTaskHeartbeat` (also by id), and the three calls the TypeScript worker makes around its polling
 (`GetSystemInfo`, `DescribeNamespace`, `ShutdownWorker`). It is refused everything else, in particular
 `StartWorkflowExecution`, `UpdateWorkflowExecution`, `PollWorkflowTaskQueue` and `RespondWorkflowTaskCompleted`, so a
 worker can neither start nor decide a workflow. The owner does not use the proxy: the owner's tools reach Temporal on
-the loopback port 7233. The proxy sees method names, not task queue names, so it cannot refuse a worker a queue; what
-keeps the queue `control` away from workers is that no activity task is ever put on it: the server steps are local
-activities of the workflow worker (`security.md` D28, T26). Each call is logged to the container's output with the
+the loopback port 7233. The proxy decides by identity and method, not by task queue name (the queue is in the message
+body, which its rule does not read), so it cannot refuse a worker a queue; what keeps the queue `control` away from
+workers is that no activity task is ever put on it: the server steps are local activities of the workflow worker
+(`security.md` D28, T26). With one machine every identity is that machine's, so binding a certificate to its queues is
+not needed now; with a second machine any worker certificate could take another's activities, which is why a second
+machine is refused until a gateway does the binding. Each call is logged to the container's output with the
 certificate identity, the method, the HTTP status and the gRPC status (`docker compose -p agent-factory -f factory/deploy/compose.yml logs proxy`).
 
 **Rotation.** The proxy reads its files once, at the start; a changed file takes effect with
 the "Start" line run again with `--force-recreate` added before `proxy` (and the same proof).
-A worker certificate is renewed before its 90 days end: issue a new one under a new id (or remove the old files and
-issue the same id again) and copy it to the worker machine. There is no revocation list: a worker certificate that must
-stop working before it expires is retired by replacing the CA (remove the `proxy` directory's `ca.*` files, make the CA,
-the server certificate and every worker certificate again, start the proxy again), and a leaked `ca.key` means exactly
-that. The server certificate is renewed the same way before its year ends; clients that pin `ca.crt` need no change
-while the CA stays.
+A worker certificate is renewed before its 90 days end: issue a new one under a new id and copy it to the worker
+machine, then revoke the old id. An id is never issued twice: a revoked id stays in the registry. The server certificate
+is renewed before its year ends (remove the old `server.*` files and issue it again); clients that pin `ca.crt` need no
+change while the CA stays.
+
+**Revoking.** There is no revocation list. `npm --prefix factory run proxy-certs -- revoke --dir "$secrets/proxy" --id worker-1`
+removes the id from the allowlist; it takes effect at the next proxy start (the "Start" line with `--force-recreate`),
+which also drops the open connections, and until then the running proxy still accepts the id. A certificate of an id
+that is still listed stays valid until it expires (90 days), so give each worker its own id. When the CA's key leaks
+(`ca.key` leaving `$secrets/proxy`), nothing short of replacing the CA helps: remove the `ca.*`, `workers.*` and
+`server.*` files, make the CA, the server certificate and every worker certificate again, and start the proxy again.
+The same text is in `security.md` ("Revoking a worker certificate") and `recovery.md`.
 
 ## Temporal in backup and recovery
 
@@ -889,9 +911,14 @@ directions, the bootstrap command run twice and its repair of drift. `factory/te
 mounts or removes the data volume against a same-name volume that compose did not make: each must refuse and leave it
 whole. `factory/tests/docs-commands.test.ts` runs the emergency volume copy of `recovery.md` (existing name, full disk,
 interruption, unprotected directory), and `factory/tests/upgrade-rehearsal.test.ts` the upgrade, rollback and
-restart-loop procedures described above. `factory/tests/proxy.test.ts` starts the real proxy with certificates made by
+restart-loop procedures described above. `factory/tests/proxy-certs.test.ts` covers the certificate command without Docker: a worker's key is never written into
+the CA directory (`--out` is required), and the registry and allowlist follow issue and revoke.
+`factory/tests/proxy.test.ts` starts the real proxy with certificates made by
 the documented command (in a temporary directory, deleted afterwards) and checks `security.md` S6 against it: a
-connection without a certificate and one with a certificate of another CA are refused; a worker certificate runs an
+connection without a certificate and one with a certificate of another CA are refused; a certificate of the CA that the
+command did not issue (an id not in the allowlist) is refused every call, and an id that was revoked is refused after the
+proxy is started again, while the other worker still works; a worker certificate cannot call other methods than the
+allowlist (a table of calls); a worker certificate runs an
 activity of its own queue to its end through the proxy (the workflow worker on the loopback port, the activity worker
 through the proxy) and is refused `StartWorkflowExecution`, `UpdateWorkflowExecution`, `PollWorkflowTaskQueue` and
 `RespondWorkflowTaskCompleted`, while the same calls of the owner on the loopback port are answered by the server (the
@@ -911,8 +938,9 @@ injected clock, so nothing waits in real time. `npm --prefix factory run typeche
 - Temporal workers and the application's workflows: not part of this package. The Temporal server, its schema step and
   its Postgres side are covered ("Temporal server", "Adding Temporal to an existing installation" and "Temporal in
   backup and recovery").
-- The TLS proxy: no revocation list (a worker certificate is retired by expiry or by replacing the CA), no rate limit, no
-  filtering by task queue name (it sees method names only), and no native Linux Docker setup (the container reaches the
+- The TLS proxy: no revocation list (a revoked id is refused from the next proxy start; a listed id works until its
+  certificate expires; replacing the CA ends all), no rate limit, no filtering by task queue name (it sees identity and
+  method only; not needed with one machine), and no native Linux Docker setup (the container reaches the
   loopback-bound API through `host.docker.internal`, which is the host loopback only on Docker Desktop). The firewall
   rule for the external address is the operator's.
 - Reboot and Docker restart behaviour of the Postgres container alone: not tested. The Temporal stack's restart and

@@ -1,19 +1,22 @@
 // Makes the certificates of the TLS proxy (deploy/proxy/envoy.yaml) with node:crypto only: the host has no openssl and the
-// package takes no certificate dependency. Three commands, all files written exclusively (an existing file is never
+// package takes no certificate dependency. Five commands, all files written exclusively (an existing file is never
 // overwritten: a re-issue is a deliberate remove-then-run) and each private key written only after the file's own access
 // was read back (setup-secrets.ts verifyFileAccess, the rule of the secret files):
 //
-//   node deploy/proxy/certs.ts ca --dir <proxy dir>                                  ca.crt, ca.key
-//   node deploy/proxy/certs.ts server --dir <proxy dir> --names <name,name,...>      server.crt, server.key
-//   node deploy/proxy/certs.ts worker --dir <proxy dir> --id <worker id> [--out <d>] worker-<id>.crt, worker-<id>.key
-//                                                                                    (and ca.crt next to them in --out)
+//   node deploy/proxy/certs.ts ca --dir <proxy dir>                                 ca.crt, ca.key, workers.json, workers.allow
+//   node deploy/proxy/certs.ts server --dir <proxy dir> --names <name,name,...>     server.crt, server.key
+//   node deploy/proxy/certs.ts worker --dir <proxy dir> --id <worker id> --out <d>  worker-<id>.crt, worker-<id>.key, ca.crt
+//                                                                                   in --out (never in or below <proxy dir>)
+//   node deploy/proxy/certs.ts revoke --dir <proxy dir> --id <worker id>           takes the id off workers.allow
+//   node deploy/proxy/certs.ts allowlist --dir <proxy dir>                          rewrites workers.allow from workers.json
 //
 // `<proxy dir>` is the proxy folder of the secrets directory (deployment.md, "TLS proxy"). The identity of a worker is the
-// URI SAN spiffe://agent-factory/worker/<id>: the proxy's allowlist is written on it (envoy.yaml, security.md S6).
+// URI SAN spiffe://agent-factory/worker/<id>: the proxy accepts exactly the ids of workers.allow (envoy.yaml.tmpl,
+// security.md S6, "Revoking a worker certificate").
 import { X509Certificate, createHash, createPrivateKey, createPublicKey, createSign, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { isIPv4 } from "node:net";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { restrictDirectory } from "../acl.ts";
 import { UsageError, parseCliArgs, reportCliFailure } from "../cli-args.ts";
 import { verifyFileAccess } from "../setup-secrets.ts";
@@ -232,7 +235,9 @@ export const writeCa = (dir: string, now: Date = new Date()): string[] => {
 	// The key first: a certificate without its key is useless, a key without a certificate is harmless.
 	writeNew(join(dir, "ca.key"), ca.keyPem, true);
 	writeNew(join(dir, "ca.crt"), ca.certPem, false);
-	return [join(dir, "ca.crt"), join(dir, "ca.key")];
+	// The proxy's allowlist exists from the start (empty: it accepts nobody until a worker is issued).
+	saveRegistry(dir, { issued: [], revoked: [] });
+	return [join(dir, "ca.crt"), join(dir, "ca.key"), join(dir, ALLOWLIST_FILE)];
 };
 
 export const writeServer = (dir: string, names: readonly string[], now: Date = new Date()): string[] => {
@@ -242,22 +247,92 @@ export const writeServer = (dir: string, names: readonly string[], now: Date = n
 	return [join(dir, "server.crt"), join(dir, "server.key")];
 };
 
-// `out` is where the worker machine's files go (default: the CA directory itself); ca.crt, the public half, is put next to them.
-export const writeWorker = (dir: string, id: string, out: string = dir, now: Date = new Date()): string[] => {
+// ---- the issued-worker registry and the proxy's allowlist ---------------------------------------------------------------
+//
+// The proxy accepts a worker only when its identity is on the allowlist (workers.allow, one id per line), which is written
+// from the registry (workers.json) of the CA directory: every id this CA issued a worker certificate for and has not
+// revoked. A certificate the CA signed but the registry does not know (a leaked CA key, a hand-made certificate) is
+// refused the same way as a revoked one. Both files hold no secret; workers.allow is the compose secret of the proxy.
+export const REGISTRY_FILE = "workers.json";
+export const ALLOWLIST_FILE = "workers.allow";
+const ALLOWLIST_HEADER = "# Worker identities the proxy accepts (written by certs.ts from workers.json; one id per line)";
+
+interface Registry {
+	issued: Array<{ id: string; issuedAt: string; notAfter: string }>;
+	revoked: Array<{ id: string; revokedAt: string }>;
+}
+
+export const readRegistry = (dir: string): Registry => {
+	const file = join(dir, REGISTRY_FILE);
+	if (!existsSync(file)) return { issued: [], revoked: [] };
+	const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<Registry>;
+	return { issued: parsed.issued ?? [], revoked: parsed.revoked ?? [] };
+};
+
+// Replaced atomically (a file of the same directory, then rename): the proxy never reads a half-written list.
+const replaceFile = (file: string, text: string): void => {
+	const partial = `${file}.partial`;
+	writeFileSync(partial, text, { mode: 0o644 });
+	renameSync(partial, file);
+};
+
+export const allowedWorkers = (registry: Registry): string[] => {
+	const revoked = new Set(registry.revoked.map((entry) => entry.id));
+	return [...new Set(registry.issued.map((entry) => entry.id))].filter((id) => !revoked.has(id)).sort();
+};
+
+const saveRegistry = (dir: string, registry: Registry): string[] => {
+	replaceFile(join(dir, REGISTRY_FILE), `${JSON.stringify(registry, null, 2)}\n`);
+	const ids = allowedWorkers(registry);
+	replaceFile(join(dir, ALLOWLIST_FILE), `${[ALLOWLIST_HEADER, ...ids].join("\n")}\n`);
+	return ids;
+};
+
+// Writes workers.allow from workers.json (an existing CA made before the registry existed has neither file: the proxy then
+// accepts nobody until a worker is issued again). Returns the identities the proxy will accept.
+export const writeAllowlist = (dir: string): string[] => {
+	readCa(dir);
+	return saveRegistry(dir, readRegistry(dir));
+};
+
+// `out` is where the worker machine's files go and is required: it is never the CA directory (nor inside it), because
+// ca.key, which can sign any worker, must not sit next to a key that leaves for another machine. ca.crt, the public half,
+// is put next to the worker's files. The identity is registered (and the allowlist rewritten) after its files are written.
+export const writeWorker = (dir: string, id: string, out: string, now: Date = new Date()): string[] => {
+	const caDir = resolve(dir);
+	const target = resolve(out);
+	if (target === caDir || target.startsWith(`${caDir}${sep}`)) throw new UsageError(`--out ${out} is the CA directory or inside it; the worker's key must go to a directory of its own, away from ca.key`);
 	const ca = readCa(dir);
+	const registry = readRegistry(dir);
+	if (registry.revoked.some((entry) => entry.id === id)) throw new UsageError(`the worker id ${id} was revoked; a revoked id is never issued again, use a new id`);
 	const issued = issueWorker(ca, id, now);
 	prepareDirectory(out);
 	writeNew(join(out, `worker-${id}.key`), issued.keyPem, true);
 	writeNew(join(out, `worker-${id}.crt`), issued.certPem, false);
 	if (!existsSync(join(out, "ca.crt"))) writeNew(join(out, "ca.crt"), ca.certPem, false);
+	registry.issued.push({ id, issuedAt: now.toISOString(), notAfter: new X509Certificate(issued.certPem).validTo });
+	saveRegistry(dir, registry);
 	return [join(out, `worker-${id}.crt`), join(out, `worker-${id}.key`), join(out, "ca.crt")];
+};
+
+// Retires every certificate of the id at once: the id leaves the allowlist. It takes effect when the proxy has been started
+// again (it reads its files once), which also drops the connections that are open.
+export const revokeWorker = (dir: string, id: string, now: Date = new Date()): string[] => {
+	readCa(dir);
+	const registry = readRegistry(dir);
+	if (!registry.issued.some((entry) => entry.id === id)) throw new UsageError(`no worker certificate of the id ${id} was issued by this CA`);
+	if (registry.revoked.some((entry) => entry.id === id)) throw new UsageError(`the worker id ${id} is already revoked`);
+	registry.revoked.push({ id, revokedAt: now.toISOString() });
+	return saveRegistry(dir, registry);
 };
 
 if (import.meta.main) {
 	const usage = [
 		"usage: node deploy/proxy/certs.ts ca --dir <proxy dir>",
 		"       node deploy/proxy/certs.ts server --dir <proxy dir> --names <name,name,...>",
-		"       node deploy/proxy/certs.ts worker --dir <proxy dir> --id <worker id> [--out <directory>]",
+		"       node deploy/proxy/certs.ts worker --dir <proxy dir> --id <worker id> --out <directory of the worker machine, not the proxy dir>",
+		"       node deploy/proxy/certs.ts revoke --dir <proxy dir> --id <worker id>",
+		"       node deploy/proxy/certs.ts allowlist --dir <proxy dir>",
 	].join("\n");
 	try {
 		const command = process.argv[2];
@@ -268,10 +343,17 @@ if (import.meta.main) {
 			const { values } = parseCliArgs(process.argv.slice(3), { flags: { "--dir": "value", "--names": "value" }, required: ["--dir", "--names"] });
 			console.log(`written: ${writeServer(resolve(values["--dir"] as string), (values["--names"] as string).split(",")).join(", ")}`);
 		} else if (command === "worker") {
-			const { values } = parseCliArgs(process.argv.slice(3), { flags: { "--dir": "value", "--id": "value", "--out": "value" }, required: ["--dir", "--id"] });
-			const dir = resolve(values["--dir"] as string);
-			console.log(`written: ${writeWorker(dir, values["--id"] as string, values["--out"] === undefined ? dir : resolve(values["--out"])).join(", ")}`);
-		} else throw new UsageError(command === undefined ? "a command is required: ca, server or worker" : `unknown command: ${command}`);
+			const { values } = parseCliArgs(process.argv.slice(3), { flags: { "--dir": "value", "--id": "value", "--out": "value" }, required: ["--dir", "--id", "--out"] });
+			console.log(`written: ${writeWorker(resolve(values["--dir"] as string), values["--id"] as string, resolve(values["--out"] as string)).join(", ")}`);
+		} else if (command === "revoke") {
+			const { values } = parseCliArgs(process.argv.slice(3), { flags: { "--dir": "value", "--id": "value" }, required: ["--dir", "--id"] });
+			const ids = revokeWorker(resolve(values["--dir"] as string), values["--id"] as string);
+			console.log(`revoked ${values["--id"] as string}; the proxy accepts: ${ids.length === 0 ? "nobody" : ids.join(", ")}. Start the proxy again to apply it: docker compose up -d --force-recreate proxy`);
+		} else if (command === "allowlist") {
+			const { values } = parseCliArgs(process.argv.slice(3), { flags: { "--dir": "value" }, required: ["--dir"] });
+			const ids = writeAllowlist(resolve(values["--dir"] as string));
+			console.log(`written: ${ALLOWLIST_FILE}; the proxy accepts: ${ids.length === 0 ? "nobody" : ids.join(", ")}`);
+		} else throw new UsageError(command === undefined ? "a command is required: ca, server, worker, revoke or allowlist" : `unknown command: ${command}`);
 	} catch (error) {
 		reportCliFailure(error, "proxy-certs", usage);
 	}

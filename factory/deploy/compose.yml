@@ -157,8 +157,8 @@ services:
 
   # The TLS front (phase 3, package 49): Envoy, pinned by version and by digest like the others. It is the only external
   # entrance of the stack (security.md T25): mTLS in front of Temporal gRPC with a method allowlist per certificate identity
-  # (S6), and TLS in front of the API. Its three files (CA certificate, server certificate and key) come from
-  # `npm run proxy-certs` into ${AF_SECRETS_DIR}/proxy; without them this service refuses to start and the rest of the stack
+  # (S6), and TLS in front of the API. Its four files (CA certificate, server certificate and key, the worker allowlist) come
+  # from `npm run proxy-certs` into ${AF_SECRETS_DIR}/proxy; without them this service refuses to start and the rest of the stack
   # is not affected. Rules and rotation: docs/agent-factory/deployment.md, "TLS proxy".
   proxy:
     image: envoyproxy/envoy:v1.34.1@sha256:007da57c2c328a90bd4e6d99b70bd899132f1b4a9426ccafe25437cf84a60c14
@@ -194,6 +194,7 @@ services:
       - af_proxy_ca_crt
       - af_proxy_server_crt
       - af_proxy_server_key
+      - af_proxy_workers_allow
     healthcheck:
       # The image has no curl or wget; bash opens the admin port (127.0.0.1 inside the container) and asks /ready, which
       # answers 200 once the listeners are up. HTTP/1.1 is required: the admin port answers 426 to HTTP/1.0.
@@ -235,3 +236,7 @@ secrets:
     file: ${AF_SECRETS_DIR:?set AF_SECRETS_DIR to the directory made by deploy/setup-secrets.ts}/proxy/server.crt
   af_proxy_server_key:
     file: ${AF_SECRETS_DIR:?set AF_SECRETS_DIR to the directory made by deploy/setup-secrets.ts}/proxy/server.key
+  # The identities of the workers the proxy accepts (ids the CA issued and did not revoke), written by the same command
+  # (`ca`, `worker`, `revoke`, `allowlist`); it holds no secret, the proxy reads it once at start.
+  af_proxy_workers_allow:
+    file: ${AF_SECRETS_DIR:?set AF_SECRETS_DIR to the directory made by deploy/setup-secrets.ts}/proxy/workers.allow
