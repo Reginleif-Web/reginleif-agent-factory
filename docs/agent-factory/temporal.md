@@ -530,7 +530,19 @@ survived is attached and never started twice. (5) A run that did not survive and
 **C. Temporal Server down.** (1) State is in persistence; workers and the relay get connection errors and back off. (2)
 Decisions wait in the outbox. (3) Agents continue; their results stay in the execution folder. (4) After recovery
 workflows resume; activity timers fire as recorded, so a completed attempt with its result already stored is
-collected by the lookup, not repeated. External effects retry only after the target check (`external`).
+collected by the lookup, not repeated. External effects retry only after the target check (`external`). (5) Not every
+workflow moves at the unfreeze. An activity that was running when the persistence stopped can finish while the server
+cannot record it: the worker's report of the result is retried for a limited time and then dropped, and the server keeps
+the activity as running (its history ends at `ActivityTaskScheduled`, the start event is written only with the result).
+Such an activity ends by its own timeout, the earliest of: `S` after its start, `C` after its schedule, `H` after its last
+accepted heartbeat. That timeout is recorded as a normal activity timeout, and the usual path follows (the retry of an
+`infra` failure up to `retry.infra.maxAttempts`, then BLOCKED `execution`). The task queue, the pollers and the shards
+are healthy the whole time, so nothing else wakes the workflow, and the code adds no timer of its own: `S`, `C` and `H`
+are the mechanism. So the time to recover after a persistence outage is the outage plus the longest `S` (or `C`, or `H`)
+of an activity in flight, never the outage alone; a test that freezes persistence waits for that bound, derived from the
+`act.*` values it set, not for a fixed number of seconds. Evidence (stack of the failure-scenario test, freeze of 200 s
+started right after `ActivityTaskScheduled`, `S` = `C` = 600 s): no event for 600 s, then `ActivityTaskTimedOut` at 605 s
+after the start, the retry at once, the workflow finished.
 
 **D. PostgreSQL down.** (1) API refuses mutations, nothing is confirmed. (2) Server steps fail as `infra` and retry;
 `PersistTaskEvent` is idempotent by event id; a step whose retries ran out does not end the workflow: it waits one pace and
