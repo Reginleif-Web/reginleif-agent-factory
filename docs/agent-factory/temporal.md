@@ -128,8 +128,8 @@ filters of routing (the same functions `SelectAgent` uses: enabled, usage-limit 
 machine that runs its adapter) and has no open rights suspension. A spent usage limit or no online machine for the adapter
 makes it unavailable until the gate is cleared or the machine returns; task load and concurrency are not availability. An empty setting means unavailable. A
 chief-engineer block with no available engineer is `waiting`. Review findings reach the workflow by a read of PostgreSQL
-(D25); the spec asks for no other delivery. The contract version is 3 (3 added `role` and `agentId` to
-`StartAgentExecution`); a machine of version 2 is still accepted (current and previous, api.md).
+(D25); the spec asks for no other delivery. The contract version is 4 (3 added `role` and `agentId` to
+`StartAgentExecution`; 4 added the planner's `dependsOn`); a machine of version 3 is still accepted (current and previous, api.md).
 
 ### Verification, review and mandatory checks (D20, D25, D26)
 
@@ -535,7 +535,13 @@ whose spend is not recorded leaves it `open` as `budget_unmeasured`. The workflo
 usage input in `RecordRun`), so until the adapters report it every decomposition proposal that passes the earlier checks
 stays `open` with `budget_unmeasured` (database.md, agent-adapters.md). The Control Worker start check refuses to start
 without `attempt.max`, `rework.maxRounds` (positive) and `autoFix.max` (non-negative, 0 is valid).
-Dependency cycles are refused at creation (children of a decomposition have no dependency rows). FAILED is final (call): work goes on in a new task with `origin_type =
+Every task row the system creates gets its `start_workflow` outbox row in the same transaction (one repo method,
+`outboxRepo.queueStart`, used by the API and by `CreateChildTasks`), so the relay starts a child's workflow like any
+other task's. A decomposition proposal may state `dependsOn` (ids of earlier proposals of the same plan, contract
+version 4); `CreateChildTasks` writes them as `requires_accepted` dependency rows in the child's transaction, so the child
+waits in `WAITING_DEPENDENCIES` until they are ACCEPTED. A `dependsOn` target that is unknown, still `open` or not
+yet a child leaves the proposal `open` as `dependency_unresolved`; since targets are always earlier children, no cycle
+can form (the database guard stays as a backstop). A repeat of the call adds no task, outbox or dependency row. FAILED is final (call): work goes on in a new task with `origin_type =
 continuation`.
 
 ## Replay and versions

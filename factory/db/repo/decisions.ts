@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { and, asc, eq, exists, gt, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { deviceSessions } from "../schema/device-sessions.ts";
@@ -57,6 +58,14 @@ export type OutboxRepository = ReturnType<typeof outboxRepo>;
 
 export const outboxRepo = (db: PostgresJsDatabase<any>) => ({
 	create: async (input: OutboxInsert): Promise<OutboxEvent> => (await db.insert(outboxEvents).values(input).returning())[0]!,
+	/**
+	 * The one way a new task gets its workflow (temporal.md): a `start_workflow` row the relay turns into a TaskWorkflow. Every site
+	 * that inserts a task row calls it in the same transaction as the insert (API, conversation message, CreateChildTasks).
+	 * A second call for the same task is a no-op (unique index outbox_start_workflow), so a replay adds no second row.
+	 */
+	queueStart: async (taskId: string): Promise<void> => {
+		await db.insert(outboxEvents).values({ id: randomUUID(), taskId, kind: "start_workflow", state: "pending", attempts: 0, payload: { task_id: taskId } }).onConflictDoNothing();
+	},
 	get: async (id: string): Promise<OutboxEvent | undefined> => (await db.select().from(outboxEvents).where(eq(outboxEvents.id, id)).limit(1))[0],
 	// Lease (database.md: the relay claims a row with `for update skip locked`). One statement picks the oldest due `pending`
 		// rows nobody holds (no lease, or a lease that ran out: a relay that died midway) and stamps them with this owner. Only

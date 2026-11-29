@@ -39,7 +39,7 @@ const CHECK_ID = "unit";
 interface ReviewFindingOut { readonly key: string; readonly kind: "defect" | "requirement_change" | "suggestion"; readonly text: string }
 /** The typed outcome of a run (temporal.md "Run outcomes"); the mirror of `CollectOutcome` in the machine contract (contract version 3). */
 type CollectOutcome =
-	| { status: "collected"; report: { finalStatus: "done" | "partial" | "failed"; findingAnswers?: { key: string; answer: "accepted" | "disputed"; scope: "technical" | "requirements"; reason: string }[]; proposals?: { id: string; title: string; requirements: string; covers: string[] }[] } }
+	| { status: "collected"; report: { finalStatus: "done" | "partial" | "failed"; findingAnswers?: { key: string; answer: "accepted" | "disputed"; scope: "technical" | "requirements"; reason: string }[]; proposals?: { id: string; title: string; requirements: string; covers: string[]; dependsOn?: string[] }[] } }
 	| { status: "schemaFinding"; findings: string[] }
 	| { status: "died"; reason: string }
 	| { status: "limit"; waitSeconds: number | null }

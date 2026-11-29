@@ -4,4 +4,6 @@
 // collected and schemaFinding. A worker on 1 stays supported (contract-range.ts: current and current-1).
 // 3: StartAgentExecution carries the run's `role` (implement, review, settle, plan) and the `agentId` it runs as, so a review
 // or a settling run gets its own agent and worktree instead of the implementer's. A worker on 2 stays supported.
-export const CONTRACT_VERSION = 3;
+// 4: a planner proposal may carry `dependsOn` (ids of earlier proposals of the same plan it waits for), which CreateChildTasks writes
+// as requires_accepted dependency rows. A worker on 3 stays supported (it states no order).
+export const CONTRACT_VERSION = 4;

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { DecisionKind } from '../api/decisions.ts';
 import { registerTasks } from '../api/handlers/tasks.ts';
 import { createApiServer } from '../api/server.ts';
+import { CONTRACT_VERSION } from '../contracts/contract-version.ts';
 import { routes } from '../contracts/routes.ts';
 import { blockedKindTargets, canTransition, phaseTwoBlockKinds, taskStates, type BlockKind, type TaskState } from '../contracts/states.ts';
 import { migrate } from '../db/migrate.ts';
@@ -78,7 +79,7 @@ async function call(method: string, path: string, { role = 'owner', body, header
   const requestHeaders = new Headers(headers);
   if (!['GET', 'HEAD'].includes(method) && !requestHeaders.has('Idempotency-Key')) requestHeaders.set('Idempotency-Key', randomUUID());
   if (role !== 'none') requestHeaders.set('Authorization', tokens.get(role)!);
-  if (role === 'worker' || role === 'otherWorker') requestHeaders.set('X-Factory-Contract', '1');
+  if (role === 'worker' || role === 'otherWorker') requestHeaders.set('X-Factory-Contract', String(CONTRACT_VERSION));
   if (body !== undefined) requestHeaders.set('Content-Type', 'application/json');
   const response = await fetch(`${base}${path}`, { method, headers: requestHeaders, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: response.status, body: await response.json() as Record<string, any>, headers: response.headers };

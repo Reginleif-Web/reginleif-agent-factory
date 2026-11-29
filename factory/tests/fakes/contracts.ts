@@ -80,7 +80,7 @@ export const AgentReport = z.strictObject({
 	requirementDeviations: z.array(z.string()),
 	finalStatus: z.enum(["done", "partial", "failed"]),
 	/** Only a planner run fills it: the child task proposals CreateChildTasks takes (temporal.md "Planning"). */
-	proposals: z.array(z.strictObject({ id: ref, title: z.string(), requirements: z.string(), covers: z.array(z.string()) })).optional(),
+	proposals: z.array(z.strictObject({ id: ref, title: z.string(), requirements: z.string(), covers: z.array(z.string()), dependsOn: z.array(ref).optional() })).optional(),
 	/** Only an implementer's rework run fills it: one answer per defect the review found (temporal.md "Review findings", D25). */
 	findingAnswers: z.array(z.strictObject({ key: ref, answer: z.enum(["accepted", "disputed"]), scope: z.enum(["technical", "requirements"]), reason: z.string() })).optional(),
 });

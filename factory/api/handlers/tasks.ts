@@ -305,7 +305,7 @@ export function registerTasks(api: Api, repo: Repo, { clock = () => new Date(), 
       description: body.description, priority: body.priority }, { id: randomUUID(), requirements: body.requirements,
       acceptanceCriteria: body.acceptance_criteria, constraints: body.constraints });
     for (const dependency of new Set(body.depends_on.map(value => value.toLowerCase()))) await addDependency(tx, row.id, dependency, 'requires_accepted');
-    await tx.outbox.create({ id: randomUUID(), taskId: row.id, kind: 'start_workflow', state: 'pending', attempts: 0, payload: { task_id: row.id } });
+    await tx.outbox.queueStart(row.id);
     return created({ ...await taskDetail(tx, row), workflow_start: 'recorded' }, `/tasks/${row.id}`);
   }));
   register('GET', '/tasks/{id}', async context => json(200, await taskDetail(repo, await taskAt(repo, id(context)))));
