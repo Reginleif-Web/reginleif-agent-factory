@@ -387,7 +387,25 @@ describe("backup and restore check", () => {
 		);
 		const result = await check(made.manifestPath);
 		assert.equal(result.ok, false);
+		// The restore as af_temporal is refused by PostgreSQL itself; a restore as the superuser would pass this dump and only the owner comparison would name it.
+		assert.match(result.problems.join("\n"), /pg_restore failed/);
 		assert.match(result.problems.join("\n"), /af_bootstrap/);
+	});
+
+	it("restore check names a Temporal table af_temporal owns that has a privilege granted to another role (the owner comparison runs inside the restore check)", async () => {
+		const database = TEMPORAL_DATABASES[0];
+		const made = await backupWhile(
+			"foreigngrant",
+			async () => {
+				await psql(stack.container, "af_bootstrap", "SET ROLE af_temporal; CREATE TABLE granted (id int); GRANT SELECT ON granted TO af_migrator;", { database });
+			},
+			async () => {
+				await psql(stack.container, "af_bootstrap", "DROP TABLE IF EXISTS granted;", { database });
+			},
+		);
+		const result = await check(made.manifestPath);
+		assert.equal(result.ok, false);
+		assert.match(result.problems.join("\n"), new RegExp(`${database}: relation public\\.granted has a privilege granted to af_migrator, not only to af_temporal`));
 	});
 
 	it("restore check passes a foreign key the backup recorded as not validated, and fails one recorded valid that restores not validated", async () => {
