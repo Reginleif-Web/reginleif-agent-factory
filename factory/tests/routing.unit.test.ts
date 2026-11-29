@@ -14,10 +14,11 @@ const agent = (id: string, over: Partial<RoutingAgent> = {}): RoutingAgent => ({
 const worker = (id: string, over: Partial<RoutingWorker> = {}): RoutingWorker => ({
 	id, platform: "linux", status: "online", concurrencyLimit: null, capabilities: { adapters: ["cli"] }, ...over,
 });
+const NOW = Date.parse("2030-01-01T00:00:00.000Z");
 const base = (over: Partial<RoutingInput> = {}): RoutingInput => ({
 	task: { id: "t1", priority: 5, constraints: { requiredCapability: "code" } },
 	agents: [agent("a1")], workers: [worker("w1")], policy: null, rules: [],
-	load: { projectActive: 0, agentActive: {}, workerActive: {} }, allowedAgents: null, implementerProviders: [], pastSuccesses: {}, ...over,
+	load: { projectActive: 0, agentActive: {}, workerActive: {} }, allowedAgents: null, implementerProviders: [], pastSuccesses: {}, now: new Date(NOW), ...over,
 });
 const policy = (over: object = {}) => ({ allowedTools: null, network: {}, maxConcurrentTasks: null, maxTasksPerAgent: null, maxCost: null, ...over });
 
@@ -139,4 +140,11 @@ test("ActivityCatalog gives the three activities timeouts from settings, none by
 	// 7 s is a test fixture; the product value is set by the measuring phase (settings act.*).
 	const snapshot = Object.fromEntries(keys.map((k) => [k, 7]));
 	assert.deepEqual(Object.values(createActivityCatalog(snapshot).timeouts("SelectAgent")), ACTIVITIES.SelectAgent.kinds.map(() => 7));
+});
+
+test("a gate with a reset time blocks until that time and clears by itself at it (the clock is the input)", () => {
+	const gated = (resetAt: string | null) => agent("a1", { configuration: { gateBlocked: true, gateResetAt: resetAt } });
+	assert.deepEqual(route(base({ agents: [gated(new Date(NOW + 1000).toISOString())] })).failedFilters, ["gate"]);
+	assert.deepEqual(route(base({ agents: [gated(new Date(NOW).toISOString())] })).chosen, { agentId: "a1", workerId: "w1" });
+	assert.deepEqual(route(base({ agents: [gated(null)] })).failedFilters, ["gate"], "no known reset: the gate stays set");
 });

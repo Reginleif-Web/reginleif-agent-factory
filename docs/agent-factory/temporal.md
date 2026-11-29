@@ -112,10 +112,19 @@ invents an outcome fails at the boundary, not inside the workflow.
 | `schemaFinding` | the report's schema problems | recorded as a finding, the run counts as `died` |
 | `died` | reason | `attempts_exhausted` check: a new attempt (ASSIGNED) within `attempt.max`, then BLOCKED `execution` |
 | `unclear` | reason | BLOCKED `execution` at once |
-| `limit` | `waitSeconds` or null | known and within `limit.maxWait`: one `usage_limit_wait` notice, a durable timer to the reset, the same run again; otherwise BLOCKED `usage_limit` |
+| `limit` | `waitSeconds` or null | known and within `limit.maxWait`: one `usage_limit_wait` notice, a durable timer to the reset, the same run again; otherwise BLOCKED `usage_limit`. Either way the run's `RecordRun` sets the agent's usage-limit gate (below) |
 | `question` | question, inquiry id, token id, session ref | `AskQuestionGate`; a gated question that does not pass returns to the agent while attempts remain; else BLOCKED `agent_question` |
 | `review` | verdict `pass`, `fail` or `inconclusive`, findings | review run only: see below |
 | `settled` | per disputed finding `confirmed` or `dismissed` | settling run only: see below |
+
+**The usage-limit gate.** A run that ends `limit` makes `RecordRun` set `agents.configuration.gateBlocked` and `gateResetAt` in the same
+call, whether the task waits or blocks: one UPDATE merges the two keys (the other configuration keys survive), and an earlier
+reset time never shortens a later one, so a retried activity cannot lift the gate. `gateResetAt` is now plus the output's
+`waitSeconds`; when the output carried none it is now plus `limit.maxWait`, so the gate always ends. Nothing clears the
+row at the reset: routing and the chief-engineer availability check read the gate with the clock (`now` is an input) and
+ignore one whose `gateResetAt` is past. The block `usage_limit` is therefore decided with the agent still gated and the
+chief engineer's retry finds it free after the reset. The owner is not notified by the gate; the notice rule of `usage_limit`
+(only when no enabled agent of any provider can run) is unchanged.
 
 Every run is recorded by `RecordRun` (by execution id, so a replay writes it once) with its status and error code; a
 review or settling run is recorded with the row role `reviewer` and no attempt number (the machine role `review` or
@@ -126,7 +135,7 @@ answers and the settling outcomes. `ChooseBlockHandler` decides the owner notice
 named by the setting `chiefEngineer.agentId` (a placeholder until the position tables of phase 5) exists and passes the agent-level
 filters of routing (the same functions `SelectAgent` uses: enabled, usage-limit gate not set, within the cost ceiling, an online
 machine that runs its adapter) and has no open rights suspension. A spent usage limit or no online machine for the adapter
-makes it unavailable until the gate is cleared or the machine returns; task load and concurrency are not availability. An empty setting means unavailable. A
+makes it unavailable until the gate resets (`gateResetAt` passes, see "Run outcomes") or the machine returns; task load and concurrency are not availability. An empty setting means unavailable. A
 chief-engineer block with no available engineer is `waiting`. Review findings reach the workflow by a read of PostgreSQL
 (D25); the spec asks for no other delivery. The contract version is 4 (3 added `role` and `agentId` to
 `StartAgentExecution`; 4 added the planner's `dependsOn`); a machine of version 3 is still accepted (current and previous, api.md).

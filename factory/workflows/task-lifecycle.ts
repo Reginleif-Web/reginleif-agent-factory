@@ -111,15 +111,15 @@ const blocking = (state: TaskState, kind: BlockKind, reason: string, handler: Bl
 
 const runEnded = (state: TaskState): TaskState => ({ ...state, executionId: null, stopping: false, afterStop: null });
 
-type RunRowEnd = { status: Parameters<LifecycleControl["RecordRun"]>[0]["status"]; errorCode?: string; errorMessage?: string };
+type RunRowEnd = { status: Parameters<LifecycleControl["RecordRun"]>[0]["status"]; errorCode?: string; errorMessage?: string; limitWaitSeconds?: number };
 
 // What a task_runs row ends as for each typed outcome (temporal.md "Run outcomes"); the review outcomes are runs that finished.
-const endRow = (outcome: CollectOutcome): RunRowEnd => {
+const endRow = (outcome: CollectOutcome, unknownLimitWait: number): RunRowEnd => {
 	switch (outcome.status) {
 		case "collected": return outcome.report.finalStatus === "failed" ? { status: "failed", errorCode: "agent_failed" } : { status: "finished" };
 		case "schemaFinding": return { status: "failed", errorCode: "schemaFinding", errorMessage: outcome.findings.join("; ") };
 		case "died": return { status: "died", errorMessage: outcome.reason };
-		case "limit": return { status: "failed", errorCode: "usage_limit" };
+		case "limit": return { status: "failed", errorCode: "usage_limit", limitWaitSeconds: outcome.waitSeconds ?? unknownLimitWait };
 		case "unclear": return { status: "unclear", errorMessage: outcome.reason };
 		default: return { status: "finished" };
 	}
@@ -405,7 +405,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				return { kind: "stopped" };
 			}
 			const outcome = raced.value;
-			await control.RecordRun({ ...row, ...endRow(outcome) });
+			await control.RecordRun({ ...row, ...endRow(outcome, limitOf(settings, LIMIT_MAX_WAIT_KEY)) });
 			await release();
 			if (outcome.status !== "limit") return { kind: "outcome", outcome, executionId };
 			if (!canWait(outcome.waitSeconds)) return { kind: "limit" };
@@ -466,7 +466,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		const executionId = s.executionId as string;
 		const machineId = s.machineId as string;
 		const here = sameRun(executionId);
-		await control.RecordRun({ taskId, executionId, role: "implementer", agentId: s.agentId, attemptNumber: s.attempt, ...endRow(outcome) });
+		await control.RecordRun({ taskId, executionId, role: "implementer", agentId: s.agentId, attemptNumber: s.attempt, ...endRow(outcome, limitOf(settings, LIMIT_MAX_WAIT_KEY)) });
 		switch (outcome.status) {
 			case "schemaFinding":
 				return lostRun(s, `report does not match the schema: ${outcome.findings.join("; ")}`);
@@ -743,7 +743,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			return true;
 		}
 		const outcome = raced.value;
-		await control.RecordRun({ ...row, ...endRow(outcome) });
+		await control.RecordRun({ ...row, ...endRow(outcome, limitOf(settings, LIMIT_MAX_WAIT_KEY)) });
 		await release();
 		if (outcome.status === "limit") {
 			// Not a failure of the planner: the wait (or the block) spends none of its attempts.

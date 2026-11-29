@@ -7,7 +7,9 @@
 //  - `agents.capabilities`: `{ verified?: string[], tools?: string[], needsNetwork?: boolean, platforms?: string[], cost?: number }`
 //    `verified` lists capabilities `validateEnvironment` confirmed; a declared but unchecked one is not listed and so
 //    never satisfies the filter (agent-adapters.md getCapabilities).
-//  - `agents.configuration`: `{ gateBlocked?: boolean }` the account and model gate (set by the usage-limit handling).
+//  - `agents.configuration`: `{ gateBlocked?: boolean, gateResetAt?: string }` the account and model gate: RecordRun sets both (one merging UPDATE) when a
+//    run ends `limit` (agent-adapters.md "Limit state is recorded when `limit` is returned"); `gateResetAt` is always set
+//    (the output's reset time, or now + `limit.maxWait`) and the gate is ignored once it is past; a gate without one blocks until removed by hand.
 //  - `workers.capabilities`: `{ adapters?: string[] }` adapter types usable on that machine.
 //  - `execution_policies.network`: `{ mode?: "none" | "restricted" | "full" }`; `allowedTools` null means unrestricted.
 //  - `routing_rules.match`: `{ role?: string, requiredCapability?: string, priorityAtLeast?: number }`; `{}` matches all.
@@ -67,6 +69,8 @@ export interface RoutingInput {
 	implementerProviders: readonly string[];
 	/** Accepted runs per agent: breaks a tie in the ranking. */
 	pastSuccesses: Readonly<Record<string, number>>;
+	/** The clock: a usage-limit gate with a reset time in the past no longer blocks. */
+	now: Date;
 }
 
 export type FilterName =
@@ -100,8 +104,18 @@ const ruleMatches = (match: unknown, role: string, capability: string | null, pr
 // The agent-level hard filters that say "this agent can act now", whatever the task. `route` applies them in its own order and
 // `agentUnavailableFilter` (the chief engineer's availability, temporal.md) applies the same functions: one rule, two callers.
 
-/** The account and model gate: set while the agent's usage limit is spent, cleared when it resets. */
-export const gateBlocked = (agent: Pick<RoutingAgent, "configuration">): boolean => obj(agent.configuration).gateBlocked === true;
+/**
+ * The account and model gate: set (by RecordRun, on a `limit` outcome) while the agent's usage limit is spent, with the reset time
+ * `gateResetAt` (the output's reset time, or now + `limit.maxWait`). A gate with a reset time clears itself at that time (the clock
+ * is an input); one without (set by hand) stays until cleared by hand.
+ */
+export const gateBlocked = (agent: Pick<RoutingAgent, "configuration">, now: Date): boolean => {
+	const config = obj(agent.configuration);
+	if (config.gateBlocked !== true) return false;
+	if (typeof config.gateResetAt !== "string") return true;
+	const resetAt = Date.parse(config.gateResetAt);
+	return Number.isNaN(resetAt) || resetAt > now.getTime();
+};
 
 /** The agent's declared cost is above the effective policy's cost ceiling. */
 export const overBudget = (agent: Pick<RoutingAgent, "capabilities">, policy: Pick<RoutingPolicy, "maxCost"> | null): boolean => {
@@ -114,9 +128,9 @@ export const workerRunsAdapter = (agent: Pick<RoutingAgent, "adapterType">, work
 	worker.status === "online" && agent.adapterType !== null && (strings(obj(worker.capabilities).adapters) ?? []).includes(agent.adapterType);
 
 /** The first agent-level filter that stops the agent from acting now, or null when none does. */
-export const agentUnavailableFilter = (agent: RoutingAgent, workers: readonly RoutingWorker[], policy: Pick<RoutingPolicy, "maxCost"> | null): FilterName | null => {
+export const agentUnavailableFilter = (agent: RoutingAgent, workers: readonly RoutingWorker[], policy: Pick<RoutingPolicy, "maxCost"> | null, now: Date): FilterName | null => {
 	if (agent.enabled !== true) return "agent_enabled";
-	if (gateBlocked(agent)) return "gate";
+	if (gateBlocked(agent, now)) return "gate";
 	if (overBudget(agent, policy)) return "budget";
 	if (!workers.some((w) => w.status === "online")) return "worker_online";
 	if (!workers.some((w) => workerRunsAdapter(agent, w))) return "adapter_on_worker";
@@ -154,7 +168,7 @@ export const route = (input: RoutingInput): RoutingDecision => {
 		const tools = strings(caps.tools) ?? [];
 		if (policy?.allowedTools != null && !tools.every((t) => policy.allowedTools!.includes(t))) { fail(agent.id, null, "profile_tools"); continue; }
 		if (caps.needsNetwork === true && obj(policy?.network).mode === "none") { fail(agent.id, null, "profile_network"); continue; }
-		if (gateBlocked(agent)) { fail(agent.id, null, "gate"); continue; }
+		if (gateBlocked(agent, input.now)) { fail(agent.id, null, "gate"); continue; }
 		const cost = typeof caps.cost === "number" ? caps.cost : null;
 		if (overBudget(agent, policy)) { fail(agent.id, null, "budget"); continue; }
 		if (role === "reviewer" && input.allowedAgents !== null && !input.allowedAgents.includes(agent.id)) { fail(agent.id, null, "allowed_agents"); continue; }

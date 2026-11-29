@@ -39,7 +39,7 @@ export const SelectAgent = async (deps: SelectAgentDeps, { taskId, attempt }: Se
 	const decision = route({
 		task: { id: taskId, priority: task.priority, constraints: revision?.constraints ?? null },
 		agents, workers, policy: policy ?? null, rules: [...projectRules, ...globalRules],
-		load: { ...held, workerActive }, allowedAgents, implementerProviders, pastSuccesses,
+		load: { ...held, workerActive }, allowedAgents, implementerProviders, pastSuccesses, now: new Date(),
 	});
 	// persist is idempotent on (task, dedupe key): a concurrent twin gets the row that won, and its decision is used.
 	const row = await deps.taskEvents.persist({
