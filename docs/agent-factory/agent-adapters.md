@@ -108,7 +108,12 @@ a number leaves its key out; the run is then unmeasured for budgets (database.md
 - Claude: wall time and token counts from the result event of the stream (field names to be checked in S3); cost is an
   estimate from the price table setting.
 - Codex: wall time from `state.json`; tokens from the events where present (unversioned, to be checked); cost estimate.
-  Limit state is recorded when `limit` is returned, with the reset time if the output carries it.
+  Limit state is recorded when `limit` is returned, with the reset time if the output carries it. The recording is the
+  `RecordRun` of that run: one UPDATE merges `gateBlocked: true` and `gateResetAt` (now plus the output's wait) into
+  `agents.configuration`, so other keys survive and a later reset time is never shortened by an earlier one. An output with
+  no reset time gets `gateResetAt` = now + `limit.maxWait`, so no gate stays set forever. Routing treats the gate as
+  cleared once `gateResetAt` is in the past (the clock is an input); nothing rewrites the row at the reset. The owner can
+  clear it earlier by removing the two keys.
 - OpenAI: the `usage` object of each response; cost from the price-table setting; a lost request is recorded with
   `source: unknown` and counted at the largest plausible cost against the budget.
 - ComfyUI: GPU seconds (queue start to end), wait time in the GPU queue, count and size of outputs, model names.

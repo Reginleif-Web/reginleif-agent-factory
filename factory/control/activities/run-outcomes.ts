@@ -73,7 +73,7 @@ const agentCanAct = async (repo: Repo, agentId: string): Promise<boolean> => {
 	const agent = await repo.agents.get(agentId);
 	if (agent === undefined) return false;
 	const [workers, policy] = await Promise.all([repo.workers.list(), repo.policies.effective(null)]);
-	if (agentUnavailableFilter(agent, workers, policy ?? null) !== null) return false;
+	if (agentUnavailableFilter(agent, workers, policy ?? null, new Date()) !== null) return false;
 	return (await repo.rightsSuspensions.openForAgent(agentId)) === undefined;
 };
 

@@ -43,7 +43,7 @@ export const createControlActivities = (repo: Repo, db: PostgresJsDatabase<any>)
 		return { id: notification.id, created };
 	},
 	RequestReview: (input: RequestReviewInput) => RequestReview(db, input),
-	RecordRun: (input: RecordRunInput) => RecordRun(db, input),
+	RecordRun: (input: RecordRunInput) => RecordRun(db, input, new Date()),
 	// The typed run outcomes (temporal.md "Run outcomes"): the question gate, the block handler choice and the review record.
 	AskQuestionGate: (input: AskQuestionGateInput) => AskQuestionGate(repo, db, input),
 	ChooseBlockHandler: (input: Omit<ChooseBlockHandlerInput, "engineerAvailable">) => ChooseBlockHandler(repo, input),

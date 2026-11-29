@@ -5,7 +5,7 @@
 // the time-skipping clock (`env.sleep`).
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, before, describe, test } from "node:test";
+import { after, afterEach, before, describe, test } from "node:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { ApplicationFailure, Context } from "@temporalio/activity";
 import { Worker } from "@temporalio/worker";
@@ -14,6 +14,7 @@ import type { WorkflowHandle } from "@temporalio/client";
 import { allTimeoutKeys } from "../control/activity-catalog.ts";
 import { createControlActivities, type ControlActivities } from "../control/activities/index.ts";
 import { CHIEF_ENGINEER_AGENT_KEY } from "../control/activities/run-outcomes.ts";
+import { RecordRun } from "../control/activities/record-run.ts";
 import { CONTROL_QUEUE, taskWorkflowId } from "../control/workflow-client.ts";
 import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
@@ -213,7 +214,35 @@ after(async () => {
 	await bench?.dispose();
 });
 
+/** The usage-limit gate a `limit` run recorded on the harness agent (RecordRun, agent-adapters.md "Limit state is recorded"). */
+const agentGate = async (): Promise<{ gateBlocked?: boolean; gateResetAt?: string | null }> =>
+	((await migratorClient<{ configuration: { gateBlocked?: boolean; gateResetAt?: string | null } | null }[]>`SELECT configuration FROM agents WHERE id = ${agent}`)[0]!.configuration) ?? {};
+
+describe("RecordRun limit gate", () => {
+	afterEach(async () => { await migratorClient`UPDATE agents SET configuration = NULL WHERE id = ${agent}`; });
+	const limitRun = (now: Date, limitWaitSeconds: number) =>
+		newTask().then((taskId) => RecordRun(drizzle(controlClient), { taskId, executionId: randomUUID(), role: "implementer", agentId: agent, attemptNumber: 1, status: "failed", errorCode: "usage_limit", limitWaitSeconds }, now));
+	const NOW = new Date("2030-01-01T00:00:00.000Z");
+
+	test("the gate is merged into configuration: other keys survive, also a concurrent update of another key", async () => {
+		await migratorClient`UPDATE agents SET configuration = ${JSON.stringify({ keep: "yes" })}::jsonb WHERE id = ${agent}`;
+		await Promise.all([limitRun(NOW, 60), migratorClient`UPDATE agents SET configuration = coalesce(configuration, '{}'::jsonb) || ${JSON.stringify({ other: 7 })}::jsonb WHERE id = ${agent}`]);
+		assert.deepEqual(await agentGate(), { keep: "yes", other: 7, gateBlocked: true, gateResetAt: "2030-01-01T00:01:00.000Z" });
+	});
+
+	test("the reset time is now + the wait, and an earlier reset never shortens a later one", async () => {
+		await limitRun(NOW, 600);
+		await limitRun(NOW, 60);
+		assert.equal((await agentGate()).gateResetAt, "2030-01-01T00:10:00.000Z");
+		await limitRun(NOW, 900);
+		assert.equal((await agentGate()).gateResetAt, "2030-01-01T00:15:00.000Z");
+	});
+});
+
 describe("typed run outcomes reach their handlers", () => {
+	// The agent row is shared by the tests: a gate one of them recorded must not decide the next one's availability checks.
+	afterEach(async () => { await migratorClient`UPDATE agents SET configuration = NULL WHERE id = ${agent}`; });
+
 	test("limit with a known reset within limit.maxWait: a usage_limit_wait notice, a durable wait, then a rerun", async () => {
 		const h = await harness();
 		monitorExits(h, 3);
@@ -238,6 +267,10 @@ describe("typed run outcomes reach their handlers", () => {
 		assert.equal((await dbRow(h.taskId)).block_kind, null);
 		assert.deepEqual(await runs(h.taskId), ["implementer:failed:usage_limit", "implementer:finished", "reviewer:finished"]);
 		assertInOrder(await events(h.taskId), ["usage_limit_elapsed", "run_finished", "review_passed"]);
+		const gate = await agentGate();
+		assert.equal(gate.gateBlocked, true, "the limit run marked the agent");
+		const resetIn = Date.parse(gate.gateResetAt ?? "") - Date.now();
+		assert.ok(resetIn > 0 && resetIn <= 30_000, `the gate carries the reset time (now + 30 s), got ${resetIn} ms`);
 	});
 
 	for (const [label, waitSeconds] of [["an unknown reset", null], ["a reset beyond limit.maxWait", 500]] as const) {
@@ -255,6 +288,11 @@ describe("typed run outcomes reach their handlers", () => {
 			assert.equal(row.block_handler, "chief_engineer");
 			assert.deepEqual(await runs(h.taskId), ["implementer:failed:usage_limit"]);
 			assertInOrder(await events(h.taskId), ["usage_limit"]);
+			const gate = await agentGate();
+			assert.equal(gate.gateBlocked, true, "the limit run marked the agent");
+			// limit.maxWait is 100 s in this suite: an unknown reset clears the gate by itself at now + that setting.
+			if (waitSeconds === null) { const resetIn = Date.parse(gate.gateResetAt ?? "") - Date.now(); assert.ok(resetIn > 0 && resetIn <= 100_000, `an unknown reset: the gate clears at now + limit.maxWait, got ${resetIn} ms`); }
+			else assert.ok(Date.parse(gate.gateResetAt ?? "") > Date.now() + 400_000, "the gate carries now + the wait");
 			assert.deepEqual(await notices(h.taskId), [], "a chief-engineer block raises no owner notice and no wait notice");
 		});
 	}
