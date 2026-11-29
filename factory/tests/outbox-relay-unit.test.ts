@@ -160,7 +160,8 @@ describe("outbox relay failure and lease", () => {
 		assert.equal((await relay.pressOnce()).claimed, 0);
 		store.advance(DEFAULT_RETRY_SECONDS * 1000);
 		assert.deepEqual((await relay.pressOnce()).rows.map((r) => r.outcome), ["sent"]);
-		assert.equal(row.attempts, 2);
+		// Two claims, plus the sweep's first look at the row sent in that round (an unconfirmed look counts as an attempt).
+		assert.equal(row.attempts, 3);
 	});
 
 	it("releases a stop_run row when no handler is configured", async () => {
@@ -229,6 +230,37 @@ describe("outbox relay failure and lease", () => {
 		assert.deepEqual(sleeps, [250, 250]);
 		assert.equal(store.rows.get("first")!.state, "done");
 		assert.equal(store.rows.get("late1")!.state, "done");
+	});
+
+	it("run() does not start on an invalid relay setting and delivers nothing", async () => {
+		const store = fakeStore({ "relay.maxAttempts": 0 });
+		store.addRow("first", "notify", {});
+		const controller = new AbortController();
+		const relay = createOutboxRelay({ repo: store.repo, workflows: fakeTemporal().client, owner: "a", timers: { every: () => () => undefined, sleep: async () => { controller.abort(); } }, log: () => undefined });
+		await assert.rejects(relay.run(controller.signal, 250), /does not start.*relay\.maxAttempts/);
+		assert.equal(store.rows.get("first")!.state, "pending");
+	});
+
+	it("run() logs a round that fails after the start, once per message, and says when delivery is back", async () => {
+		const settings: Record<string, unknown> = {};
+		const store = fakeStore(settings);
+		const logged: { message: string; error: unknown }[] = [];
+		const controller = new AbortController();
+		let sleeps = 0;
+		const timers: RelayTimers = { every: () => () => undefined, sleep: async () => {
+			sleeps += 1;
+			if (sleeps === 1) settings["relay.retrySeconds"] = -1; // the owner saved a bad value while the relay runs
+			if (sleeps === 4) delete settings["relay.retrySeconds"];
+			if (sleeps === 5) controller.abort();
+		} };
+		const relay = createOutboxRelay({ repo: store.repo, workflows: fakeTemporal().client, owner: "a", timers, log: (message, error) => { logged.push({ message, error }); } });
+		await relay.run(controller.signal, 250);
+		// Rounds 2, 3 and 4 failed with one message: one line, then one line for the recovery.
+		assert.equal(logged.length, 2);
+		assert.match(logged[0]!.message, /a round failed.*relay\.retrySeconds/);
+		assert.ok(logged[0]!.error instanceof Error);
+		assert.match(logged[1]!.message, /delivering again/);
+		assert.equal(logged[1]!.error, null);
 	});
 });
 
@@ -370,7 +402,7 @@ describe("sent and done", () => {
 		assert.deepEqual([(await relay.pressOnce()).confirmed, store.rows.get("r1")!.state], [0, "sent"]);
 		assert.deepEqual(temporal.log, ["start t1"]);
 		Object.assign(store.tasks.get("t1")!, { status: "RUNNING", workflowRunId: "run-1" });
-		store.advance(DEFAULT_RETRY_SECONDS * 1000);
+		store.advance(DEFAULT_RETRY_SECONDS * 2 * 1000); // the looks back off like deliveries: the second wait is twice the base
 		assert.deepEqual([(await relay.pressOnce()).confirmed, store.rows.get("r1")!.state], [1, "done"]);
 		assert.deepEqual(temporal.log, ["start t1"]);
 	});
@@ -390,6 +422,60 @@ describe("sent and done", () => {
 		store.advance(DEFAULT_RETRY_SECONDS * 1000);
 		assert.equal((await relay.pressOnce()).confirmed, 2);
 		assert.deepEqual([store.rows.get("r1")!.state, store.rows.get("r2")!.state], ["done", "done"]);
+	});
+
+	// temporal.md "Sent and done": the looks at a sent row are bounded by relay.maxAttempts, counted together with the claim that
+	// sent it. Each unconfirmed look waits the grown retry delay; the last one ends the row failed and raises one notice.
+	it("a sent deliver_decision whose effect never shows ends failed with one notice, after maxAttempts looks", async () => {
+		const { store, temporal, relay } = setup({ "relay.maxAttempts": 4 });
+		store.addTask("t1", "RUNNING");
+		store.addDecision("d1", "t1", "approve");
+		store.addRow("r1", "deliver_decision", { taskId: "t1", decisionId: "d1" });
+		await relay.pressOnce(); // claim 1: the Update is sent
+		assert.equal(store.rows.get("r1")!.state, "sent");
+		const states: string[] = [];
+		for (let look = 1; look <= 12; look += 1) {
+			store.advance(DEFAULT_RETRY_MAX_SECONDS * 1000);
+			await relay.pressOnce();
+			states.push(store.rows.get("r1")!.state);
+		}
+		assert.equal(store.rows.get("r1")!.state, "failed");
+		assert.deepEqual(states.slice(0, 2), ["sent", "sent"], "the first looks still wait");
+		assert.match(store.rows.get("r1")!.lastError ?? "", /effect not visible/);
+		assert.deepEqual(store.notifications.map((n) => [n.eventType, n.dedupKey, n.taskId]), [["retry_limit_exceeded", "outbox-failed:r1", "t1"]]);
+		assert.deepEqual(temporal.log, ["update approve d1"], "a sent row is never delivered again");
+	});
+
+	it("a sent start_workflow whose effect never shows is bounded the same way, and a notice that cannot be written keeps it sent", async () => {
+		const { store, relay } = setup({ "relay.maxAttempts": 2 });
+		store.addTask("t1", "CREATED");
+		store.addRow("r1", "start_workflow", { taskId: "t1" });
+		await relay.pressOnce();
+		const create = store.repo.notifications.create;
+		Object.assign(store.repo.notifications, { create: async () => { throw new Error("database down"); } });
+		store.advance(DEFAULT_RETRY_MAX_SECONDS * 1000);
+		await relay.pressOnce();
+		assert.equal(store.rows.get("r1")!.state, "sent", "the owner cannot be told yet: the row is looked at again, not failed unseen");
+		Object.assign(store.repo.notifications, { create });
+		store.advance(DEFAULT_RETRY_MAX_SECONDS * 1000);
+		await relay.pressOnce();
+		assert.equal(store.rows.get("r1")!.state, "failed");
+		assert.equal(store.notifications.length, 1);
+	});
+
+	it("a sent row whose effect shows in time is closed done and raises nothing", async () => {
+		const { store, relay } = setup({ "relay.maxAttempts": 4 });
+		store.addTask("t1", "RUNNING");
+		store.addDecision("d1", "t1", "approve");
+		store.addRow("r1", "deliver_decision", { taskId: "t1", decisionId: "d1" });
+		await relay.pressOnce();
+		store.advance(DEFAULT_RETRY_MAX_SECONDS * 1000);
+		await relay.pressOnce();
+		store.decisions.get("d1")!.deliveryState = "applied";
+		store.advance(DEFAULT_RETRY_MAX_SECONDS * 1000);
+		await relay.pressOnce();
+		assert.equal(store.rows.get("r1")!.state, "done");
+		assert.equal(store.notifications.length, 0);
 	});
 
 	it("a sent row does not hold the later rows of its task back", async () => {

@@ -175,6 +175,25 @@ infrastructure faults. A new agent attempt is a workflow loop bounded by `attemp
 Every exhaustion into BLOCKED goes to the handler of its kind first (below): the chief engineer, unless the cause needs
 the owner.
 
+**An exhausted activity never ends the workflow.** A control activity (a local activity of the lifecycle: a commit, a
+notice, a lookup) whose Temporal retries ran out raises an activity failure into the workflow. The workflow does not
+fail on it, and neither does it give up: the main loop catches the failure and settles it. When the state may be blocked
+(not stopping, not CANCELLING, and BLOCKED is one of its exits) it tries to commit BLOCKED `execution` with the failure
+as the reason; a failure of that commit is the same outage again. Otherwise (CREATED, READY, REWORK_REQUIRED, CANCELLING,
+a stop in flight) it only waits. Either way it waits one pace, a durable timer of the schedule-to-close of
+`PersistTaskEvent` (at least one second), and tries again; the state stays reachable meanwhile (the driver is parked, so a
+decision, a cancel or a force_close is handled and ends the wait). The block's notice and the publication tail (the task
+is already final or already blocked there, so a repeat of the caller would fail its guard) wait for the database the same way
+without a state change. The wait has no attempt limit, because the database coming back is the only exit and no state
+change is possible without it; the price is one timer in the history per pace during the outage, and continue-as-new
+carries the long ones. A bug that is not an activity failure fails the workflow task, not the execution: Temporal retries
+the task, and the history stays replayable.
+
+A `failed` outbox row of a task is the owner's to close or requeue (below) and keeps blocking the later rows of that task,
+a force_close included: skipping a lost row would break the order, and the spec has no exception. The rows that used to
+fail for that reason were the ones delivered to a workflow that an exhausted activity had ended; with the rule above that
+cause is gone.
+
 ## BLOCKED kinds and exits
 
 `blockKind` is set when the task enters BLOCKED and decides the exit (architecture). The decision is `resolve_block` with
@@ -460,13 +479,24 @@ order. The owner acts through administration: closes the row (`done`) when its e
 Defaults: `relay.leaseSeconds` 60, `relay.retrySeconds` 30, `relay.maxAttempts` 8, `relay.retryMaxSeconds` 600.
 A lease that expired (a relay that died) is taken over by the next claim and counts as an attempt as well.
 
+**The relay loop is never silent.** The relay does not start on an invalid `relay.*` setting (not a positive integer):
+`run` reads the settings first and throws `Outbox relay does not start: ...`, the same rule as the Control Worker start check.
+A round that fails after the start (the database is unreachable, a setting was changed to an invalid value) is logged once
+per distinct message with its error, the loop waits and tries again, and one line says when delivery is back. No owner
+notice is raised for it: a notice needs a task or a database, and the first is absent and the second may be the very thing
+that is down; the log line is the signal.
+
 **Sent and done.** `sent` is not final for the two kinds whose effect PostgreSQL can show: the index of database.md
 (`next_attempt_at where state in ('pending','sent')`) keeps `sent` rows in the relay's working set, the cleanup rule keeps
 only `done` rows, and the relay "re-reads an unresolved decision" (`RecordDecisionOutcome`, above). So `start_workflow`
 and `deliver_decision` end `sent` when Temporal accepted them, and a sweep closes them to `done` when PostgreSQL shows the
 effect: for `start_workflow` the task is no longer `CREATED`, has a `workflow_run_id`, or is gone; for `deliver_decision`
-the decision is `applied` or `refused`, or is gone. An unconfirmed `sent` row is looked at again after `relay.retrySeconds`
-(`next_attempt_at`), never delivered again by the sweep. `wake` (a Signal), `stop_run` and `cleanup` (an activity return)
+the decision is `applied` or `refused`, or is gone. An unconfirmed `sent` row is looked at again after a delay that grows
+like the retry delay above (`next_attempt_at`), never delivered again by the sweep. Each unconfirmed look counts in
+`attempts`, like a claim does, so the look has the same limit: when `attempts` reaches `relay.maxAttempts` the row goes to
+`failed` (`last_error` "effect not visible after N attempts") and the relay raises one `retry_limit_exceeded` notification
+for it (the same dedup key `outbox-failed:<outbox id>`). If the notice cannot be written the row stays `sent` and is
+looked at again, never failed unseen. A `failed` row blocks the later rows of its task as above. `wake` (a Signal), `stop_run` and `cleanup` (an activity return)
 have nothing further to confirm and end `done` directly, as does `notify`.
 
 ## Continue-As-New
@@ -498,7 +528,9 @@ workflows resume; activity timers fire as recorded, so a completed attempt with 
 collected by the lookup, not repeated. External effects retry only after the target check (`external`).
 
 **D. PostgreSQL down.** (1) API refuses mutations, nothing is confirmed. (2) Server steps fail as `infra` and retry;
-`PersistTaskEvent` is idempotent by event id. (3) After recovery the relay re-sends outbox rows in `pending` (and closes `sent` rows once their effect is visible,
+`PersistTaskEvent` is idempotent by event id; a step whose retries ran out does not end the workflow: it waits one pace and
+tries again, and the task is BLOCKED `execution` as soon as the database answers ("An exhausted activity never ends the
+workflow"). (3) After recovery the relay re-sends outbox rows in `pending` (and closes `sent` rows once their effect is visible,
 "Delivery order"); a row already applied is recognised by `handled` (or by the unique key), so no decision is lost or doubled. (4) The projection
 is rebuilt from the workflow's own events if a row version lags: the workflow is the writer.
 

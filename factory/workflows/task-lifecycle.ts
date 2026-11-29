@@ -14,7 +14,7 @@ import type { ControlActivities } from "../control/activities/index.ts";
 import type { ActivityCatalog, ActivityName } from "../control/activity-catalog.ts";
 import { ATTEMPT_MAX_KEY, AUTO_FIX_MAX_KEY, REWORK_MAX_ROUNDS_KEY } from "../control/lifecycle-settings.ts";
 import { stableId } from "./stable-id.ts";
-import { blockTask, moveTo } from "./task-matrix.ts";
+import { blockTask, FORWARD_EXITS, moveTo } from "./task-matrix.ts";
 import type { BlockCause } from "../rights/blocks.ts";
 import { CONTRACT_VERSION, hasLiveRun, isFinal, type BlockHandler, type BlockKind, type RunRole, type TaskState, type TaskStatus } from "./task-state.ts";
 
@@ -185,16 +185,77 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		}
 	};
 
+	/**
+	 * An activity failure that outlived Temporal's retries (temporal.md retry class `infra`): a remote activity's arrives wrapped in an
+	 * ActivityFailure, a local one's as the ApplicationFailure itself. Either one escaping the workflow function would fail the whole
+	 * execution (both are TemporalFailures), so the lifecycle settles every one of them (`settleInfraFailure`) and never lets one out.
+	 */
+	const isInfra = (error: unknown): boolean => error instanceof ActivityFailure || error instanceof ApplicationFailure;
+
+	/**
+	 * How long the workflow waits before it asks the control activities again after their retries ran out. It follows the budget the
+	 * operator gave the database writer: the schedule-to-close of PersistTaskEvent (else its start-to-close), at least one second,
+	 * so a database that is down costs one failed round per budget and not a busy loop. The wait is a workflow timer (durable).
+	 */
+	const infraPaceMs = (): number => {
+		const t = catalog.timeouts("PersistTaskEvent" as ActivityName);
+		return Math.max(1000, Math.round((t.C ?? t.S ?? 0) * 1000));
+	};
+
+	/** Runs `work` again after each exhausted infra failure until it answers; a failure that retrying cannot cure (`invalid`) is not waited out. */
+	const durably = async <T>(work: () => Promise<T>): Promise<T> => {
+		for (;;) {
+			try {
+				return await work();
+			} catch (error) {
+				if (!isInfra(error) || INVALID_TYPES.includes(failureType(error) ?? "")) throw error;
+				await condition(() => false, infraPaceMs());
+			}
+		}
+	};
+
 	/** A machine failure after Temporal's retries: `invalid` fails the task, anything else blocks it `execution` (migration 0011 gave ASSIGNED both exits). */
 	const onMachineFailure = async (s: TaskState, error: unknown, where: string): Promise<boolean> => {
-		if (!(error instanceof ActivityFailure || error instanceof ApplicationFailure)) throw error;
+		if (!isInfra(error)) throw error;
 		const type = failureType(error) ?? "ActivityFailure";
-		const reason = `${where}: ${error instanceof ActivityFailure ? (error.cause?.message ?? error.message) : error.message}`;
+		const reason = `${where}: ${error instanceof ActivityFailure ? (error.cause?.message ?? error.message) : (error as ApplicationFailure).message}`;
 		const event = note("machine_failure", { where, type, message: reason });
 		const stillHere = (cur: TaskState): boolean => cur.status === s.status && cur.executionId === s.executionId;
-		if (INVALID_TYPES.includes(type)) await host.commit(stillHere, (cur) => moveTo({ ...runEnded(cur) }, "FAILED"), event);
+		if (INVALID_TYPES.includes(type) && FORWARD_EXITS[s.status].includes("FAILED")) await host.commit(stillHere, (cur) => moveTo({ ...runEnded(cur) }, "FAILED"), event);
 		else await raiseBlock(stillHere, (cur) => cur, "execution", reason, event);
 		return true;
+	};
+
+	/**
+	 * A step ended in an activity failure (a control activity out of retries, typically PersistTaskEvent while the database is down;
+	 * temporal.md retry class `infra`). The task ends in BLOCKED `execution` with its handler's notice, the state the spec names, and
+	 * the workflow stays alive for decisions. The commit that moves it needs the same database that just failed, so each failure of it
+	 * waits one pace (durable timer) and tries again until the database answers; a decision that moves the task meanwhile ends the wait.
+	 * A state with no BLOCKED exit (CREATED, READY, REWORK_REQUIRED, CANCELLING, or a stop in flight, whose landing must not be
+	 * interrupted) cannot be blocked: the step is simply asked again after a pace.
+	 */
+	const settleInfraFailure = async (s: TaskState, error: unknown): Promise<void> => {
+		const stillHere = (cur: TaskState): boolean => cur.status === s.status && cur.executionId === s.executionId;
+		const blockable = (cur: TaskState): boolean => !cur.stopping && cur.status !== "CANCELLING" && FORWARD_EXITS[cur.status].includes("BLOCKED");
+		for (;;) {
+			const cur = host.state();
+			if (isFinal(cur.status) || !stillHere(cur)) return;
+			if (blockable(cur)) {
+				try {
+					await onMachineFailure(s, error, `control (${s.status})`);
+					return;
+				} catch (again) {
+					if (!isInfra(again)) throw again;
+				}
+			}
+			host.parked(true);
+			try {
+				await condition(() => !stillHere(host.state()), infraPaceMs());
+			} finally {
+				host.parked(false);
+			}
+			if (!blockable(host.state())) return;
+		}
 	};
 
 	/** Asks the machine to stop one run; whether it confirmed (a failed call after Temporal's retries is an unconfirmed stop). */
@@ -251,7 +312,9 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		const committed = await host.commit(guard, (cur) => blocking(change(cur), kind, reason, decision.handler), event);
 		if (committed && decision.notifyOwner) {
 			const dedupKey = `task_blocked:${taskId}:${kind}:${before.attempt}:${before.rework}:${before.runSeq}`;
-			await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "task_blocked", dedupKey, taskId });
+			// The block is already committed, so a failed notice cannot be left to the caller's retry (its guard would no longer match):
+			// it is repeated until it is written; the id is stable, so a repeat is the same notice.
+			await durably(() => control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "task_blocked", dedupKey, taskId }));
 		}
 		return committed;
 	};
@@ -808,7 +871,14 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		const s = host.state();
 		if (isFinal(s.status)) break;
 		const seen = host.nudges();
-		if (await step(s)) continue;
+		try {
+			if (await step(s)) continue;
+		} catch (error) {
+			// A control activity out of retries (temporal.md class `infra`) ends the step, never the workflow: the task blocks `execution`.
+			if (!isInfra(error)) throw error;
+			await settleInfraFailure(s, error);
+			continue;
+		}
 		host.parked(true);
 		try {
 			await condition(() => host.nudges() !== seen || isFinal(host.state().status));
@@ -822,15 +892,17 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	if (done.status === "ACCEPTED" && done.machineId !== null && done.lastExecutionId !== null) {
 		const branch = `task/${taskId}`;
 		try {
-			const task = await control.PrepareTask({ taskId, revision: done.revision });
+			// The task is final here: nothing can park the driver or move the state, so a control activity out of retries is waited out
+			// (`durably`) instead of failing the workflow. The commits carry per-event dedupe keys, so a repeat writes the same event.
+			const task = await durably(() => control.PrepareTask({ taskId, revision: done.revision }));
 			const published = await call("PublishArtifacts", done.machineId, { branch, target: task.defaultBranch ?? "main" });
-			await host.commit(() => true, null, note("published", { branch, url: published.url, created: published.created }));
+			await durably(() => host.commit(() => true, null, note("published", { branch, url: published.url, created: published.created })));
 		} catch (error) {
 			if (!(error instanceof ActivityFailure)) throw error;
 			const message = error.cause?.message ?? error.message;
 			// A failed publish is a run row of its own (temporal.md: external class), not only an event.
-			await control.RecordRun({ taskId, executionId: stableId("run", taskId, "publish", done.attempt), role: "implementer", agentId: done.agentId, attemptNumber: done.attempt + 1, status: "failed", errorCode: failureType(error) ?? undefined, errorMessage: message });
-			await host.commit(() => true, null, note("publish_failed", { branch, type: failureType(error), message }));
+			await durably(() => control.RecordRun({ taskId, executionId: stableId("run", taskId, "publish", done.attempt), role: "implementer", agentId: done.agentId, attemptNumber: done.attempt + 1, status: "failed", errorCode: failureType(error) ?? undefined, errorMessage: message }));
+			await durably(() => host.commit(() => true, null, note("publish_failed", { branch, type: failureType(error), message })));
 		}
 	}
 };

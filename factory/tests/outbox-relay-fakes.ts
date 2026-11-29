@@ -47,7 +47,9 @@ export const fakeStore = (settings: Record<string, unknown> = {}) => {
 		listSent: async (limit: number) => [...rows.values()].filter((row) => row.state === "sent" && (row.nextAttemptAt === null || row.nextAttemptAt <= now))
 			.sort((a, b) => (a.seq < b.seq ? -1 : 1)).slice(0, limit).map((row) => ({ ...row })),
 		closeSent: async (id: string) => { const row = rows.get(id); if (!row || row.state !== "sent") return false; row.state = "done"; return true; },
-		recheckSent: async (id: string, seconds: number) => { const row = rows.get(id); if (!row || row.state !== "sent") return false; row.nextAttemptAt = now + seconds * 1000; return true; },
+		// An unconfirmed look counts as an attempt (attempts + 1), like a claim does.
+		recheckSent: async (id: string, seconds: number) => { const row = rows.get(id); if (!row || row.state !== "sent") return false; row.nextAttemptAt = now + seconds * 1000; row.attempts += 1; return true; },
+		failSent: async (id: string, error: string) => { const row = rows.get(id); if (!row || row.state !== "sent") return false; Object.assign(row, { state: "failed", lastError: error, nextAttemptAt: null }); return true; },
 	};
 
 	// `notifications_open_dedup`: one open notification per dedup key; a second insert is a unique violation (SQLSTATE 23505).

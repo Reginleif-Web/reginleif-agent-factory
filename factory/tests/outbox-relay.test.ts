@@ -119,7 +119,8 @@ describe("outbox lease", () => {
 		assert.equal((await relay.pressOnce()).rows.filter((r) => r.id === id).length, 0, "not due yet");
 		await admin`UPDATE outbox_events SET next_attempt_at = now() - interval '1 second' WHERE id = ${id}`;
 		assert.deepEqual((await relay.pressOnce()).rows.filter((r) => r.id === id).map((r) => r.outcome), ["sent"]);
-		assert.equal((await rowOf(id)).attempts, 2);
+		// Two claims, plus the sent sweep's first (unconfirmed) look at the row sent in this very round.
+		assert.equal((await rowOf(id)).attempts, 3);
 	});
 });
 
@@ -271,6 +272,33 @@ describe("sent sweep", () => {
 		assert.ok(closing.confirmed >= 2);
 		for (const id of own) { const row = await rowOf(id); assert.equal(row.state, "done"); }
 		assert.ok((await admin`SELECT done_at FROM outbox_events WHERE id = ${start}`)[0]!.done_at, "done_at is stamped");
+	});
+
+	// A sent row whose effect never shows was looked at forever, with no limit and no notice. Every unconfirmed look counts in
+	// `attempts`; at the same limit as the deliveries the row ends `failed` with one notification.
+	it("a sent deliver_decision whose effect never shows ends failed at the retry limit with one notification", async () => {
+		const taskId = await seedTask("RUNNING");
+		const { outboxId } = await seedDecision(taskId, "pause");
+		const temporal = fakeTemporal();
+		const relay = createOutboxRelay({ repo: newRelayRepo(), workflows: temporal.client, owner: "R", timers: noTimers });
+		let rounds = 0;
+		for (; rounds < DEFAULT_MAX_ATTEMPTS + 2 && (await rowOf(outboxId)).state !== "failed"; rounds += 1) {
+			await admin`UPDATE outbox_events SET next_attempt_at = NULL WHERE id = ${outboxId}`; // the look time has come, without a real wait
+			await relay.pressOnce();
+		}
+		const failed = await rowOf(outboxId);
+		assert.equal(failed.state, "failed");
+		assert.equal(failed.attempts, DEFAULT_MAX_ATTEMPTS);
+		assert.match(failed.last_error, /effect not visible/);
+		assert.equal(temporal.log.filter((line) => line.startsWith("update ")).length, 1, "delivered once, only looked at again");
+		const notes = await notificationsOf(`outbox-failed:${outboxId}`);
+		assert.equal(notes.length, 1);
+		assert.equal(notes[0]!.event_type, "retry_limit_exceeded");
+		assert.equal(notes[0]!.task_id, taskId);
+		// A failed row is not looked at again and raises nothing more.
+		await relay.pressOnce();
+		assert.equal((await notificationsOf(`outbox-failed:${outboxId}`)).length, 1);
+		assert.equal((await rowOf(outboxId)).state, "failed");
 	});
 });
 
