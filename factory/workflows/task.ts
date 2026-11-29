@@ -9,7 +9,7 @@
 // but not stable when a lost workflow task re-runs in another order, so it names no object).
 import {
 	ActivityFailure, ApplicationFailure, allHandlersFinished, condition, continueAsNew, defineQuery, defineSignal, defineUpdate,
-	proxyLocalActivities, setHandler, workflowInfo,
+	proxyLocalActivities, setHandler, TemporalFailure, workflowInfo,
 	type LocalActivityOptions,
 } from "@temporalio/workflow";
 import type { ControlActivities } from "../control/activities/index.ts";
@@ -195,7 +195,9 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 
 	await ready;
 
-	// The driver ends when the task is final (after the publish of an ACCEPTED task) or fails; its failure fails the workflow task.
+	// The driver ends when the task is final (after the publish of an ACCEPTED task) or fails. An activity failure never reaches here
+	// (the lifecycle settles it into BLOCKED `execution`); what does is a bug in the workflow code, and it must fail the workflow TASK
+	// (a plain Error: Temporal retries it after a fix is deployed), never the workflow EXECUTION (a TemporalFailure would end the task for good).
 	let driverError: unknown = null;
 	let driverDone = decisionsOnly;
 	const driver: Promise<void> = decisionsOnly ? Promise.resolve() : (async (): Promise<void> => {
@@ -217,7 +219,7 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 	// no handler running and, with the driver, the driver parked in a wait.
 	const due = (): boolean => (!decisionsOnly || handledHere > 0) && (workflowInfo().continueAsNewSuggested || (maxEvents !== null && workflowInfo().historyLength >= maxEvents));
 	await condition(() => (decisionsOnly ? isFinal(state.status) : driverDone) || (due() && allHandlersFinished() && (decisionsOnly || parkedFlag)));
-	if (driverError !== null) throw driverError;
+	if (driverError !== null) throw driverError instanceof TemporalFailure ? new Error(`the task lifecycle ended in an unsettled activity failure: ${driverError.message}`) : driverError;
 	if (isFinal(state.status) || (!decisionsOnly && driverDone)) {
 		await driver;
 		await condition(allHandlersFinished);

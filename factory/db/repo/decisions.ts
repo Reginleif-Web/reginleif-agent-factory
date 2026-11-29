@@ -107,9 +107,14 @@ export const outboxRepo = (db: PostgresJsDatabase<any>) => ({
 		closeSent: async (id: string): Promise<boolean> =>
 			(await db.update(outboxEvents).set({ state: "done", doneAt: sql`now()`, nextAttemptAt: null, updatedAt: sql`now()`, rowVersion: sql`${outboxEvents.rowVersion} + 1` })
 				.where(and(eq(outboxEvents.id, id), eq(outboxEvents.state, "sent"))).returning({ id: outboxEvents.id })).length === 1,
-		// The effect of a `sent` row is not visible yet: look again after `seconds`; the row is not delivered again.
+		// The effect of a `sent` row is not visible yet: look again after `seconds`; the row is not delivered again. The look counts
+		// as an attempt (attempts + 1, like a claim), so the looks are bounded by relay.maxAttempts (failSent below).
 		recheckSent: async (id: string, seconds: number): Promise<boolean> =>
-			(await db.update(outboxEvents).set({ nextAttemptAt: sql`now() + make_interval(secs => ${seconds}::double precision)`, updatedAt: sql`now()`, rowVersion: sql`${outboxEvents.rowVersion} + 1` })
+			(await db.update(outboxEvents).set({ attempts: sql`coalesce(${outboxEvents.attempts}, 0) + 1`, nextAttemptAt: sql`now() + make_interval(secs => ${seconds}::double precision)`, updatedAt: sql`now()`, rowVersion: sql`${outboxEvents.rowVersion} + 1` })
+				.where(and(eq(outboxEvents.id, id), eq(outboxEvents.state, "sent"))).returning({ id: outboxEvents.id })).length === 1,
+		// `sent` -> `failed`: the effect never showed within the attempts allowed. No lease involved. False when the row is not `sent` any more.
+		failSent: async (id: string, error: string): Promise<boolean> =>
+			(await db.update(outboxEvents).set({ state: "failed", lastError: error, nextAttemptAt: null, updatedAt: sql`now()`, rowVersion: sql`${outboxEvents.rowVersion} + 1` })
 				.where(and(eq(outboxEvents.id, id), eq(outboxEvents.state, "sent"))).returning({ id: outboxEvents.id })).length === 1,
 		listPending: async (limit?: number): Promise<OutboxEvent[]> => {
 		const query = db.select().from(outboxEvents).where(and(or(eq(outboxEvents.state, "pending"), eq(outboxEvents.state, "sent")), or(isNull(outboxEvents.nextAttemptAt), sql`${outboxEvents.nextAttemptAt} <= now()`))).orderBy(asc(outboxEvents.seq));

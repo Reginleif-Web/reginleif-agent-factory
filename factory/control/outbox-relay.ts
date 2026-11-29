@@ -13,8 +13,8 @@ export const RELAY_SETTING_KEYS = ["relay.leaseSeconds", "relay.retrySeconds", "
 // Chosen, not measured: a lease must outlast one Update round trip to a healthy workflow (an Update is a few activities long),
 // and a relay that died is taken over after at most this long. A longer Update is covered by the lease heartbeat below.
 export const DEFAULT_LEASE_SECONDS = 60;
-// Chosen, not measured: delay before the first retry of a failed delivery (Temporal down, workflow not there yet); it also spaces
-// the looks of the sent sweep at a `sent` row whose effect is not visible yet.
+// Chosen, not measured: delay before the first retry of a failed delivery (Temporal down, workflow not there yet); the looks of the
+// sent sweep at a `sent` row whose effect is not visible yet start at this delay and grow like the retries, up to the same limit.
 export const DEFAULT_RETRY_SECONDS = 30;
 // Chosen, not measured: deliveries (claims) a row gets before it ends `failed` and the owner is told. With the base delay and the
 // growth below the eight tries span 30+60+120+240+480+600+600 s, about 35 minutes: past a Temporal restart or a deploy, short of
@@ -93,6 +93,8 @@ export interface RelayOptions {
 	readonly timers?: RelayTimers;
 	readonly clock?: () => Date;
 	readonly batch?: number;
+	/** Where `run` reports a round that failed (`error` is null for the recovery line); defaults to the console. */
+	readonly log?: (message: string, error: unknown) => void;
 }
 
 export type RowOutcome = "sent" | "done" | "failed" | "released" | "lost";
@@ -113,6 +115,7 @@ export const createOutboxRelay = (options: RelayOptions) => {
 	const timers = options.timers ?? realTimers;
 	const clock = options.clock ?? (() => new Date());
 	const batch = options.batch ?? DEFAULT_BATCH;
+	const log = options.log ?? ((message: string, error: unknown) => { if (error === null) console.log(message); else console.error(message); });
 
 	// Writes the refusal of a decision whose task is closed, unless the workflow already resolved it: a row delivered again after
 	// an Update that ended the workflow must keep its `applied` outcome.
@@ -233,12 +236,25 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		return true; // no other kind ends `sent`; a stray one has nothing to wait for
 	};
 
-	/** Closes the due `sent` rows whose effect is visible; the others are looked at again after the retry delay, never delivered again. */
+	/**
+	 * Closes the due `sent` rows whose effect is visible; the others are looked at again after the grown retry delay, never delivered
+	 * again. The looks are bounded like deliveries: `attempts` counts the claim that sent the row plus every unconfirmed look, and at
+	 * relay.maxAttempts the row ends `failed` with one notice (the same `fail` rule as a delivery that never worked). When the notice
+	 * cannot be written the row stays `sent` and is looked at again, so it never fails unseen.
+	 */
 	const sweepSent = async (settings: RelaySettings): Promise<number> => {
 		let closed = 0;
 		for (const row of await repo.outbox.listSent(batch)) {
-			if (await effectVisible(row)) { if (await repo.outbox.closeSent(row.id!)) closed += 1; }
-			else await repo.outbox.recheckSent(row.id!, settings.retrySeconds);
+			if (await effectVisible(row)) { if (await repo.outbox.closeSent(row.id!)) closed += 1; continue; }
+			const attempts = row.attempts ?? 1;
+			if (attempts >= settings.maxAttempts) {
+				try {
+					await raise(row);
+					await repo.outbox.failSent(row.id!, `effect not visible after ${attempts} attempts`);
+					continue;
+				} catch { /* the owner could not be told (or the database is down): look again below */ }
+			}
+			await repo.outbox.recheckSent(row.id!, retryDelaySeconds(attempts, settings));
 		}
 		return closed;
 	};
@@ -252,11 +268,28 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		return { claimed: rows.length, confirmed: await sweepSent(settings), rows: results };
 	};
 
-	/** Rounds until `signal` aborts; waits `idleMs` when a round found nothing. */
+	/**
+	 * Rounds until `signal` aborts; waits `idleMs` when a round found nothing. Like the Control Worker start check, it does not
+	 * start on an invalid `relay.*` setting (the error is thrown, nothing is delivered). A round that fails later (the database is
+	 * unreachable, a setting was changed to an invalid value) is logged, once per distinct message until a round succeeds again,
+	 * and tried again after the idle wait: a relay that stopped delivering is never silent.
+	 */
 	const run = async (signal: AbortSignal, idleMs = 1000): Promise<void> => {
+		try {
+			await loadRelaySettings(repo.settings);
+		} catch (error) {
+			throw new Error(`Outbox relay does not start: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+		}
+		let lastProblem: string | null = null;
 		while (!signal.aborted) {
 			let claimed = 0;
-			try { claimed = (await pressOnce()).claimed; } catch { /* the database is unreachable: wait and try again */ }
+			try {
+				claimed = (await pressOnce()).claimed;
+				if (lastProblem !== null) { log(`outbox relay ${owner}: delivering again`, null); lastProblem = null; }
+			} catch (error) {
+				const problem = errorText(error);
+				if (problem !== lastProblem) { log(`outbox relay ${owner}: a round failed, trying again after the idle wait: ${problem}`, error); lastProblem = problem; }
+			}
 			if (claimed === 0) await timers.sleep(idleMs, signal);
 		}
 	};
