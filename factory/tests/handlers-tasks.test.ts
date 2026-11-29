@@ -398,7 +398,7 @@ async function exposeOutcome(task: string, decisionId: string, reason: string | 
   const delivery = reason ? 'refused' : 'applied';
   // Write the phase-3 outcome fixture through the control repository. The HTTP routes only record and read it.
   const notice = await control.transaction(async tx => {
-    await tx.decisions.updateDelivery(decisionId, { deliveryState: delivery, refusalReason: reason, deliveredAt: now, resolvedAt: now });
+    await tx.decisions.updateDelivery(decisionId, { deliveryState: delivery, refusalReason: reason, deliveredAt: now, resolvedAt: now }, ['recorded', 'delivering']);
     return reason ? tx.notifications.create({ id: randomUUID(), taskId: task, eventType: 'decision_refused', state: 'open',
       dedupKey: `decision-refused:${decisionId}`, occurrences: 1 }) : null;
   });

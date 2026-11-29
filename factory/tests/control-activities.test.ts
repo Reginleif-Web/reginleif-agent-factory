@@ -6,7 +6,7 @@ import { allTimeoutKeys, createActivityCatalog } from "../control/activity-catal
 import { createControlActivities, DecisionNotFoundError, ReadDecision, RecordDecisionOutcome, refusalCodes, type RefusalCode } from "../control/activities/index.ts";
 import { TASK_CLOSED } from "../control/activities/refusal.ts";
 import { migrate } from "../db/migrate.ts";
-import { TaskRowConflictError, taskEventRepo, type TaskProjection } from "../db/repo/decisions.ts";
+import { StaleProjection, TaskRowConflictError, taskEventRepo, type TaskProjection } from "../db/repo/decisions.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
 import { startTimeSkipping, withWorker, workflowsPathOf } from "./temporal/bench.ts";
@@ -147,8 +147,18 @@ const row = (over: Partial<TaskProjection>): TaskProjection => ({
 	status: "CREATED", currentRevision: 1, blockKind: null, blockReason: null, blockHandler: null, resumeTo: null,
 	pauseRequested: false, stopping: false, endUnconfirmed: false, assignedAgentId: null, completed: false, ...over,
 });
-const persistStep = (taskId: string, dedupeKey: string, eventType: string, payload: unknown, projection: TaskProjection, writer: Repo["taskEvents"] = controlRepo.taskEvents) =>
-	writer.persist({ id: ids(counter++), taskId, runId: null, eventType, actorType: "workflow", actorId: null, payload, correlationId: null, dedupeKey }, projection);
+// The projection the workflow's memory would hold for the row as it is now (the baseline a writer decides against).
+const currentRow = async (taskId: string): Promise<TaskProjection> => {
+	const [found] = await migratorClient`SELECT status, current_revision, block_kind, block_reason, block_handler, resume_to, pause_requested, stopping, end_unconfirmed, assigned_agent_id FROM tasks WHERE id = ${taskId}`;
+	return {
+		status: found!.status as string, currentRevision: Number(found!.current_revision), blockKind: found!.block_kind as string | null, blockReason: found!.block_reason as string | null,
+		blockHandler: found!.block_handler as string | null, resumeTo: found!.resume_to as string | null, pauseRequested: found!.pause_requested as boolean,
+		stopping: found!.stopping as boolean, endUnconfirmed: found!.end_unconfirmed as boolean, assignedAgentId: found!.assigned_agent_id as string | null, completed: false,
+	};
+};
+// `expect` is the baseline the writer decided against; the default is the row as it is now (a setup step that owns the row).
+const persistStep = async (taskId: string, dedupeKey: string, eventType: string, payload: unknown, projection: TaskProjection, writer: Repo["taskEvents"] = controlRepo.taskEvents, expect?: TaskProjection) =>
+	writer.persist({ id: ids(counter++), taskId, runId: null, eventType, actorType: "workflow", actorId: null, payload, correlationId: null, dedupeKey }, { to: projection, expect: expect ?? await currentRow(taskId) });
 // A task of its own, walked through legal transitions to the last projection of `path` (the moves the workflow made before the decision).
 const taskAt = async (path: Partial<TaskProjection>[]): Promise<string> => {
 	const taskId = ids(counter++);
@@ -254,15 +264,37 @@ describe("projectTask row_version check (database)", () => {
 		assert.deepEqual({ status: (await versionOf(taskId)).status, events: await eventsOf(taskId, "conflict:2") }, { status: "CREATED", events: 0 });
 	});
 
-	test("the status moved under the writer: the newer status is kept, nothing is written", async () => {
+	test("the status moved under the writer: a non-retried StaleProjection, the newer status is kept, nothing is written", async () => {
 		const taskId = await taskAt([{ status: "PLANNING" }]);
 		const writer = taskEventRepo(drizzle(controlClient), {
 			afterRead: async (attempt) => {
 				if (attempt === 1) await migratorClient`UPDATE tasks SET status = 'READY', row_version = row_version + 1 WHERE id = ${taskId}`;
 			},
 		});
-		await assert.rejects(persistStep(taskId, "conflict:3", "task_moved", {}, row({ status: "PAUSED", resumeTo: "PLANNING" }), writer), TaskRowConflictError);
+		await assert.rejects(persistStep(taskId, "conflict:3", "task_moved", {}, row({ status: "PAUSED", resumeTo: "PLANNING" }), writer, row({ status: "PLANNING" })), StaleProjection);
 		assert.deepEqual({ status: (await versionOf(taskId)).status, events: await eventsOf(taskId, "conflict:3") }, { status: "READY", events: 0 });
+	});
+
+	// F4 (a retry of the activity): the first run's transaction rolled back, the row moved meanwhile, and the retry opens a new transaction.
+	// It carries the baseline of the workflow's decision, so it must not take the newer row as its own baseline and overwrite it.
+	test("a retry after the row moved on: the baseline is the workflow's, not the row's, so the newer status is never overwritten", async () => {
+		const taskId = await taskAt([{ status: "PLANNING" }]);
+		const decided = row({ status: "PLANNING" });
+		await migratorClient`UPDATE tasks SET status = 'READY', row_version = row_version + 1 WHERE id = ${taskId}`;
+		await assert.rejects(persistStep(taskId, "conflict:4", "task_moved", {}, row({ status: "PAUSED", resumeTo: "PLANNING" }), controlRepo.taskEvents, decided), StaleProjection);
+		assert.deepEqual({ status: (await versionOf(taskId)).status, events: await eventsOf(taskId, "conflict:4") }, { status: "READY", events: 0 });
+	});
+
+	test("a row already at the projection to write (the first run committed it): a no-op, the event is stored once, the version does not move", async () => {
+		const taskId = await taskAt([{ status: "PLANNING" }]);
+		const decided = row({ status: "PLANNING" });
+		const target = row({ status: "PAUSED", resumeTo: "PLANNING" });
+		await persistStep(taskId, "conflict:5", "task_moved", {}, target, controlRepo.taskEvents, decided);
+		const first = await versionOf(taskId);
+		// The same event again (a redelivery) and a different key that targets the row's current projection: neither writes the row.
+		await persistStep(taskId, "conflict:5", "task_moved", {}, target, controlRepo.taskEvents, decided);
+		await persistStep(taskId, "conflict:6", "task_moved", {}, target, controlRepo.taskEvents, decided);
+		assert.deepEqual({ version: (await versionOf(taskId)).version, status: (await versionOf(taskId)).status, events: await eventsOf(taskId, "conflict:5") }, { version: first.version, status: "PAUSED", events: 1 });
 	});
 });
 

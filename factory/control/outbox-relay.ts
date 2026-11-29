@@ -110,6 +110,9 @@ const isNotFound = (error: unknown): boolean => (error as { name?: string } | nu
 // drizzle wraps a driver error in its own: the SQLSTATE sits on the error or on its cause.
 const isUniqueViolation = (error: unknown): boolean => [error, (error as { cause?: unknown } | null)?.cause].some((e) => (e as { code?: string } | null)?.code === "23505");
 
+// The states a decision is still waiting for its outcome in; the relay's write of a refusal is conditional on them (the first outcome wins).
+const UNRESOLVED = ["recorded", "delivering"] as const;
+
 export const createOutboxRelay = (options: RelayOptions) => {
 	const { repo, workflows, effects, owner } = options;
 	const timers = options.timers ?? realTimers;
@@ -122,7 +125,7 @@ export const createOutboxRelay = (options: RelayOptions) => {
 	const refuseClosed = async (decisionId: string): Promise<void> => {
 		const decision = await repo.decisions.get(decisionId);
 		if (!decision || decision.deliveryState === "applied" || decision.deliveryState === "refused") return;
-		await repo.decisions.updateDelivery(decisionId, { deliveryState: "refused", refusalReason: "task_closed", resolvedAt: clock() });
+		await repo.decisions.updateDelivery(decisionId, { deliveryState: "refused", refusalReason: "task_closed", resolvedAt: clock() }, UNRESOLVED);
 	};
 
 	const startWorkflow = async (row: Row): Promise<Verdict> => {
@@ -145,7 +148,9 @@ export const createOutboxRelay = (options: RelayOptions) => {
 			await refuseClosed(decision.id);
 			return { end: "done" };
 		}
-		if (decision.deliveryState === "recorded") await repo.decisions.updateDelivery(decision.id, { deliveryState: "delivering", deliveredAt: clock() });
+		// Conditional on the state the row was read in: a null means the workflow resolved the decision since the read, which is fine, the
+		// Update is still sent and returns the stored outcome (the relay never moves a decision back to `delivering`).
+		if (decision.deliveryState === "recorded") await repo.decisions.updateDelivery(decision.id, { deliveryState: "delivering", deliveredAt: clock() }, ["recorded"]);
 		await workflows.sendDecision(task.id, decision.kind!, decision.id);
 		return { end: "sent" };
 	};

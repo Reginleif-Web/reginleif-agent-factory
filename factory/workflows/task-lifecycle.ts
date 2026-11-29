@@ -91,9 +91,19 @@ export interface LifecycleHost {
 }
 
 // A remote activity failure arrives wrapped in an ActivityFailure; a local activity's arrives as the ApplicationFailure itself.
-const failureType = (error: unknown): string | null =>
+export const failureType = (error: unknown): string | null =>
 	error instanceof ApplicationFailure ? (error.type ?? null)
 		: error instanceof ActivityFailure && error.cause instanceof ApplicationFailure ? (error.cause.type ?? null) : null;
+
+/**
+ * How long a writer waits before it asks the control activities again after their retries ran out (lifecycle steps and decisions alike). It
+ * follows the budget the operator gave the database writer: the schedule-to-close of PersistTaskEvent (else its start-to-close), at least one
+ * second, so a database that is down costs one failed round per budget and not a busy loop.
+ */
+export const infraPaceOf = (catalog: ActivityCatalog): number => {
+	const t = catalog.timeouts("PersistTaskEvent" as ActivityName);
+	return Math.max(1000, Math.round((t.C ?? t.S ?? 0) * 1000));
+};
 
 const limitOf = (settings: Readonly<Record<string, unknown>>, key: string): number => {
 	const value = settings[key];
@@ -197,10 +207,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	 * operator gave the database writer: the schedule-to-close of PersistTaskEvent (else its start-to-close), at least one second,
 	 * so a database that is down costs one failed round per budget and not a busy loop. The wait is a workflow timer (durable).
 	 */
-	const infraPaceMs = (): number => {
-		const t = catalog.timeouts("PersistTaskEvent" as ActivityName);
-		return Math.max(1000, Math.round((t.C ?? t.S ?? 0) * 1000));
-	};
+	const infraPaceMs = (): number => infraPaceOf(catalog);
 
 	/** Runs `work` again after each exhausted infra failure until it answers; a failure that retrying cannot cure (`invalid`) is not waited out. */
 	const durably = async <T>(work: () => Promise<T>): Promise<T> => {

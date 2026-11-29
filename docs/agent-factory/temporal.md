@@ -309,8 +309,8 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
 | `ResolveDependencies` | local | read only | S C | infra | cycle | BLOCKED `dependency` |
 | `SelectAgent` | local | task id + attempt | S C | infra | no agent allowed by profile | stays ASSIGNED, notice |
 | `ReadDecision` | local | decision id | S C | infra | actor, revision or single-use check fails | outcome `refused` with a reason, task unchanged |
-| `RecordDecisionOutcome` | local | decision id | S C | infra | none | none; the relay re-reads an unresolved decision |
-| `PersistTaskEvent` | local | event id, row version | S C | infra | version conflict is re-read, not failed | BLOCKED `execution` |
+| `RecordDecisionOutcome` | local | decision id | S C | infra | none | none; the decision handler waits one pace and asks again (it never fails the Update on infra) |
+| `PersistTaskEvent` | local | event id, expected and new projection | S C | infra | version conflict is re-read, not failed; a row that is neither the expected nor the new state is `StaleProjection` (non-retryable, nothing written) | BLOCKED `execution` |
 | `NotifyUser` | local, writes a notice via API; Telegram client delivers | notice key | S C | infra | none | none (a lost notice is shown in the client) |
 | `CreateChildTasks` | local | origin task + proposal id | S C | infra | depth, count, budget, scope limit | the proposal stays `open` for the owner |
 | `RequestReview` | local (selects reviewer, creates review record) | task + round | S C | infra | no agent of another provider | BLOCKED `check_environment` |
@@ -367,9 +367,20 @@ row-level rules again, since they would run against the state the effect itself 
 result); the workflow then repeats the idempotent write and the outcome as `applied` and rebuilds its memory from the
 cell. A stored result the memory cannot reproduce, a cell that refuses it or another target status, fails the Update
 with the non-retryable `DecisionReplayDiverged` and records nothing), then looks up the cell of the matrix, applies the effect,
-calls `PersistTaskEvent` and then `RecordDecisionOutcome`, and stores the outcome in `handled`. A repeated id returns the
-stored outcome and has no effect. A refusal inside the handler returns the refusal code to the relay (no exception, no
-workflow failure), so Update failures mean only faults.
+calls `PersistTaskEvent` and then `RecordDecisionOutcome`. A repeated id returns the stored outcome and has no effect.
+A refusal inside the handler returns the refusal code to the relay (no exception, no workflow failure), so Update
+failures mean only faults.
+
+**Memory and row never disagree.** The Update's result is stored by its id, so a failure of the Update would be
+returned again on every redelivery, and the relay would end the outbox row `failed` while the task row had already moved.
+Therefore the handler (1) advances workflow memory (the state and `handled[decisionId]`) in the same step that follows
+the committed `PersistTaskEvent`, before `RecordDecisionOutcome`; (2) wraps `ReadDecision`, `PersistTaskEvent` and
+`RecordDecisionOutcome` in the same wait as the lifecycle commit: an infra failure after the activity's own retries
+waits one pace (`infraPace`) and asks again, never failing the Update, and the handler keeps its mutex while it waits;
+(3) hands the write the baseline it decided against (`expect`, see database.md), so a retry that finds a newer row gets
+`StaleProjection`, which is not infra and is not retried. A replayed decision returns its stored outcome from `handled`
+and its result from the first commit. The change is behind the patch `decision-durable-outcome` (below): a history
+recorded before it replays the old handler, in which the memory followed the outcome write.
 
 Refusal codes: `not_allowed_in_state`, `revision_stale`, `actor_not_allowed`, `already_resolved`, `block_kind_mismatch`,
 `block_handled`, `task_closed`, `invalid_payload`. `invalid_payload` is a `change_priority` whose `priority` is not a finite
@@ -535,7 +546,10 @@ collected by the lookup, not repeated. External effects retry only after the tar
 **D. PostgreSQL down.** (1) API refuses mutations, nothing is confirmed. (2) Server steps fail as `infra` and retry;
 `PersistTaskEvent` is idempotent by event id; a step whose retries ran out does not end the workflow: it waits one pace and
 tries again, and the task is BLOCKED `execution` as soon as the database answers ("An exhausted activity never ends the
-workflow"). (3) After recovery the relay re-sends outbox rows in `pending` (and closes `sent` rows once their effect is visible,
+workflow"); a decision handler waits the same way, so the Update does not fail and no stored failure outlives the outage.
+A lifecycle commit whose expected baseline no longer matches the row (`StaleProjection`) is not infra: it writes
+nothing, parks the driver and asks the step again after a pace; a task in CREATED is not blockable, so no notice is
+raised and the row is never overwritten. (3) After recovery the relay re-sends outbox rows in `pending` (and closes `sent` rows once their effect is visible,
 "Delivery order"); a row already applied is recognised by `handled` (or by the unique key), so no decision is lost or doubled. (4) The projection
 is rebuilt from the workflow's own events if a row version lags: the workflow is the writer.
 
@@ -586,6 +600,9 @@ continuation`.
   settings reads; time and ids come from the Workflow API; settings arrive from `LoadSettings` into the snapshot.
 - Every release carries a deployment version (Worker Versioning); its general-availability status is to be checked
   (audit 8.5). Until confirmed, a code change on a live path uses `patched()`, removed by `deprecatePatch()` later.
+  Live patch ids are the list `PATCHES` in `factory/workflows/patch-gate.ts`. Now: `decision-durable-outcome` (the
+  durable decision handler above). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
+  drop the id from the list after the histories that carry it have closed.
 - Replay of saved histories (one per state path, from integration tests) runs against new code by hand before a release
   (there is no CI, see testing.md); a failed replay stops the release.
 - A release that cannot replay a running task keeps its workers online until it finishes or rolls over. The contract

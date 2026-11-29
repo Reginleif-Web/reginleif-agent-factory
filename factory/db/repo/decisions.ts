@@ -46,8 +46,8 @@ export const decisionRepo = (db: PostgresJsDatabase<any>) => ({
 			deliveredAt: sql`coalesce(${taskDecisions.deliveredAt}, now())`, resolvedAt: sql`now()`,
 			updatedAt: sql`now()`, rowVersion: sql`${taskDecisions.rowVersion} + 1`,
 		}).where(and(eq(taskDecisions.id, id), or(eq(taskDecisions.deliveryState, "recorded"), eq(taskDecisions.deliveryState, "delivering")))).returning())[0] ?? null,
-	updateDelivery: async (id: string, patch: Pick<DecisionInsert, "deliveryState" | "refusalReason" | "deliveredAt" | "resolvedAt">): Promise<Decision | null> =>
-		(await db.update(taskDecisions).set({ ...patch, updatedAt: sql`now()`, rowVersion: sql`${taskDecisions.rowVersion} + 1` }).where(eq(taskDecisions.id, id)).returning())[0] ?? null,
+	updateDelivery: async (id: string, patch: Pick<DecisionInsert, "deliveryState" | "refusalReason" | "deliveredAt" | "resolvedAt">, from: readonly NonNullable<Decision["deliveryState"]>[]): Promise<Decision | null> =>
+		(await db.update(taskDecisions).set({ ...patch, updatedAt: sql`now()`, rowVersion: sql`${taskDecisions.rowVersion} + 1` }).where(and(eq(taskDecisions.id, id), inArray(taskDecisions.deliveryState, [...from]))).returning())[0] ?? null,
 });
 
 const finishOutbox = async (db: PostgresJsDatabase<any>, id: string, owner: string, patch: { [K in keyof OutboxInsert]?: OutboxInsert[K] | SQL }): Promise<boolean> =>
@@ -169,17 +169,27 @@ export interface TaskProjection {
 	completed: boolean;
 }
 
+/**
+ * A write of the task row: `to` is the projection the event brings, `expect` the projection the writer made its decision against (the
+ * workflow's memory before the change). The write is conditional on the row still showing `expect` (see `projectTask`).
+ */
+export interface ProjectionWrite {
+	readonly to: TaskProjection;
+	readonly expect: TaskProjection;
+}
+
 export const taskEventRepo = (db: PostgresJsDatabase<any>, hooks: ProjectionHooks = {}) => ({
 	// The stored event of a (task, key) pair, if any: how a replay recognises an effect its first run already committed (D28).
 	byDedupeKey: async (taskId: string, dedupeKey: string): Promise<typeof taskEvents.$inferSelect | undefined> =>
 		(await db.select().from(taskEvents).where(and(eq(taskEvents.taskId, taskId), eq(taskEvents.dedupeKey, dedupeKey))).limit(1))[0],
-	// With `projection` the task's row is brought to it in the same transaction as the event, only when the event is new
-	// (a replayed event already committed its projection). The status change is checked by the af_task_guard trigger, the
-	// activity writes no transition row.
+	// With `projection` the task's row is brought to `projection.to` in the same transaction as the event, only when the event is new
+	// (a replayed event already committed its projection), and only while the row still shows `projection.expect`: a row that moved
+	// raises StaleProjection and the transaction (the event with it) rolls back. The status change is checked by the af_task_guard
+	// trigger, the activity writes no transition row.
 	// An event is identified by (task_id, dedupe_key): a repeat of the same key is the same event and returns the stored row. The id the
 	// workflow supplies is derived from that key (workflows/stable-id.ts), so an id that already belongs to another event is a defect
 	// of the caller: the conflict is only absorbed on (task_id, dedupe_key), a primary-key clash raises its unique violation.
-	persist: async (event: typeof taskEvents.$inferInsert & { taskId: string; dedupeKey: string }, projection?: TaskProjection): Promise<typeof taskEvents.$inferSelect> => db.transaction(async (tx) => {
+	persist: async (event: typeof taskEvents.$inferInsert & { taskId: string; dedupeKey: string }, projection?: ProjectionWrite): Promise<typeof taskEvents.$inferSelect> => db.transaction(async (tx) => {
 		const inserted = (await tx.insert(taskEvents).values(event).onConflictDoNothing({ target: [taskEvents.taskId, taskEvents.dedupeKey] }).returning())[0];
 		if (inserted) {
 			if (projection) await projectTask(tx, event.taskId, projection, hooks);
@@ -214,6 +224,21 @@ export class TaskRowConflictError extends Error {
 	}
 }
 
+/**
+ * The row of the task no longer shows the projection the writer decided against (`expect`) and is not already at the projection to write:
+ * another writer moved a workflow-owned column. Never retried (its name is in the workflow's non-retryable list): the same call would meet
+ * the same row, and writing over a newer status is never allowed. The transaction rolls back, so neither the event nor the row changes.
+ * The workflow answers a decision with an Update failure and parks a lifecycle step in BLOCKED recovery (temporal.md "Operations").
+ */
+export class StaleProjection extends Error {
+	readonly taskId: string;
+	constructor(taskId: string) {
+		super(["task", taskId, "row moved since the projection was decided"].join(" "));
+		this.taskId = taskId;
+		this.name = "StaleProjection";
+	}
+}
+
 /** Test seam: runs between the row read and the guarded update of one attempt (attempt counts from 1). Production passes none. */
 export interface ProjectionHooks {
 	afterRead?: (attempt: number) => Promise<void>;
@@ -222,22 +247,27 @@ export interface ProjectionHooks {
 /** Attempts of the optimistic check: the first and one re-read (database.md "Optimistic check": "re-reads and retries once"). */
 const PROJECTION_ATTEMPTS = 2;
 
-const ownedColumns = (row: typeof tasks.$inferSelect) => [row.status, row.currentRevision, row.blockKind, row.blockReason, row.blockHandler, row.resumeTo, row.pauseRequested, row.stopping, row.endUnconfirmed, row.assignedAgentId];
+/** The workflow-owned columns of a row or of a projection, in one fixed order (the same ten names af_control may update). */
+type OwnedColumns = { [K in keyof Omit<TaskProjection, "completed">]: TaskProjection[K] | null };
+const ownedColumns = (c: OwnedColumns) => [c.status, c.currentRevision, c.blockKind, c.blockReason, c.blockHandler, c.resumeTo, c.pauseRequested, c.stopping, c.endUnconfirmed, c.assignedAgentId];
+const sameOwned = (a: OwnedColumns, b: OwnedColumns): boolean => {
+	const left = ownedColumns(a);
+	const right = ownedColumns(b);
+	return left.every((value, index) => value === right[index]);
+};
 
-// Optimistic: no row lock, the update carries `row_version = $read`; zero rows is a conflict (under READ COMMITTED a concurrent writer's commit
-// makes the predicate fail). A re-read that finds a workflow-owned column changed is not retried: writing over a newer status is never allowed.
-const projectTask = async (tx: PostgresJsDatabase<any>, taskId: string, p: TaskProjection, hooks: ProjectionHooks = {}): Promise<void> => {
-	let seen: ReturnType<typeof ownedColumns> | undefined;
+// Conditional on the version the writer decided against, in two layers. (1) `expect`: a row whose owned columns are neither `expect` nor
+// already `to` was moved by someone else, and writing over it is never allowed: StaleProjection, not retried, nothing written. This holds
+// across transactions and activity retries, because the baseline travels with the call and is never re-read from the row.
+// (2) Optimistic: no row lock, the update carries `row_version = $read`; zero rows is a conflict (under READ COMMITTED a concurrent writer's
+// commit makes the predicate fail), the re-read repeats layer (1), and a writer outside the owned columns that keeps winning gives a retryable
+// TaskRowConflictError.
+const projectTask = async (tx: PostgresJsDatabase<any>, taskId: string, { to: p, expect }: ProjectionWrite, hooks: ProjectionHooks = {}): Promise<void> => {
 	for (let attempt = 1; attempt <= PROJECTION_ATTEMPTS; attempt++) {
 		const row = (await tx.select().from(tasks).where(eq(tasks.id, taskId)).limit(1))[0];
 		if (!row) throw new Error(["task", taskId, "not found"].join(" "));
-		const owned = ownedColumns(row);
-		if (seen !== undefined && owned.some((value, index) => value !== seen![index])) throw new TaskRowConflictError(taskId);
-		seen = owned;
-		const same = row.status === p.status && row.currentRevision === p.currentRevision && row.blockKind === p.blockKind && row.blockReason === p.blockReason
-			&& row.blockHandler === p.blockHandler && row.resumeTo === p.resumeTo && row.pauseRequested === p.pauseRequested && row.stopping === p.stopping
-			&& row.endUnconfirmed === p.endUnconfirmed && row.assignedAgentId === p.assignedAgentId;
-		if (same) return;
+		if (sameOwned(row, p)) return;
+		if (!sameOwned(row, expect)) throw new StaleProjection(taskId);
 		await hooks.afterRead?.(attempt);
 		const updated = await tx.update(tasks).set({
 			status: p.status, currentRevision: p.currentRevision, blockKind: p.blockKind, blockReason: p.blockReason, blockHandler: p.blockHandler, resumeTo: p.resumeTo,

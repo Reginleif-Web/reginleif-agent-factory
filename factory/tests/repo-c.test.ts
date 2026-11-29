@@ -44,7 +44,10 @@ describe("migration 0003 repositories", () => {
 		assert.equal((await repo.decisions.get(id(3)))?.id, id(3));
 		assert.equal((await repo.decisions.byActorKey(id(1), "cancel-1"))?.id, id(3));
 		assert.equal((await repo.decisions.listForTask(id(2))).length, 1);
-		assert.equal((await repo.decisions.updateDelivery(id(3), { deliveryState: "applied", deliveredAt: new Date() }))?.deliveryState, "applied");
+		assert.equal((await repo.decisions.updateDelivery(id(3), { deliveryState: "applied", deliveredAt: new Date() }, ["recorded", "delivering"]))?.deliveryState, "applied");
+		// The write is conditional on the state it was decided against: an applied decision is not moved back by a writer that read it earlier.
+		assert.equal(await repo.decisions.updateDelivery(id(3), { deliveryState: "delivering", deliveredAt: new Date() }, ["recorded"]), null);
+		assert.equal((await repo.decisions.get(id(3)))?.deliveryState, "applied");
 		// An engineer decision needs a chief_engineer run of its task (role exists since 0007): a run of another role is refused with the trigger's reason, a chief_engineer run is accepted.
 		const { taskRuns } = await import("../db/schema/runs.ts");
 		const { taskDecisions } = await import("../db/schema/decisions.ts");

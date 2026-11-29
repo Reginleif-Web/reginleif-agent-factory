@@ -89,6 +89,44 @@ describe("outbox relay routing", () => {
 		assert.equal(store.rows.get("r1")!.state, "done");
 	});
 
+	// The class "a status write never overwrites a newer status": the relay reads a decision, and the workflow resolves it before the relay's
+	// write lands. The fake's `get` is a snapshot; `resolveAfterRead(n)` flips the stored row to applied right after the n-th read.
+	const resolveAfterRead = (store: ReturnType<typeof setup>["store"], decisionId: string, nth: number) => {
+		const decisions = store.repo.decisions as unknown as { get: (id: string) => Promise<unknown> };
+		const original = decisions.get.bind(decisions);
+		let reads = 0;
+		decisions.get = async (id: string) => {
+			const snapshot = await original(id);
+			reads += 1;
+			if (reads === nth) store.decisions.get(decisionId)!.deliveryState = "applied";
+			return snapshot;
+		};
+	};
+
+	it("does not move a decision the workflow applied since the read back to delivering, and still sends the Update", async () => {
+		const { store, temporal, relay } = setup();
+		store.addTask("t1", "RUNNING");
+		store.addDecision("d1", "t1", "approve");
+		store.addRow("r1", "deliver_decision", { taskId: "t1", decisionId: "d1" });
+		resolveAfterRead(store, "d1", 1);
+		await relay.pressOnce();
+		assert.equal(store.decisions.get("d1")!.deliveryState, "applied");
+		assert.deepEqual(temporal.log, ["update approve d1"]);
+		// The sweep of the same round sees the applied decision and closes the sent row (temporal.md "Sent and done").
+		assert.equal(store.rows.get("r1")!.state, "done");
+	});
+
+	it("does not refuse a decision the workflow applied since the read when the task closed", async () => {
+		const { store, relay } = setup();
+		store.addTask("t1", "CANCELLED");
+		store.addDecision("d1", "t1", "approve");
+		store.addRow("r1", "deliver_decision", { taskId: "t1", decisionId: "d1" });
+		resolveAfterRead(store, "d1", 2); // the 1st read is deliverDecision's, the 2nd refuseClosed's: the write follows it
+		await relay.pressOnce();
+		assert.deepEqual({ state: store.decisions.get("d1")!.deliveryState, reason: store.decisions.get("d1")!.refusalReason }, { state: "applied", reason: null });
+		assert.equal(store.rows.get("r1")!.state, "done");
+	});
+
 	it("never sends a physical_decision as an Update", async () => {
 		const { store, temporal, relay } = setup();
 		store.addTask("t1", "RUNNING");
