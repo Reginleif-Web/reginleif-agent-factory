@@ -318,7 +318,12 @@ exists since 0001 to 0004. It refers to nothing in 0014.
   a requirement change is a revision) and `PersistTaskEvent` (status, `current_revision`, `workflow_run_id`,
   `block_kind`, `block_reason`, `block_handler`, `resume_to`, `pause_requested`, `stopping`, `end_unconfirmed`, `assigned_agent_id`,
   `completed_at`). Every update is `update ... set row_version = row_version + 1 where id = $1 and row_version = $2`;
-  zero rows is a conflict. The workflow writer re-reads and retries once; it never overwrites a newer status. An API
+  zero rows is a conflict. The workflow writer (`PersistTaskEvent`, in the same transaction as the event) reads the row
+  without a lock; a row that already equals the projection is left alone (a replay of the same write), otherwise it
+  updates under that `row_version`. On a conflict it re-reads once. When a column it owns changed between the two reads
+  (a newer status, revision or block), or the second attempt conflicts too, it throws the retryable
+  `TaskRowConflictError`; the transaction rolls back, so the event is not left without its projection and the retry of
+  the local activity repeats the whole write against the newer row. It never overwrites a newer status. An API
   client sends the version it read (`If-Match`) and gets `409 version_conflict` otherwise.
 - **Revision.** A `revise_requirements` decision inserts the new `task_revisions` row in the same transaction as the
   decision (the number is `max + 1` under the task row lock). `tasks.current_revision` moves only when the workflow

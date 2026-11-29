@@ -33,6 +33,8 @@ export interface StubDecision {
 	readonly revisionNumber?: number | null;
 	/** What the row-level checks of the real ReadDecision would say. */
 	readonly refusal?: ReadDecisionResult["refusal"];
+	/** The decision's effect is already committed by a first run that crashed before its outcome (the real ReadDecision found the event). */
+	readonly applied?: ReadDecisionResult["applied"];
 }
 
 export interface StubCalls {
@@ -69,7 +71,7 @@ export const makeStub = (decisions: Record<string, StubDecision>, settings: Reco
 				return {
 					decisionId, taskId: row.taskId, kind: row.kind, deliveryState: "pending", taskStatus: null, currentRevision: null,
 					actorId: row.actorId === undefined ? "owner-1" : row.actorId, payload: row.payload ?? {}, revisionNumber: row.revisionNumber ?? null,
-					refusal: row.refusal ?? null,
+					refusal: row.refusal ?? null, applied: row.applied ?? null,
 				};
 			},
 			RecordDecisionOutcome: async (input) => {

@@ -6,6 +6,7 @@ import { allTimeoutKeys, createActivityCatalog } from "../control/activity-catal
 import { createControlActivities, DecisionNotFoundError, ReadDecision, RecordDecisionOutcome, refusalCodes, type RefusalCode } from "../control/activities/index.ts";
 import { TASK_CLOSED } from "../control/activities/refusal.ts";
 import { migrate } from "../db/migrate.ts";
+import { TaskRowConflictError, taskEventRepo, type TaskProjection } from "../db/repo/decisions.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
 import { startTimeSkipping, withWorker, workflowsPathOf } from "./temporal/bench.ts";
@@ -25,12 +26,17 @@ const task = ids(4);
 let counter = 100;
 
 // Inserts a decision and its outbox row the way the API does (one pair), as the migrator role.
-const seedDecision = async (kind: string, extra: { revisionNumber?: number | null; payload?: unknown; actorId?: string } = {}) => {
+const seedDecision = async (kind: string, extra: { revisionNumber?: number | null; payload?: unknown; actorId?: string | null; taskId?: string } = {}) => {
 	const decisionId = ids(counter++);
 	const outboxId = ids(counter++);
+	const taskId = extra.taskId ?? task;
+	const actorId = extra.actorId === undefined ? owner : extra.actorId;
+	// A decision of the chief engineer has no owner: the check task_decisions_actor wants a chief engineer run of the task instead.
+	const engineerRunId = actorId === null ? ids(counter++) : null;
+	if (engineerRunId !== null) await migratorClient`INSERT INTO task_runs (id, task_id, role) VALUES (${engineerRunId}, ${taskId}, 'chief_engineer')`;
 	const { decision } = await migratorRepo.decisions.record({
-		decision: { id: decisionId, taskId: task, kind, actorId: extra.actorId ?? owner, channel: "client", idempotencyKey: `key-${decisionId}`, requestHash: "h", deliveryState: "recorded", outboxId, revisionNumber: extra.revisionNumber ?? null, payload: extra.payload ?? {} },
-		outbox: { id: outboxId, kind: "deliver_decision", taskId: task, decisionId, payload: { decision_id: decisionId }, state: "pending", attempts: 0 },
+		decision: { id: decisionId, taskId, kind, actorId, engineerRunId, channel: engineerRunId === null ? "client" : "api", idempotencyKey: `key-${decisionId}`, requestHash: "h", deliveryState: "recorded", outboxId, revisionNumber: extra.revisionNumber ?? null, payload: extra.payload ?? {} },
+		outbox: { id: outboxId, kind: "deliver_decision", taskId, decisionId, payload: { decision_id: decisionId }, state: "pending", attempts: 0 },
 	});
 	return decision;
 };
@@ -134,6 +140,132 @@ describe("ReadDecision refusals (database)", () => {
 	});
 });
 
+// D28 / F1: the workflow applies a decision as PersistTaskEvent (the `decision:<id>` event and the task row in one transaction),
+// then RecordDecisionOutcome. A crash between the two leaves the effect committed and the decision row open; the replay's
+// ReadDecision must recognise the application from the event instead of re-validating against the row its own first run changed.
+const row = (over: Partial<TaskProjection>): TaskProjection => ({
+	status: "CREATED", currentRevision: 1, blockKind: null, blockReason: null, blockHandler: null, resumeTo: null,
+	pauseRequested: false, stopping: false, endUnconfirmed: false, assignedAgentId: null, completed: false, ...over,
+});
+const persistStep = (taskId: string, dedupeKey: string, eventType: string, payload: unknown, projection: TaskProjection, writer: Repo["taskEvents"] = controlRepo.taskEvents) =>
+	writer.persist({ id: ids(counter++), taskId, runId: null, eventType, actorType: "workflow", actorId: null, payload, correlationId: null, dedupeKey }, projection);
+// A task of its own, walked through legal transitions to the last projection of `path` (the moves the workflow made before the decision).
+const taskAt = async (path: Partial<TaskProjection>[]): Promise<string> => {
+	const taskId = ids(counter++);
+	await migratorRepo.tasks.create({ id: taskId, projectId: project, title: "crash", priority: 1 }, { id: ids(counter++), requirements: "test", acceptanceCriteria: [], constraints: {} });
+	for (const [index, step] of path.entries()) await persistStep(taskId, `setup:${index}`, "task_moved", {}, row(step));
+	return taskId;
+};
+const toRunning: Partial<TaskProjection>[] = [{ status: "PLANNING" }, { status: "READY" }, { status: "ASSIGNED" }, { status: "RUNNING" }];
+
+describe("ReadDecision after a crash between the effect and the outcome (database)", () => {
+	// The first run of the workflow: the decision's event and its projection are committed, the outcome is not recorded (the crash).
+	const appliedThenCrash = async (decision: { id: string; kind: string | null }, taskId: string, from: string, projection: TaskProjection) => {
+		await persistStep(taskId, `decision:${decision.id}`, `decision_${decision.kind}`, { decisionId: decision.id, kind: decision.kind, from, to: projection.status, revision: projection.currentRevision }, projection);
+		assert.equal((await controlRepo.decisions.get(decision.id))?.deliveryState, "recorded");
+	};
+	const replay = (id: string) => ReadDecision(controlRepo, { decisionId: id });
+
+	test("resolve_block of a scope block: the task is no longer BLOCKED, the replay still sees it as applied", async () => {
+		const taskId = await taskAt([{ status: "PLANNING" }, { status: "BLOCKED", blockKind: "scope", blockHandler: "owner", blockReason: "scope" }]);
+		const decision = await seedDecision("resolve_block", { taskId, revisionNumber: 1, payload: { block_kind: "scope" } });
+		assert.equal((await replay(decision.id)).refusal, null);
+		await appliedThenCrash(decision, taskId, "BLOCKED", row({ status: "PLANNING" }));
+		const result = await replay(decision.id);
+		assert.deepEqual({ refusal: result.refusal, applied: result.applied }, { refusal: null, applied: { from: "BLOCKED", to: "PLANNING" } });
+	});
+
+	test("resolve_block by the chief engineer: the block the engineer handled is gone", async () => {
+		const taskId = await taskAt([...toRunning, { status: "BLOCKED", blockKind: "execution", blockHandler: "chief_engineer", blockReason: "failed" }]);
+		const decision = await seedDecision("resolve_block", { taskId, revisionNumber: 1, actorId: null, payload: { block_kind: "execution" } });
+		assert.equal((await replay(decision.id)).refusal, null);
+		await appliedThenCrash(decision, taskId, "BLOCKED", row({ status: "ASSIGNED" }));
+		const result = await replay(decision.id);
+		assert.deepEqual({ refusal: result.refusal, applied: result.applied }, { refusal: null, applied: { from: "BLOCKED", to: "ASSIGNED" } });
+	});
+
+	test("revise_requirements: the effect raised the task's revision past the decision's", async () => {
+		const taskId = await taskAt([{ status: "PLANNING" }]);
+		const decision = await seedDecision("revise_requirements", { taskId, revisionNumber: 1, payload: { requirements: "new" } });
+		await appliedThenCrash(decision, taskId, "PLANNING", row({ status: "PLANNING", currentRevision: 2 }));
+		const result = await replay(decision.id);
+		assert.deepEqual({ refusal: result.refusal, applied: result.applied }, { refusal: null, applied: { from: "PLANNING", to: "PLANNING" } });
+	});
+
+	test("approve: the task reached ACCEPTED (final), the replay is not TaskClosed", async () => {
+		const taskId = await taskAt([...toRunning, { status: "VERIFYING" }, { status: "AWAITING_APPROVAL" }]);
+		const decision = await seedDecision("approve", { taskId, revisionNumber: 1 });
+		await appliedThenCrash(decision, taskId, "AWAITING_APPROVAL", row({ status: "ACCEPTED", completed: true }));
+		const result = await replay(decision.id);
+		assert.deepEqual({ refusal: result.refusal, applied: result.applied }, { refusal: null, applied: { from: "AWAITING_APPROVAL", to: "ACCEPTED" } });
+	});
+
+	test("pause: the task is PAUSED, which refuses a second pause", async () => {
+		const taskId = await taskAt(toRunning);
+		const decision = await seedDecision("pause", { taskId });
+		await appliedThenCrash(decision, taskId, "RUNNING", row({ status: "PAUSED", resumeTo: "RUNNING" }));
+		const result = await replay(decision.id);
+		assert.deepEqual({ refusal: result.refusal, applied: result.applied }, { refusal: null, applied: { from: "RUNNING", to: "PAUSED" } });
+	});
+
+	test("the event of another task or another decision does not make a decision applied", async () => {
+		const taskId = await taskAt([{ status: "PLANNING" }]);
+		const other = await seedDecision("pause", { taskId });
+		const decision = await seedDecision("pause", { taskId });
+		await appliedThenCrash(other, taskId, "PLANNING", row({ status: "PAUSED", resumeTo: "PLANNING" }));
+		assert.equal((await replay(decision.id)).applied, null);
+		assert.equal((await replay(decision.id)).refusal, "not_allowed_in_state");
+	});
+
+	test("a refused decision whose outcome was recorded returns its stored refusal, not already_resolved", async () => {
+		const decision = await seedDecision("approve", { revisionNumber: 1 });
+		await RecordDecisionOutcome(controlRepo, { decisionId: decision.id, outcome: "refused", refusalReason: "not_allowed_in_state" });
+		const result = await replay(decision.id);
+		assert.deepEqual({ refusal: result.refusal, applied: result.applied }, { refusal: "not_allowed_in_state", applied: null });
+	});
+});
+
+// database.md "Optimistic check": the projection update carries `row_version = $read`; a zero-row update is a conflict, the writer re-reads
+// and retries once, never overwrites a newer status. `afterRead` is the repo's test seam between the row read and the guarded update.
+describe("projectTask row_version check (database)", () => {
+	const versionOf = async (taskId: string): Promise<{ status: string; version: number; title: string }> => {
+		const [found] = await migratorClient`SELECT status, row_version, title FROM tasks WHERE id = ${taskId}`;
+		return { status: found!.status as string, version: Number(found!.row_version), title: found!.title as string };
+	};
+	const eventsOf = async (taskId: string, key: string): Promise<number> =>
+		(await migratorClient`SELECT 1 FROM task_events WHERE task_id = ${taskId} AND dedupe_key = ${key}`).length;
+	// A concurrent writer (the API: another workflow-unowned column) that bumps the version between the workflow's read and its update.
+	const bump = (taskId: string) => migratorClient`UPDATE tasks SET title = ${`renamed-${counter++}`}, row_version = row_version + 1 WHERE id = ${taskId}`;
+
+	test("one conflict on a column the workflow does not own: re-read, retry, applied once", async () => {
+		const taskId = await taskAt([]);
+		const before = await versionOf(taskId);
+		const writer = taskEventRepo(drizzle(controlClient), { afterRead: async (attempt) => { if (attempt === 1) await bump(taskId); } });
+		await persistStep(taskId, "conflict:1", "task_moved", {}, row({ status: "PLANNING" }), writer);
+		const after = await versionOf(taskId);
+		assert.deepEqual({ status: after.status, version: after.version, events: await eventsOf(taskId, "conflict:1") }, { status: "PLANNING", version: before.version + 2, events: 1 });
+		assert.notEqual(after.title, before.title);
+	});
+
+	test("a conflict on every attempt: a retryable TaskRowConflictError, the event is rolled back, the row keeps its status", async () => {
+		const taskId = await taskAt([]);
+		const writer = taskEventRepo(drizzle(controlClient), { afterRead: async () => { await bump(taskId); } });
+		await assert.rejects(persistStep(taskId, "conflict:2", "task_moved", {}, row({ status: "PLANNING" }), writer), TaskRowConflictError);
+		assert.deepEqual({ status: (await versionOf(taskId)).status, events: await eventsOf(taskId, "conflict:2") }, { status: "CREATED", events: 0 });
+	});
+
+	test("the status moved under the writer: the newer status is kept, nothing is written", async () => {
+		const taskId = await taskAt([{ status: "PLANNING" }]);
+		const writer = taskEventRepo(drizzle(controlClient), {
+			afterRead: async (attempt) => {
+				if (attempt === 1) await migratorClient`UPDATE tasks SET status = 'READY', row_version = row_version + 1 WHERE id = ${taskId}`;
+			},
+		});
+		await assert.rejects(persistStep(taskId, "conflict:3", "task_moved", {}, row({ status: "PAUSED", resumeTo: "PLANNING" }), writer), TaskRowConflictError);
+		assert.deepEqual({ status: (await versionOf(taskId)).status, events: await eventsOf(taskId, "conflict:3") }, { status: "READY", events: 0 });
+	});
+});
+
 // The remaining codes need task states and an engineer run that the bench database cannot reach without the workflow;
 // the check order is exercised against the handler's inputs through a stub repo.
 describe("ReadDecision refusals (stub rows)", () => {
@@ -142,6 +274,7 @@ describe("ReadDecision refusals (stub rows)", () => {
 		decisions: { get: async () => ({ id: "d", taskId: "t", deliveryState: "recorded", actorId: "o", revisionNumber: 1, payload: {}, ...decision }) },
 		tasks: { get: async () => (task === undefined ? undefined : { status: "BLOCKED", currentRevision: 1, blockKind: "execution", blockHandler: "owner", ...task }) },
 		owners: { activeById: async () => (ownerActive ? {} : undefined) },
+		taskEvents: { byDedupeKey: async () => undefined },
 	}) as unknown as Parameters<typeof ReadDecision>[0];
 	const run = async (repo: Parameters<typeof ReadDecision>[0]) => (await ReadDecision(repo, { decisionId: "d" })).refusal;
 

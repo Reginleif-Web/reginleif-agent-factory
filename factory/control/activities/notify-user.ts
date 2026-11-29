@@ -1,5 +1,5 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { notifications } from "../../db/schema/decisions.ts";
 
 // NotifyUser (temporal.md activity table): writes the notice through the repo path and nothing else. Delivery stays
@@ -27,7 +27,13 @@ export interface NotifyUserResult {
 	readonly created: boolean;
 }
 
+// A repeat of the same call (same id) returns the stored row and bumps nothing (D28: a local activity may run again after a
+// crash between its commit and the workflow recording it, so a repeat returns the stored result). The id is stable per
+// (task, dedup key) in the workflow, so only a replay of one call repeats an id; a different raise of an open key has a
+// new id and bumps. `created` is true for the call whose id opened the row, whatever bumps came after.
 export const NotifyUser = async (db: PostgresJsDatabase<any>, input: NotifyUserInput): Promise<NotifyUserResult> => {
+	const stored = (await db.select().from(notifications).where(eq(notifications.id, input.id)))[0];
+	if (stored) return { notification: stored, created: true };
 	const row = (await db.insert(notifications).values({
 		id: input.id, eventType: input.eventType, dedupKey: input.dedupKey, taskId: input.taskId, workerId: input.workerId ?? null,
 		state: "open", occurrences: 1, firstRaisedAt: input.now, lastRaisedAt: input.now,
@@ -37,5 +43,5 @@ export const NotifyUser = async (db: PostgresJsDatabase<any>, input: NotifyUserI
 		set: { occurrences: sql`${notifications.occurrences} + 1`, lastRaisedAt: input.now },
 	}).returning())[0];
 	if (!row) throw new Error(`notice ${input.dedupKey} was neither created nor bumped`);
-	return { notification: row, created: row.occurrences === 1 };
+	return { notification: row, created: row.id === input.id };
 };

@@ -342,7 +342,12 @@ the operation id is known, the payload has the fields of its kind, the Update id
 activities and does not look at state or revision. (2) The **handler** takes a mutex so one decision applies at a time,
 calls `ReadDecision` (the actor is an owner or a relay press that maps to an owner, or for `resolve_block` the chief
 engineer's run when the block's handler is the chief engineer; the revision is the current one for kinds that carry it;
-the decision is not already resolved), then looks up the cell of the matrix, applies the effect,
+the decision is not already resolved; `ReadDecision` first looks for the decision's own event `decision:<id>`: when a
+crashed first run already committed the effect, it returns `applied` with the stored `from` and `to` and does not check the
+row-level rules again, since they would run against the state the effect itself changed (D28: a repeat returns the stored
+result); the workflow then repeats the idempotent write and the outcome as `applied` and rebuilds its memory from the
+cell. A stored result the memory cannot reproduce, a cell that refuses it or another target status, fails the Update
+with the non-retryable `DecisionReplayDiverged` and records nothing), then looks up the cell of the matrix, applies the effect,
 calls `PersistTaskEvent` and then `RecordDecisionOutcome`, and stores the outcome in `handled`. A repeated id returns the
 stored outcome and has no effect. A refusal inside the handler returns the refusal code to the relay (no exception, no
 workflow failure), so Update failures mean only faults.

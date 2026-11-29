@@ -95,6 +95,24 @@ test("NotifyUser: a raise of an open key bumps occurrences and last_raised_at; t
 	}
 });
 
+test("NotifyUser: a repeat of the same call (same id) returns the stored row and bumps nothing; a new id on the open key still bumps", async () => {
+	const taskId = await seedTask(19, []);
+	const input = { id: id(191), eventType: "task_blocked" as never, dedupKey: "blocked:replay", taskId, now };
+	const first = await NotifyUser(control, input);
+	const repeat = await NotifyUser(control, { ...input, now: new Date("2026-01-03T00:00:00Z") });
+	assert.equal(first.created, true);
+	assert.equal(repeat.created, true);
+	assert.equal(repeat.notification.occurrences, 1);
+	assert.equal(repeat.notification.lastRaisedAt?.getTime(), now.getTime());
+	const other = await NotifyUser(control, { ...input, id: id(192) });
+	assert.equal(other.created, false);
+	assert.equal(other.notification.occurrences, 2);
+	// A replay of the first call after the other raise still returns it and does not bump a third time.
+	const late = await NotifyUser(control, input);
+	assert.equal(late.created, true);
+	assert.equal(late.notification.occurrences, 2);
+});
+
 test("CreateChildTasks: covered proposal inside the limits becomes a child; retry makes no second child", async () => {
 	const parent = await seedTask(20, [{ id: "c1" }, { id: "c2" }]);
 	const proposal = { id: id(21), title: "child", requirements: "do c1", covers: ["c1"] };

@@ -164,7 +164,10 @@ export interface TaskProjection {
 	completed: boolean;
 }
 
-export const taskEventRepo = (db: PostgresJsDatabase<any>) => ({
+export const taskEventRepo = (db: PostgresJsDatabase<any>, hooks: ProjectionHooks = {}) => ({
+	// The stored event of a (task, key) pair, if any: how a replay recognises an effect its first run already committed (D28).
+	byDedupeKey: async (taskId: string, dedupeKey: string): Promise<typeof taskEvents.$inferSelect | undefined> =>
+		(await db.select().from(taskEvents).where(and(eq(taskEvents.taskId, taskId), eq(taskEvents.dedupeKey, dedupeKey))).limit(1))[0],
 	// With `projection` the task's row is brought to it in the same transaction as the event, only when the event is new
 	// (a replayed event already committed its projection). The status change is checked by the af_task_guard trigger, the
 	// activity writes no transition row.
@@ -174,7 +177,7 @@ export const taskEventRepo = (db: PostgresJsDatabase<any>) => ({
 	persist: async (event: typeof taskEvents.$inferInsert & { taskId: string; dedupeKey: string }, projection?: TaskProjection): Promise<typeof taskEvents.$inferSelect> => db.transaction(async (tx) => {
 		const inserted = (await tx.insert(taskEvents).values(event).onConflictDoNothing({ target: [taskEvents.taskId, taskEvents.dedupeKey] }).returning())[0];
 		if (inserted) {
-			if (projection) await projectTask(tx, event.taskId, projection);
+			if (projection) await projectTask(tx, event.taskId, projection, hooks);
 			return inserted;
 		}
 		return (await tx.select().from(taskEvents).where(and(eq(taskEvents.taskId, event.taskId), eq(taskEvents.dedupeKey, event.dedupeKey))).limit(1))[0]!;
@@ -192,17 +195,52 @@ export const taskEventRepo = (db: PostgresJsDatabase<any>) => ({
 
 export type TaskEventWriter = Pick<ReturnType<typeof taskEventRepo>, "persist">;
 
-const projectTask = async (tx: PostgresJsDatabase<any>, taskId: string, p: TaskProjection): Promise<void> => {
-	const row = (await tx.select().from(tasks).where(eq(tasks.id, taskId)).for("no key update").limit(1))[0];
-	if (!row) throw new Error(["task", taskId, "not found"].join(" "));
-	const same = row.status === p.status && row.currentRevision === p.currentRevision && row.blockKind === p.blockKind && row.blockReason === p.blockReason
-		&& row.blockHandler === p.blockHandler && row.resumeTo === p.resumeTo && row.pauseRequested === p.pauseRequested && row.stopping === p.stopping
-		&& row.endUnconfirmed === p.endUnconfirmed && row.assignedAgentId === p.assignedAgentId;
-	if (same) return;
-	await tx.update(tasks).set({
-		status: p.status, currentRevision: p.currentRevision, blockKind: p.blockKind, blockReason: p.blockReason, blockHandler: p.blockHandler, resumeTo: p.resumeTo,
-		pauseRequested: p.pauseRequested, stopping: p.stopping, endUnconfirmed: p.endUnconfirmed, assignedAgentId: p.assignedAgentId,
-		...(p.completed && row.completedAt === null ? { completedAt: sql`now()` } : {}),
-		updatedAt: sql`now()`, rowVersion: sql`${tasks.rowVersion} + 1`,
-	}).where(eq(tasks.id, taskId));
+/**
+ * The task row's version moved under the projection writer twice, or a workflow-owned column of the row changed between the two reads: the
+ * projection in hand is stale. A plain (retryable) error on purpose: the transaction rolls back (the event with it), the activity retries and
+ * the next run reads the newer row (database.md "Optimistic check", temporal.md PersistTaskEvent).
+ */
+export class TaskRowConflictError extends Error {
+	readonly taskId: string;
+	constructor(taskId: string) {
+		super(["task", taskId, "row_version conflict"].join(" "));
+		this.taskId = taskId;
+		this.name = "TaskRowConflictError";
+	}
+}
+
+/** Test seam: runs between the row read and the guarded update of one attempt (attempt counts from 1). Production passes none. */
+export interface ProjectionHooks {
+	afterRead?: (attempt: number) => Promise<void>;
+}
+
+/** Attempts of the optimistic check: the first and one re-read (database.md "Optimistic check": "re-reads and retries once"). */
+const PROJECTION_ATTEMPTS = 2;
+
+const ownedColumns = (row: typeof tasks.$inferSelect) => [row.status, row.currentRevision, row.blockKind, row.blockReason, row.blockHandler, row.resumeTo, row.pauseRequested, row.stopping, row.endUnconfirmed, row.assignedAgentId];
+
+// Optimistic: no row lock, the update carries `row_version = $read`; zero rows is a conflict (under READ COMMITTED a concurrent writer's commit
+// makes the predicate fail). A re-read that finds a workflow-owned column changed is not retried: writing over a newer status is never allowed.
+const projectTask = async (tx: PostgresJsDatabase<any>, taskId: string, p: TaskProjection, hooks: ProjectionHooks = {}): Promise<void> => {
+	let seen: ReturnType<typeof ownedColumns> | undefined;
+	for (let attempt = 1; attempt <= PROJECTION_ATTEMPTS; attempt++) {
+		const row = (await tx.select().from(tasks).where(eq(tasks.id, taskId)).limit(1))[0];
+		if (!row) throw new Error(["task", taskId, "not found"].join(" "));
+		const owned = ownedColumns(row);
+		if (seen !== undefined && owned.some((value, index) => value !== seen![index])) throw new TaskRowConflictError(taskId);
+		seen = owned;
+		const same = row.status === p.status && row.currentRevision === p.currentRevision && row.blockKind === p.blockKind && row.blockReason === p.blockReason
+			&& row.blockHandler === p.blockHandler && row.resumeTo === p.resumeTo && row.pauseRequested === p.pauseRequested && row.stopping === p.stopping
+			&& row.endUnconfirmed === p.endUnconfirmed && row.assignedAgentId === p.assignedAgentId;
+		if (same) return;
+		await hooks.afterRead?.(attempt);
+		const updated = await tx.update(tasks).set({
+			status: p.status, currentRevision: p.currentRevision, blockKind: p.blockKind, blockReason: p.blockReason, blockHandler: p.blockHandler, resumeTo: p.resumeTo,
+			pauseRequested: p.pauseRequested, stopping: p.stopping, endUnconfirmed: p.endUnconfirmed, assignedAgentId: p.assignedAgentId,
+			...(p.completed && row.completedAt === null ? { completedAt: sql`now()` } : {}),
+			updatedAt: sql`now()`, rowVersion: sql`${tasks.rowVersion} + 1`,
+		}).where(and(eq(tasks.id, taskId), eq(tasks.rowVersion, row.rowVersion))).returning({ id: tasks.id });
+		if (updated.length > 0) return;
+	}
+	throw new TaskRowConflictError(taskId);
 };

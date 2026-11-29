@@ -29,6 +29,8 @@ export const HISTORY_MAX_EVENTS_KEY = "history.maxEvents";
 // Failure types that retrying cannot cure (the type is the name the activity's error carries over the wire).
 const NON_RETRYABLE = ["DecisionNotFoundError", TASK_CLOSED, "UnknownTask", DEPENDENCY_CYCLE, NO_ELIGIBLE_AGENT];
 const KIND_MISMATCH = "DecisionKindMismatch";
+// An applied decision whose stored event disagrees with what the memory now gives: the memory moved between the first run and this one.
+const DIVERGED = "DecisionReplayDiverged";
 
 export const wakeSignal = defineSignal("wake");
 export const stateQuery = defineQuery<TaskState>("state");
@@ -124,16 +126,22 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 			try {
 				const read = await ReadDecision({ decisionId });
 				if (read.kind !== kind || read.taskId !== state.taskId) throw ApplicationFailure.nonRetryable(`decision ${decisionId} is not a ${kind} of task ${state.taskId}`, KIND_MISMATCH);
-				const refusal = read.refusal ?? memoryRefusal(state, kind, read);
+				// A decision whose effect a first run already committed (its event is stored): the rows and this memory are not checked against the
+				// effect again; the application repeats with the same keys and only the outcome and the memory are completed (D28).
+				// Truthiness, not `!== null`: a result recorded by an older history has no such field.
+				const replayed = read.applied ? read.applied : null;
+				const refusal = replayed !== null ? null : (read.refusal ?? memoryRefusal(state, kind, read));
 				const cell = resolveCell(state, kind);
 				let outcome: HandledOutcome;
 				let next: TaskState = state;
+				if (replayed !== null && (cell === "R" || cell === "X")) throw ApplicationFailure.nonRetryable(`decision ${decisionId} is applied (${replayed.from} to ${replayed.to}) but this state refuses it`, DIVERGED);
 				if (refusal !== null || cell === "R" || cell === "X") {
 					outcome = { outcome: "refused", refusal: refusal ?? "not_allowed_in_state", status: state.status };
 					await RecordDecisionOutcome({ decisionId, outcome: "refused", refusalReason: outcome.refusal as string });
 				} else {
 					const applied = applyCell(state, kind, cell, read.payload);
 					next = applied.state;
+					if (replayed !== null && next.status !== replayed.to) throw ApplicationFailure.nonRetryable(`decision ${decisionId} was applied to ${replayed.to}, this state gives ${next.status}`, DIVERGED);
 					outcome = { outcome: "applied", refusal: null, status: next.status };
 					await PersistTaskEvent({
 						id: stableId("event", state.taskId, `decision:${decisionId}`), taskId: state.taskId, runId: null, eventType: `decision_${kind}`,

@@ -1,6 +1,6 @@
 import { ApplicationFailure } from "@temporalio/activity";
 import type { Repo } from "../../db/repo/index.ts";
-import { DecisionNotFoundError, TASK_CLOSED, type RefusalCode } from "./refusal.ts";
+import { DecisionNotFoundError, TASK_CLOSED, isRefusalCode, type RefusalCode } from "./refusal.ts";
 
 export interface ReadDecisionInput {
 	decisionId: string;
@@ -23,6 +23,10 @@ export interface ReadDecisionResult {
 	// The first refusal the handler's checks find, or null when the decision may be applied. `task_closed` is never a
 	// value here: a final or missing task fails the activity with TASK_CLOSED (the relay owns that outcome).
 	refusal: Exclude<RefusalCode, "task_closed"> | null;
+	// Set when the decision's effect is already committed: the event `decision:<id>` exists (D28: a repeat of a decision returns its stored
+	// result). Then `refusal` is null whatever the rows say now, because the rows are the effect's own result, and the workflow only
+	// records the outcome and rebuilds its memory.
+	applied: { from: string; to: string } | null;
 }
 
 // Kinds that carry the revision the deciding actor saw (temporal.md: approve, reject, request_changes, resolve_block,
@@ -34,15 +38,32 @@ const finalStates: ReadonlySet<string> = new Set(["ACCEPTED", "REJECTED", "CANCE
 // PAUSED: only these apply, everything else is refused not_allowed_in_state (D22).
 const pausedAllows: ReadonlySet<string> = new Set(["resume", "cancel", "add_feedback", "revise_requirements"]);
 
-// Pure read: it changes nothing, so a replay returns the same answer while the rows are unchanged.
-export const ReadDecision = async (repo: Pick<Repo, "decisions" | "tasks" | "owners">, input: ReadDecisionInput): Promise<ReadDecisionResult> => {
+// The decision's event key (workflows/task.ts handle): its presence is the proof that the effect was committed.
+const eventKeyOf = (decisionId: string): string => `decision:${decisionId}`;
+
+const appliedOf = (payload: unknown): { from: string; to: string } | null => {
+	const { from, to } = (payload ?? {}) as { from?: unknown; to?: unknown };
+	return typeof from === "string" && typeof to === "string" ? { from, to } : null;
+};
+
+// Pure read: it changes nothing. A decision the workflow already applied (its event is stored) answers with that result before any check of
+// the rows, which the effect itself changed (D28: the check and the effect are not one step, so a replay must not re-check against the effect).
+export const ReadDecision = async (repo: Pick<Repo, "decisions" | "tasks" | "owners" | "taskEvents">, input: ReadDecisionInput): Promise<ReadDecisionResult> => {
 	const decision = await repo.decisions.get(input.decisionId);
 	if (!decision) throw new DecisionNotFoundError(input.decisionId);
 	const task = decision.taskId === null ? undefined : await repo.tasks.get(decision.taskId, { includeDeleted: true });
 	const kind = decision.kind ?? "";
-	const base = { decisionId: decision.id, taskId: decision.taskId, kind: decision.kind, deliveryState: decision.deliveryState, taskStatus: task?.status ?? null, currentRevision: task?.currentRevision ?? null, actorId: decision.actorId, payload: decision.payload, revisionNumber: decision.revisionNumber };
+	const base = { decisionId: decision.id, taskId: decision.taskId, kind: decision.kind, deliveryState: decision.deliveryState, taskStatus: task?.status ?? null, currentRevision: task?.currentRevision ?? null, actorId: decision.actorId, payload: decision.payload, revisionNumber: decision.revisionNumber, applied: null };
 	const refuse = (refusal: Exclude<RefusalCode, "task_closed">): ReadDecisionResult => ({ ...base, refusal });
-	if (decision.deliveryState === "applied" || decision.deliveryState === "refused") return refuse("already_resolved");
+	const event = decision.taskId === null ? undefined : await repo.taskEvents.byDedupeKey(decision.taskId, eventKeyOf(decision.id));
+	const applied = event === undefined ? null : appliedOf(event.payload);
+	if (applied !== null) return { ...base, refusal: null, applied };
+	if (decision.deliveryState === "applied") return refuse("already_resolved");
+	// A refused decision returns the refusal it was recorded with (first outcome wins), not a new code.
+	if (decision.deliveryState === "refused") {
+		const stored = decision.refusalReason;
+		return refuse(stored !== null && isRefusalCode(stored) && stored !== "task_closed" ? stored : "already_resolved");
+	}
 	// task_closed belongs to the relay (temporal.md): a task that is gone or final has no workflow to answer, so the
 	// workflow side never writes it. Non-retryable: the rows do not come back.
 	if (!task) throw ApplicationFailure.nonRetryable(`task of decision ${decision.id} is gone`, TASK_CLOSED);

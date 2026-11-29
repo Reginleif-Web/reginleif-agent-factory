@@ -248,6 +248,79 @@ describe("TaskWorkflow: decision dedup (D23)", () => {
 	});
 });
 
+describe("TaskWorkflow: a decision whose effect a crashed first run committed (D28)", () => {
+	// The replayed workflow memory is the state before the decision; ReadDecision found the decision's event (`applied`) and the rows are
+	// the effect's own result, so it reports no refusal. The workflow repeats the idempotent write and completes the outcome and the memory.
+	interface Case {
+		readonly kind: UpdateKind;
+		readonly carried: Partial<TaskState>;
+		readonly extra?: Partial<Omit<StubDecision, "kind" | "taskId">>;
+		readonly applied: { from: string; to: string };
+		readonly expect: Partial<TaskState>;
+	}
+	const cases: Case[] = [
+		{
+			kind: "resolve_block", extra: { actorId: null, revisionNumber: 1 }, applied: { from: "BLOCKED", to: "READY" },
+			carried: { status: "BLOCKED", blockKind: "dependency", blockHandler: "chief_engineer", blockReason: "waiting" },
+			expect: { status: "READY", blockKind: null, blockHandler: null },
+		},
+		{ kind: "revise_requirements", carried: { status: "CREATED" }, extra: { revisionNumber: 1 }, applied: { from: "CREATED", to: "PLANNING" }, expect: { status: "PLANNING", revision: 2 } },
+		{ kind: "approve", carried: { status: "AWAITING_APPROVAL" }, extra: { revisionNumber: 1 }, applied: { from: "AWAITING_APPROVAL", to: "ACCEPTED" }, expect: { status: "ACCEPTED" } },
+		{ kind: "pause", carried: { status: "ASSIGNED" }, applied: { from: "ASSIGNED", to: "PAUSED" }, expect: { status: "PAUSED", resumeTo: "ASSIGNED" } },
+		{ kind: "cancel", carried: { status: "PLANNING" }, applied: { from: "PLANNING", to: "CANCELLED" }, expect: { status: "CANCELLED" } },
+	];
+
+	for (const c of cases) {
+		it(`${c.kind} to ${c.expect.status}: applied once, outcome recorded, memory rebuilt from the stored result`, async () => {
+			const { taskId, handle } = await startTask(client(), c.carried);
+			const decisionId = decide(c.kind, taskId, { ...c.extra, applied: c.applied, refusal: "not_allowed_in_state" }); // refusal: what the pre-fix row checks said over the effect's own rows; it must not override `applied`
+			assert.deepEqual(await sendUpdate(handle, c.kind, decisionId), { outcome: "applied", refusal: null, status: c.expect.status });
+			const state = await stateOf(handle);
+			for (const [key, value] of Object.entries(c.expect)) assert.deepEqual(state[key as keyof TaskState], value, `state.${key}`);
+			assert.equal(state.handled[decisionId]?.outcome, "applied");
+			// The write repeats under the first run's keys (PG makes it a no-op); the outcome is recorded as applied and never as a refusal.
+			const events = eventsOf(decisionId);
+			assert.equal(events.length, 1);
+			assert.equal(events[0]?.dedupeKey, `decision:${decisionId}`);
+			assert.deepEqual(events[0]?.payload, { decisionId, kind: c.kind, from: c.applied.from, to: c.applied.to, effect: (events[0]?.payload as { effect: unknown }).effect, revision: state.revision });
+			assert.deepEqual(outcomesOf(decisionId), [{ decisionId, outcome: "applied" }]);
+		});
+	}
+
+	it("a stored result the memory cannot reproduce fails the Update and records nothing (the memory moved since the first run)", async () => {
+		const { taskId, handle } = await startTask(client(), { status: "ASSIGNED" });
+		const decisionId = decide("pause", taskId, { applied: { from: "RUNNING", to: "CANCELLED" } });
+		assert.equal(await failureTypeOf(sendUpdate(handle, "pause", decisionId)), "DecisionReplayDiverged");
+		assert.equal(eventsOf(decisionId).length, 0);
+		assert.equal(outcomesOf(decisionId).length, 0);
+		assert.equal((await stateOf(handle)).status, "ASSIGNED");
+	});
+
+	it("a stored result the memory refuses fails the Update and does not record a refusal over an applied decision", async () => {
+		const { taskId, handle } = await startTask(client(), { status: "CREATED" });
+		const decisionId = decide("resume", taskId, { applied: { from: "PAUSED", to: "ASSIGNED" } });
+		assert.equal(await failureTypeOf(sendUpdate(handle, "resume", decisionId)), "DecisionReplayDiverged");
+		assert.equal(outcomesOf(decisionId).length, 0);
+		assert.equal((await stateOf(handle)).status, "CREATED");
+	});
+
+	it("DecisionReplayDiverged fails the Update only: the workflow keeps running, memory is unchanged, a later Update is handled", async () => {
+		const { taskId, handle } = await startTask(client(), { status: "ASSIGNED" });
+		const before = await stateOf(handle);
+		const decisionId = decide("pause", taskId, { applied: { from: "RUNNING", to: "CANCELLED" } });
+		assert.equal(await failureTypeOf(sendUpdate(handle, "pause", decisionId)), "DecisionReplayDiverged");
+		// Not the workflow execution (still running) and not the workflow task (it completed: the next Update is answered by the same run).
+		assert.equal((await handle.describe()).status.name, "RUNNING");
+		assert.deepEqual(await stateOf(handle), before, "memory, handled map included, is untouched");
+		const next = decide("pause", taskId);
+		assert.deepEqual(await sendUpdate(handle, "pause", next), { outcome: "applied", refusal: null, status: "PAUSED" });
+		assert.equal(eventsOf(next).length, 1);
+		// The diverged decision stays pending (no outcome): the same id may be sent again, the relay's retry limit and its notice end it.
+		assert.equal(outcomesOf(decisionId).length, 0);
+		assert.equal(await failureTypeOf(sendUpdate(handle, "pause", decisionId)), "DecisionReplayDiverged");
+	});
+});
+
 describe("TaskWorkflow: local activities only (D28)", () => {
 	it("a task that handled decisions has local activity markers in its history and no activity task on any queue", async () => {
 		const { taskId, handle } = await startTask(client(), { status: "ASSIGNED" });
