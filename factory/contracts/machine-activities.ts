@@ -1,9 +1,9 @@
 // Activity contracts of the machine lane (temporal.md: "Activities" table, "Retry classes", "Heartbeat details", "Migrations").
-// The zod schemas are the contract: every fake parses its input and output with them at run time, and the TypeScript types
-// are inferred from them. The production activity modules do not exist yet; when they do, this file moves next to them.
+// The zod schemas are the contract: the production activities and the test fakes (tests/fakes/*) both import this module,
+// every fake parses its input and output with these schemas at run time, and the TypeScript types are inferred from them.
 import { z } from "zod";
 
-import { CONTRACT_VERSION } from "../../contracts/contract-version.ts";
+import { CONTRACT_VERSION } from "./contract-version.ts";
 
 /** Version of these contracts, carried in every activity input (temporal.md, Migrations): one constant, shared with the workflow. */
 export { CONTRACT_VERSION };

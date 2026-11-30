@@ -19,7 +19,7 @@ import { stateQuery } from "../workflows/task.ts";
 import { BACKOFF_CAP_FACTOR } from "../workflows/task-lifecycle.ts";
 import type { TaskState } from "../workflows/task-state.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
-import { MACHINE_ACTIVITY_NAMES } from "./fakes/contracts.ts";
+import { MACHINE_ACTIVITY_NAMES } from "../contracts/machine-activities.ts";
 import { collected, reviewPass } from "./fakes/outcomes.ts";
 import { createMachineFakes } from "./fakes/machine-activities.ts";
 import { scriptPlannerRun } from "./fakes/planner.ts";

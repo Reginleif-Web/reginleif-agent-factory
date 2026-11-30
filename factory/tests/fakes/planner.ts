@@ -1,4 +1,4 @@
-import { SAMPLE_OUTPUTS, type CollectOutcomeValue } from "./contracts.ts";
+import { SAMPLE_OUTPUTS, type CollectOutcomeValue } from "../../contracts/machine-activities.ts";
 import type { MachineFakes } from "./machine-activities.ts";
 import { planned } from "./outcomes.ts";
 

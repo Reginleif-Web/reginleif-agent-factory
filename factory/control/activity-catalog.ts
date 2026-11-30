@@ -9,14 +9,17 @@ export type TimeoutKind = "S" | "Q" | "H" | "C";
 /** `local`: proxyLocalActivities in the Control Worker (D28). `machine`: queue `machine-<id>`. `gpu`: `machine-<id>-gpu`. */
 export type ActivityPlace = "local" | "machine" | "gpu";
 
-export interface ActivityDef {
-	readonly place: ActivityPlace;
+/** An activity's definition with its place as a literal type, so code switching on `place` is checked by the compiler. */
+export interface PlaceDef<P extends ActivityPlace> {
+	readonly place: P;
 	/** Timeout kinds the table of temporal.md gives this activity; only these are read and required. */
 	readonly kinds: readonly TimeoutKind[];
 }
 
-const local = (kinds: readonly TimeoutKind[] = ["S", "C"]): ActivityDef => ({ place: "local", kinds });
-const machine = (kinds: readonly TimeoutKind[]): ActivityDef => ({ place: "machine", kinds });
+export type ActivityDef = PlaceDef<ActivityPlace>;
+
+const local = (kinds: readonly TimeoutKind[] = ["S", "C"]): PlaceDef<"local"> => ({ place: "local", kinds });
+const machine = (kinds: readonly TimeoutKind[]): PlaceDef<"machine"> => ({ place: "machine", kinds });
 
 /** The table of temporal.md "Activities", phase 3 and 4 rows. Later phases (personnel, robotics) add their rows. */
 export const ACTIVITIES = {

@@ -25,7 +25,7 @@ import { stateQuery } from "../workflows/task.ts";
 import type { TaskState } from "../workflows/task-state.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
 import { createFakeAgentAdapter, type FakeAgentAdapter } from "./fakes/agent-adapter.ts";
-import { ActivityError, MACHINE_ACTIVITY_NAMES } from "./fakes/contracts.ts";
+import { ActivityError, MACHINE_ACTIVITY_NAMES } from "../contracts/machine-activities.ts";
 import { collected, reviewPass } from "./fakes/outcomes.ts";
 import { createMachineFakes, type MachineFakes } from "./fakes/machine-activities.ts";
 import { scriptPlannerRun } from "./fakes/planner.ts";

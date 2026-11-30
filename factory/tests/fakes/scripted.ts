@@ -1,9 +1,9 @@
-// Scriptable fake of one machine activity. It obeys its contract (contracts.ts): it validates the input, every output and
+// Scriptable fake of one machine activity. It obeys its contract (contracts/machine-activities.ts): it validates the input, every output and
 // every heartbeat with the contract's schemas; it refuses scripted error kinds the contract does not allow; and it answers
 // a repeated idempotency key from its store where the contract stores results. A test queues what the next calls do:
 // succeed, fail with an error kind, or hang until the call's AbortSignal fires. Without a queued behavior a call succeeds
 // with SAMPLE_OUTPUTS. Hangs use the signal, not timers, so a test never waits on the clock.
-import { ActivityError, type ActivityErrorKind, type ActivityHeartbeat, type ActivityOutput, type MachineActivityName, SAMPLE_OUTPUTS, contractOf } from "./contracts.ts";
+import { ActivityError, type ActivityErrorKind, type ActivityHeartbeat, type ActivityOutput, type MachineActivityName, SAMPLE_OUTPUTS, contractOf } from "../../contracts/machine-activities.ts";
 
 export type Outcome<K extends MachineActivityName> =
 	| { readonly kind: "succeed"; readonly output: ActivityOutput<K> }

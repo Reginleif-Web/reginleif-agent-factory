@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ACTIVITIES } from "../../control/activity-catalog.ts";
 import { createFakeAgentAdapter } from "./agent-adapter.ts";
-import { ActivityError, type ActivityErrorKind, type ActivityOutput, ERROR_CLASS_OF, MACHINE_ACTIVITY_NAMES, type MachineActivityName, SAMPLE_INPUTS, SAMPLE_OUTPUTS, contractOf } from "./contracts.ts";
+import { ActivityError, type ActivityErrorKind, type ActivityOutput, ERROR_CLASS_OF, MACHINE_ACTIVITY_NAMES, type MachineActivityName, SAMPLE_INPUTS, SAMPLE_OUTPUTS, contractOf } from "../../contracts/machine-activities.ts";
 import { type MachineFakes, createMachineFakes } from "./machine-activities.ts";
 import { type Behavior, type FakeActivity } from "./scripted.ts";
 

@@ -1,4 +1,4 @@
-import { CollectOutcome, SAMPLE_OUTPUTS, type CollectOutcomeValue } from "./contracts.ts";
+import { CollectOutcome, SAMPLE_OUTPUTS, type CollectOutcomeValue } from "../../contracts/machine-activities.ts";
 
 /**
  * Sample CollectResults outcomes for the scripted fake: one helper per typed outcome of the machine run contract (contract 2).

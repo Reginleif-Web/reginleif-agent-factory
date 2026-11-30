@@ -2,7 +2,7 @@
 // are async, as on the worker. Runs are keyed by executionId: start and cancel are idempotent, streamOutput reads from a
 // byte offset, getStatus and validateEnvironment are read only. What the provider decides (attach outcome, run state,
 // environment checks, capabilities, the agent's report) is data the test sets; the fake decides none of it.
-import type { ActivityOutput } from "./contracts.ts";
+import type { ActivityOutput } from "../../contracts/machine-activities.ts";
 
 export type AttachOutcome = "collect" | "attach" | "died" | "start" | "unclear";
 export type RunState = "starting" | "running" | "exited" | "lost";

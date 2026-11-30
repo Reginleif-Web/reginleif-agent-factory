@@ -1,7 +1,7 @@
 // One scripted fake per machine activity (temporal.md, activity table). Queue names come from the activity catalog, the same
 // code the workflow uses to pick a queue, so a fake listens exactly where the workflow sends its calls.
 import { allTimeoutKeys, createActivityCatalog } from "../../control/activity-catalog.ts";
-import { MACHINE_ACTIVITY_NAMES, type MachineActivityName } from "./contracts.ts";
+import { MACHINE_ACTIVITY_NAMES, type MachineActivityName } from "../../contracts/machine-activities.ts";
 import { type FakeActivity, scriptedActivity } from "./scripted.ts";
 
 export type MachineFakes = { readonly [K in MachineActivityName]: FakeActivity<K> };
