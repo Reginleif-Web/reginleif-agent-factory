@@ -1,0 +1,382 @@
+/**
+ * Hardened Git invocation (`git-hardening`, T18) and path validation (`path-escape`, T7/T16) for the machine worker.
+ *
+ * Every Git call of the worker goes through `runGit`: no shell, arguments as an array, an allowlisted environment (the
+ * worker's own secrets never leak into Git or onward), no user/system config, no hooks, no pager, no prompts.
+ *
+ * Agent-writable Git config (T18). Principle: nothing an agent can write may make the worker's Git run a program. The
+ * agent's worktree shares `.git/config` (and may carry `config.worktree`, `.gitattributes`, `.git/info/attributes`) with
+ * the repository, and the worker runs Git there later with its own credential. Git has dozens of keys that name a program
+ * (`filter.*`, `diff.*.textconv`, `core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `credential.helper`,
+ * `url.*.insteadOf` with `ext::`, `include.path`, `alias.*`, `gpg.*.program`, ...), so a list of overrides cannot close
+ * the class. One mechanism does: before EVERY Git invocation `runGit` reads the effective repository-local and worktree
+ * config (`--show-origin --no-includes`) and refuses (`UnsafeGitConfig`, non-retryable, naming the key) unless every key
+ * is on a small allowlist of what the factory itself writes (`configKeyAllowed`). Includes are refused, not followed.
+ * It also checks that the Git directory in use is the registered repository's (a `.git` pointer or `commondir` redirected
+ * by an agent is refused), and that the push and the credential lookup use the URL the worker was configured with
+ * (`GitPolicy.remotes`), never the repository's `remote.*.url`. Attributes cannot run a program without a config key
+ * naming one, so with the allowlist enforced and the user/system config off they are inert; system and global attributes
+ * files are switched off as well. The hardening flags below stay as a second layer.
+ * Residual limit: the check runs at invocation; an agent still running while the worker runs Git could race it. The
+ * worker runs its Git only after the agent run has ended.
+ */
+import { spawn } from "node:child_process";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+
+/**
+ * Error codes of the Git layer. `retry` is the class of temporal.md "Retry classes" the activity layer maps to:
+ * `invalid` (non-retryable, activity kind `ValidationError`), `external` (activity kind `PublishFailed`),
+ * `infra` (retried by Temporal). These must match `ERROR_CLASS_OF` in the machine-activities contract.
+ */
+export type GitErrorCode =
+	| "PathEscape"
+	| "BadInput"
+	| "RepoMissing"
+	| "WorktreeMismatch"
+	| "UnpublishedWork"
+	| "ForbiddenGitOperation"
+	| "UnsafeGitConfig"
+	| "PublishFailed"
+	| "GitFailed";
+
+const RETRY_OF: Record<GitErrorCode, "invalid" | "external" | "infra"> = {
+	PathEscape: "invalid",
+	BadInput: "invalid",
+	RepoMissing: "invalid",
+	WorktreeMismatch: "invalid",
+	UnpublishedWork: "invalid",
+	ForbiddenGitOperation: "invalid",
+	UnsafeGitConfig: "invalid",
+	PublishFailed: "external",
+	GitFailed: "infra",
+};
+
+export class GitLayerError extends Error {
+	readonly code: GitErrorCode;
+	readonly retry: "invalid" | "external" | "infra";
+	/** Structured facts (for example which unpublished work blocked a cleanup). */
+	readonly details: Readonly<Record<string, unknown>>;
+	constructor(code: GitErrorCode, message: string, details: Record<string, unknown> = {}) {
+		super(message);
+		this.name = "GitLayerError";
+		this.code = code;
+		this.retry = RETRY_OF[code];
+		this.details = details;
+	}
+}
+
+/** Names of the worker's own credential variables; set only on the single push process, never on anything else. */
+export const CREDENTIAL_ENV_USER = "WORKER_GIT_USERNAME";
+export const CREDENTIAL_ENV_SECRET = "WORKER_GIT_PASSWORD";
+
+const PASSTHROUGH_ENV = ["PATH", "Path", "SystemRoot", "SYSTEMROOT", "SystemDrive", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR"];
+
+export interface GitCredential {
+	readonly username: string;
+	readonly secret: string;
+}
+
+/** Environment of every Git child: an allowlist of the base environment plus fixed hardening. Never the caller's secrets. */
+export function hardenedEnv(credential: GitCredential | null = null, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = {};
+	for (const name of PASSTHROUGH_ENV) {
+		const value = base[name];
+		if (value !== undefined) env[name] = value;
+	}
+	Object.assign(env, {
+		GIT_CONFIG_NOSYSTEM: "1",
+		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_ATTR_NOSYSTEM: "1",
+		GIT_TERMINAL_PROMPT: "0",
+		GIT_ASKPASS: "",
+		SSH_ASKPASS: "",
+		GIT_PAGER: "cat",
+		PAGER: "cat",
+		GIT_EDITOR: "true",
+		GIT_OPTIONAL_LOCKS: "0",
+		GIT_SSH_COMMAND: "ssh -o BatchMode=yes",
+		LC_ALL: "C",
+	});
+	// Config entries through the environment cannot be shadowed by a repository's own config.
+	const entries: [string, string][] = [["credential.helper", ""]];
+	if (credential) {
+		env[CREDENTIAL_ENV_USER] = credential.username;
+		env[CREDENTIAL_ENV_SECRET] = credential.secret;
+		entries.push([
+			"credential.helper",
+			`!f() { test "$1" = get && echo "username=$${CREDENTIAL_ENV_USER}" && echo "password=$${CREDENTIAL_ENV_SECRET}"; }; f`,
+		]);
+	}
+	env.GIT_CONFIG_COUNT = String(entries.length);
+	entries.forEach(([key, value], i) => {
+		env[`GIT_CONFIG_KEY_${i}`] = key;
+		env[`GIT_CONFIG_VALUE_${i}`] = value;
+	});
+	return env;
+}
+
+/** `-c` overrides that no repository config can undo. */
+function hardeningFlags(safeDirectories: readonly string[]): string[] {
+	const flags = [
+		"--no-pager",
+		"--literal-pathspecs",
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.pager=cat",
+		"-c", "core.askPass=",
+		"-c", "core.sshCommand=ssh -o BatchMode=yes",
+		"-c", "protocol.ext.allow=never",
+		"-c", "core.attributesFile=/dev/null",
+		"-c", "gc.auto=0",
+		"-c", "maintenance.auto=false",
+		"-c", "receive.denyCurrentBranch=refuse",
+	];
+	for (const dir of safeDirectories) flags.push("-c", `safe.directory=${dir.replaceAll("\\", "/")}`);
+	return flags;
+}
+
+/**
+ * The worker never resets hard, deletes a branch or force-pushes (agent-adapters.md "Worktrees"). Checked on the argument
+ * array before every spawn, so no caller can reach those operations even by passing the flags through.
+ */
+export function assertAllowedGit(args: readonly string[]): void {
+	const sub = args.find((a) => !a.startsWith("-"));
+	const refuse = (what: string): never => {
+		throw new GitLayerError("ForbiddenGitOperation", `git ${what} is never run by the worker`, { args: [...args] });
+	};
+	if (sub === "reset" && args.some((a) => a === "--hard" || a === "--merge" || a === "--keep")) refuse("reset --hard");
+	if (sub === "branch" && args.some((a) => /^-(?:[a-zA-Z]*[dD][a-zA-Z]*)$/.test(a) || a === "--delete" || a === "-M" || a === "--force")) refuse("branch delete or force");
+	if (sub === "update-ref" && args.includes("-d")) refuse("update-ref -d");
+	if (sub === "clean") refuse("clean");
+	if (sub === "push") {
+		for (const a of args) {
+			if (a === "--force" || a === "--force-with-lease" || a.startsWith("--force-with-lease=") || a === "--force-if-includes" || a === "--mirror" || a === "--delete" || a === "--prune") refuse("push --force");
+			if (/^-[a-zA-Z]*f[a-zA-Z]*$/.test(a) && !a.startsWith("--")) refuse("push -f");
+			if (a.startsWith("+") || a.startsWith(":") || a.includes(":+") || /^:/.test(a)) refuse("push with a forcing or deleting refspec");
+		}
+	}
+	if (sub === "worktree" && args.includes("remove") && args.some((a) => a === "--force" || a === "-f" || a === "-ff")) refuse("worktree remove --force");
+}
+
+/** What the worker itself configured: the registered repository and the URL of every remote it may talk to. */
+export interface GitPolicy {
+	/** The registered project repository (its top-level directory). */
+	readonly repoRoot: string;
+	/** Remote name -> URL, from the worker's own configuration. The repository's `remote.*.url` is never trusted. */
+	readonly remotes: Readonly<Record<string, string>>;
+}
+
+export interface RunGitOptions {
+	readonly cwd: string;
+	/** The repository and remotes the worker is configured with; the config guard is checked against it before every run. */
+	readonly policy: GitPolicy;
+	/** Exit codes besides 0 that are not errors (for example 1 of `show-ref --verify --quiet`). */
+	readonly okCodes?: readonly number[];
+	readonly credential?: GitCredential | null;
+	readonly timeoutMs?: number;
+}
+
+export interface GitResult {
+	readonly code: number;
+	readonly stdout: string;
+	readonly stderr: string;
+}
+
+const MAX_OUTPUT = 64 * 1024 * 1024;
+
+/** Runs Git with hardening: `git <flags> <args>`, no shell. Throws GitLayerError(GitFailed) on a not-ok exit code. */
+export async function runGit(args: readonly string[], opts: RunGitOptions): Promise<GitResult> {
+	assertAllowedGit(args);
+	for (const a of args) if (a.includes("\0")) throw new GitLayerError("BadInput", "NUL in a Git argument");
+	const cwd = path.resolve(opts.cwd);
+	const safe = [cwd, opts.policy.repoRoot];
+	await assertConfigSafe(cwd, opts.policy, safe);
+	const result = await spawnGit(args, cwd, safe, opts.credential ?? null, opts.timeoutMs);
+	if (result.code !== 0 && !(opts.okCodes ?? []).includes(result.code)) {
+		throw new GitLayerError("GitFailed", `git ${args.slice(0, 2).join(" ")} failed (${result.code}): ${result.stderr.trim().slice(0, 500)}`, { code: result.code });
+	}
+	return result;
+}
+
+// ---- agent-writable config guard ---------------------------------------------------------------------------------
+
+const fwd = (p: string): string => p.replaceAll("\\", "/");
+const FULL_HASH = /^[0-9a-f]{40,64}$/;
+
+/** Keys without a subsection that the factory (or `git init`) writes into a repository's own config. */
+const PLAIN_KEYS = new Set([
+	"core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.symlinks", "core.ignorecase",
+	"core.precomposeunicode", "core.autocrlf", "core.eol", "core.safecrlf", "core.longpaths",
+	"user.name", "user.email",
+	"extensions.objectformat", "extensions.refstorage",
+]);
+
+/**
+ * Is this config entry something the factory itself writes? The single source of truth of the guard: a key not named
+ * here is refused whatever it does, so a Git feature that names a program cannot slip through by being unknown.
+ */
+export function configKeyAllowed(key: string, value: string, policy: GitPolicy): boolean {
+	const first = key.indexOf(".");
+	const last = key.lastIndexOf(".");
+	if (first < 0) return false;
+	if (first === last) return PLAIN_KEYS.has(key);
+	const section = key.slice(0, first);
+	const sub = key.slice(first + 1, last);
+	const name = key.slice(last + 1);
+	if (sub.length === 0) return false;
+	if (section === "remote") {
+		const url = Object.hasOwn(policy.remotes, sub) ? policy.remotes[sub] : undefined;
+		if (url === undefined) return false;
+		if (name === "url") return fwd(value) === fwd(url);
+		if (name === "fetch") return value === `+refs/heads/*:refs/remotes/${sub}/*`;
+		return false;
+	}
+	if (section === "branch") {
+		if (name === "factorybase") return FULL_HASH.test(value);
+		if (name === "remote") return Object.hasOwn(policy.remotes, value);
+		if (name === "merge") return /^refs\/heads\/[^\s]+$/.test(value);
+	}
+	return false;
+}
+
+/** Parses `git config --list --show-origin --no-includes -z` into [origin, key, value] triples. */
+function parseConfigList(stdout: string): { origin: string; key: string; value: string }[] {
+	const fields = stdout.split("\0");
+	const out: { origin: string; key: string; value: string }[] = [];
+	for (let i = 0; i + 1 < fields.length; i += 2) {
+		const origin = fields[i] as string;
+		const kv = fields[i + 1] as string;
+		const nl = kv.indexOf("\n");
+		out.push({ origin, key: nl < 0 ? kv : kv.slice(0, nl), value: nl < 0 ? "" : kv.slice(nl + 1) });
+	}
+	return out;
+}
+
+/**
+ * Refuses to run Git when the repository in use is not the registered one, or its effective repository-local /
+ * worktree config holds any key the factory did not write. The two guard commands run with the hardening flags and
+ * read config only; neither runs a program a config key names.
+ */
+async function assertConfigSafe(cwd: string, policy: GitPolicy, safe: readonly string[]): Promise<void> {
+	const common = await spawnGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd, safe, null, 30_000);
+	if (common.code !== 0) throw new GitLayerError("RepoMissing", `not a Git repository: ${cwd}`);
+	const dotGit = path.join(policy.repoRoot, ".git");
+	const isDir = await fs.lstat(dotGit).then((s) => s.isDirectory(), () => false);
+	if (!isDir) throw new GitLayerError("BadInput", "repoRoot must be the repository top-level directory");
+	const [inUse, registered] = await Promise.all([fs.realpath(common.stdout.trim()), fs.realpath(dotGit)]);
+	if (path.relative(registered, inUse) !== "") {
+		throw new GitLayerError("UnsafeGitConfig", `git directory ${fwd(inUse)} is not the registered repository's (.git redirected)`, { key: ".git", origin: cwd });
+	}
+	const list = await spawnGit(["config", "--list", "--show-origin", "--no-includes", "-z"], cwd, safe, null, 30_000);
+	if (list.code !== 0) throw new GitLayerError("GitFailed", `git config failed (${list.code}): ${list.stderr.trim().slice(0, 500)}`, { code: list.code });
+	for (const { origin, key, value } of parseConfigList(list.stdout)) {
+		if (!origin.startsWith("file:")) continue; // command line: the worker's own -c and GIT_CONFIG_* entries
+		if (!configKeyAllowed(key, value, policy)) {
+			throw new GitLayerError("UnsafeGitConfig", `agent-writable git config key "${key}" is not allowed (${origin})`, { key, origin });
+		}
+	}
+}
+
+/** One hardened Git child: flags, allowlisted environment, no shell. No config guard (the guard itself uses it). */
+async function spawnGit(args: readonly string[], cwd: string, safeDirectories: readonly string[], credential: GitCredential | null, timeoutMs?: number): Promise<GitResult> {
+	const full = [...hardeningFlags(safeDirectories), ...args];
+	const env = hardenedEnv(credential);
+	return await new Promise<GitResult>((resolve, reject) => {
+		const child = spawn("git", full, { cwd, env, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+		const out: Buffer[] = [];
+		const err: Buffer[] = [];
+		let size = 0;
+		const timer = setTimeout(() => child.kill(), timeoutMs ?? 120_000);
+		child.stdout.on("data", (d: Buffer) => {
+			size += d.length;
+			if (size > MAX_OUTPUT) child.kill();
+			out.push(d);
+		});
+		child.stderr.on("data", (d: Buffer) => err.push(d));
+		child.on("error", (e) => {
+			clearTimeout(timer);
+			reject(new GitLayerError("GitFailed", `cannot run git: ${e.message}`));
+		});
+		child.on("close", (code) => {
+			clearTimeout(timer);
+			resolve({ code: code ?? -1, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
+		});
+	});
+}
+
+// ---- path validation -------------------------------------------------------------------------------------------
+
+function isInside(root: string, candidate: string): boolean {
+	const rel = path.relative(root, candidate);
+	return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/**
+ * Resolves `candidate` (relative to `root`, or absolute) and returns the real path, provided it stays inside `root`:
+ * `..` climbs, absolute paths elsewhere, symlinks, junctions and dangling links all throw `PathEscape`. The deepest
+ * existing ancestor is resolved with realpath, so a link anywhere along the path is followed before the check.
+ */
+export async function resolveInside(root: string, candidate: string): Promise<string> {
+	if (typeof candidate !== "string" || candidate.length === 0 || candidate.includes("\0")) {
+		throw new GitLayerError("PathEscape", "empty or invalid path");
+	}
+	const realRoot = await fs.realpath(root);
+	const abs = path.resolve(realRoot, candidate);
+	const lexicalOk = isInside(realRoot, abs) || isInside(path.resolve(root), abs);
+	if (!lexicalOk) throw new GitLayerError("PathEscape", `path leaves ${root}`, { candidate });
+	let probe = abs;
+	let real: string;
+	for (;;) {
+		try {
+			real = await fs.realpath(probe);
+			break;
+		} catch {
+			const dangling = await fs.lstat(probe).then(() => true, () => false);
+			if (dangling) throw new GitLayerError("PathEscape", "dangling link in path", { candidate });
+			const parent = path.dirname(probe);
+			if (parent === probe) throw new GitLayerError("PathEscape", "no existing ancestor", { candidate });
+			probe = parent;
+		}
+	}
+	const final = path.join(real, path.relative(probe, abs));
+	if (!isInside(realRoot, final)) throw new GitLayerError("PathEscape", `path resolves outside ${root}`, { candidate });
+	return final;
+}
+
+/** The same check for a path an activity input names (CleanupWorkspace.worktreePath, InspectWorkspace.worktreePath). */
+export const assertInside = resolveInside;
+
+const KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const REMOTE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+
+export function validateKey(key: string): string {
+	if (!KEY_RE.test(key) || key.endsWith(".") || key.includes("..")) throw new GitLayerError("BadInput", `invalid key: ${key}`);
+	return key;
+}
+
+/** Branch names: conservative subset of `git check-ref-format`; never starts with `-`, `+`, `:` or `/`. */
+export function validateBranch(branch: string): string {
+	if (
+		typeof branch !== "string" || !BRANCH_RE.test(branch) || branch.includes("..") || branch.includes("//") ||
+		branch.endsWith("/") || branch.endsWith(".") || branch.endsWith(".lock") || branch.split("/").some((p) => p.startsWith(".") || p.endsWith(".lock")) ||
+		branch === "HEAD"
+	) {
+		throw new GitLayerError("BadInput", `invalid branch name: ${String(branch)}`);
+	}
+	return branch;
+}
+
+/** A remote is named, never a URL (a URL or `ext::` command from outside is never pushed to). */
+export function validateRemoteName(name: string): string {
+	if (typeof name !== "string" || !REMOTE_RE.test(name)) throw new GitLayerError("BadInput", `invalid remote name: ${String(name)}`);
+	return name;
+}
+
+export function validateRev(rev: string): string {
+	if (typeof rev !== "string" || rev.length === 0 || rev.length > 200 || rev.startsWith("-") || /[\s\0~^:?*[\\]/.test(rev) || rev.includes("..")) {
+		throw new GitLayerError("BadInput", `invalid revision: ${String(rev)}`);
+	}
+	return rev;
+}
