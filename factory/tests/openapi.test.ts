@@ -2,7 +2,8 @@ import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { z } from 'zod';
-import { generateOpenApi, generateOpenApiQuestions } from '../contracts/generate-openapi.ts';
+import { CONTRACT_VERSION } from '../contracts/contract-version.ts';
+import { generateOpenApi,generateOpenApiQuestions } from '../contracts/generate-openapi.ts';
 import type { Route } from '../contracts/routes.ts';
 import { routes } from '../contracts/routes.ts';
 
@@ -194,7 +195,7 @@ test('idempotency keys carry the documented length and character constraints', (
 test('worker registration takes a text machine identifier and an integer contract version', () => {
   const route = routes.find((entry) => entry.method === 'POST' && entry.path === '/workers/register');
   assert.ok(route && typeof route.request !== 'string');
-  const body = { machine_id: 'host-example', name: 'worker', platform: 'linux', capabilities: {}, version: 'example', contract_version: 1 };
+  const body = { machine_id: 'host-example', name: 'worker', platform: 'linux', capabilities: {}, version: 'example', contract_version: CONTRACT_VERSION };
   assert.equal(route.request.safeParse(body).success, true);
   assert.equal(route.request.safeParse({ ...body, machine_id: 7 }).success, false);
 });

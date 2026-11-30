@@ -230,8 +230,12 @@ const runLabelFilePath = (): string => decodeURIComponent(new URL("./compose.run
 
 // Same, for a project that a command created itself: a second compose file puts the label af.run=<runId> on its
 // container, volume and network, so that removal can select exactly what this run created.
-export const ownedComposeArgs = (project: string, runId: string, ...rest: string[]): string[] => [
-	"compose", "-p", project, "-f", composeFilePath(), "-f", runLabelFilePath(), ...rest,
+//
+// Extra files come after them, in the order given. The caller names them: production passes none (a real stack is exactly
+// compose.yml plus the label file), and the test harness passes tests/compose.test.yml (no fsync in a test stack). Nothing
+// in the environment adds a file, so the durability settings of a stack never depend on what an operator has set.
+export const ownedComposeArgs = (project: string, runId: string, composeFiles: readonly string[], ...rest: string[]): string[] => [
+	"compose", "-p", project, "-f", composeFilePath(), "-f", runLabelFilePath(), ...composeFiles.flatMap((file) => ["-f", file]), ...rest,
 ];
 
 export const RUN_LABEL = "af.run";
@@ -265,7 +269,24 @@ export interface WaitDeps {
 
 // Polls the container's healthcheck until it reports healthy; gives up at the deadline. A poll on a state, not a sleep
 // that guesses a duration: the healthcheck turns healthy only after init finished and the final server accepts logins.
-export const waitHealthy = async (container: string, timeoutMs = 180_000, deps: WaitDeps = {}): Promise<void> => {
+//
+// The default bound is HEALTHY_BOUND_MS. A fresh Postgres container with fsync on spends its start in two disk-bound phases: the
+// "syncing data to disk" step of initdb and the shutdown checkpoint of the temporary init server (~900 files, `sync=` 30 s alone).
+// Both scale with the number of fresh clusters writing at once and with other I/O on the Docker VM disk, so the time to healthy
+// is not a constant. Measured (probe: the time from the container running to the first `healthy`, docker inspect polled):
+//   - one fresh stack alone: ~27 s;
+//   - the restore-check scratch server (production settings) inside a full run of the suite, 3 files at a time: 57 to 59 s;
+//   - 12 fresh fsync-on stacks started together: ready after 135 to 155 s (initdb sync 66-79 s, shutdown-checkpoint sync 23-50 s),
+//     healthy after 185 to 196 s, because the healthcheck is polled every HEALTH_INTERVAL_MS and a probe may time out once.
+// A fixed 180 s was inside that last range, so some starts failed with "not healthy after 180000 ms (last status: starting)".
+// The same stacks with fsync off (test stacks, tests/compose.test.yml) are healthy after 27 to 40 s and drop both phases.
+// The bound below is the worst measured start with a margin, not a guess; it only costs time when a container is really stuck.
+export const HEALTH_INTERVAL_MS = 10_000; // deploy/compose.yml, postgres healthcheck.interval
+export const HEALTHY_WORST_MEASURED_MS = 196_000; // 12 fresh fsync-on stacks at once, the slowest of them
+export const HEALTHY_MARGIN = 1.5; // headroom over the worst measured start, for a loaded VM disk beyond 12 clusters
+export const HEALTHY_BOUND_MS = Math.ceil((HEALTHY_WORST_MEASURED_MS * HEALTHY_MARGIN) / HEALTH_INTERVAL_MS) * HEALTH_INTERVAL_MS;
+
+export const waitHealthy = async (container: string, timeoutMs = HEALTHY_BOUND_MS, deps: WaitDeps = {}): Promise<void> => {
 	const clock = deps.clock ?? realClock;
 	const inspect = deps.inspect ?? inspectHealth;
 	const deadline = clock.now() + timeoutMs;
@@ -286,6 +307,9 @@ export interface StackOptions {
 	readonly port: number;
 	// The run that owns the project: every resource it creates carries the label af.run=<runId>.
 	readonly runId: string;
+	// Extra compose files after the production ones. Absent for a real stack; the test harness names its own (see
+	// tests/compose-files.ts). Production code never passes one.
+	readonly composeFiles?: readonly string[];
 }
 
 export const stackEnv = (options: StackOptions): Record<string, string> => {
@@ -303,12 +327,13 @@ export const stackEnv = (options: StackOptions): Record<string, string> => {
 };
 
 // The compose command line of a stack that a run owns.
-export const stackArgs = (options: StackOptions, ...rest: string[]): string[] => ownedComposeArgs(options.project, options.runId, ...rest);
+export const stackArgs = (options: StackOptions, ...rest: string[]): string[] => ownedComposeArgs(options.project, options.runId, options.composeFiles ?? [], ...rest);
 
 // Starts a compose project of the server and waits until it is healthy; returns the container id.
 export const startStack = async (options: StackOptions): Promise<string> => {
 	assertRunId(options.runId);
-	await runChecked("docker", stackArgs(options, "up", "-d"), { env: stackEnv(options) });
+	// The database alone: Temporal (services temporal-setup, temporal) is started by the tests that need it.
+	await runChecked("docker", stackArgs(options, "up", "-d", "postgres"), { env: stackEnv(options) });
 	const container = await findContainer(options.project);
 	await waitHealthy(container);
 	return container;

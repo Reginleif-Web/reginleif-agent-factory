@@ -14,12 +14,12 @@ operation takes an `executionId` created on the server; the adapter keeps its fa
 |---|---|
 | `getCapabilities` | What the adapter declares (roles, tools, kinds of work, resume, cancel, usage numbers) joined with what `validateEnvironment` verified. A declared but unchecked capability is reported as unverified and is not used for routing. |
 | `validateEnvironment` | Checks tool paths from machine settings, the account allowlist, model gates (spec 6.5 inputs), network to the provider, free disk. Returns a list of named checks with pass, fail or `unknown`. Side-effect free. |
-| `start` | Writes the intent file first, then launches through the runner, returns the launch id. A second call with the same `executionId` never starts a second agent. |
+| `start` | Writes the intent file first, then launches through the runner, returns the launch id. A second call with the same `executionId` never starts a second agent. The call carries the run's `role` (`implement`, `review`, `settle` or `plan`) and the `agentId` it runs as (machine contract 3); the role picks the run's own worktree and agent, so a review or settling run never reuses the implementer's. A worker on contract 2 stays supported and ignores the two fields. |
 | `attach` | Looks the run up and returns one of five outcomes of the architecture's recovery table: `collect`, `attach`, `died` (new attempt), `start`, `unclear` (BLOCKED `execution`, D16, handled first by the chief engineer). |
 | `getStatus` | State (starting, running, exited, lost), usage so far, time of last output. Read only. |
 | `streamOutput` | Output chunks from a byte offset, so a restart or a retry resumes and never repeats. |
 | `cancel` | Idempotent. Stops the run by process identity (pid plus creation time), returns whether the end is confirmed; "not confirmed" keeps the task in CANCELLING until the machine confirms or the owner uses `force_close` (D21). The same kill by identity (the whole process tree of the `execution_id`) executes the `stop_run` order of the control component: a stop of one run, a stop of all runs of a project or of the factory, the end of a right held by a run's sandbox profile, and the critical reaction (one order for each live run of the agent; personnel.md, Critical). |
-| `collectResult` | Reads the execution folder, validates the report schema (below), computes usage, returns a result or a schema finding. |
+| `collectResult` | Reads the execution folder, validates the report schema (below), computes usage, returns the typed run outcome (machine contract 2 and 3: `collected`, `schemaFinding`, `died`, `limit` with the reset time, `question`, `unclear`, `review`, `settled`; temporal.md "Run outcome"). |
 | `cleanup` | Removes provider leftovers (temp, caches, supervisor job folder after upload). Never touches a worktree. |
 
 **Rights at start (G7, G13-G17, D31, governance.md "Rights").** `start` receives a profile that the server computes from
@@ -102,10 +102,18 @@ visual quality and story conformance are never recorded as automatically confirm
 
 Stored per execution: `provider`, `model`, `startedAt`, `endedAt`, `wallSeconds`, tokens in and out where given,
 `costEstimate` with its price-table version, `outputs`, and `source` (`reported` or `estimated`).
+In `task_runs.usage_metrics` the result maps to three keys: tokens in to `tokens_in`, tokens out to `tokens_out`,
+`costEstimate` to `cost_estimate` (a number in the currency of the policy's `max_cost`). An adapter that does not report
+a number leaves its key out; the run is then unmeasured for budgets (database.md, `CreateChildTasks`), never zero.
 - Claude: wall time and token counts from the result event of the stream (field names to be checked in S3); cost is an
   estimate from the price table setting.
 - Codex: wall time from `state.json`; tokens from the events where present (unversioned, to be checked); cost estimate.
-  Limit state is recorded when `limit` is returned, with the reset time if the output carries it.
+  Limit state is recorded when `limit` is returned, with the reset time if the output carries it. The recording is the
+  `RecordRun` of that run: one UPDATE merges `gateBlocked: true` and `gateResetAt` (now plus the output's wait) into
+  `agents.configuration`, so other keys survive and a later reset time is never shortened by an earlier one. An output with
+  no reset time gets `gateResetAt` = now + `limit.maxWait`, so no gate stays set forever. Routing treats the gate as
+  cleared once `gateResetAt` is in the past (the clock is an input); nothing rewrites the row at the reset. The owner can
+  clear it earlier by removing the two keys.
 - OpenAI: the `usage` object of each response; cost from the price-table setting; a lost request is recorded with
   `source: unknown` and counted at the largest plausible cost against the budget.
 - ComfyUI: GPU seconds (queue start to end), wait time in the GPU queue, count and size of outputs, model names.

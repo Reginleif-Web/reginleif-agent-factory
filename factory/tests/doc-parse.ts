@@ -1,8 +1,8 @@
 // The pure half of the operator-doc helpers (docs/agent-factory/*.md): reading and parsing the doc commands, the mount-site
 // rule and the scratch adaptation of a command. Nothing here starts a process, so a file that only parses doc text (listed
 // as TEXT_ONLY in owned-creation-guard.test.ts) imports this module and not doc-lib.ts, which holds the process starters.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 
 export const docUrl = (name: string): URL => new URL(`../../docs/agent-factory/${name}`, import.meta.url);
 export const docText = (name: string): string => readFileSync(docUrl(name), "utf8");
@@ -122,6 +122,54 @@ export const proofBefore = (code: string): string | undefined => {
 	if (proof === null || site.length === 0 || proof.index > Math.min(...site)) return undefined;
 	return unquote(proof[1] as string);
 };
+
+// The factory scripts a command of the docs runs, as repository-relative paths: `node factory/x.ts` and the script a package
+// command (`npm --prefix factory run <name>`) names in factory/package.json.
+export const scriptsOfCommand = (code: string): string[] => {
+	const scripts = [...code.matchAll(/\bnode\s+(factory\/[^\s;`'"]+\.ts)/g)].map((match) => match[1] as string);
+	const named = /\bnpm\s+--prefix\s+factory\s+run\s+([\w:-]+)/.exec(code)?.[1];
+	if (named !== undefined) {
+		const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "factory", "package.json"), "utf8")) as { scripts?: Record<string, string> };
+		const target = /\bnode\s+(\S+\.ts)/.exec(pkg.scripts?.[named] ?? "")?.[1];
+		if (target !== undefined) scripts.push(`factory/${target}`);
+	}
+	return scripts;
+};
+
+const IMPORT_SPECIFIER = /(?:\b(?:import|export)\b[^"';]*?\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)"([^"]+)"/gm;
+
+// What a script needs to run: the relative files its imports reach (transitively; `missing` names an import that resolves to no
+// file) and the packages it imports by bare name (node: built-ins excluded). Read from the sources, so a new import is followed
+// without a list to maintain.
+export interface Closure {
+	readonly files: Set<string>;
+	readonly packages: Set<string>;
+	readonly missing: string[];
+}
+
+export const importClosure = (entries: readonly string[]): Closure => {
+	const closure: Closure = { files: new Set(), packages: new Set(), missing: [] };
+	const visit = (file: string, from: string): void => {
+		if (closure.files.has(file)) return;
+		if (!existsSync(join(REPO_ROOT, file))) {
+			closure.missing.push(`${file} (imported from ${from})`);
+			return;
+		}
+		closure.files.add(file);
+		const source = readFileSync(join(REPO_ROOT, file), "utf8");
+		for (const match of source.matchAll(IMPORT_SPECIFIER)) {
+			const specifier = match[1] as string;
+			if (specifier.startsWith("node:")) continue;
+			if (specifier.startsWith(".")) visit(posix.normalize(posix.join(posix.dirname(file), specifier)), file);
+			else closure.packages.add(specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : (specifier.split("/")[0] as string));
+		}
+	};
+	for (const entry of entries) visit(entry, "the docs");
+	return closure;
+};
+
+// Every factory script the commands of the given docs run.
+export const scriptsOfDocs = (names: readonly string[]): string[] => [...new Set(names.flatMap((name) => commandsOf(docText(name)).flatMap(({ code }) => scriptsOfCommand(code))))];
 
 // A scratch project in place of the real one, and the second compose file that labels what the scratch stack creates (so
 // that removal by label finds it). No command text may keep the real project name.

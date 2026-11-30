@@ -19,10 +19,13 @@ state table, same operation matrix), with dangerous operations and the physical 
 its own. The outbox relay is a loop in the Control Worker process, not a workflow. Priorities, queues of
 tasks and concurrency limits (spec 17) are checked in `SelectAgent` against PostgreSQL, not by a second scheduler. The
 relay starts a workflow only after it reads the task's state in PostgreSQL: a task in a final state, or one whose
-workflow already ran, never starts again, so an expired history cannot restart it (architecture, state ownership).
+workflow already ran, never starts again, so an expired history cannot restart it (architecture, state ownership). The rows
+of one task are delivered in insertion order, a delivery has a limit of attempts, and a `sent` row is closed to `done` once
+PostgreSQL shows its effect: see "Delivery order" below.
 
 `TaskWorkflow` keeps in memory: status, `revision`, counters (`attempt`, `rework`, `autoFix`), `executionId` and machine of
-the current run (empty when no run is alive), worktree reference, `pauseRequested`, `stopping`, `endUnconfirmed`,
+the current run (empty when no run is alive), `runSeq` and `sideRuns` (the counter of started runs and the live review or
+settling runs, see "Runs, their roles and their ids"), worktree reference, `pauseRequested`, `stopping`, `endUnconfirmed`,
 `resumeTo`, `blockKind`, `blockHandler`, `blockReason`, `allowedAgents` (agents the owner allowed for this task), the map
 `handled` (decision id to outcome), the settings snapshot, `regulationVersionId` (the version the current run
 started with, stored as `task_runs.regulation_version_id`; rules are always read from the active version, G10 of
@@ -33,9 +36,16 @@ session has no workflow (database.md) and none of this applies to it.
 
 Main path by state (all moves follow the architecture's table; each arrow is one `PersistTaskEvent`):
 1. CREATED: `PrepareTask` (loads task and requirements revision) then PLANNING.
-2. PLANNING: planner run (same machine activities as any run); `CreateChildTasks` creates children that are inside the
-   requirements (D19). The scope check is in PostgreSQL; out of scope goes to BLOCKED `scope`. Input that no attempt can
-   make valid goes to FAILED. Then READY.
+2. PLANNING: planner run (a run of role `plan`, run number 1, the same machine activities as any run except that
+   `UploadResults` is skipped; it is registered as a side run); `CreateChildTasks` creates children that are inside the
+   requirements (D19). The scope check is in PostgreSQL; a proposal outside the requirements (`covers_empty`,
+   `covers_unknown`) goes to BLOCKED `scope`. Input that no attempt can make valid goes to FAILED. Otherwise READY, with
+   the created children in `childIds` and the proposals kept open for the owner in the `planned` event. A planner run that
+   fails (reported failure, death, question, unclear, schema finding) is counted and retried within `attempt.max`; when
+   the count is spent the task is BLOCKED `execution` (`plan_attempts_exhausted`). A usage limit the wait limit cannot
+   cover is BLOCKED `usage_limit` and spends no attempt. No eligible agent keeps the task in PLANNING with one notice
+   (`no_eligible_agent`, key `no_eligible_agent:<task>:plan`) until `wake`. The planner's selection attempt numbers are
+   negative so they never meet the implementer's.
 3. READY: `ResolveDependencies`; open dependencies go to WAITING_DEPENDENCIES, none go on to ASSIGNED.
 4. WAITING_DEPENDENCIES: waits for the Signal `wake`; each wake re-runs `ResolveDependencies` (a read of PostgreSQL). A
    dependency that ended in a final state other than ACCEPTED goes to BLOCKED `dependency` (D15).
@@ -46,9 +56,10 @@ Main path by state (all moves follow the architecture's table; each arrow is one
    repeats it, see Open, decided in its phase).
 6. RUNNING: `MonitorExecution` until an outcome; then `CollectResults`, `UploadResults`. Outcome `finished` goes to
    VERIFYING (or PAUSED if `pauseRequested`); `died` starts a new attempt in the same worktree within `attempt.max` and
-   budget limits (ASSIGNED, D16); `unclear` goes to BLOCKED `execution` after the read-only inspection settles nothing;
+   budget limits (ASSIGNED, D16); `unclear` runs the read-only `InspectWorkspace` and settles to VERIFYING only when the worktree is clean and its head
+   differs from the run's `baseCommit`; otherwise (or when the inspection fails) it goes to BLOCKED `execution`;
    `limit` to BLOCKED `usage_limit`; `question` to BLOCKED `agent_question` after the question gate (below); a
-   non-retryable error to FAILED.
+   non-retryable error to FAILED. The outcome is a typed value of `CollectResults` (below), not an exception.
 7. VERIFYING: `RunAutomatedChecks`, then `RequestReview` (picks a reviewer of another provider than the implementer, D20;
    the review run is the same activities). Pass goes to AWAITING_APPROVAL; confirmed findings to REWORK_REQUIRED;
    `rework.maxRounds` reached to BLOCKED `rework_limit`. Details below. Input no attempt can make valid goes to FAILED.
@@ -57,6 +68,78 @@ Main path by state (all moves follow the architecture's table; each arrow is one
 9. After a final state the workflow completes. `CleanupWorkspace` runs only through the owner's cleanup command or the chief engineer's grant (D24, G15),
    delivered as an outbox row of kind `cleanup`; nothing runs by itself.
 
+### Runs, their roles and their ids
+
+Every run is a first-class run: an implementer run, a review run, a settling run and a planner run each have a `role`
+in the machine contract (`StartAgentExecution` carries `role`: `implement`, `review`, `settle` or `plan`, and the
+`agentId` it runs as), their own execution id and their own record in the workflow state. The implementer's run is the
+`executionId` and machine above; a review or settling run lives in `sideRuns` (execution id to role, agent and machine)
+from its start to its confirmed end, written as a lifecycle event (`side_run_started`, `side_run_ended`). The review run
+uses the reviewer agent `RequestReview` selected, never the implementer's, and the worker gives each role its own
+worktree, so a reviewer never reuses the implementer's machine process or worktree.
+
+Every stop reaches every live run. A run is alive while `executionId` is set or `sideRuns` is not empty (rule L); every
+decision that stops a live run (cancel, `revise_requirements`, a pause that must stop it) stops every `sideRuns` entry
+on its machine and then the implementer's run, and the move waits for the confirmation of each. VERIFYING with `stopping` set goes to the stop path
+at once, so a stop in the middle of a review stops the reviewer's run. A stop that a machine does not confirm leaves the
+entry in `sideRuns`, and the stop is tried again.
+
+Ids are never drawn at random in a workflow. Every id the workflow passes to an activity or to the state machine is a
+version 5 UUID over a fixed namespace of a stable identity (the code is `workflows/stable-id.ts`, with a pure SHA-1
+because workflow code cannot import `node:crypto`):
+
+| Id | Identity |
+|---|---|
+| execution id of an implementer, review or settling run | task id, role, `runSeq` (a counter in the state, one per started run) |
+| execution id of the publishing `RecordRun` | task id, `publish`, attempt |
+| review id | execution id of the review run |
+| notice id (`NotifyUser`) | task id and its dedupe key |
+| lifecycle and decision event id | task id and `lifecycle:<eventSeq>` or `decision:<decisionId>` |
+| routed-agent event id (`SelectAgent`) | task id and `select-agent:<task>:<attempt>` |
+
+A workflow task that is lost and run again therefore hands the same id to the same object and a different id to a
+different one. `PersistTaskEvent` is idempotent by (task, dedupe key) only; an event id that already belongs to another
+event is a primary key violation and fails loudly, it is never replaced by a fresh id.
+
+### Run outcome (machine contract 3)
+
+`CollectResults` returns one value, a union on `status`; the contract validator refuses any other shape, so a worker that
+invents an outcome fails at the boundary, not inside the workflow.
+
+| `status` | Carries | Workflow handler |
+|---|---|---|
+| `collected` | the agent's report (final status, summary, `findingAnswers` for an open review) | `UploadResults`, then VERIFYING; a failed final status counts as `died` |
+| `schemaFinding` | the report's schema problems | recorded as a finding, the run counts as `died` |
+| `died` | reason | `attempts_exhausted` check: a new attempt (ASSIGNED) within `attempt.max`, then BLOCKED `execution` |
+| `unclear` | reason | BLOCKED `execution` at once |
+| `limit` | `waitSeconds` or null | known and within `limit.maxWait`: one `usage_limit_wait` notice, a durable timer to the reset, the same run again; otherwise BLOCKED `usage_limit`. Either way the run's `RecordRun` sets the agent's usage-limit gate (below) |
+| `question` | question, inquiry id, token id, session ref | `AskQuestionGate`; a gated question that does not pass returns to the agent while attempts remain; else BLOCKED `agent_question` |
+| `review` | verdict `pass`, `fail` or `inconclusive`, findings | review run only: see below |
+| `settled` | per disputed finding `confirmed` or `dismissed` | settling run only: see below |
+
+**The usage-limit gate.** A run that ends `limit` makes `RecordRun` set `agents.configuration.gateBlocked` and `gateResetAt` in the same
+call, whether the task waits or blocks: one UPDATE merges the two keys (the other configuration keys survive), and an earlier
+reset time never shortens a later one, so a retried activity cannot lift the gate. `gateResetAt` is now plus the output's
+`waitSeconds`; when the output carried none it is now plus `limit.maxWait`, so the gate always ends. Nothing clears the
+row at the reset: routing and the chief-engineer availability check read the gate with the clock (`now` is an input) and
+ignore one whose `gateResetAt` is past. The block `usage_limit` is therefore decided with the agent still gated and the
+chief engineer's retry finds it free after the reset. The owner is not notified by the gate; the notice rule of `usage_limit`
+(only when no enabled agent of any provider can run) is unchanged.
+
+Every run is recorded by `RecordRun` (by execution id, so a replay writes it once) with its status and error code; a
+review or settling run is recorded with the row role `reviewer` and no attempt number (the machine role `review` or
+`settle` tells the two apart). `RecordReview` writes the review row, the finding
+answers and the settling outcomes. `ChooseBlockHandler` decides the owner notice of a block (owner-handled kinds raise one
+`task_blocked` notice; chief-engineer kinds raise none). It is the only source of a block's handler in the workflow (the default handler in
+`blockTask` serves only the pure matrix tests), and it reads from data whether the chief engineer is available: the agent
+named by the setting `chiefEngineer.agentId` (a placeholder until the position tables of phase 5) exists and passes the agent-level
+filters of routing (the same functions `SelectAgent` uses: enabled, usage-limit gate not set, within the cost ceiling, an online
+machine that runs its adapter) and has no open rights suspension. A spent usage limit or no online machine for the adapter
+makes it unavailable until the gate resets (`gateResetAt` passes, see "Run outcomes") or the machine returns; task load and concurrency are not availability. An empty setting means unavailable. A
+chief-engineer block with no available engineer is `waiting`. Review findings reach the workflow by a read of PostgreSQL
+(D25); the spec asks for no other delivery. The contract version is 4 (3 added `role` and `agentId` to
+`StartAgentExecution`; 4 added the planner's `dependsOn`); a machine of version 3 is still accepted (current and previous, api.md).
+
 ### Verification, review and mandatory checks (D20, D25, D26)
 
 - **Checks (D26).** A mandatory check that ends `not_run` first starts an agent run to repair its cause (tool path,
@@ -64,7 +147,10 @@ Main path by state (all moves follow the architecture's table; each arrow is one
   that goes to BLOCKED `check_environment` with the reason, handled first by the chief engineer; it is never counted as
   passed and never ignored.
 - **Reviewer (D20).** `RequestReview` selects an enabled agent whose provider differs from the providers of the
-  implementer runs. When the reviewer's usage limit is spent, the task stays VERIFYING with the reason "waiting for the
+  implementer runs, that is not itself an agent of an implementer run, and whose declared `capabilities.roles`
+  (agent-adapters.md, `getCapabilities`) lists `reviewer`. No spec line settled whether a planner may review; the rule is
+  that any agent, a planner included, reviews only when its `capabilities.roles` lists `reviewer`. The lowest agent id
+  of the eligible ones is picked. When the reviewer's usage limit is spent, the task stays VERIFYING with the reason "waiting for the
   reviewer's limit" and one notice to the chief engineer, and the workflow sleeps until the known reset time (`limit.maxWait` caps one sleep;
   without a known reset time the task goes to BLOCKED `usage_limit`). When no such agent exists the task goes to BLOCKED
   `check_environment`.
@@ -74,6 +160,9 @@ Main path by state (all moves follow the architecture's table; each arrow is one
   `confirmed` or `dismissed`, and that is final. A dispute about requirements, scope or cost goes to the owner as BLOCKED
   `scope`. A `requirement_change` or `suggestion` never blocks acceptance: it becomes a proposal row for the owner.
   Confirmed findings send the task to REWORK_REQUIRED, bounded by `rework.maxRounds`.
+  The review is a run of the `review` outcome; the settling run returns `settled`. A technical dispute is settled once; all
+  dismissed goes on to VERIFYING, a confirmed one to REWORK_REQUIRED (or BLOCKED `rework_limit` at the bound). The answers and the
+  outcomes are rows of `review_finding_outcomes` (`accepted`, `disputed`, `confirmed`, `dismissed`, `owner`).
 
 ## Retry classes (spec 5.5)
 
@@ -87,13 +176,67 @@ infrastructure faults. A new agent attempt is a workflow loop bounded by `attemp
 | `workerLost` | yes, same machine queue; first step is a lookup | heartbeat timeout | BLOCKED `execution` |
 | `agentDied` | no; workflow loop | outcome `died` | BLOCKED `execution` after `attempt.max` |
 | `unclear` | no | outcome `unclear` | BLOCKED `execution` at once, after the inspection |
-| `usageLimit` | no; workflow sleeps until the reset time when known (`limit.maxWait`) | outcome `limit` | BLOCKED `usage_limit` |
+| `usageLimit` | no; workflow sleeps until the reset time when known (`limit.maxWait`), a durable timer, then runs again | outcome `limit` | BLOCKED `usage_limit` |
 | `invalid` | no | `ValidationError`, `PermissionDenied`, `BudgetExceeded`, `BadInput` (non-retryable) | FAILED when no attempt can make the input valid (only in PLANNING, RUNNING and VERIFYING); otherwise BLOCKED `execution` (permission, budget) or `scope` |
 | `external` | only after checking the target by idempotency key | `PublishFailed` | BLOCKED `execution` |
 | `physical` (D34) | **never**: maximum attempts 1, no activity or workflow retry | a command to a robot, a stop request, a lease change | an unknown outcome is BLOCKED `physical_unknown`; a refusal by the runtime is a typed result, not an error |
 
 Every exhaustion into BLOCKED goes to the handler of its kind first (below): the chief engineer, unless the cause needs
 the owner.
+
+**An exhausted activity never ends the workflow.** A control activity (a local activity of the lifecycle: a commit, a
+notice, a lookup) whose Temporal retries ran out raises an activity failure into the workflow. The workflow does not
+fail on it, and neither does it give up: the main loop catches the failure and settles it. When the state may be blocked
+(not stopping, not CANCELLING, and BLOCKED is one of its exits) it tries to commit BLOCKED `execution` with the failure
+as the reason; a failure of that commit is the same outage again. Otherwise (CREATED, READY, REWORK_REQUIRED, CANCELLING,
+a stop in flight) it only waits. Either way it waits a durable timer and tries again; the state stays reachable meanwhile
+(the driver is parked, so a decision, a cancel or a force_close is handled and ends the wait). The block's notice and the
+publication tail (the task is already final or already blocked there, so a repeat of the caller would fail its guard) wait
+for the database the same way without a state change. The wait has no attempt limit, because the database coming back is
+the only exit and no state change is possible without it. The timer is one `infraPace` (the schedule-to-close of
+`PersistTaskEvent`, at least one second) for the first round and doubles each round up to 16 paces (`BACKOFF_CAP_FACTOR`).
+Why a backoff: one failed round writes 6 history events (workflow task, timer start and fire, local-activity markers;
+measured, on top of a baseline of about 41), so the server's 51,200-event limit, which terminates the workflow, is spent in
+8,526 rounds: about 2.4 hours of outage at a fixed one-second pace, and about 38 hours at the 16-pace cap. A cap alone is a
+longer fuse, not a bound (the principle is that an outage of any length never ends a task workflow), so the wait stretches
+further once the history is under pressure (below). The same wait serves the lifecycle and the decision handler; the
+schedule is behind the patches `infra-backoff` (a history recorded before it waited a fixed pace) and `infra-stretch`.
+A bug that is not an activity failure fails the workflow task, not the execution: Temporal retries the task, and the
+history stays replayable.
+
+**Unbounded outage.** Waits in a parked driver roll over (Continue-As-New below) and so cost no history for good. Three
+waits are not parked: the decision handler's write of its outcome (it holds the mutex, and a handler in flight forbids
+the roll-over), the lifecycle's notice of an owner block, and the publication tail. A long outage would pile history on
+them with no way out. Their schedule therefore carries a second stage, the history-pressure stretch (`createBackoff` in
+`task-lifecycle.ts`, `historyPressed` in `rollover.ts`): once the history is pressed (the server suggests
+Continue-As-New, or `history.maxEvents` is passed) each further wait doubles beyond the 16-pace cap, at most
+`STRETCH_MAX_DOUBLINGS` (20) times, so the rounds that remain cost a vanishing share of the limit (about 120 events for
+all twenty doublings; one more doubling doubles the outage that fits). The stretch reads only `historyLength` and
+`continueAsNewSuggested`, which replay returns as recorded, and its patch is evaluated only when the history is pressed,
+so its marker appears only in histories that reached the pressure. Trade-off: under pressure the delay between the
+database coming back and the workflow noticing grows to about the length of the outage so far; the owner's decisions are
+not delayed by it where the driver is parked, and a decision handler waits for the database anyway. The count is checked
+by `task-infra-outage-unbounded.test.ts`: time skipping, `history.maxEvents` of 300 standing in for the server limit
+(the test server does not enforce 51,200), and an outage of 50 virtual minutes on the decision handler and on the owner's
+notice (the old schedule reaches about 1,100 events there, the new one stays within 540), plus a regression for the parked
+wait. The publication tail uses the same wait function and is not exercised separately.
+
+A data conflict (`StaleProjection`, `DedupeKeyConflict`: the write is refused because of what the rows say, not because the
+database is away) cannot cure itself: the memory never re-reads the row, and the BLOCKED commit carries the same stale
+baseline, so it is refused too. The workflow therefore keeps waiting at the same backoff, and after the ramp (1 + 2 + 4 + 8
+paces, so a conflict that a decision resolves in the meantime stays quiet) tells the owner once with an
+`infrastructure_unavailable` notice (dedup key `data_conflict:<task>:<type>:<event seq>`). It converges when the row returns
+to what the workflow expects (an operator repair) or a decision moves the task. There is no automatic reconciliation of the
+memory from the row: that is a known limit, and the notice is the way out of silence.
+
+The decision handler holds the task's mutex while it waits for the database. The consequence is limited to that task: its
+other Updates and its lifecycle commits queue behind the wait (they could not write either), and its continue-as-new waits
+for the handler to finish. Other tasks have their own workflows and are not affected, so the mutex is not released.
+
+A `failed` outbox row of a task is the owner's to close or requeue (below) and keeps blocking the later rows of that task,
+a force_close included: skipping a lost row would break the order, and the spec has no exception. The rows that used to
+fail for that reason were the ones delivered to a workflow that an exhausted activity had ended; with the rule above that
+cause is gone.
 
 ## BLOCKED kinds and exits
 
@@ -210,17 +353,21 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
 | `ResolveDependencies` | local | read only | S C | infra | cycle | BLOCKED `dependency` |
 | `SelectAgent` | local | task id + attempt | S C | infra | no agent allowed by profile | stays ASSIGNED, notice |
 | `ReadDecision` | local | decision id | S C | infra | actor, revision or single-use check fails | outcome `refused` with a reason, task unchanged |
-| `RecordDecisionOutcome` | local | decision id | S C | infra | none | none; the relay re-reads an unresolved decision |
-| `PersistTaskEvent` | local | event id, row version | S C | infra | version conflict is re-read, not failed | BLOCKED `execution` |
+| `RecordDecisionOutcome` | local | decision id | S C | infra | none | none; the decision handler waits one pace and asks again (it never fails the Update on infra) |
+| `PersistTaskEvent` | local | event id, expected and new projection | S C | infra | version conflict is re-read, not failed; a row that is neither the expected nor the new state is `StaleProjection` (non-retryable, nothing written) | BLOCKED `execution` |
 | `NotifyUser` | local, writes a notice via API; Telegram client delivers | notice key | S C | infra | none | none (a lost notice is shown in the client) |
 | `CreateChildTasks` | local | origin task + proposal id | S C | infra | depth, count, budget, scope limit | the proposal stays `open` for the owner |
 | `RequestReview` | local (selects reviewer, creates review record) | task + round | S C | infra | no agent of another provider | BLOCKED `check_environment` |
+| `RecordRun` | local | execution id | S C | infra | none | none; an upsert by execution id |
+| `RecordReview` | local | review id (step `review`, `answers` or `settled`) | S C | infra | the review-independence trigger refuses a same-agent or same-provider review | BLOCKED `check_environment` |
+| `AskQuestionGate` | local | task + inquiry id | S C | infra | registry search unavailable: the gate fails open | none; the result picks BLOCKED `agent_question` or a return to the agent |
+| `ChooseBlockHandler` | local, pure | block kind + cause | S | infra | none | none; decides the owner notice |
 | `PrepareWorkspace` | `machine-<id>` | execution id | S Q C | workerLost | repo missing, dirty base | BLOCKED `execution` |
 | `InspectWorkspace` | machine | read only | S Q | workerLost | none | BLOCKED `execution` |
-| `StartAgentExecution` | machine | execution id (intent file first) | S Q C | workerLost | `invalid` | BLOCKED `execution` |
+| `StartAgentExecution` | machine | execution id (intent file first), `role` and `agentId` in the input | S Q C | workerLost | `invalid` | BLOCKED `execution` |
 | `MonitorExecution` | machine | execution id | S Q H | workerLost | none; returns outcome | per outcome |
 | `StopExecution` | machine | execution id | S Q C | workerLost | none | stays CANCELLING, notice |
-| `CollectResults` | machine | execution id | S Q C | workerLost | report schema invalid becomes a finding, not an error | REWORK_REQUIRED or BLOCKED `execution` |
+| `CollectResults` | machine | execution id | S Q C | workerLost | returns the typed run outcome (contract 2); a report schema invalid becomes a `schemaFinding`, not an error | per outcome, see Run outcome |
 | `UploadResults` | machine, via API | execution id + file hash | S Q C | infra | none | BLOCKED `execution`; files stay on the machine |
 | `RunAutomatedChecks` | machine (also H when a check is long) | execution id + check id | S Q H | workerLost | tool missing becomes `not_run` | repair run (D26), then BLOCKED `check_environment` |
 | `PublishArtifacts` | machine (credentials stay with the worker) | branch + target, checked first | S Q C | external | `invalid` | BLOCKED `execution` |
@@ -242,7 +389,7 @@ an activity reaches it only on a heartbeat, so the workflow never relies on it f
 
 ## Operations (spec 5.3)
 
-All operations are Updates delivered by the outbox relay; the Update id is the outbox id. Ids are `approve`, `reject`,
+All operations are Updates delivered by the outbox relay; the Update id is the decision id (one decision has exactly one `deliver_decision` outbox row, 1:1 by `decision_id`). Ids are `approve`, `reject`,
 `request_changes`, `cancel`, `pause`, `resume`, `revise_requirements`, `add_feedback`, `change_priority`,
 `resolve_block`, `force_close`, `allow_agent`. They are exactly the decision kinds of `task_decisions` (database.md) except `physical_decision` (D34): the chief
 engineer's routine physical decision is applied at insert on the standing or physical task, is never an Update and has
@@ -258,13 +405,34 @@ the operation id is known, the payload has the fields of its kind, the Update id
 activities and does not look at state or revision. (2) The **handler** takes a mutex so one decision applies at a time,
 calls `ReadDecision` (the actor is an owner or a relay press that maps to an owner, or for `resolve_block` the chief
 engineer's run when the block's handler is the chief engineer; the revision is the current one for kinds that carry it;
-the decision is not already resolved), then looks up the cell of the matrix, applies the effect,
-calls `PersistTaskEvent` and then `RecordDecisionOutcome`, and stores the outcome in `handled`. A repeated id returns the
-stored outcome and has no effect. A refusal inside the handler returns the refusal code to the relay (no exception, no
-workflow failure), so Update failures mean only faults.
+the decision is not already resolved; `ReadDecision` first looks for the decision's own event `decision:<id>`: when a
+crashed first run already committed the effect, it returns `applied` with the stored `from` and `to` and does not check the
+row-level rules again, since they would run against the state the effect itself changed (D28: a repeat returns the stored
+result); the workflow then repeats the idempotent write and the outcome as `applied` and rebuilds its memory from the
+cell. A stored result the memory cannot reproduce, a cell that refuses it or another target status, fails the Update
+with the non-retryable `DecisionReplayDiverged` and records nothing), then looks up the cell of the matrix, applies the effect,
+calls `PersistTaskEvent` and then `RecordDecisionOutcome`. A repeated id returns the stored outcome and has no effect.
+A refusal inside the handler returns the refusal code to the relay (no exception, no workflow failure), so Update
+failures mean only faults.
+
+**Memory and row never disagree.** The Update's result is stored by its id, so a failure of the Update would be
+returned again on every redelivery, and the relay would end the outbox row `failed` while the task row had already moved.
+Therefore the handler (1) advances workflow memory (the state and `handled[decisionId]`) in the same step that follows
+the committed `PersistTaskEvent`, before `RecordDecisionOutcome`; (2) wraps `ReadDecision`, `PersistTaskEvent` and
+`RecordDecisionOutcome` in the same wait as the lifecycle commit: an infra failure after the activity's own retries
+waits (the backoff above, from one `infraPace`) and asks again, never failing the Update, and the handler keeps its mutex while it waits;
+(3) hands the write the baseline it decided against (`expect`, see database.md), so a retry that finds a newer row gets
+`StaleProjection`, which is not infra and is not retried (the relay resolves such a decision as refused, below). A replayed decision returns its stored outcome from `handled`
+and its result from the first commit. The change is behind the patch `decision-durable-outcome` (below): a history
+recorded before it replays the old handler, in which the memory followed the outcome write.
 
 Refusal codes: `not_allowed_in_state`, `revision_stale`, `actor_not_allowed`, `already_resolved`, `block_kind_mismatch`,
-`block_handled`, `task_closed`. The first four, `block_kind_mismatch` and `block_handled` (a `resolve_block` of the
+`block_handled`, `task_closed`, `invalid_payload`, `stale_projection`, `dedupe_conflict`. The last two are written by the relay
+when its delivery of a decision fails with a data conflict (`StaleProjection` or `DedupeKeyConflict`): a repeat would meet the
+same rows, so the row is resolved at once as `refused` with a `decision_refused` notice, burns no `relay.maxAttempts`
+attempt, and does not end `failed`, so it does not hold back the task's later rows. `invalid_payload` is a `change_priority` whose `priority` is not a finite
+number or an `allow_agent` whose `agent_id` is not a non-empty string; the validator sees only the decision id, so the
+handler finds it after `ReadDecision`, as the last check, after the state, block kind and revision checks. The first four, `block_kind_mismatch` and `block_handled` (a `resolve_block` of the
 chief engineer after the owner took the block, or after `call_owner` made the owner the handler; the loser of the race
 by row version) come from the handler; an engineer's choice that raises a cost or does a dangerous operation is refused
 `owner_only` by the API before any outbox row exists (HTTP 422, not a workflow refusal). `task_closed` is written by the relay when
@@ -272,7 +440,8 @@ the workflow is already closed or the task is final in PostgreSQL (the relay mar
 `RecordDecisionOutcome` through the API path, not a workflow).
 
 Rules that hold in the whole matrix:
-- **L (live run).** A run is alive when `executionId` is set and the machine has not confirmed its end. Cancel goes to
+- **L (live run).** A run is alive when `executionId` is set or a `sideRuns` entry exists (a review or settling run) and
+  the machine has not confirmed its end. Cancel goes to
   CANCELLING while a run is alive, else to CANCELLED. Pause is a flag while a run is alive, else it moves at once.
 - **Cancel from CANCELLING.** A note: the task is already ending. `force_close` is open only here (D21): CANCELLED with
   `endUnconfirmed` set; on reconnect the worker stops such a run before anything else (`ReconcileMachine`).
@@ -289,8 +458,8 @@ X; `flag` sets a flag, no move; `stop` stops a live run first (rule L). `*` see 
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | CREATED | R | R | R | ->CANCELLED | ->PAUSED | R | ->PLANNING | note | applies | R | R | R |
 | PLANNING | R | R | R | L | P | clears flag, else R | stop, ->PLANNING | note | applies | R | R | R |
-| READY | R | R | R | ->CANCELLED | ->PAUSED | R | ->PLANNING | note | applies | R | R | R |
-| WAITING_DEPENDENCIES | R | R | R | ->CANCELLED | ->PAUSED | R | ->PLANNING | note | applies | R | R | R |
+| READY | R | R | R | ->CANCELLED | ->PAUSED | R | note, taken at start | note | applies | R | R | R |
+| WAITING_DEPENDENCIES | R | R | R | ->CANCELLED | ->PAUSED | R | note, taken at start | note | applies | R | R | R |
 | ASSIGNED | R | R | R | L | P | clears flag, else R | note, taken at start | note | applies | R | R | allows the agent, re-runs `SelectAgent` |
 | RUNNING | R | R | R | ->CANCELLING | flag | clears flag, else R | stop, then ->ASSIGNED | note | note, next attempt | R | R | R |
 | VERIFYING | R | R | R | L | P | clears flag, else R | stop, ->REWORK_REQUIRED | note | note | R | R | R |
@@ -331,9 +500,9 @@ started.
 |---|---|---|---|
 | CREATED | PLANNING | pause, revise | cancel |
 | PLANNING | READY, BLOCKED `scope`, FAILED | pause, revise | cancel |
-| READY | WAITING_DEPENDENCIES, ASSIGNED | pause, revise | cancel |
-| WAITING_DEPENDENCIES | ASSIGNED, BLOCKED `dependency` | pause, revise | cancel |
-| ASSIGNED | RUNNING | `allow_agent`, pause, revise | cancel |
+| READY | WAITING_DEPENDENCIES, ASSIGNED | pause, revise (stored) | cancel |
+| WAITING_DEPENDENCIES | ASSIGNED, BLOCKED `dependency` | pause, revise (stored) | cancel |
+| ASSIGNED | RUNNING, BLOCKED (the run could not be prepared), FAILED (a non-retryable preparation error) | `allow_agent`, pause, revise (stored) | cancel |
 | RUNNING | VERIFYING, ASSIGNED (died), BLOCKED, FAILED | pause (held), revise | cancel (CANCELLING) |
 | VERIFYING | AWAITING_APPROVAL, REWORK_REQUIRED, BLOCKED, FAILED | pause (held), revise | cancel |
 | AWAITING_APPROVAL | none; waits for the owner | approve, reject, request_changes, revise, pause | cancel |
@@ -348,10 +517,55 @@ AWAITING_APPROVAL and PAUSED wait for the owner by design; BLOCKED waits for its
 the owner when `blockHandler = owner`, and the owner can always resolve it; the owner's cancel is always possible, so
 none is a dead end. CANCELLING waits for the machine and has `force_close` for a machine that never returns.
 
+## Delivery order
+
+The relay ([modules.md](modules.md), `control/outbox-relay.ts`) leases rows with `for update skip locked` on the database
+clock and delivers at least once; the repeat is harmless because Temporal and `handled` deduplicate by the decision id.
+Three rules sit on top of that, and the settings they use are chosen, not measured (no measurement run exists; they are
+`settings` rows with defaults in code, read at relay start).
+
+**Per-task order.** A row with a `task_id` is claimable only when no older row of the same task (lower `seq`) is `pending`
+(leased or waiting for its retry time) or `failed`. The rule is in the claim query itself, so two relays on one database
+cannot deliver two rows of one task out of order, and one claim takes one row per task. A `sent` or `done` older row does
+not block: `sent` already reached Temporal, and what follows it is ordered by the workflow's own mutex. Rows without a
+task id are not ordered.
+
+**Retry limit.** A failed delivery releases the row with a delay and counts the claim in `attempts`. The delay is
+`min(relay.retryMaxSeconds, relay.retrySeconds x 2^(attempts - 1))`: 30 s, 60 s, 120 s, 240 s, 480 s, then 600 s. When
+`attempts` reaches `relay.maxAttempts` (8, about 35 minutes of trying) the row goes to `failed` and the relay raises one
+notification `retry_limit_exceeded` for it (dedup key `outbox-failed:<outbox id>`, the row's `task_id`), so the owner sees
+a stuck delivery once, not on every round; if the notice cannot be written the row is released instead, never failed
+unseen. A row that no retry can fix (an unknown kind, a missing task or decision, a `deliver_decision` row without them) takes the same road at once, on its first claim. `failed` is not
+retried by the relay, and it blocks the later rows of its task, because delivering them past a lost one would break the
+order. The owner acts through administration: closes the row (`done`) when its effect is not needed, or puts it back to
+`pending` to try again (one open notice per row, so a second failure does not raise another until the first is resolved).
+Defaults: `relay.leaseSeconds` 60, `relay.retrySeconds` 30, `relay.maxAttempts` 8, `relay.retryMaxSeconds` 600.
+A lease that expired (a relay that died) is taken over by the next claim and counts as an attempt as well.
+
+**The relay loop is never silent.** The relay does not start on an invalid `relay.*` setting (not a positive integer):
+`run` reads the settings first and throws `Outbox relay does not start: ...`, the same rule as the Control Worker start check.
+A round that fails after the start (the database is unreachable, a setting was changed to an invalid value) is logged once
+per distinct message with its error, the loop waits and tries again, and one line says when delivery is back. No owner
+notice is raised for it: a notice needs a task or a database, and the first is absent and the second may be the very thing
+that is down; the log line is the signal.
+
+**Sent and done.** `sent` is not final for the two kinds whose effect PostgreSQL can show: the index of database.md
+(`next_attempt_at where state in ('pending','sent')`) keeps `sent` rows in the relay's working set, the cleanup rule keeps
+only `done` rows, and the relay "re-reads an unresolved decision" (`RecordDecisionOutcome`, above). So `start_workflow`
+and `deliver_decision` end `sent` when Temporal accepted them, and a sweep closes them to `done` when PostgreSQL shows the
+effect: for `start_workflow` the task is no longer `CREATED`, has a `workflow_run_id`, or is gone; for `deliver_decision`
+the decision is `applied` or `refused`, or is gone. An unconfirmed `sent` row is looked at again after a delay that grows
+like the retry delay above (`next_attempt_at`), never delivered again by the sweep. Each unconfirmed look counts in
+`attempts`, like a claim does, so the look has the same limit: when `attempts` reaches `relay.maxAttempts` the row goes to
+`failed` (`last_error` "effect not visible after N attempts") and the relay raises one `retry_limit_exceeded` notification
+for it (the same dedup key `outbox-failed:<outbox id>`). If the notice cannot be written the row stays `sent` and is
+looked at again, never failed unseen. A `failed` row blocks the later rows of its task as above. `wake` (a Signal), `stop_run` and `cleanup` (an activity return)
+have nothing further to confirm and end `done` directly, as does `notify`.
+
 ## Continue-As-New
 
 Triggered when `continueAsNewSuggested` is true or `history.maxEvents` is passed, only at a quiet point: no activity in
-flight and `allHandlersFinished()`. A long `MonitorExecution` does not force it (heartbeats add no events). It carries:
+flight and `allHandlersFinished()`. A long `MonitorExecution` does not force it (heartbeats add no events). The waits that cannot roll over use the same pressure test to stretch their pause ("An exhausted activity never ends the workflow", unbounded outage). It carries:
 task id, status and flags (`pauseRequested`, `stopping`, `endUnconfirmed`, `resumeTo`, `blockKind`, `blockHandler`, `blockReason`),
 `revision`, `attempt`, `rework`, `autoFix`, current `executionId` and machine, worktree reference, `allowedAgents`,
 `handled` (decision ids and outcomes), dependency and child ids, the settings snapshot, `regulationVersionId`, budget used, the contract
@@ -374,11 +588,28 @@ survived is attached and never started twice. (5) A run that did not survive and
 **C. Temporal Server down.** (1) State is in persistence; workers and the relay get connection errors and back off. (2)
 Decisions wait in the outbox. (3) Agents continue; their results stay in the execution folder. (4) After recovery
 workflows resume; activity timers fire as recorded, so a completed attempt with its result already stored is
-collected by the lookup, not repeated. External effects retry only after the target check (`external`).
+collected by the lookup, not repeated. External effects retry only after the target check (`external`). (5) Not every
+workflow moves at the unfreeze. An activity that was running when the persistence stopped can finish while the server
+cannot record it: the worker's report of the result is retried for a limited time and then dropped, and the server keeps
+the activity as running (its history ends at `ActivityTaskScheduled`, the start event is written only with the result).
+Such an activity ends by its own timeout, the earliest of: `S` after its start, `C` after its schedule, `H` after its last
+accepted heartbeat. That timeout is recorded as a normal activity timeout, and the usual path follows (the retry of an
+`infra` failure up to `retry.infra.maxAttempts`, then BLOCKED `execution`). The task queue, the pollers and the shards
+are healthy the whole time, so nothing else wakes the workflow, and the code adds no timer of its own: `S`, `C` and `H`
+are the mechanism. So the time to recover after a persistence outage is the outage plus the longest `S` (or `C`, or `H`)
+of an activity in flight, never the outage alone; a test that freezes persistence waits for that bound, derived from the
+`act.*` values it set, not for a fixed number of seconds. Evidence (stack of the failure-scenario test, freeze of 200 s
+started right after `ActivityTaskScheduled`, `S` = `C` = 600 s): no event for 600 s, then `ActivityTaskTimedOut` at 605 s
+after the start, the retry at once, the workflow finished.
 
 **D. PostgreSQL down.** (1) API refuses mutations, nothing is confirmed. (2) Server steps fail as `infra` and retry;
-`PersistTaskEvent` is idempotent by event id. (3) After recovery the relay re-sends outbox rows in `pending`; a row
-already applied is recognised by `handled` (or by the unique key), so no decision is lost or doubled. (4) The projection
+`PersistTaskEvent` is idempotent by event id; a step whose retries ran out does not end the workflow: it waits one pace and
+tries again, and the task is BLOCKED `execution` as soon as the database answers ("An exhausted activity never ends the
+workflow"); a decision handler waits the same way, so the Update does not fail and no stored failure outlives the outage.
+A lifecycle commit whose expected baseline no longer matches the row (`StaleProjection`) is not infra: it writes
+nothing, parks the driver and asks the step again at the backoff above, and the row is never overwritten; the owner gets
+one `infrastructure_unavailable` notice after the ramp, because the BLOCKED commit is refused for the same reason. (3) After recovery the relay re-sends outbox rows in `pending` (and closes `sent` rows once their effect is visible,
+"Delivery order"); a row already applied is recognised by `handled` (or by the unique key), so no decision is lost or doubled. (4) The projection
 is rebuilt from the workflow's own events if a row version lags: the workflow is the writer.
 
 **E. Agent dies while changing code.** (1) `MonitorExecution` returns `died` or `unclear` from the lookup table. (2)
@@ -408,7 +639,19 @@ Checked in `CreateChildTasks` inside one PostgreSQL transaction, not in workflow
 kind `decomposition` whose `covers` ids all exist in the parent's acceptance criteria and that is inside the limits
 becomes a task by itself. Everything else, every `requirement_change` and `suggestion`, is a `task_proposals` row in
 `open` for the owner; a limit reached leaves the proposal `open` with the reason and does not block the parent.
-Dependency cycles are refused at creation. FAILED is final (call): work goes on in a new task with `origin_type =
+A limit that is not set (null, in the policy columns `maxChildDepth`, `maxChildrenPerTask`, `maxTokens`, `maxCost`,
+`maxAttempts`, `maxReworkRounds`, `maxAutoFixes`; 0 counts as set) leaves the proposal `open` as `limit_unset`, and a tree
+whose spend is not recorded leaves it `open` as `budget_unmeasured`. The workflow does not record run usage yet (no
+usage input in `RecordRun`), so until the adapters report it every decomposition proposal that passes the earlier checks
+stays `open` with `budget_unmeasured` (database.md, agent-adapters.md). The Control Worker start check refuses to start
+without `attempt.max`, `rework.maxRounds` (positive) and `autoFix.max` (non-negative, 0 is valid).
+Every task row the system creates gets its `start_workflow` outbox row in the same transaction (one repo method,
+`outboxRepo.queueStart`, used by the API and by `CreateChildTasks`), so the relay starts a child's workflow like any
+other task's. A decomposition proposal may state `dependsOn` (ids of earlier proposals of the same plan, contract
+version 4); `CreateChildTasks` writes them as `requires_accepted` dependency rows in the child's transaction, so the child
+waits in `WAITING_DEPENDENCIES` until they are ACCEPTED. A `dependsOn` target that is unknown, still `open` or not
+yet a child leaves the proposal `open` as `dependency_unresolved`; since targets are always earlier children, no cycle
+can form (the database guard stays as a backstop). A repeat of the call adds no task, outbox or dependency row. FAILED is final (call): work goes on in a new task with `origin_type =
 continuation`.
 
 ## Replay and versions
@@ -416,10 +659,15 @@ continuation`.
   settings reads; time and ids come from the Workflow API; settings arrive from `LoadSettings` into the snapshot.
 - Every release carries a deployment version (Worker Versioning); its general-availability status is to be checked
   (audit 8.5). Until confirmed, a code change on a live path uses `patched()`, removed by `deprecatePatch()` later.
+  Live patch ids are the list `PATCHES` in `factory/workflows/patch-gate.ts`. Now: `decision-durable-outcome` (the
+  durable decision handler above), `infra-backoff` (the wait schedule and the data-conflict notice of "An exhausted
+  activity never ends the workflow") and `infra-stretch` (the history-pressure stretch of that wait). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
+  drop the id from the list after the histories that carry it have closed.
 - Replay of saved histories (one per state path, from integration tests) runs against new code by hand before a release
   (there is no CI, see testing.md); a failed replay stops the release.
 - A release that cannot replay a running task keeps its workers online until it finishes or rolls over. The contract
-  version is in every activity input; an older machine gets no work (architecture, Migrations).
+  version is in every activity input (now 2: the typed `CollectResults` outcome); a machine outside the current and previous version gets
+  no work (architecture, Migrations).
 
 ## Open, decided in its phase
 

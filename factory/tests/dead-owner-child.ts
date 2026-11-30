@@ -3,11 +3,13 @@
 import { freePort, runChecked, stackArgs, stackEnv } from "../deploy/lib.ts";
 import { OwnedDir } from "../deploy/owned.ts";
 import { Cleanups, newSecretsDir, trackedProject } from "./helpers.ts";
+import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 
 const cleanups = new Cleanups();
 const secretsDir = await newSecretsDir(cleanups);
 const port = await freePort();
 const { project, runId } = trackedProject(cleanups);
-await runChecked("docker", stackArgs({ project, secretsDir, port, runId }, "up", "-d"), { env: stackEnv({ project, secretsDir, port, runId }) });
+const stack = { project, secretsDir, port, runId, composeFiles: TEST_COMPOSE_FILES };
+await runChecked("docker", stackArgs(stack, "up", "-d", "postgres"), { env: stackEnv(stack) });
 process.stdout.write(JSON.stringify({ runId, secretsDir, token: OwnedDir.tokenOf(secretsDir) }));
 process.exit(0);

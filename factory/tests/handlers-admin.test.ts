@@ -8,6 +8,7 @@ import { createApiServer } from '../api/server.ts';
 import { registerAdminHandlers } from '../api/handlers/index.ts';
 import { pageLimits, tokenOverlapSeconds } from '../api/handlers/settings.ts';
 import { confirmationWindow } from '../api/second-press.ts';
+import { CONTRACT_VERSION } from '../contracts/contract-version.ts';
 import { routes } from '../contracts/routes.ts';
 import { connectBench, databaseBench } from './database-bench.ts';
 
@@ -224,10 +225,11 @@ test('a lost row_version race rolls the idempotency claim back so the key can be
 });
 
 test('second-machine-refused: a second machine needs the queue gateway; never a 403', async () => {
-  const machine = (id: string) => ({ machine_id: id, name: id, platform: 'linux', capabilities: {}, version: '1.0.0', contract_version: 1 });
+  const machine = (id: string) => ({ machine_id: id, name: id, platform: 'linux', capabilities: {}, version: '1.0.0', contract_version: CONTRACT_VERSION });
   const first = await call(off, 'POST', '/workers/register', worker, { body: machine('machine-a') });
   assert.equal(first.status, 200);
-  assert.deepEqual(first.json.contract_range, { min: '1', max: '1' });
+  // The answer reports the range the server supports, not the version the machine sent.
+  assert.deepEqual(first.json.contract_range, { min: String(Math.max(1, CONTRACT_VERSION - 1)), max: String(CONTRACT_VERSION) });
   const again = await call(off, 'POST', '/workers/register', worker, { body: machine('machine-a') });
   assert.equal(again.status, 200);
   assert.equal(again.json.worker_id, first.json.worker_id);
@@ -479,4 +481,18 @@ test('policy loosening needs the second press, a tightening does not, every chan
   const stale409 = await call(off, 'PUT', path, owner, { body: { ...loose, max_tokens: 99999 }, headers: header });
   assert.equal(stale409.json.code, 'version_conflict');
   assert.equal(stale409.json.current_row_version, version + 2);
+});
+
+test('registration records an out-of-range contract as outdated, and an in-range one as online', async () => {
+  const machine = (id: string, contract: number) => ({ machine_id: id, name: id, platform: 'linux', capabilities: {}, version: '1.0.0', contract_version: contract });
+  const rowId = randomUUID();
+  await client`INSERT INTO workers (id, name, platform, status, concurrency_limit) VALUES (${rowId}, 'contract', 'linux', 'online', 1)`;
+  const token = await credential('worker', { workerId: rowId });
+  const status = async () => (await client`SELECT status FROM workers WHERE id = ${rowId}`)[0]!.status as string;
+  // The handler's current contract is CONTRACT_VERSION (its default); the next one is out of range (only current and current-1 are
+  // supported), so the row is outdated, never online.
+  assert.equal((await call(on, 'POST', '/workers/register', token, { body: machine('machine-c', CONTRACT_VERSION + 1) })).status, 200);
+  assert.equal(await status(), 'outdated');
+  assert.equal((await call(on, 'POST', '/workers/register', token, { body: machine('machine-c', CONTRACT_VERSION) })).status, 200);
+  assert.equal(await status(), 'online');
 });

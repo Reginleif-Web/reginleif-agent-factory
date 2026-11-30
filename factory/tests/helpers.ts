@@ -21,6 +21,7 @@ import type { OwnedDir } from "../deploy/owned.ts";
 import { createSecrets } from "../deploy/setup-secrets.ts";
 import { currentOwner } from "./dead-owners.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
+import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { findContainer, freePort, newRunId, ownedResources, removeOwned, run, runChecked, stackArgs, stackEnv, startStack, waitHealthy, type RunResult } from "../deploy/lib.ts";
 
 // Every stack this process creates is labelled with this owner (compose.run.yml, read from the environment by compose).
@@ -85,6 +86,7 @@ export interface TestStack {
 	readonly runId: string;
 	readonly secretsDir: string;
 	readonly port: number;
+	readonly composeFiles: readonly string[];
 	container: string;
 	dispose(): Promise<void>;
 	secret(name: string): Promise<string>;
@@ -128,11 +130,12 @@ export const createTestStack = async (): Promise<TestStack> => {
 			project,
 			secretsDir,
 			port,
+			composeFiles: TEST_COMPOSE_FILES,
 			container: "",
 			dispose: () => cleanups.runAll(),
 			secret: (name) => readFile(join(secretsDir, name), "utf8"),
 		};
-		stack.container = await startStack({ project, secretsDir, port, runId });
+		stack.container = await startStack({ project, secretsDir, port, runId, composeFiles: TEST_COMPOSE_FILES });
 		return stack;
 	};
 	try {
@@ -155,6 +158,7 @@ export interface SharedStackInfo {
 	readonly runId: string;
 	readonly secretsDir: string;
 	readonly port: number;
+	readonly composeFiles: readonly string[];
 }
 
 // The run-wide stack, for files that only read it or write data into their own tables (never restart, kill, recreate or
@@ -190,12 +194,12 @@ export const newBenchStackInfo = async (cleanups: Cleanups): Promise<SharedStack
 	const secretsDir = await newSecretsDir(cleanups);
 	const port = await freePort();
 	const { project, runId } = trackedProject(cleanups);
-	return { project, runId, secretsDir, port };
+	return { project, runId, secretsDir, port, composeFiles: TEST_COMPOSE_FILES };
 };
 
 /** Starts the bench stack and waits until it is healthy. */
 export const startBenchStack = async (info: SharedStackInfo): Promise<string> => {
-	await runChecked("docker", stackArgs(info, "-f", BENCH_COMPOSE_FILE, "up", "-d"), { env: benchStackEnv(info) });
+	await runChecked("docker", stackArgs(info, "-f", BENCH_COMPOSE_FILE, "up", "-d", "postgres"), { env: benchStackEnv(info) });
 	const container = await findContainer(info.project);
 	await waitHealthy(container);
 	return container;

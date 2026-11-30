@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import { CONTRACT_VERSION } from "../contracts/contract-version.ts";
 import { migrate } from "../db/migrate.ts";
 import { StaleVersionError } from "../db/repo/errors.ts";
 import { createRepo } from "../db/repo/index.ts";
@@ -57,7 +58,7 @@ describe("migration 0001 repositories", () => {
 	});
 
 	it("registers workers idempotently and applies optimistic updates", async () => {
-		const input = { id: id(3), machineId: "machine-a", name: "worker", platform: "linux", capabilities: {}, version: "1", contractVersion: 1, status: "online", concurrencyLimit: 2 };
+		const input = { id: id(3), machineId: "machine-a", name: "worker", platform: "linux", capabilities: {}, version: "1", contractVersion: CONTRACT_VERSION, status: "online", concurrencyLimit: 2 };
 		// Registration updates the worker row the token was issued for; it never inserts one.
 		assert.equal(await repo.workers.register(input), null);
 		await client`INSERT INTO workers (id, name, platform, status, concurrency_limit) VALUES (${input.id}, 'worker', 'linux', 'online', 2)`;

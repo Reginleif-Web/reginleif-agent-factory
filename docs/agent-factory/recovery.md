@@ -32,20 +32,24 @@ Everything written after the backup that is restored: rows, new accounts' grants
 with the application between the backup and the failure. A backup is a point in time, there is no continuous archive
 (no WAL shipping), so the loss is as old as the newest backup. Take a backup before any risky change.
 
-The dump holds the application database only. It does not hold the roles and their passwords (these live in the
-cluster) or the secrets directory. Roles and the empty database come from a fresh start of the stack (init), with the
-passwords in the secrets directory. If those secret files are gone too, a new set is made with `setup-secrets.ts` on an
+The application dump holds the application database only; the two Temporal databases are dumped next to it, as their own
+files of the same backup (`deployment.md` "Temporal in backup and recovery", which also says what is lost between the
+two). Neither holds the roles and their passwords (these live in the cluster) or the secrets directory. Roles and the
+empty databases come from a fresh start of the stack (init), with the passwords in the secrets directory. If those secret files are gone too, a new set is made with `setup-secrets.ts` on an
 empty directory, and the applications must receive the new passwords.
 
 ## Before relying on a backup
 
-Run the restore check on it (`deployment.md` "Restore check"). Exit 0 means the file restores into a clean server and
-the row counts and foreign keys equal those recorded at backup time. The newest backup is checked right after it is
+Run the restore check on it (`deployment.md` "Restore check"). Exit 0 means the files match their checksums, the dump
+restores into a clean server (the Temporal dumps as `af_temporal`, so every Temporal object has its live owner), the row
+counts, foreign keys and server image equal those recorded at backup time, and the migrations run to head over the
+restored database. It does not check artifact files (a backup holds none yet) and does not reconcile with Temporal;
+that is step 4 below. The newest backup is checked right after it is
 taken, and again before a real restore. Check the secrets directory too, without changing it:
 
 `node factory/deploy/setup-secrets.ts --check $secrets`
 
-It prints `secrets ready` and exits 0 only when the directory holds all six valid secret files, open to the current
+It prints `secrets ready` and exits 0 only when the directory holds all seven valid secret files, open to the current
 user, SYSTEM and Administrators only, in a place that cannot be committed (a git-ignored path inside a checkout is
 accepted); otherwise it prints `secrets NOT ready` with the problems and exits 1. A wrong command line, here and in
 every command of this document, exits 2 with a `usage:` line. `restore.ts` runs this same check before anything else
@@ -69,9 +73,12 @@ uses a passfile that exists only while the command runs.
    never names an existing project, and the command refuses when any container, volume or network of that name
    exists. The loopback port is a free one; to choose it, run the same command with `--port` and a port number added at the end.
    The paths must be absolute, because npm runs the script inside `factory/`. The command verifies the checksum file and the
-   manifest by content, starts the new project from an empty volume (init creates the roles and an empty database),
-   restores the dump with `pg_restore --exit-on-error` (an object that already exists stops it), re-applies the
-   database-level rights that a dump does not carry, and compares row counts and foreign keys with the manifest. On
+   manifest by content, starts the new project from an empty volume (init creates the roles and empty databases, the
+   Temporal ones included), restores the dump with `pg_restore --exit-on-error` (an object that already exists stops
+   it), restores the Temporal dumps of the backup into the empty Temporal databases the same way, as `af_temporal`,
+   re-applies the database-level rights that a dump does not carry, and compares row counts, foreign keys and server image
+   with the manifest (and the row counts and the owner of every Temporal table). It does not run the migrations; see
+   step 4. On
    success it prints `restored and verified in project agent-factory-restored-<hex> (loopback port <n>); the old stack
    was not touched` and keeps the project running. On failure it removes only what carries its own run label and
    prints the problems; exit code 1 (2 on a usage error). It never touches the old stack. Write the project name down
@@ -95,11 +102,22 @@ uses a passfile that exists only while the command runs.
 
    `$env:AF_RUN_ID = $hex; $env:AF_PG_PORT = '55432'`
 
-   `& $proveVolume "agent-factory-restored-$hex"; docker compose -p "agent-factory-restored-$hex" -f factory/deploy/compose.yml -f factory/deploy/compose.run.yml up -d`
+   `& $proveVolume "agent-factory-restored-$hex"; docker compose -p "agent-factory-restored-$hex" -f factory/deploy/compose.yml -f factory/deploy/compose.run.yml up -d postgres`
 
    Wait until this prints `healthy` (run it again until it does), and point the applications at `127.0.0.1:55432`:
 
    `docker inspect --format '{{.State.Health.Status}}' "agent-factory-restored-$hex-postgres-1"`
+
+   If the backup is older than the code, bring the schema to head with the stack's own migration command (the restore
+   check proved that this works on this backup): with `$env:AF_SECRETS_DIR = $secrets` set, `node factory/db/migrate.ts`
+   prints `applied <name>` for each step it takes.
+
+   Then reconcile the restored Temporal state with the application tables (`database.md` "The Temporal databases") and
+   only then bring the Temporal server up in this project (the order of the Temporal part of a recovery is in "Temporal
+   server" below). Naming the service `temporal` starts the schema step
+   first, which waits for the database and moves the restored schema forward if the backup was older than the images:
+
+   `& $proveVolume "agent-factory-restored-$hex"; docker compose -p "agent-factory-restored-$hex" -f factory/deploy/compose.yml -f factory/deploy/compose.run.yml up -d temporal`
 
    From now on the project is `agent-factory-restored-<hex>`: every later command that names `agent-factory` (stop,
    start, `down`, and `backup.ts --project agent-factory`) must name this project instead, for example
@@ -222,4 +240,44 @@ the embedder answers again; nothing has to be repaired.
 ## Not covered
 
 No schedule, no encryption, no off-host copy of the backups or the secrets, no retention, no continuous archive, and no
-recovery procedure for the Temporal pair: see `deployment.md` "Not covered".
+copy of the Temporal server's own state beyond its two databases (the server keeps nothing else): see `deployment.md`
+"Temporal in backup and recovery" and "Not covered".
+
+## Temporal server
+
+The server and its schema step are containers that hold no data; everything they need is in the two Temporal databases,
+which are in the backup. So the recovery of the Temporal part is the order below, and each step waits for the one before:
+
+1. PostgreSQL is restored and healthy (the sections above). The Temporal role and the two empty databases come from init,
+   the dumps from `restore.ts`.
+2. The schema step (`temporal-setup`) runs. It is forward only: it creates a missing schema, and applies only the
+   versions the restored database does not have. It never goes back, so a backup taken under an older image is brought up
+   to the image's schema, and a backup taken under a newer one is not started by an older image (use the image of the
+   backup's minor version or later).
+3. The server (`temporal`) starts and becomes healthy. `numHistoryShards` must be the value the cluster was built with
+   (`deployment.md` "Temporal server"); the restored data does not work with another one.
+4. Workers and the API start last: they connect to the server. The namespaces are rows of the restored database, so
+   they come back with it (the stack itself creates none).
+
+The workflows that were running at the time of the backup resume from their history in the restored database; what
+happened after the backup is lost with the rest of the data written after it (see "What a restore loses").
+
+The same holds after a Temporal persistence outage without a restore: a workflow does not resume at the moment the
+database answers if an activity finished during the outage and its result could not be recorded. That activity ends by
+its `S`, `C` or `H` timeout and then retries or blocks the task as for any other failure (`temporal.md` scenario C, item
+5). The longest of these values is how long the operator waits.
+
+## TLS proxy and worker certificates
+
+The proxy keeps no data. Its files are in the secrets directory (`proxy`), which is not in the backup (`deployment.md`
+"Not covered"): a lost directory means a new CA and new worker certificates, not a restore.
+
+- A leaked worker key: revoke its id (`npm --prefix factory run proxy-certs -- revoke --dir "$secrets/proxy" --id worker-1`, with the leaked worker's id in place of `worker-1`),
+  then start the proxy again with `--force-recreate` (the revoke takes effect at that start and also drops the open
+  connections), and issue a new certificate under a new id to a new `--out` directory. An id is never issued again.
+- A leaked `ca.key`: nothing short of replacing the CA helps; make the CA, the server certificate and every worker
+  certificate again and start the proxy again (`deployment.md` "TLS proxy", "Revoking").
+- A CA made before the allowlist existed: the proxy refuses to start until `proxy-certs -- allowlist --dir "$secrets/proxy"`
+  has written `workers.allow`; it lists the ids issued since the registry began.
+- There is no revocation list and no network-level guard beyond this: the loopback Temporal port and the UI are open to
+  any process of the same Windows user (`security.md` T8).

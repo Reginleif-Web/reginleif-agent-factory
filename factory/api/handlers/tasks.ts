@@ -6,6 +6,8 @@ import * as resource from '../../contracts/schemas/resources.ts';
 import { DependencyCreate } from '../../contracts/schemas/requests.ts';
 import { routes } from '../../contracts/routes.ts';
 import { phaseTwoBlockKinds } from '../../contracts/states.ts';
+import { isContractSupported } from '../../contracts/contract-range.ts';
+import { CONTRACT_VERSION } from '../../contracts/contract-version.ts';
 import { driverError } from '../../db/repo/errors.ts';
 import { principalOf } from '../../db/repo/audit.ts';
 import type { Repo } from '../../db/repo/index.ts';
@@ -187,7 +189,7 @@ async function addDependency(tx: Transaction, taskId: string, dependsOnId: strin
   }
 }
 
-export function registerTasks(api: Api, repo: Repo, { clock = () => new Date(), contractVersion = 1 } = {}) {
+export function registerTasks(api: Api, repo: Repo, { clock = () => new Date(), contractVersion = CONTRACT_VERSION } = {}) {
   const register = (method: Parameters<Api['register']>[0], path: string, handler: Handler,
     authorizeScope?: NonNullable<Parameters<Api['register']>[3]>['authorizeScope']) => api.register(method, path, async context => {
     const respond = async (): Promise<Result> => {
@@ -303,7 +305,7 @@ export function registerTasks(api: Api, repo: Repo, { clock = () => new Date(), 
       description: body.description, priority: body.priority }, { id: randomUUID(), requirements: body.requirements,
       acceptanceCriteria: body.acceptance_criteria, constraints: body.constraints });
     for (const dependency of new Set(body.depends_on.map(value => value.toLowerCase()))) await addDependency(tx, row.id, dependency, 'requires_accepted');
-    await tx.outbox.create({ id: randomUUID(), taskId: row.id, kind: 'start_workflow', state: 'pending', attempts: 0, payload: { task_id: row.id } });
+    await tx.outbox.queueStart(row.id);
     return created({ ...await taskDetail(tx, row), workflow_start: 'recorded' }, `/tasks/${row.id}`);
   }));
   register('GET', '/tasks/{id}', async context => json(200, await taskDetail(repo, await taskAt(repo, id(context)))));
@@ -418,7 +420,7 @@ export function registerTasks(api: Api, repo: Repo, { clock = () => new Date(), 
 
 function checkContract(context: HandlerContext, current: number) {
   const version = header(context, 'x-factory-contract');
-  if (version !== String(current) && (current === 1 || version !== String(current - 1))) fail('contract_unsupported', 426);
+  if (!isContractSupported(version, current)) fail('contract_unsupported', 426);
 }
 
 function mappedOwner(repo: Repo, press: unknown, telegramId: unknown) {

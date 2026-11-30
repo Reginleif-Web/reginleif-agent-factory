@@ -1,0 +1,64 @@
+import { randomUUID } from "node:crypto";
+import { eq, sql } from "drizzle-orm";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { agents } from "../../db/schema/agents.ts";
+import { taskRuns } from "../../db/schema/runs.ts";
+
+// RecordRun (temporal.md "Run rows"): the one production write of a task_runs row. The reviewer pick (RequestReview, D20)
+// reads the implementers from these rows, so a run the workflow starts is recorded when its execution id is committed, and a
+// publish that failed after ACCEPTED is recorded as a failed run (not only as an event). Idempotent: the key is the execution
+// id, a retry of the activity (or a replayed step) inserts nothing. A second call for a known execution id only moves its
+// status (and the error fields), so the run row ends where the run ended (finished, died, unclear). The worker row is not
+// known to the workflow (it holds the machine id, the row holds the worker uuid), so it stays null. A reviewer run has no
+// attempt number (the column is nullable and the unique key over (task, attempt) lets several NULLs through).
+
+export interface RecordRunInput {
+	readonly taskId: string;
+	readonly executionId: string;
+	readonly role: "planner" | "implementer" | "tester" | "reviewer" | "chief_engineer";
+	readonly agentId: string | null;
+	readonly attemptNumber: number | null;
+	readonly status: "created" | "starting" | "running" | "finished" | "failed" | "died" | "unclear" | "cancelling" | "cancelled";
+	readonly errorCode?: string;
+	readonly errorMessage?: string;
+	/** Present only when the run ended `limit`: seconds to the reset (the output's, or `limit.maxWait` when the output carried none). */
+	readonly limitWaitSeconds?: number;
+}
+
+// A `limit` outcome records the agent's limit state (agent-adapters.md): `agents.configuration` gets `gateBlocked` with `gateResetAt`
+// (now + the wait; the workflow passes `limit.maxWait` when the output had no reset time, so every gate clears by itself). Routing
+// ignores the gate by the clock after the reset time. One UPDATE merges the two keys into the jsonb: other keys survive. A later reset
+// time is never shortened by an earlier one, so a retried activity or a second limit cannot lift the gate.
+const recordLimitGate = async (db: PostgresJsDatabase<any>, agentId: string, waitSeconds: number, now: Date): Promise<void> => {
+	const resetAt = new Date(now.getTime() + waitSeconds * 1000).toISOString();
+	await db.update(agents).set({
+		configuration: sql`CASE
+			WHEN ${agents.configuration}->>'gateBlocked' = 'true' AND ${agents.configuration}->>'gateResetAt' > ${resetAt}::text
+			THEN ${agents.configuration}
+			ELSE coalesce(${agents.configuration}, '{}'::jsonb) || jsonb_build_object('gateBlocked', true, 'gateResetAt', ${resetAt}::text)
+		END`,
+		updatedAt: sql`now()`, rowVersion: sql`${agents.rowVersion} + 1`,
+	}).where(eq(agents.id, agentId));
+};
+
+export const RecordRun = async (db: PostgresJsDatabase<any>, input: RecordRunInput, now: Date): Promise<{ readonly recorded: boolean }> => {
+	if (input.limitWaitSeconds !== undefined && input.agentId !== null) await recordLimitGate(db, input.agentId, input.limitWaitSeconds, now);
+	const rows = await db.insert(taskRuns).values({
+		id: randomUUID(),
+		taskId: input.taskId,
+		executionId: input.executionId,
+		role: input.role,
+		agentId: input.agentId,
+		attemptNumber: input.attemptNumber,
+		status: input.status,
+		errorCode: input.errorCode ?? null,
+		errorMessage: input.errorMessage ?? null,
+	}).onConflictDoNothing({ target: taskRuns.executionId }).returning({ id: taskRuns.id });
+	if (rows.length === 0) {
+		await db.update(taskRuns).set({
+			status: input.status, errorCode: input.errorCode ?? null, errorMessage: input.errorMessage ?? null,
+			updatedAt: sql`now()`, rowVersion: sql`${taskRuns.rowVersion} + 1`,
+		}).where(eq(taskRuns.executionId, input.executionId));
+	}
+	return { recorded: rows.length > 0 };
+};

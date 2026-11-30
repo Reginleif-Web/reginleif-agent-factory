@@ -1,6 +1,7 @@
 // Data survive every way the server container can go away and come back, short of deleting its volume.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { APPLICATION_ROLES } from "../deploy/init-postconditions.ts";
 import { psql, realClock, removeOwned, run, runChecked, waitHealthy, findContainer } from "../deploy/lib.ts";
 import { compose, createTestStack, type TestStack } from "./helpers.ts";
 
@@ -61,7 +62,7 @@ describe("restart", () => {
 	it("survive a forced recreate of the container", async () => {
 		await writeRow();
 		const old = stack.container;
-		const recreate = await compose(stack, "up", "-d", "--force-recreate");
+		const recreate = await compose(stack, "up", "-d", "--force-recreate", "postgres");
 		assert.equal(recreate.code, 0, recreate.stderr);
 		stack.container = await findContainer(stack.project);
 		assert.notEqual(stack.container, old, "the container must be a new one");
@@ -77,7 +78,7 @@ describe("restart", () => {
 		assert.equal(gone.stdout.trim(), "", "the container must be gone after the removal");
 		const volume = await run("docker", ["volume", "inspect", `${stack.project}_pgdata`]);
 		assert.equal(volume.code, 0, "the volume must stay after down");
-		const up = await compose(stack, "up", "-d");
+		const up = await compose(stack, "up", "-d", "postgres");
 		assert.equal(up.code, 0, up.stderr);
 		stack.container = await findContainer(stack.project);
 		await waitHealthy(stack.container);
@@ -86,7 +87,8 @@ describe("restart", () => {
 
 	it("the init script does not run again on an existing volume (no second role set, same data)", async () => {
 		const count = await psql(stack.container, "af_backup", "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'af\\_%';");
-		assert.equal(count, "6");
+		// The application roles, the bootstrap role and the Temporal role, each made once.
+		assert.equal(count, String(APPLICATION_ROLES.length + 2));
 		assert.equal(await rows(), expected());
 	});
 });

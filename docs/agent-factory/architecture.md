@@ -123,7 +123,7 @@ which drops unknown keys.
 - The status in PostgreSQL is a projection written by `PersistTaskEvent`, with a row version for optimistic locking.
 - A mutation through the API: one transaction writes the decision, the event and an outbox row under the caller's
   idempotency key (unique). The answer says *recorded*, never *applied*. The relay delivers it as a Temporal Update whose
-  id is the outbox id. The validator checks only the form (it cannot run activities); the handler checks the decision and
+  id is the decision id (1:1 with the outbox row). The validator checks only the form (it cannot run activities); the handler checks the decision and
   the outcome is written back as `applied` or `refused` with a reason. Every press is recorded, refused ones included.
   Clients show the delivery state.
 - Temporal removes duplicate Updates only within one workflow run. The workflow carries the ids it has handled through
@@ -150,7 +150,7 @@ confirmed". On reconnect the worker stops such a run before anything else.
 | PLANNING | READY / BLOCKED | plan stays inside the approved scope / needs the owner (kind `scope`) |
 | READY | WAITING_DEPENDENCIES / ASSIGNED | dependencies open / met |
 | WAITING_DEPENDENCIES | ASSIGNED / BLOCKED | all met / one ended in a final state other than ACCEPTED |
-| ASSIGNED | RUNNING | execution started; no machine available keeps it ASSIGNED and raises a notice |
+| ASSIGNED | RUNNING / BLOCKED / FAILED | execution started; no machine available keeps it ASSIGNED and raises a notice / the run cannot be prepared (kind `execution`, or `usage_limit` when the agent's limit is spent) / a non-retryable error in preparation |
 | RUNNING | VERIFYING / BLOCKED / FAILED | result collected / state unclear, limit or agent question / non-retryable error |
 | VERIFYING | AWAITING_APPROVAL / REWORK_REQUIRED / BLOCKED | checks and review pass / confirmed findings / rework limit reached |
 | AWAITING_APPROVAL | ACCEPTED / REWORK_REQUIRED / REJECTED | owner's ACCEPT / REQUEST_CHANGES / REJECT |
@@ -178,7 +178,7 @@ Final: ACCEPTED, REJECTED, CANCELLED, FAILED.
 - **Revision.** It never edits an old one. In RUNNING the run is stopped as in a cancel (shown as RUNNING, "stopping for new
   requirements"), the worktree stays, and once the machine confirms the end a new attempt starts with the new revision. In
   VERIFYING and AWAITING_APPROVAL the task goes to REWORK_REQUIRED with the new revision; in REWORK_REQUIRED it stays and
-  takes it. In BLOCKED and in states before ASSIGNED it goes to PLANNING, in ASSIGNED it stays and takes it. BLOCKED with a
+  takes it. In BLOCKED, CREATED and PLANNING it goes to PLANNING (restarting it in PLANNING), in READY, WAITING_DEPENDENCIES and ASSIGNED it stays and takes it (the table has no move from those states back to PLANNING). BLOCKED with a
   run whose end is not confirmed only stores it, and the next `resolve_block` goes to PLANNING. In PAUSED it is stored and
   RESUME goes to PLANNING (back to BLOCKED when it was paused there with such a run). A decision carries its revision number; one on an older revision is refused.
 - **Dependency.** One that ends without ACCEPTED puts the waiting task into BLOCKED, handled first by the chief engineer. The handler removes
@@ -220,7 +220,9 @@ limit. The result therefore exists without the worker and without the `rig exec`
    retry attaches to the same execution.
 3. `CollectResults` reads the worker's own execution folder. `rig exec` keeps only 50 runs for the whole machine, so its
    log is used for liveness and diagnosis, not as the result. A started marker with no exit and a pruned record means the
-   run ended; the marker and the exit file are the proof, not the record.
+   run ended; the marker and the exit file are the proof, not the record. `CollectResults` returns a typed outcome
+   (contract 2; temporal.md "Run outcome"), so the workflow reaches the usage-limit wait, the question gate and the review
+   handlers from the result, not from an error.
 
 Because the runner holds the time limit, an agent without a server stops by itself. Without a connection the worker starts
 nothing new and decides nothing that needs the server. Results and logs go to the server through the API into a file
@@ -290,7 +292,12 @@ Numbers (attempts, timeouts, budgets, depth) are settings with defaults set in t
 ## Security
 
 - Temporal authorizes nobody by default: the frontend needs mTLS with required client certificates and a private network
-  before it leaves the PC. PostgreSQL and the UI are never published.
+  before it leaves the PC. PostgreSQL and the UI are never published. The one entrance from outside is the TLS proxy
+  (an Envoy container, [deployment.md](deployment.md), "TLS proxy"): Temporal gRPC with mTLS and the API with TLS of the
+  PC's own certificate; Temporal and the API process stay on loopback behind it, and the proxy's external address is a
+  setting that defaults to loopback. Loopback is the owner's side and is not authenticated: any process of the same
+  Windows user reaches the Temporal frontend and the UI there (D13, D4), and the Control Worker uses the frontend in
+  plaintext on it (D6). Only the proxy checks an identity, and a test fails when a port is published beyond 127.0.0.1.
 - API tokens are stored as hashes and carry a role: owner, worker, relay, reader, registry. An agent process gets no
   token that can decide; the only token it may hold is `registry` (search, inquiry, verdict, draft; security.md T5). The Telegram client has the relay role: it may submit a decision (dangerous ones after the hub's second press) only with the hub's press id and a Telegram user
   that is mapped to an owner, and each press id works once. The client holds a device session, a revocable token that
@@ -299,11 +306,14 @@ Numbers (attempts, timeouts, budgets, depth) are settings with defaults set in t
   event revokes every token of the agent at once (personnel.md, Critical).
 - The hub's local endpoints have no authentication today. The new generic mechanism needs a per-client key; a button press
   is checked against the hub's allowed users and works once; dangerous actions need a second press.
-- Temporal roles are separate: a proxy in front of the frontend allows the worker's certificate only the methods for
-  polling, heartbeating and completing activities; starting workflows, Updates and workflow tasks are refused (S6).
-  The proxy sees methods, not queue names, so any worker certificate can take and answer an activity of any queue
-  (S6 showed it on another machine's queue). D28 answers it: server steps never enter a queue, and a second machine
-  waits for the gateway. A machine's result is never a decision.
+- Temporal roles are separate: a proxy in front of the frontend allows a worker certificate only the methods for
+  polling, heartbeating and completing activities; starting workflows, Updates and workflow tasks are refused (S6). It
+  accepts only the certificates the command issued and did not revoke, one exact identity each (F2/F3); a revoked id is
+  refused from the next proxy start, there is no revocation list (security.md, "Revoking a worker certificate"). The
+  proxy sees identity and method, not queue names, so any listed worker certificate can take and answer an activity of
+  any queue (S6 showed it on another machine's queue). D28 answers it: server steps never enter a queue, so with one
+  machine the binding is not needed, and a second machine waits for the gateway that does it. A machine's result is
+  never a decision.
 - Profiles: built from the rights of the participant's role, the active `permission` records and the chief engineer's
   grants (D31): Claude gets a permission mode, tool and directory lists; Codex its sandbox, fixed at start (it has no
   hook); the worker checks repository, directories, Git operations and limits itself. Push and publication are done by the worker after the owner's decision;
@@ -342,7 +352,7 @@ saved histories.
 | S3 | Claude and Codex under a profile refuse what it forbids, push included; which user hooks load | attempts outside the directory and tool lists, a push to a disposable remote |
 | S4 | The wrapper stops an agent at its limit with the worker gone | kill the worker, wait on an injected short limit |
 | S5 | ComfyUI job can be found after a worker restart | restart between queueing and completion |
-| S6 | The worker's Temporal credentials cannot start a workflow, send an Update or poll workflow tasks; no server step enters a queue (D28) | the calls with the worker's certificate are refused; a history with server steps holds no activity task of the `control` queue |
+| S6 | The worker's Temporal credentials cannot start a workflow, send an Update or poll workflow tasks; a certificate that was not issued or was revoked reaches nothing; no server step enters a queue (D28) | the calls with the worker's certificate are refused, in a table of methods outside the allowlist; an unlisted certificate is refused every call, a revoked one after the proxy start; a history with server steps holds no activity task of the `control` queue |
 
 ## Order of work
 

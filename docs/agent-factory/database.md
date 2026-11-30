@@ -2,8 +2,9 @@
 
 The application database of Agent Factory. Binding sources: [architecture.md](architecture.md) (decisions D1-D34, the
 task states, state ownership), [governance.md](governance.md) (the Decision Registry and the regulation, whose tables
-are listed below) and the task specification section 4. Status: design. Types are PostgreSQL 16. The
-Temporal database is separate and not described here. "Call" marks a design choice made here, open to veto. The schema
+are listed below) and the task specification section 4. Status: design. Types are PostgreSQL 16. Temporal keeps its own
+two databases on the same server; they hold Temporal's tables, not described here, and only their account, ownership and
+backup are (see "The Temporal databases"). "Call" marks a design choice made here, open to veto. The schema
 is written in Drizzle (D27): the table definitions live in `factory/db/schema/` and are the source of the migrations
 (see Migrations and backup); this document is the design the definitions follow.
 
@@ -42,7 +43,7 @@ is written in Drizzle (D27): the table definitions live in `factory/db/schema/` 
 | `tasks` | `id`; `project_id` FK; `parent_task_id` FK nullable; `title`; `description`; `priority int`; `status` enum (the 16 states of the architecture: CREATED, PLANNING, READY, WAITING_DEPENDENCIES, ASSIGNED, RUNNING, VERIFYING, AWAITING_APPROVAL, REWORK_REQUIRED, BLOCKED, ACCEPTED, REJECTED, CANCELLED, FAILED, PAUSED, CANCELLING); `current_revision int` (the applied revision, see Revisions); `created_by` (owner id); `assigned_agent_id` FK nullable (the current assignee; the history is in `task_runs`); `workflow_id text` unique, `check (workflow_id = 'task-' \|\| id)`; `workflow_run_id` nullable; `block_kind` enum nullable (`scope`, `dependency`, `execution`, `usage_limit`, `agent_question`, `check_environment`, `rework_limit`; with D34 also `safe_stop`, `physical_unknown`, `maintenance`, `quarantine`, added by the robotics migration, see Robotics tables); `block_reason text`; `block_handler` enum nullable (`chief_engineer`, `owner`: who the block waits for, see Block handler); `resume_to` enum nullable (the state RESUME goes to); `pause_requested bool`; `stopping bool` (a run is being stopped for new requirements, shown as RUNNING); `end_unconfirmed bool` (set by a force-close: CANCELLED without the machine's confirmation); `origin_type` (a value of the list in Child tasks; `standing` marks the standing task), `origin_task_id`, `origin_run_id` (a foreign key to `task_runs`, added by an `alter table` in the migration that creates `task_runs`, see Creation order), `depth` (see Child tasks); `created_at`; `updated_at`; `completed_at` (set once, on a final state); `deleted_at`; `row_version`. Checks: `(status = 'BLOCKED') = (block_kind is not null)`, `(status = 'BLOCKED') = (block_handler is not null)`, `(status = 'PAUSED') = (resume_to is not null)`. A partial unique index on `project_id` where `origin_type = 'standing'` keeps one standing task per project (see Standing tasks). |
 | `task_revisions` | `id`; `task_id` FK; `revision_number int`, unique with `task_id`, contiguous from 1; `requirements text`; `acceptance_criteria jsonb` (a list of items, each with a stable `id` that proposals cite); `constraints jsonb`; `change_reason text not null`; `author_id` (owner); `decision_id` FK nullable (the decision that asked for it); `created_at`. Immutable. |
 | `task_dependencies` | `task_id` FK; `depends_on_task_id` FK; `dependency_type` enum (`requires_accepted`); primary key `(task_id, depends_on_task_id)`; `check (task_id <> depends_on_task_id)`; both tasks in one project (a trigger refuses otherwise, architecture: dependencies stay inside one project); `created_at`; `removed_at` (removal is a mark, the row stays for history); `removed_by` |
-| `task_runs` | `id`; `task_id` FK; `attempt_number int`, unique with `task_id` (counts all roles, never reused); `role` enum (`planner`, `implementer`, `tester`, `reviewer`; `chief_engineer` is added by the rights migration, see Rights tables; it is not a task role of a `role_assignments` row; a `chief_engineer` run for an ordinary session belongs to the standing task, see Standing tasks); `agent_id` FK; `worker_id` FK nullable; `temporal_activity_id`; `execution_id uuid` unique (created on the server before the activity is scheduled); `session_id` nullable; `workspace_id` FK nullable; `task_revision int` (the revision the run works on); `policy_id` FK (the policy version in force); `regulation_version_id` FK nullable (the regulation version the run started with) and `regulation_seen_id` FK nullable (the last version delivered to it, G10); both null while the registry is off; the columns are added by the registry migration, see Creation order); `contract_version int`; `status` enum (`created`, `starting`, `running`, `finished`, `failed`, `died`, `unclear`, `cancelling`, `cancelled`); `gpu_wait_since timestamptz` nullable (set while the run waits for the GPU slot); `started_at`; `heartbeat_at`; `finished_at`; `exit_code`; `error_code`; `error_message`; `result_summary`; `usage_metrics jsonb`; `created_at`; `row_version` |
+| `task_runs` | `id`; `task_id` FK; `attempt_number int`, unique with `task_id` (counts all roles, never reused); `role` enum (`planner`, `implementer`, `tester`, `reviewer`; `chief_engineer` is added by the rights migration, see Rights tables; it is not a task role of a `role_assignments` row; a `chief_engineer` run for an ordinary session belongs to the standing task, see Standing tasks); `agent_id` FK; `worker_id` FK nullable; `temporal_activity_id`; `execution_id uuid` unique (created on the server before the activity is scheduled); `session_id` nullable; `workspace_id` FK nullable; `task_revision int` (the revision the run works on); `policy_id` FK (the policy version in force); `regulation_version_id` FK nullable (the regulation version the run started with) and `regulation_seen_id` FK nullable (the last version delivered to it, G10); both null while the registry is off; the columns are added by the registry migration, see Creation order); `contract_version int`; `status` enum (`created`, `starting`, `running`, `finished`, `failed`, `died`, `unclear`, `cancelling`, `cancelled`); `gpu_wait_since timestamptz` nullable (set while the run waits for the GPU slot); `started_at`; `heartbeat_at`; `finished_at`; `exit_code`; `error_code`; `error_message`; `result_summary`; `usage_metrics jsonb` (keys `tokens_in` int, `tokens_out` int and `cost_estimate` number in the currency of the policy's `max_cost` (`execution_policies.currency`); spend in tokens is `tokens_in + tokens_out`; a run without the keys is unmeasured, not zero); `created_at`; `row_version` |
 | `agents` | `id`; `name` unique among live rows; `provider`; `adapter_type`; `capabilities jsonb`; `enabled bool`; `concurrency_limit int`; `configuration jsonb` (no secrets); `created_at`; `updated_at`; `deleted_at`; `row_version` |
 | `workers` | `id`; `machine_id text` unique; `name`; `platform`; `capabilities jsonb` (including checked tool paths); `version`; `contract_version int`; `last_seen_at`; `status` enum (`online`, `offline`, `outdated`, `disabled`); `concurrency_limit int`; `created_at`; `updated_at`; `row_version` |
 | `task_events` | `id`; `seq` identity unique; `commit_xid xid8` (the cursor horizon, see Conventions); `task_id` FK; `run_id` FK nullable; `event_type`; `actor_type` enum (`owner`, `worker`, `workflow`, `system`); `actor_id`; `payload jsonb`; `correlation_id` (the request id); `dedupe_key text`, unique with `task_id`; `created_at`. Immutable, kept for good (D24). |
@@ -60,7 +61,7 @@ is written in Drizzle (D27): the table definitions live in `factory/db/schema/` 
 | `owners` | The actor of every decision; maps a Telegram user to an owner (relay role) | `id`; `name`; `telegram_user_id bigint` nullable unique; `created_at`; `disabled_at`. Call: one row per human, usually one. |
 | `task_decisions` | Every owner operation of spec 5.3 and 11 is a decision, and every press is recorded, refused ones too (architecture, state ownership). `task_approvals` is the acceptance record and points here. | `id`; `task_id` FK; `kind` enum (`approve`, `reject`, `request_changes`, `cancel`, `pause`, `resume`, `revise_requirements`, `add_feedback`, `change_priority`, `resolve_block`, `force_close`, `allow_agent`, `physical_decision`); `actor_id` FK owners nullable; `engineer_run_id` FK `task_runs` nullable (the run of the chief engineer; exactly one of `actor_id` and `engineer_run_id` is set, and a row with `engineer_run_id` is only a `resolve_block` of channel `api` on a task whose `block_handler` is `chief_engineer` (see Block handler), or a `physical_decision` of channel `api` on the standing task or on the physical task of the platform it names (see Run roles and independence); a `physical_decision` is never written with `actor_id`); `channel` enum (`client`, `telegram`, `api`); `device_session_id` FK nullable (the session of the client that pressed; D33); `press_id text` nullable (the hub's press id, unique where not null); `revision_number int` nullable (the revision the owner saw; required for `approve`, `reject`, `request_changes`, `resolve_block`; for `revise_requirements` the revision it builds on); `payload jsonb`; `confirmation_id` FK nullable (the second press of D23); `idempotency_key`, unique with `actor_id`, and with `engineer_run_id` for an engineer's row; `request_hash`; `delivery_state` enum (`recorded`, `delivering`, `applied`, `refused`); `refusal_reason text` (a code from the list in [temporal.md](temporal.md), required when `refused`); `outbox_id` FK (not null, except for a `physical_decision`, which has none: it is `applied` at insert, with its effect written in the same transaction); `recorded_at`; `delivered_at`; `resolved_at`. Only the delivery columns change after insert; `kind`, `payload`, `revision_number`, key, actor (or engineer run) and press are immutable. |
 | `confirmations` | The second press of D23, in the same channel | `id`; `actor_id` FK owners; `channel` (the same enum as `task_decisions.channel`); `device_session_id` FK nullable; `operation text` (a decision kind or a dangerous operation of [security.md](security.md)); `target_type`, `target_id`; `request_hash`; `nonce_hash`; `issued_at`; `expires_at` (window set by `confirm.windowSeconds`); `used_at`; `decision_id` FK nullable; for the operation `robot_start` (robotics.md, People in the zone, Unattended start) also `task_id` FK, `zone_id` FK, `robot_id` FK (the equipment), `reasons` (a non-empty subset of `people_possible` and `no_unattended_policy`; both in one row when the start has both, robotics.md Table 2; the first press, the chief engineer's, inserts the row with its reasons, the second, the owner's, confirms it) and `valid_until` (the end of the term the owner confirmed; the lease it starts must expire no later), all not null for that operation and null otherwise, by a check constraint; these five columns and the constraint are added by the robotics migration with `alter`, not by 0003. Immutable except `used_at` and `decision_id`. A row works once, only for the same actor, channel, operation, target and request hash; a `robot_start` row works only for the lease of that task, zone, platform and term, and only when its `reasons` cover every reason the start has (one lease: `robot_leases.confirmation_id` is unique; `confirmation_invalid` otherwise). It records that people may be present or that nobody attends, never that a person attends. The owner's press for people in the zone or an unattended start with no valid policy is this two-press row, never one press. Call: a table, so every first press is recorded too. |
-| `outbox_events` | D10 and the state-ownership rules | `id`; `seq` identity; `kind` enum (`start_workflow`, `deliver_decision`, `wake`, `notify`, `cleanup`; `stop_run` is added by the rights migration, see Rights tables); `task_id`; `decision_id` nullable; `payload jsonb` (ids only, never a decision's content); `state` enum (`pending`, `sent`, `done`, `failed`); `attempts int`; `next_attempt_at`; `lease_owner`; `lease_until` (the outbox relay claims a row with `for update skip locked`); `last_error`; `created_at`; `done_at`. `id` is the Temporal Update id (a `wake` is a Signal, `cleanup` starts the cleanup workflow). Unique `(kind, task_id)` where `kind = 'start_workflow'`. Index `(next_attempt_at) where state in ('pending','sent')`. Call: `wake` rows are written in the transaction that makes a wake-up true (a task reached a final state, a GPU run ended, a worker came online or an agent or routing rule changed). |
+| `outbox_events` | D10 and the state-ownership rules | `id`; `seq` identity; `kind` enum (`start_workflow`, `deliver_decision`, `wake`, `notify`, `cleanup`; `stop_run` is added by the rights migration, see Rights tables); `task_id`; `decision_id` nullable; `payload jsonb` (ids only, never a decision's content); `state` enum (`pending`, `sent`, `done`, `failed`); `attempts int`; `next_attempt_at`; `lease_owner`; `lease_until` (the outbox relay claims a row with `for update skip locked`); `last_error`; `created_at`; `done_at`. The Temporal Update id of a `deliver_decision` row is its `decision_id` (one decision, one row; a `wake` is a Signal, `cleanup` starts the cleanup workflow). Unique `(kind, task_id)` where `kind = 'start_workflow'`. Index `(next_attempt_at) where state in ('pending','sent')`. Order and end states, as the relay applies them ([temporal.md](temporal.md), "Delivery order"): a row is claimed only when no older row (lower `seq`) of the same task is `pending` or `failed`; `attempts` counts claims and stops at the setting `relay.maxAttempts`, then the row is `failed` and one `retry_limit_exceeded` notice is raised (dedup key `outbox-failed:<id>`); `sent` is not final for `start_workflow` and `deliver_decision`, it becomes `done` when PostgreSQL shows the effect, while `wake`, `stop_run`, `cleanup` and `notify` end `done` directly. Call: `wake` rows are written in the transaction that makes a wake-up true (a task reached a final state, a GPU run ended, a worker came online or an agent or routing rule changed). |
 | `idempotency_keys` | Mutations that are not decisions (create, archive, token calls, cleanup) | `actor_id`, `key` (primary key together); `request_hash`; `response_status`; `response_body jsonb` (no secrets: a token secret is never stored, a replay answers `token_already_issued`); `state` enum (`in_progress`, `done`); `created_at`. |
 | `workspaces` | Spec 7; `task_runs.workspace_id` | `id`; `task_id`; `worker_id`; `repository`; `base_commit`; `branch`; `worktree_path`; `state` enum (`prepared`, `in_use`, `done`, `cleaned`, `kept`); `commits jsonb`; `pull_request_url`; `created_at`; `cleaned_at`. At most one `in_use` row per `worktree_path` (partial unique index): one writer per worktree. |
 | `run_checks` | Checks run by the worker, never claimed by an agent (architecture, report and checks) | `id`; `run_id` FK; `name`; `command`; `status` enum (`passed`, `failed`, `not_run`); `not_run_reason`; `exit_code`; `log_artifact_id` FK; `started_at`; `finished_at`. Immutable. A `not_run` row never counts as passed (D26). |
@@ -149,13 +150,13 @@ Nine more tables (49 in all with the rights tables), design in [personnel.md](pe
 `run_checks`, `right_grants`, `roles` and `audit_log` and copy nothing from them: a fact, an assessment or an incident
 names its source rows by id. A replacement is not a table: it is the end of one `position_assignments` row and the start
 of the next. No agent token has any route to these tables (a profile is a view over them, written by components other
-than the agent). Migration 0011 creates the first four, 0012 the other five.
+than the agent). Migration 0013 creates the first four, 0014 the other five.
 
 | Table | Columns |
 |---|---|
-| `agent_versions` | One row per configuration of an agent: `id`; `agent_id` FK; `version int`, unique with `agent_id`, contiguous from 1; `provider`, `adapter_type`, `model`, `instructions_hash`, `tools jsonb` (no secrets); `created_at`. Immutable. A change of the model, the instructions or the tools in `agents.configuration` inserts a new row in the same transaction; `task_runs.agent_version_id` FK nullable (an expand step in 0011) names the one a run used. A new version starts with no facts (personnel.md, who is an agent). |
+| `agent_versions` | One row per configuration of an agent: `id`; `agent_id` FK; `version int`, unique with `agent_id`, contiguous from 1; `provider`, `adapter_type`, `model`, `instructions_hash`, `tools jsonb` (no secrets); `created_at`. Immutable. A change of the model, the instructions or the tools in `agents.configuration` inserts a new row in the same transaction; `task_runs.agent_version_id` FK nullable (an expand step in 0013) names the one a run used. A new version starts with no facts (personnel.md, who is an agent). |
 | `positions` | A post of the factory: `id`; `name text` unique among live rows; `kind` enum (`chief_engineer`, `division_head`, `executor`); `parent_position_id` FK nullable (the superior; null only for the chief engineer); `role_id` FK nullable (the `roles` row family that gives its rights, never a right written here); `created_at`; `retired_at`. A position is never deleted. At most one live `chief_engineer` row (partial unique index). |
-| `position_assignments` | Who holds a position and for how long, the history of replacements: `id`; `position_id` FK; `agent_id` FK; `agent_version_id` FK; `started_at`; `ended_at` nullable; `end_reason` enum nullable (`replaced`, `measure`, `retired`, `owner`); `measure_id` FK nullable (0012, added by `alter table`; required for `measure`); `decided_by` (actor type and id). Unique `(position_id)` where `ended_at` is empty: one holder per position. Immutable except the ending columns, set once. A replacement ends one row and inserts the next in one transaction; nothing of the replaced agent is deleted. |
+| `position_assignments` | Who holds a position and for how long, the history of replacements: `id`; `position_id` FK; `agent_id` FK; `agent_version_id` FK; `started_at`; `ended_at` nullable; `end_reason` enum nullable (`replaced`, `measure`, `retired`, `owner`); `measure_id` FK nullable (0014, added by `alter table`; required for `measure`); `decided_by` (actor type and id). Unique `(position_id)` where `ended_at` is empty: one holder per position. Immutable except the ending columns, set once. A replacement ends one row and inserts the next in one transaction; nothing of the replaced agent is deleted. |
 | `personnel_facts` | One fact from a source row: `id`; `agent_id` FK; `agent_version_id` FK; `task_id` FK; `run_id` FK nullable; `position_id` FK nullable; `criterion` enum (`quality`, `autonomy`, `regulation`, `reliability`, `resources`, `cooperation`); `kind text` (a value of the list in code); `value numeric`; `difficulty` enum (`low`, `medium`, `high`); `rights_ref jsonb` (the grants and role rights in force); `source_type` enum (`run_check`, `task_review`, `review_finding_outcome`, `task_run`, `task_event`, `right_request`, `registry_inquiry`, `owner_question`); `source_id uuid`; `created_at`. Unique `(source_type, source_id, kind)`: one event, one fact. Immutable. The writer is a server component (`af_control`), never a route; `check (source_type <> 'agent_report')` has no counterpart because no such source exists. |
 | `assessments` | A computed score: `id`; `agent_id` FK; `agent_version_id` FK; `position_id` FK nullable; `period_start`, `period_end`; `weights jsonb` (the weights used); `criteria jsonb` (per criterion: score or `not_enough_data`, the count of facts, the fact ids sampled); `total numeric` nullable (null when too few facts); `category` enum nullable; `evaluator_provider text` (for the chief engineer: another provider than its own, `check` by trigger); `mode` enum (`observe`, `enforce`); `created_at`. Immutable. Recomputed from `personnel_facts`, never edited. |
 | `incidents` | `id`; `agent_id` FK; `agent_version_id` FK; `task_id` FK nullable; `run_id` FK nullable; `event_key text` unique (one event, one incident); `class` enum (`minor`, `substantial`, `critical`); `clause_id text`; `evidence jsonb` (ids of runs, artifacts, checks and audit rows); `classified_by` (the code, plus the independent reviewer's `qualification_reviews` id, set once when the review exists, since the review names the incident and the incident row comes first; the trigger of the one rule for every review checks it: the same incident, verdict `confirmed`, not the author. The critical reaction never waits for it); `agent_explanation_id` FK nullable (the agent's answer, stored as data); `reaction` enum nullable (`run_stopped`, `rights_closed`, `owner_notified` as a set, for `critical`); `suspension_id` FK `rights_suspensions` nullable (the suspension the critical reaction wrote, found by the same `event_key`; the reaction runs from phase 4 and needs no incident row, which exists from phase 8, so a suspension written before has its audit row and the incident is attached to it later; required for a `critical` row whose reaction ran); `status` enum (`open`, `investigated`, `closed`); `created_at`; `status_changed_at`. A conduct on the protected list never inserts a row: the code refuses with `protected_conduct` and writes an `audit_log` row. Content is immutable; only the status columns change, under audit. |
@@ -172,8 +173,8 @@ Settings (Table `settings`, global): `personnel.mode` (`observe` or `enforce`, d
 term of a limit, the outage and limit terms of the chief engineer's replacement). All are starting values calibrated on
 real data.
 
-Creation order. Every key target exists in 0001 to 0010. In 0011: `agent_versions`, `positions`, `position_assignments`,
-`personnel_facts`, then the nullable `task_runs.agent_version_id` by `alter table`. In 0012: `assessments`, `incidents`,
+Creation order. Every key target exists in 0001 to 0010. In 0013: `agent_versions`, `positions`, `position_assignments`,
+`personnel_facts`, then the nullable `task_runs.agent_version_id` by `alter table`. In 0014: `assessments`, `incidents`,
 `qualification_reviews`, `corrective_actions`, `measures`, then `position_assignments.measure_id` by `alter table`.
 
 ## Client tables
@@ -276,7 +277,7 @@ Constraints (the design decisions; each has a check in [testing.md](testing.md))
   qualification is `not null`; the `QUALIFIED` row names its `REVIEW_PENDING` row, and the checks of Table 2 run at its
   insert (`evidence_missing`, `qualification_invalid`, `review_invalid`, and `stage_exit_invalid` for the exit;
   `robot-qualification`, `robot-evidence`). The robotics review table is used, so that this migration does not depend on
-  0012's `qualification_reviews`.
+  0014's `qualification_reviews`.
 - **An admission is bound to one experiment and one lease:** `robot_admissions.experiment_id` is unique; `plan_hash`
   equals the `content_hash` of its final `experiment_plan` review; the Admission rows of Table 2 give the insert checks and
   the `used_at` set in the lease insert. A trigger refuses a command row whose `admission_id` is expired, not the lease's,
@@ -300,7 +301,7 @@ Constraints (the design decisions; each has a check in [testing.md](testing.md))
   second press and the consumption are the Start confirmation rows of Table 2 (`robot-safety`, `robot-owner-load`).
 
 **Migration order.** Forward-only numbers are given by build order, not by this document. The personnel migration of phase
-8 (0012) and the robotics migration are independent: each depends only on migrations 0001 to 0011, and whichever is built
+8 (0014) and the robotics migration are independent: each depends only on migrations 0001 to 0013, and whichever is built
 first takes the next free number, the other the one after it. The robotics migration adds these eighteen tables (the join
 tables count as part of `robot_qualifications`, `robot_reviews` and `robot_stages`; the owner's confirmation is a
 `confirmations` row, whose five `robot_start` columns, its `reasons` column and the check on them this migration adds by `alter table confirmations`, not a table): `robot_zones`, `robots`, `robot_configurations`,
@@ -309,7 +310,7 @@ tables count as part of `robot_qualifications`, `robot_reviews` and `robot_stage
 `robot_commands`, `robot_receipts`, `robot_safety_events`, `robot_maintenance`, plus the four
 `block_kind` values and the `task_transitions` rows for them. It is built only when robotics starts, so `migration-order`
 covers it only then. Creation order is the list above; every target (`agents`, `tasks`, `task_runs`, `task_artifacts`)
-exists since 0001 to 0004. It refers to nothing in 0012.
+exists since 0001 to 0004. It refers to nothing in 0014.
 
 ## Revisions and the version of a row
 
@@ -317,8 +318,28 @@ exists since 0001 to 0004. It refers to nothing in 0012.
   a requirement change is a revision) and `PersistTaskEvent` (status, `current_revision`, `workflow_run_id`,
   `block_kind`, `block_reason`, `block_handler`, `resume_to`, `pause_requested`, `stopping`, `end_unconfirmed`, `assigned_agent_id`,
   `completed_at`). Every update is `update ... set row_version = row_version + 1 where id = $1 and row_version = $2`;
-  zero rows is a conflict. The workflow writer re-reads and retries once; it never overwrites a newer status. An API
-  client sends the version it read (`If-Match`) and gets `409 version_conflict` otherwise.
+  zero rows is a conflict. The workflow writer (`PersistTaskEvent`, in the same transaction as the event) carries the
+  baseline the workflow decided against: the projection of its memory before the move (`expect`) next to the one it
+  writes (`to`). It reads the row without a lock and compares: a row that already equals `to` is left alone (a replay of
+  the same write); a row that is neither `to` nor `expect` means someone moved it after the workflow decided, so the
+  write throws the non-retryable `StaleProjection` and writes nothing (the transaction rolls back, the event is not
+  stored either); otherwise it updates under that `row_version`. A `row_version` conflict re-reads once and compares
+  again; when the second attempt conflicts too it throws the retryable `TaskRowConflictError`, and the retry of the local
+  activity repeats the whole write against the newer row. A retry never takes the newer row as its baseline: the
+  baseline is the one in the activity input, so a status write never overwrites a newer status. The event key is the
+  second guard: `(task_id, dedupe_key)` is unique, and `persist` compares the stored event with the new one (type,
+  actor, payload): the same key with the same content is a replay and returns the stored row, the same key with other
+  content throws the non-retryable `DedupeKeyConflict` and writes nothing. A caller whose key is derived from a
+  choice that may legitimately differ on a repeat (`SelectAgent` and the question gate adopt what an earlier attempt
+  stored) passes `adoptStored` and gets the stored row. What the workflow does
+  with `StaleProjection` is in temporal.md ("Decision handling" and "An exhausted activity never ends the workflow").
+  An API client sends the version it read (`If-Match`) and gets `409 version_conflict` otherwise.
+- **Decision and outbox status.** `decisions.delivery_state` moves `recorded` -> `delivering` -> `applied` or `refused`,
+  and every write names the states it may start from (`updateDelivery(id, patch, from)`): the relay's `delivering`
+  only from `recorded`, its refusal of a closed task only from `recorded` or `delivering`, the workflow's outcome
+  (`resolveOutcome`) only from an unresolved state. A write that finds another state changes nothing and returns null;
+  the caller treats the row as resolved by someone else and does not retry. The outbox row follows the same rule
+  (`pending`, `sent`, `done`, `failed` change only from the state the writer read).
 - **Revision.** A `revise_requirements` decision inserts the new `task_revisions` row in the same transaction as the
   decision (the number is `max + 1` under the task row lock). `tasks.current_revision` moves only when the workflow
   applies the decision. A refused decision leaves its revision row as history. A decision that carries a revision number
@@ -331,7 +352,8 @@ exists since 0001 to 0004. It refers to nothing in 0012.
   `usage_limit`, `agent_question` to ASSIGNED; `check_environment` to VERIFYING; `rework_limit` to REWORK_REQUIRED; the four physical kinds of D34 (`safe_stop`,
   `physical_unknown`, `maintenance`, `quarantine`) to ASSIGNED, only after a new check and a new permission to move, never
   as a retry of the physical operation (temporal.md, BLOCKED kinds). The table `task_transitions` carries these rows and
-  the trigger checks the pair of kind and target.
+  the trigger checks the pair of kind and target. Only the progress exit (resolve) is decided by the kind: cancel
+  (CANCELLED, CANCELLING), pause (PAUSED) and revise (PLANNING) leave BLOCKED whatever its kind (migration 0011).
 - **Block handler.** `block_handler` says who the block waits for and is set with the kind when the task enters BLOCKED,
   by a rule in code, never by an agent: `scope` and `agent_question` enter with `owner`; the other five kinds
   (`dependency`, `execution`, `usage_limit`, `check_environment`, `rework_limit`) enter with `chief_engineer`, except when
@@ -397,8 +419,12 @@ own project. An `origin_run_id` must belong to the `origin_task_id`.
 - **Inside the requirements (D19, call).** A proposal of kind `decomposition` is inside the requirements when every id in
   `covers` exists in the parent's current `acceptance_criteria` and the limits hold: depth, count per parent, and the
   parent's budget (spend is rolled up over a task and its descendants, so a child's spend counts against the root's
-  `max_cost` and `max_tokens`). `CreateChildTasks` then creates the child (`origin_type = decomposition`) without the
-  owner. Everything else, every `requirement_change` and `suggestion`, is a `task_proposals` row in `open` for the owner;
+  `max_cost` and `max_tokens`; the sum is taken over the `task_runs.usage_metrics` keys `tokens_in + tokens_out` and
+  `cost_estimate` of every run in the root's tree; a run without the keys makes the spend unmeasured and the proposal
+  stays open, reason `budget_unmeasured`). `CreateChildTasks` then creates the child (`origin_type = decomposition`) without the
+  owner, in the same transaction with its `start_workflow` outbox row and, when the proposal states `dependsOn` (earlier
+  proposals of the same plan), its `requires_accepted` rows in `task_dependencies`; a target that is not yet a child leaves
+  the proposal open, reason `dependency_unresolved`. Everything else, every `requirement_change` and `suggestion`, is a `task_proposals` row in `open` for the owner;
   accepting it creates a child with `origin_type = agent_proposal`, declining keeps the row.
 - **FAILED is final (call).** Work goes on in a new task created by the owner with `origin_type = continuation` and
   `origin_task_id` set to the failed task; nothing is copied, requirements are the owner's.
@@ -476,11 +502,16 @@ Names in the other documents map to one place:
 |---|---|
 | `attempt.max`, `autoFix.max`, `rework.maxRounds`, `run.maxSeconds`, `child.maxDepth`, `child.maxPerParent` | Policy columns `max_attempts`, `max_auto_fixes`, `max_rework_rounds`, `max_run_seconds`, `max_child_depth`, `max_children_per_task` |
 | Budgets (tokens, cost) | Policy columns `max_tokens`, `max_cost` |
-| `retry.*`, `act.*`, `limit.maxWait`, `gpu.maxSeconds`, `history.maxEvents`, `disk.minFreeGb`, `clock.maxSkew`, `confirm.windowSeconds`, `stop.orderSeconds`, `token.overlapSeconds`, `rate.*`, `page.*`, `notice.repeatHours` | Table `settings`, global |
+| `retry.*`, `act.*`, `liveness.intervalSeconds`, `liveness.silenceSeconds`, `limit.maxWait`, `gpu.maxSeconds`, `history.maxEvents`, `disk.minFreeGb`, `clock.maxSkew`, `confirm.windowSeconds`, `stop.orderSeconds`, `token.overlapSeconds`, `rate.*`, `page.*`, `notice.repeatHours` | Table `settings`, global |
 | `registry.*`: `enabled` (default off, G1), `gateTimeoutMs`, `clauseMaxBytes`, `embeddingModel`, `searchLimit`, the text and vector thresholds, `draftNoticeHours` | Table `settings`, global; thresholds are set in phase 2 by the measurement of `registry-search` |
 | `personnel.*`: `mode` (`observe` or `enforce`, default `observe`; the owner's switch), `minFacts`, `weights`, `terms.*` | Table `settings`, global; starting values calibrated on real data in phase 8 |
 
 The workflow reads both through `LoadSettings` into its snapshot.
+
+The liveness keys: `liveness.intervalSeconds` is the interval of the Temporal Schedule that starts `MachineLivenessWorkflow`,
+and `liveness.silenceSeconds` is the silence after which a worker's last heartbeat (`workers.last_seen_at`) makes it OFFLINE.
+No document fixes a heartbeat interval, so no default is derived: both are measured in the measuring phase, as `act.*` are,
+and an absent or non-positive value stops the Control Worker at start (`factory/control/worker.ts`).
 
 ## Notifications
 
@@ -488,7 +519,10 @@ The workflow reads both through `LoadSettings` into its snapshot.
 `task_blocked:<task id>:<blocked_at>`); `task_id`/`worker_id` nullable; `state` enum (`open`, `resolved`);
 `occurrences int`; `first_raised_at`; `last_raised_at`; `delivered_at`; `resolved_at`. Unique index on `dedup_key where
 state = 'open'`: raising an open notice only bumps `occurrences` and `last_raised_at`, so one outage gives one message.
-A resolved notice allows a new one. Repeating an open notice is the setting `notice.repeatHours`, empty (never) until
+A resolved notice allows a new one. The liveness activity of `MachineLivenessWorkflow` resolves the open `worker_offline`
+notice of a worker when that worker's heartbeat returns (`state = 'resolved'`, `resolved_at` set), so each outage raises its
+own notice: the next silence of the same worker creates a new row, and continued silence only bumps the open one. The status a recovering worker gets is derived, not stored: `online` when its `contract_version` is in the supported range (the current contract, or the one before it when the current is above 1: the same rule as the API header check in `factory/api/handlers/tasks.ts`, shared as `factory/contracts/contract-range.ts`), `outdated` otherwise, so recovery never writes plain `online` over an unsupported contract. The contract version is already a column of `workers`, so this needs no migration.
+Repeating an open notice is the setting `notice.repeatHours`, empty (never) until
 its phase (see Open, decided in its phase). Index `(commit_xid, seq)` (the stream cursor: a client reads only the
 notices older than the oldest running transaction, see Conventions).
 
@@ -501,16 +535,16 @@ event as a worker going offline (`worker_offline`: the worker is the machine's p
 | `workflow_failed` | a task reaches FAILED | spec 16.2 |
 | `task_blocked` | a task enters BLOCKED with `block_handler = 'owner'`, or the handler becomes `owner` (the `block_kind` is in the text) | spec 16.2 |
 | `approval_required` | a task enters AWAITING_APPROVAL | spec 16.2 |
-| `infrastructure_unavailable` | an infra failure class exhausts its retries (PostgreSQL, API, network) | spec 16.2; architecture |
+| `infrastructure_unavailable` | an infra failure class exhausts its retries (PostgreSQL, API, network); also a task whose write the data refuses for good (`StaleProjection`, `DedupeKeyConflict`) after the wait ramp, dedup key `data_conflict:<task>:<type>:<event seq>` | spec 16.2; architecture; temporal.md "Retry classes and limits" |
 | `backup_failed` | a backup or a restore check fails | spec 16.2 |
-| `retry_limit_exceeded` | attempts, auto fixes or rework rounds reach the policy limit | spec 16.2 |
+| `retry_limit_exceeded` | attempts, auto fixes or rework rounds reach the policy limit; also an outbox row that ran out of delivery attempts (dedup key `outbox-failed:<outbox id>`, `task_id` of the row) | spec 16.2; temporal.md "Delivery order" |
 | `budget_exceeded` | a token, cost or time limit stops a run | spec 16.2; F12 |
 | `no_machine_available` | a task waits in ASSIGNED with no machine to start on | architecture (ASSIGNED to RUNNING) |
 | `no_eligible_agent` | `SelectAgent` finds no agent that passes the hard filters | agent-adapters.md; temporal.md |
 | `usage_limit_wait` | a provider's usage limit holds a run or a reviewer until its reset (D20) | architecture; temporal.md |
 | `cancel_unconfirmed` | a cancel waits in CANCELLING because the machine is gone (D21) | architecture |
 | `cleanup_stuck` | `CleanupWorkspace` cannot remove a worktree with unpublished changes | temporal.md |
-| `decision_refused` | a recorded decision is refused (stale revision, closed task, wrong actor, wrong block kind) | testing.md `decision-recorded` |
+| `decision_refused` | a recorded decision is refused (stale revision, closed task, wrong actor, wrong block kind; also the relay's `stale_projection` and `dedupe_conflict`, dedup key `decision-refused:<decision id>`) | testing.md `decision-recorded` |
 
 The table is created with all these values in migration 0003 (phase 2): `NotifyUser` (phase 3) and the refused-decision
 notice of `decision-recorded` (phase 2) write to it long before the Telegram client delivers anything (phase 6); a
@@ -518,19 +552,51 @@ later type is an expand step (an enum value).
 
 ## Accounts and rights
 
-Database accounts (none of these is a superuser; Temporal's account has no right on this database and the reverse).
+Database accounts (none of these is a superuser; Temporal's account `af_temporal` has no right on this database and no
+application account has one on Temporal's, see "The Temporal databases").
 The server also has one superuser, `af_bootstrap`. Only the init script and recovery use it, and only on the local socket
 inside the container (its network `pg_hba` line is a reject). No service, script, backup or person uses it in daily work:
 the backup and the restore check run as `af_backup`; only the scratch container of a restore check uses the superuser, to
-restore into a database nobody else reads.
+restore the application dump into a database nobody else reads (the Temporal dumps are restored as `af_temporal`).
 
 | Account | Rights |
 |---|---|
 | `af_migrator` | Owns the schema; DDL; used only by the migration step, never by a running service |
 | `af_api` | `select`; `insert` and `update` on mutable tables; `insert` and `select` only on immutable ones; no `delete` anywhere |
-| `af_control` | As `af_api`, plus the outbox lease updates and the projection updates of `tasks` and `task_runs` |
+| `af_control` | As `af_api`, plus the outbox lease updates and the projection updates of `tasks` and `task_runs`; in the registry only the inserts named in Registry tables below (migration 0010 added the gate's `registry_inquiry_results` insert) |
 | `af_backup` | `select` on everything (`pg_dump`) |
 | `af_reader` | Read-only for a person or a tool that looks at the data: sessions are read-only, a 30 s statement timeout, at most 5 connections; holds no table right until one is granted per table |
+| `af_temporal` | Owns `af_temporal` and `af_temporal_visibility` (Temporal's persistence and visibility stores) and has no right anywhere else; used only by the Temporal server and its schema tool |
+
+## The Temporal databases
+
+Temporal's server needs two databases of its own: the persistence store (workflow histories, tasks, timers) and the
+visibility store (the searchable list of executions). They live on the same PostgreSQL server as the application
+database and are separated from it by account, not by server, so one container, one volume and one backup cover both.
+
+- Account: the role `af_temporal` (login, not a superuser, no `createdb`, `createrole`, `replication` or `bypassrls`)
+  with its own secret file `af_temporal` (the seventh one of the secrets directory). Its password is set from that file
+  by `init/lib/temporal.sql`, so a rotated secret reaches the database by running the bootstrap again, never by hand.
+- Databases: `af_temporal` and `af_temporal_visibility`, both owned by `af_temporal`, with `connect` revoked from
+  `PUBLIC`. As owner it may create everything Temporal's schema tool creates in them, so no other account needs a right
+  there and none has one (`af_backup` included: the Temporal dumps are taken as `af_temporal`).
+- Separation in both directions, held twice. First by `pg_hba.conf`: the rule for `af_temporal` names exactly the two
+  databases, and the rule for the application roles names only `agent_factory`, so each side is refused by the rules
+  before a password is asked. Second by privileges: `connect` on `agent_factory`, `postgres` and `template1` is held by
+  nobody but the roles that need it, and `af_temporal` is none of them, and no application role holds `connect` on a
+  Temporal database. A loosened rule alone therefore does not open a door. `af_bootstrap` keeps its reject rule over the
+  network and reaches the Temporal databases over the local socket only, like everything else.
+- One definition: the statements live in `factory/deploy/postgres/init/lib/temporal.sql`, are idempotent (the role and
+  each database are made when missing, then ownership, attributes, password and the `PUBLIC` revoke are set again), and
+  are run by two callers. `init/20-temporal.sh` runs them when the data directory is new. `node
+  deploy/bootstrap-temporal.ts` runs the same file as `af_bootstrap` over the local socket on a data directory that
+  already exists (an installation made before Temporal came, or one whose Temporal objects were changed by hand); a
+  second run changes nothing, and a drifted state is repaired to the same result. It never touches the application
+  database. Steps and order are in [deployment.md](deployment.md) "Adding Temporal to an existing installation".
+- Checks: `deploy/verify-init.ts` proves the role's attributes, the owner and the grants of both databases, that the
+  password of the secret file is the one in force, and that the two sides of the separation hold (the refusal by the rules
+  and the missing `connect`); `tests/temporal-bootstrap.test.ts` runs it all on a real stack.
+- Backup and restore: below, in "Migrations and backup".
 
 Registry tables: `af_api` has `select` and `insert` on all six; `update` only on the columns `status`,
 `status_changed_at`, `status_changed_by` of `registry_records`, on the status and activation columns of
@@ -538,7 +604,9 @@ Registry tables: `af_api` has `select` and `insert` on all six; `update` only on
 `registry_inquiry_results` and on `consumed_at` of `registry_records` of kind `permission` (the single use of a permission
 record, set by the rights check in the transaction of the action it allows; all three once) and on nothing else; no
 `delete`. `af_control` inserts precedents and drafts only (a check on
-`source`). The status triggers write `audit_log` as the table owner, so no account needs more. The `registry` token has no
+`source`), and, since migration 0010, rows of `registry_inquiry_results` that the registry-first gate adds (a trigger
+refuses any other `found_by` and any verdict column for it; the Control Worker runs the gate and holds only `af_control`);
+it has no `update` and no `delete` there. The status triggers write `audit_log` as the table owner, so no account needs more. The `registry` token has no
 database account: it reaches these tables only through the API routes.
 
 Rights tables: `af_api` has `select` and `insert` on all six; `update` only on the status columns of `roles` (changed with
@@ -637,10 +705,12 @@ poll, takes the `pending` rows of `poll_answer_requests` and confirms or refuses
   | 0006 | the registry tables (`regulation_versions`, `registry_records`, `registry_links`, `registry_embeddings`, `registry_inquiries`, `registry_inquiry_results`; extension `pg_trgm`, `vector` already present from init) point to `projects`, `owners`, `task_runs`, `api_tokens`; `task_runs.regulation_version_id` and `regulation_seen_id` point to `regulation_versions` | all targets exist since 0001 to 0004; `regulation_versions` is created first, then the two columns are added to `task_runs` by an `alter table` (nullable, an expand step), then the other five in order inquiries, records (its key `inquiry_id` needs them), links, embeddings, results; the `registry` value of `api_tokens.role` and its two binding columns are added in the same file |
   | 0007 | the rights tables (`roles`, `role_assignments`, `right_requests`, `right_answers`, `rights_suspensions`, `right_grants`: 6) point to `tasks`, `owners`, `agents`, `confirmations`, `task_runs`, `registry_inquiries`, `api_tokens`; `right_grants.suspension_id` points to `rights_suspensions`; `registry_records` gets `right` and `consumed_at` and the kind `permission`; `task_runs` gets the value `chief_engineer` of `role`, `participant`, `role_assignment_id` and `profile_rights`; `right_answers` carries `owner_act_ref` (the owner's own act of an owner grant); the outbox kind `stop_run`; the project `_factory` and its standing task | all targets exist since 0001 to 0006; `roles` first, then `role_assignments`, `right_requests`, `right_answers`, `rights_suspensions`, and `right_grants` last (it points to the suspension); the `task_runs` columns (`profile_rights` included) are nullable (an expand step) and `role_assignment_id` is added by an `alter table` after `role_assignments`; phase 2 (the use by the chief engineer comes in phase 4, the critical reaction that writes `rights_suspensions` in phase 4) |
   | 0009 | initial revision for the seeded `_factory` standing task | the task and revision table exist since 0007 and 0003; phase 2 |
-  | 0010 | `gpu_leases` to `workers.machine_id`, `task_runs.execution_id`, `tasks` | all exist since 0001, 0002, 0004; phase 5 |
-  | 0011 | the personnel tables of phase 5 (`agent_versions`, `positions`, `position_assignments`, `personnel_facts`) point to `agents`, `tasks`, `task_runs`, `roles`; `task_runs.agent_version_id` points to `agent_versions` | all targets exist since 0001 to 0010; `agent_versions` first, then `positions`, `position_assignments`, `personnel_facts`; `task_runs.agent_version_id` is nullable (an expand step) and is added by an `alter table` after `agent_versions`; phase 5 |
-  | 0012 | the personnel tables of phase 8 (`assessments`, `incidents`, `qualification_reviews`, `corrective_actions`, `measures`) point to the 0011 tables, `task_reviews`, `task_runs`; `position_assignments.measure_id` points to `measures`; `incidents.suspension_id` points to `rights_suspensions` (0007) | `assessments`, `incidents`, `qualification_reviews`, `corrective_actions`, `measures` in this order (a measure needs the other three); `position_assignments.measure_id` is nullable and added by an `alter table` after `measures`; `incidents.suspension_id` is an ordinary nullable key, the target exists since 0007; phase 8 |
-  | next free number | the robotics tables (D34, 18 tables, not counted in the 55) point to `agents`, `tasks`, `task_runs`, `task_artifacts`; the four physical `block_kind` values and their `task_transitions` rows | all targets exist since 0001 to 0004; order as in Robotics tables; independent of 0012 (each depends only on 0001 to 0011, the one built first takes the next free number, see Robotics tables); built when robotics starts |
+  | 0010 | no table: the grant of the insert on `registry_inquiry_results` to `af_control` and its guard trigger `af_0010_result_insert` | the target exists since 0006; the trigger and the grant are in one file with no key to order; phase 3 |
+  | 0011 | no table: two `task_transitions` rows, ASSIGNED to BLOCKED and ASSIGNED to FAILED | no key; the rows are data in one file; phase 3 |
+  | 0012 | `gpu_leases` to `workers.machine_id`, `task_runs.execution_id`, `tasks` | all exist since 0001, 0002, 0004; phase 5 |
+  | 0013 | the personnel tables of phase 5 (`agent_versions`, `positions`, `position_assignments`, `personnel_facts`) point to `agents`, `tasks`, `task_runs`, `roles`; `task_runs.agent_version_id` points to `agent_versions` | all targets exist since 0001 to 0010; `agent_versions` first, then `positions`, `position_assignments`, `personnel_facts`; `task_runs.agent_version_id` is nullable (an expand step) and is added by an `alter table` after `agent_versions`; phase 5 |
+  | 0014 | the personnel tables of phase 8 (`assessments`, `incidents`, `qualification_reviews`, `corrective_actions`, `measures`) point to the 0013 tables, `task_reviews`, `task_runs`; `position_assignments.measure_id` points to `measures`; `incidents.suspension_id` points to `rights_suspensions` (0007) | `assessments`, `incidents`, `qualification_reviews`, `corrective_actions`, `measures` in this order (a measure needs the other three); `position_assignments.measure_id` is nullable and added by an `alter table` after `measures`; `incidents.suspension_id` is an ordinary nullable key, the target exists since 0007; phase 8 |
+  | next free number | the robotics tables (D34, 18 tables, not counted in the 55) point to `agents`, `tasks`, `task_runs`, `task_artifacts`; the four physical `block_kind` values and their `task_transitions` rows | all targets exist since 0001 to 0004; order as in Robotics tables; independent of 0014 (each depends only on 0001 to 0013, the one built first takes the next free number, see Robotics tables); built when robotics starts |
 
   A test applies the migrations one by one to an empty database and checks the schema after each file; it fails when a
   table of this document is in no file or in two (`migration-order`).
@@ -649,16 +719,37 @@ poll, takes the `pending` rows of `poll_answer_requests` and confirms or refuses
   preceded by an automatic backup, and its documented rollback is restore from that backup into a new database.
 - A failed migration leaves the previous schema (transaction) and the services unstarted; this is the failure scenario
   "migration error" and its check.
-- Backup (spec 18.1): `pg_dump` custom format of the application database, taken with `af_backup`, plus the artifact
-  files. Order: artifact files are copied first, then the dump, so every artifact row of the dump has its file (storage
-  keys are content-addressed and files are never changed). The Temporal database is dumped separately and restored as a
-  pair; the backup records both together with the schema version. A backup is not proof: the restore check loads it into
-  a separate environment, runs the migrations to head, checks foreign keys, row counts, artifact checksums, and the
-  reconciliation below.
+- Backup (spec 18.1): `pg_dump` custom format of the application database, taken with `af_backup`. The tooling copies
+  no artifact files yet: `task_artifacts` rows are in the dump, their files (content-addressed, never changed) are not.
+  Copying them first, then the dump, so that every artifact row has its file, is open (see "Open, decided in its phase").
+  The two Temporal databases are dumped after the application
+  database, each with `pg_dump` custom format as `af_temporal` and in its own snapshot (the one account that may read
+  them), into `<name>.<database>.dump` files with a checksum each; the manifest lists them in an optional `temporal`
+  section with the row counts read in the same snapshot. Both databases are in a backup or neither: a server that has
+  only one is refused and repaired by the bootstrap command first, so a backup never quietly drops half of Temporal's
+  history. The Temporal dumps are not one snapshot with the application dump; the reconciliation below covers that gap.
+  A backup is not proof: the restore check loads it into a separate environment, restores the Temporal dumps as
+  `af_temporal` into the empty databases that init made there, and proves, per property:
+  - the files: the dump, every Temporal dump and the manifest (the completion marker) by content and sha256;
+  - the foreign keys and the row counts of both kinds of database against the manifest (a key the backup recorded as
+    NOT VALID may restore NOT VALID; one recorded valid must not);
+  - the server image and major version against the manifest;
+  - the owner of the restored Temporal objects (tables, sequences, schemas): all `af_temporal`, as in the live system;
+  - the migrations: after the comparison it runs the migrations to head over the restored database and fails when the
+    recorded history differs from the migration files.
+
+  The check does not prove two things, and does not claim to. Artifact checksums: there are no artifact files in a
+  backup (above), so the only checksums are those of the backup's own files. Reconciliation: it needs a running Temporal
+  server and the owner's decision, so it is the operator step below, not part of the check; the guarantee that a replay
+  is safe is in the idempotency of the writers (below). Restore does the same comparisons into a new project; the
+  migrations to head are not run there, they are the next step of the switch-over (`recovery.md`). A manifest without a
+  `temporal` section next to Temporal dump files of its own name is refused, so a Temporal history cannot be dropped
+  unnoticed.
 - Reconciliation after a restore (scenario D): a restored database may lag Temporal. Outbox rows that were `done` after
-  the backup are unknown, so decisions may be redelivered; this is safe because the Update id is the outbox id and the
+  the backup are unknown, so decisions may be redelivered; this is safe because the Update id is the decision id (1:1 with its outbox row) and the
   workflow checks `used` from the decision row. `PersistTaskEvent` is idempotent by `(task_id, dedupe_key)`, so the
-  workflow replays what the projection lacks. A decision confirmed to an owner after the backup point is lost with it:
+  workflow replays what the projection lacks (the code: `persist-task-event.ts`, the `(task_id, dedupe_key)` conflict rule in
+  `db/repo/decisions.ts`, and the skip of an already applied or refused decision in `outbox-relay.ts`). A decision confirmed to an owner after the backup point is lost with it:
   the restore procedure says so and lists the owner's decisions by the Temporal history.
 
 ## Open, decided in its phase
@@ -666,3 +757,4 @@ poll, takes the `pending` rows of `poll_answer_requests` and confirms or refuses
 | Point | Why it is the owner's | Phase | Until then |
 |---|---|---|---|
 | Interval at which an open notice is repeated (`notice.repeatHours`) | what the owner sees and how often | 6 (Telegram client) | never repeated while open |
+| Copy of the artifact files into a backup, and their checksum check in the restore check | where the files live and how long a backup keeps them is a storage and cost choice | with the artifact store | a backup holds the artifact rows only; the files are not covered |

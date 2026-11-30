@@ -12,6 +12,7 @@
 		"typecheck": "tsc --noEmit",
 		"start": "node api/main.ts",
 		"setup-secrets": "node deploy/setup-secrets.ts",
+		"proxy-certs": "node deploy/proxy/certs.ts",
 		"backup": "node deploy/backup/backup.ts",
 		"restore-check": "node deploy/backup/restore-check.ts",
 		"restore": "node deploy/backup/restore.ts"
@@ -22,6 +23,12 @@
 		"typescript": "^5.9.0"
 	},
 	"dependencies": {
+		"@temporalio/activity": "1.27.0",
+		"@temporalio/client": "1.27.0",
+		"@temporalio/common": "1.27.0",
+		"@temporalio/testing": "1.27.0",
+		"@temporalio/worker": "1.27.0",
+		"@temporalio/workflow": "1.27.0",
 		"drizzle-orm": "0.45.4",
 		"postgres": "3.4.9",
 		"zod": "4.6.7"

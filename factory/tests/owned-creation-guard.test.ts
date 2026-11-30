@@ -206,7 +206,7 @@ describe("creation guard", () => {
 			'await runChecked("docker", ["cp", a, b]);',
 			'await run("docker", ["volume", "inspect", name]);',
 			'await runChecked("docker", stackArgs(info, "up", "-d"), { env });',
-			'await runChecked("docker", ownedComposeArgs(project, runId, "create"), { env });',
+			'await runChecked("docker", ownedComposeArgs(project, runId, [], "create"), { env });',
 			'await run("docker", withPassfile(line, host));',
 			'// await run("docker", ["run", img]);',
 			'/* await run("docker", ["run", img]); */',

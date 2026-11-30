@@ -16,6 +16,16 @@ fail: each has a pass criterion and a fail criterion, and a new check is first s
   outside a test marked `live`; live tests run by hand with `FACTORY_LIVE=1`, and the run states its cost beforehand.
 - Cap parallelism, leave one core free, run heavy container suites one at a time.
 - Probes of a recurring failure stay as tests under a `probe` category; one-off probes are deleted.
+- Waits for an outage are measured in virtual time (`env.sleep`, `env.currentTimeMs`): `task-infra-exhaustion` bounds the
+  rounds and the history events of a five-minute outage, `task-decision-recovery` checks the 1, 2, 4, 8, 16 pace backoff of a
+  decision, the one notice of a data conflict and the relay's refusal of a stale decision without burning an attempt.
+  `task-infra-outage-unbounded` proves that an outage of any length cannot end a workflow: `history.maxEvents` of 300 stands in
+  for the server's 51,200-event limit (the test server does not enforce it), a 50-minute outage on the decision handler and on the
+  owner's block notice stays within a bound derived from the stretch constants, and a parked wait still rolls over.
+- A test that polls a workflow while it waits (`untilAlive` in `task-infra-exhaustion`) takes its step from the longest sleep
+  the workflow can be in (the backoff cap times the pace) and bounds the poll in virtual time, never in a count of rounds. Why: the
+  worker runs with `maxCachedWorkflows: 0`, so every query replays the whole history (about 140 ms at 300 events, against about
+  1 ms for a describe), and under parallel files that cost, not the workflow, sets the wall-clock time of the test.
 - Runner: Node's built-in test runner for Factory tests (call: fewest dependencies, D17 fixes the runtime).
 - CI: none (call). The suite, S1 to S6 where they apply, and the failure scenarios run by hand before a release; a
   release records the command, versions and result. A hosted or self-hosted runner is not planned until a server exists.
@@ -34,6 +44,52 @@ fail: each has a pass criterion and a fail criterion, and a new check is first s
 | Robot: simulator, bench, physical (D34) | a simulator and fake robot runtime in the stack; a bench controller with its power cut and stop circuit; the real platform only after an admission of the owner's regulation | the `robot-*` checks below |
 
 Factory tests live in `factory/tests` with their own commands; the Rig suite never imports them.
+
+### Workflow test bench
+
+`factory/tests/temporal/bench.ts` starts one `TestWorkflowEnvironment.createTimeSkipping()` per test file and runs a Worker with
+`enableNonLocalActivities: false` (D28: workflows call server steps only through `proxyLocalActivities`). The workflow file is bundled
+by the Worker's webpack under Node's type stripping; a workflow file may import `@temporalio/workflow`, other workflow modules with
+the `.ts` extension (for example `workflows/patch-gate.ts`) and `import type` of activity modules, nothing else. `workflowsPath` is
+absolute with forward slashes (`workflowsPathOf`). `tests/temporal-bench.test.ts` proves bundle, local activity, PatchGate and
+environment together.
+
+The time-skipping server is a binary. The SDK's default fetches it from `temporal.download` into the system temp dir (here the
+project `.tmp`, swept after 3 days) with a 1 day ttl, then fetches again. On the owner's machine `temporal.download` resets
+connections, so the bench uses the same binary from GitHub: asset `temporal-test-server_<ver>_<os>_<arch>` of the
+`temporalio/sdk-java` release (1.41.1 was used), unpacked as `~/.agent-factory/temporal-test-server/temporal-test-server[.exe]`
+(`AF_TEMPORAL_TEST_CACHE` moves the folder, `AF_TEMPORAL_TEST_SERVER` names the file). With the file there the run is offline; without
+it the bench falls back to the SDK's cached download into that same folder with a 3650 day ttl, which needs the network once.
+
+The bench pins that binary by sha256 (`PINNED_TEST_SERVER_SHA256` in `factory/tests/temporal/bench.ts`). A file with another hash is
+refused before any worker starts; the error names the file and both hashes. The pin for `win32-x64` (`temporal-test-server.exe`,
+61239296 bytes) is `36676b457046032de40307e23f2bcd372ae419d993928047a9f58c96e833f2f8`. Its source is the GitHub release 1.41.1 of
+`temporalio/sdk-java`, asset `temporal-test-server_1.41.1_windows_amd64.zip`. Install: download that zip from the release page, unpack
+it into a new empty folder, copy `temporal-test-server.exe` to `~/.agent-factory/temporal-test-server/`, then run
+`Get-FileHash -Algorithm SHA256` on it and check that the hash equals the pin. A platform with no pin is refused until its hash is
+added to the map. The unit test `factory/tests/temporal/test-server-pin.test.ts` covers the accept, refuse and unpinned cases.
+
+### Replay histories
+
+`factory/tests/replay/*.json` holds one saved TaskWorkflow history per state path: happy path to ACCEPTED, no agent, block and resume,
+repair loop, review with findings, question, usage-limit wait, died to BLOCKED, planner with children, stop, pause, cancel.
+`tests/replay/replay.test.ts` replays every file against the current workflow code (`Worker.runReplayHistories`, no database, no
+server) and fails naming the file when the code no longer replays it; it also checks that exactly these 12 files exist.
+`tests/replay/patch-gate.test.ts` proves the gate: a change behind `patchGate.isNew` replays clean on a history recorded before it, and
+the same change without the gate fails. This is the release check of temporal.md "Versioning" and it also runs in the normal suite.
+`tests/replay/recorded/*.json` holds histories recorded on OLD code, kept for one patch each; `recorded-replay.test.ts` replays them on the
+current code. `infra-conflict-fixed-pace.json` was recorded before `infra-backoff` (a lifecycle commit refused with StaleProjection, 14 rounds
+of a fixed pace, no notice): making the data-conflict notice ungated fails it with a nondeterminism error. Histories that reached history pressure carry the `infra-stretch` marker; the unbounded-outage test covers that path, since a recording of 50,000 events is not kept.
+
+The files are written by `tests/replay/generate.ts`, a script, not a test. From `factory/` run `node tests/replay/generate.ts` (all
+paths) or `node tests/replay/generate.ts <file name>` (one). It needs the Docker Postgres bench and the pinned time-skipping server
+(it drives the real control activities with fake machine activities), and it overwrites the files. It replaces the worker identity
+and the failure stack traces with fixed text, so a file holds no host name and no local path.
+
+Regenerate only for an intentional change of a live path that is already behind a PatchGate, or when a path is added: the old files
+must stay as they are while the gate is open, because they are the proof that open workflows still replay. Never regenerate to
+silence a failing replay: a failure means the change breaks open workflows, so put it behind a PatchGate (or revert it). After the
+patch is deprecated and no open workflow is older than the change, regenerate the affected files so they show the new path.
 
 ## State, decision and queue checks
 
@@ -250,9 +306,12 @@ design, not the suite.
 | S5 ComfyUI job found after restart | queue a job, restart the worker before completion, look up by prompt id | the same job is found in queue or history and collected once | job lost, or queued twice. Needs ComfyUI running |
 | S6 worker credentials cannot decide | with the worker's certificate and token: start a workflow, send an Update, poll workflow tasks, call a decision route; then poll and complete an activity of its own queue; then run a workflow with server steps and read its history (D28) | the first four are refused; polling and completing succeed; the history has no activity task of the `control` queue | any of the first four is accepted, or polling is refused, or a server step appears as an activity task. Also runs with a connection that has no certificate: refused |
 
-State: S1, S2 and S4 are confirmed (S1 without a heartbeat timeout; S2 and S4 with fake agents). S6 is confirmed for the
-methods and the missing certificate; the D28 part has not been run and belongs to phase 3, where the first workflow
-with server steps exists (Temporal comes after the registry, phase 2).
+State: S1, S2 and S4 are confirmed (S1 without a heartbeat timeout; S2 and S4 with fake agents). S6 runs as the bench
+test `factory/tests/proxy.test.ts` against the real proxy of `factory/deploy/proxy/` (`deployment.md`, "TLS proxy"), with
+certificates made by the documented command: the four refused methods, polling and completing an activity of the
+worker's own queue, the refused missing certificate and the refused certificate of another CA, the owner's controls on
+the loopback port, and the D28 part (a workflow of server steps on the queue `control` leaves no activity task in its
+history). A proof that must be repeated is the same test file; there is no separate script.
 
 Each proof also runs a control: the same call with the owner or Control Worker identity must succeed, so a refusal is not a
 broken harness.

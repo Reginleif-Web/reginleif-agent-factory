@@ -10,6 +10,7 @@
 // test file, and globalTeardown ran after a failing test).
 import { freePort, newRunId, removeOwned, runChecked, stackArgs, stackEnv } from "../deploy/lib.ts";
 import { sweepStale } from "./dead-owners.ts";
+import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { newPaths, snapshotUntracked, worktreeGuardMessage } from "./worktree-guard.ts";
 import { BENCH_COMPOSE_FILE, BENCH_STACK_ENV, benchStackEnv, Cleanups, newBenchStackInfo, newProject, newSecretsDir, SHARED_STACK_ENV, type SharedStackInfo } from "./helpers.ts";
 
@@ -33,13 +34,13 @@ export const globalSetup = async (): Promise<void> => {
 		const runId = newRunId();
 		// Registered before the stack exists: removing nothing is a no-op.
 		cleanups.add(() => removeOwned(runId));
-		const info: SharedStackInfo = { project, runId, secretsDir, port };
-		await runChecked("docker", stackArgs(info, "up", "-d"), { env: stackEnv(info) });
+		const info: SharedStackInfo = { project, runId, secretsDir, port, composeFiles: TEST_COMPOSE_FILES };
+		await runChecked("docker", stackArgs(info, "up", "-d", "postgres"), { env: stackEnv(info) });
 		process.env[SHARED_STACK_ENV] = JSON.stringify(info);
 		// The bench stack (own secrets, run id and port; test pg_hba.conf), up next to the shared one; its health is awaited by
 		// the first bench file, like the shared stack's.
 		const bench = await newBenchStackInfo(cleanups);
-		await runChecked("docker", stackArgs(bench, "-f", BENCH_COMPOSE_FILE, "up", "-d"), { env: benchStackEnv(bench) });
+		await runChecked("docker", stackArgs(bench, "-f", BENCH_COMPOSE_FILE, "up", "-d", "postgres"), { env: benchStackEnv(bench) });
 		process.env[BENCH_STACK_ENV] = JSON.stringify(bench);
 	} catch (error) {
 		try {

@@ -9,7 +9,7 @@ import { Readable, Writable } from "node:stream";
 import { after, before, describe, it } from "node:test";
 import { MANIFEST_FORMAT, captureDump, streamDump } from "../deploy/backup/backup.ts";
 import { manifestProblems, verifyBackupFiles } from "../deploy/backup/restore-check.ts";
-import { waitHealthy, type Clock, type RunResult } from "../deploy/lib.ts";
+import { HEALTHY_BOUND_MS, HEALTHY_WORST_MEASURED_MS, waitHealthy, type Clock, type RunResult } from "../deploy/lib.ts";
 import type { OwnedDir } from "../deploy/owned.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
 
@@ -155,6 +155,18 @@ describe("waitHealthy with a fake clock", () => {
 		const clock = fakeClock();
 		await assert.rejects(waitHealthy("c", 5_000, { clock, inspect: async () => answer(0, "starting\n") }), /not healthy after 5000 ms \(last status: starting\)/);
 		assert.ok(clock.slept >= 5_000);
+	});
+
+	it("by default waits past the slowest measured fresh start (fsync on, 12 stacks at once) and then gives up", async () => {
+		const clock = fakeClock();
+		// A container that turns healthy only after the worst measured start must still be waited for.
+		const startedAt = clock.now();
+		await waitHealthy("c", undefined, { clock, inspect: async () => answer(0, clock.now() - startedAt >= HEALTHY_WORST_MEASURED_MS ? "healthy\n" : "starting\n") });
+		assert.ok(clock.slept >= HEALTHY_WORST_MEASURED_MS);
+		// One that never does is given up on at the derived bound.
+		const stuck = fakeClock();
+		await assert.rejects(waitHealthy("c", undefined, { clock: stuck, inspect: async () => answer(0, "starting\n") }), new RegExp(`not healthy after ${HEALTHY_BOUND_MS} ms`));
+		assert.ok(HEALTHY_BOUND_MS > HEALTHY_WORST_MEASURED_MS);
 	});
 
 	it("fails at once when the container is gone", async () => {

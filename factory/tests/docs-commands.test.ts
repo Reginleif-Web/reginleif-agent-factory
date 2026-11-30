@@ -11,7 +11,8 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { freePort, runChecked, stackArgs, stackEnv } from "../deploy/lib.ts";
-import { adaptCommand, commandsOf, docText, docUrl, gateDefinition, outsideQuotes, proofDefinition, restrictDir, runPs } from "./doc-lib.ts";
+import { adaptCommand, commandsOf, docText, docUrl, gateDefinition, importClosure, outsideQuotes, proofDefinition, restrictDir, runPs, scriptsOfDocs } from "./doc-lib.ts";
+import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { Cleanups, newSecretsDir, trackedProject } from "./helpers.ts";
 import { runContainer } from "./owned-docker.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
@@ -55,6 +56,20 @@ describe("docs: commands", () => {
 			assert.deepEqual(bad, []);
 		});
 	}
+
+	// A command that runs a factory script must resolve in the repository: the script and every file its imports reach exist,
+	// and every package it imports is one of factory/package.json (a script that crashes on a missing import is a doc that
+	// does not work). The imports are followed from the sources, so a new import of a script is covered without a list.
+	it("every factory script a doc command runs resolves with all its imports", () => {
+		const scripts = scriptsOfDocs(DOCS);
+		assert.ok(scripts.length >= 5, `the docs run factory scripts (${scripts.length})`);
+		assert.ok(scripts.includes("factory/db/migrate.ts") && scripts.includes("factory/deploy/backup/restore-check.ts"), "the migration and the restore check are among them");
+		const { files, packages, missing } = importClosure(scripts);
+		assert.deepEqual(missing, []);
+		assert.ok(files.has("factory/db/migrate.ts"), "restore-check.ts reaches db/migrate.ts through its imports");
+		const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { dependencies?: Record<string, string> };
+		assert.deepEqual([...packages].filter((name) => !(name in (pkg.dependencies ?? {}))), []);
+	});
 
 	// Windows PowerShell 5.1 emits the array ConvertFrom-Json parsed as ONE object down the pipeline, so a filter after it sees
 	// the array, not its items, and matches nothing. The array is assigned first (or wrapped in parentheses) and then piped.
@@ -170,8 +185,8 @@ describe("docs: commands", () => {
 			const { project, runId } = trackedProject(cleanups);
 			const secretsDir = await newSecretsDir(cleanups);
 			const port = await freePort();
-			const options = { project, runId, secretsDir, port };
-			await runChecked("docker", stackArgs(options, "create"), { env: stackEnv(options) });
+			const options = { project, runId, secretsDir, port, composeFiles: TEST_COMPOSE_FILES };
+			await runChecked("docker", stackArgs(options, "create", "postgres"), { env: stackEnv(options) });
 			await runContainer(runId, "--rm", "-v", `${project}_pgdata:/d`, "-e", "S=sentinel-of-the-copy", "alpine", "sh", "-c", "echo $S > /d/SENTINEL");
 			const scratch = await makeScratch("af-copyline-");
 			cleanups.add(() => disposeScratch(scratch));

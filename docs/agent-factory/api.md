@@ -23,7 +23,11 @@ section 12. Tables: [database.md](database.md).
   `/decisions/{id}`.
 - `applied` and `refused`: seen only by reading the decision; `refused` carries `refusal_reason` and notifies the owner.
   The reasons are `not_allowed_in_state`, `revision_stale`, `actor_not_allowed`, `already_resolved`,
-  `block_kind_mismatch`, `block_handled` (a second resolution of a block that lost a race) and `task_closed`; they are
+  `block_kind_mismatch`, `block_handled` (a second resolution of a block that lost a race), `task_closed`, `invalid_payload` (a malformed
+  `change_priority` or `allow_agent` value that the API accepted in form but the workflow cannot apply),
+  `stale_projection` and `dedupe_conflict` (the relay's delivery found the task row moved away from what the workflow
+  decided against, or a key already naming an event with other content: a repeat would meet the same rows, so the relay
+  resolves the decision as refused at once, temporal.md "Delivery order"); they are
   refusals recorded by the workflow, never HTTP errors. The API refuses `block_handled` at once, as an HTTP error, only when
   its own read already shows the block resolved or handed over (below, Who handles a block).
 - Creates without a workflow decision (projects, agents, tokens, dependencies) answer 201 with the row; a task answers
@@ -148,7 +152,7 @@ queue (call: the confirmation is the server's, so no channel can skip it).
 | `POST /agents`, `PATCH /agents/{id}`, `DELETE /agents/{id}` | O | Agent fields (no secret values; credential references only); `If-Match`; delete is soft. |
 | `GET /workers`, `GET /workers/{id}` | O R | Filters `status`, `platform`. `outdated` shows the contract version. |
 | `PATCH /workers/{id}` | O | `status: disabled\|online`, `concurrency_limit`. |
-| `POST /workers/register` | W | `machine_id`, `name`, `platform`, `capabilities`, `version`, `contract_version`. 200 with the worker id and the supported contract range. Repeating it is safe. A machine beyond the first is refused `409 queue_isolation_required` until the deployment declares the queue gateway (D28). |
+| `POST /workers/register` | W | `machine_id`, `name`, `platform`, `capabilities`, `version`, `contract_version`. 200 with the worker id, its `status` (`online`, or `outdated` when its contract version is outside the range, so it must upgrade) and the supported contract range. Repeating it is safe. A machine beyond the first is refused `409 queue_isolation_required` until the deployment declares the queue gateway (D28). |
 | `POST /workers/{id}/heartbeat` | W | `capabilities` (changed only), run ids alive. 200 with server time and token expiry. Own id only. |
 | `GET /tokens` | O | Prefix, role, bound worker, times; never the secret. |
 | `POST /tokens` | O | `name`, `role`, `worker_id`, `expires_at`. 201 with the secret, shown once. |
@@ -436,7 +440,7 @@ Hidden columns are named in each entry; `commit_xid` is hidden on every stream r
 - **TaskRun** (`task_runs`): `id, task_id, attempt_number, role, agent_id, worker_id|null, temporal_activity_id|null,
   execution_id|null, session_id|null, workspace_id|null, task_revision: int, policy_id, regulation_version_id,
   regulation_seen_id|null, contract_version, status, gpu_wait_since|null, started_at|null, heartbeat_at|null,
-  finished_at|null, exit_code|null, error_code|null, error_message|null, result_summary|null, usage_metrics: json,
+  finished_at|null, exit_code|null, error_code|null, error_message|null, result_summary|null, usage_metrics: json (`{tokens_in: int, tokens_out: int, cost_estimate: number}`, the cost in the currency of the policy's `max_cost`; keys absent while unmeasured),
   participant, role_assignment_id|null, profile_rights: json, agent_version_id, created_at, row_version`.
 - **TaskEvent** (`task_events`, stream): `id, seq: int, task_id, run_id|null, event_type, actor_type:
   E(owner|worker|workflow|system), actor_id|null, payload: json, correlation_id|null, dedupe_key|null, created_at`.
@@ -563,7 +567,7 @@ the writable columns and `If-Match`. Required fields are the table's `not null` 
 - **AgentCreate**: `name, provider, adapter_type, capabilities?, enabled?, concurrency_limit?, configuration?`;
   **AgentPatch** is the same, all optional.
 - **WorkerPatch**: `{status?: E(disabled|online), concurrency_limit?: int}`.
-- **WorkerRegister**: `{machine_id, name, platform, capabilities: json, version, contract_version}`; answers 200 `{worker_id,
+- **WorkerRegister**: `{machine_id, name, platform, capabilities: json, version, contract_version}`; answers 200 `{worker_id, status: E(online|outdated),
   contract_range: {min: string, max: string}}`. **Heartbeat**: `{capabilities?: json (only when changed), run_ids: uuid[]}`;
   answers 200 `{server_time: ts, token_expires_at: ts|null}`.
 - **TokenCreate**: `{name, role, worker_id?, expires_at?}` (and `owner_id`, `session_ref`, `run_id` where the role needs
@@ -749,7 +753,7 @@ Every error is `application/problem+json` with `type`, `title`, `status`, `code`
   carries the expiry so an unrotated token is noticed before it fails. Revocation is immediate. Using a revoked token is
   an audit row and a notice.
 - Temporal access is separate (mTLS; the worker may not start workflows or send Updates).
-- `X-Factory-Contract` on worker calls carries the contract version; the current and the previous are supported.
+- `X-Factory-Contract` on worker calls carries the contract version; the current and the previous are supported. The current version is 3: `StartAgentExecution` carries the run's `role` (`implement`, `review`, `settle`, `plan`) and the `agentId` it runs as; the typed run outcome came with 2.
 
 ## Endpoints an agent can never call
 

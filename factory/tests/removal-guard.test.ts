@@ -33,7 +33,9 @@ const SHELL_ALLOWED: Record<string, string[]> = {
 	"deploy/lib.ts": [`trap 'rm -f "$f"' EXIT`], // the passfile script deletes its own mktemp file
 	"tests/roles.test.ts": [`trap 'rm -f "$f"' EXIT`],
 	"deploy/postgres/entrypoint.sh": ['rm -f -- "$health_passfile.new"', 'rm -rf -- "$init_dir"'], // its own files in the container's tmpfs
-	"deploy/postgres/init/10-roles.sh": ['rm -f "$passfile"'],
+	"deploy/postgres/init/lib/bootstrap.sh": ['rm -f "$passfile"'],
+	"deploy/temporal/server-entrypoint.sh": ['rm -f "$config.new"'], // its own half-written config in the container's tmpfs
+	"deploy/temporal/setup-schema.sh": ['rm -f "$handover"'], // the password handover file in the container's tmpfs
 	"deploy/postgres/init/99-finish.sh": ['rm -f -- "$PGSERVICEFILE"'],
 	"tests/verify-init.test.ts": ['rm -f -- "\\$PGSERVICEFILE"'], // a regex that checks 99-finish.sh still contains the line above
 	"tests/interrupted-init.test.ts": [
@@ -77,7 +79,11 @@ const fsRemovalPatterns = (names: string[]): RegExp[] => {
 		new RegExp(String.raw`\.\s*(?:${any})\b`, "g"),
 		new RegExp(String.raw`\[\s*["'\`](?:${any})["'\`]\s*\]`, "g"),
 		new RegExp(String.raw`\b(?:import|export)\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{[^}]*\b(?:${any})\b[^}]*\}\s*from\s*["'](?:node:)?fs(?:/promises)?["']`, "g"),
-		new RegExp(String.raw`\b(?:const|let|var)\s*\{[\s\S]*?\b(?:${any})\b[\s\S]*?\}\s*=`, "g"),
+		// The pattern stays inside one destructuring (one level of nesting, `{ promises: { rm } }`), so a remover word in a
+		// later statement is not read as part of an earlier, harmless destructuring.
+		// The lookahead requires one whole destructuring followed by "="; the scan then finds the name at its top level or
+		// inside one nested group, never past the destructuring's closing brace.
+		new RegExp(String.raw`\b(?:const|let|var)\s*(?=\{(?:[^{}]|\{[^{}]*\})*\}\s*=)\{(?:[^{}]|\{[^{}]*\})*?(?:\{[^{}]*?)?\b(?:${any})\b`, "g"),
 	];
 };
 
@@ -222,6 +228,8 @@ describe("removal guard", () => {
 			'import { readFile as read, rename } from "node:fs/promises";',
 			'const { readFile: read } = fs.promises;',
 			'import { rmdirSyncLike } from "./other.ts";',
+			// A harmless destructuring followed, statements later, by a remover word and another destructuring.
+			'const { files, missing } = closure(scripts);\n// no rm, here\nconst { a } = b;',
 		]) assert.deepEqual(removalSites("tests/x.ts", fine), [], fine);
 	});
 

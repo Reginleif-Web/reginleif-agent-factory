@@ -74,6 +74,12 @@ data volume `agent-factory_pgdata` and the network `agent-factory_default`. The 
 only (`AF_PG_PORT` changes the port). Restart policy `unless-stopped`. Idle memory of the running container: about
 50 MiB.
 
+Next to it the same compose file holds the Temporal services, started separately (see "Temporal server"): the
+one-shot schema step `temporal-setup` and the server `temporal` (`temporalio/server`, pinned by digest, published on
+`127.0.0.1:7233` only), and the web UI `temporal-ui`, which belongs to the compose profile `ui` and does not start unless
+that profile is asked for. Loopback is not a credential: the Temporal frontend and the UI have no authentication, so any
+process of the same Windows user can use them (`security.md` D13, D4, T8); only the TLS proxy checks an identity.
+
 Nothing else on the machine is touched: the stack neither uses nor removes other containers, volumes or networks.
 
 ## Install
@@ -81,7 +87,7 @@ Nothing else on the machine is touched: the stack neither uses nor removes other
 1. Install the node dependencies once, from the repository root: `npm --prefix factory install` (no runtime packages,
    only the TypeScript checker). Node 24 or newer runs the TypeScript files directly.
 2. Make the secrets directory. It holds one file per account (`af_bootstrap`, `af_migrator`, `af_api`, `af_control`,
-   `af_backup`, `af_reader`), each a random 43-character password. Existing files are never overwritten, so the
+   `af_backup`, `af_reader`, `af_temporal`), each a random 43-character password. Existing files are never overwritten, so the
    command is safe to repeat:
 
    `node factory/deploy/setup-secrets.ts $secrets`
@@ -99,17 +105,18 @@ Nothing else on the machine is touched: the stack neither uses nor removes other
 
    `node factory/deploy/setup-secrets.ts --check $secrets`
 
-   It prints `secrets ready` and exits 0 only when the directory holds all six valid secret files, their access is
+   It prints `secrets ready` and exits 0 only when the directory holds all seven valid secret files, their access is
    exactly those three holders, and the place cannot be committed; otherwise it lists the problems and exits 1 (2 on a
    usage error).
 
    Back these files up apart from the database backup (see "Not covered"): without them a restored database cannot be
    reached by anyone but the bootstrap role of a scratch server.
-3. Start:
+3. Start the database (the Temporal services are started afterwards, see "Temporal server"):
 
-   `$env:AF_SECRETS_DIR = $secrets; & $proveVolume 'agent-factory'; docker compose -p agent-factory -f factory/deploy/compose.yml up -d`
+   `$env:AF_SECRETS_DIR = $secrets; & $proveVolume 'agent-factory'; docker compose -p agent-factory -f factory/deploy/compose.yml up -d postgres`
 
-   The first start creates the roles and the `agent_factory` database (`factory/deploy/postgres/init/10-roles.sh`). The
+   The first start creates the roles and the `agent_factory` database (`factory/deploy/postgres/init/10-roles.sh`) and the
+   role and databases of Temporal (`20-temporal.sh`, see "Adding Temporal to an existing installation"). The
    server restarts once at the end of init, so for a minute the container reports `starting`. Wait for it, by running
    this line again until it prints `healthy` (if the container stops instead, see "A start that refuses"):
 
@@ -127,7 +134,7 @@ Nothing else on the machine is touched: the stack neither uses nor removes other
 
 ## Migrations
 
-The tables come from the numbered files `factory/db/migrations/0001_core.sql` to `0009_standing_revision.sql`
+The tables come from the numbered files `factory/db/migrations/0001_core.sql` to `0010_control_registry_grants.sql`
 (`modules.md` lists what each adds). They are applied by one command, after the stack is healthy. It connects as
 `af_migrator` with the password in the secrets directory and uses the port `AF_PG_PORT` (default 55432), so the same
 two variables as for compose must be set:
@@ -167,9 +174,9 @@ with exit 1; a bad setting is exit 2.
 | `AF_REEMBED_INTERVAL_MS` | 60000 | pause between passes |
 | `AF_API_STOP_TIMEOUT_MS` | 10000 | longest time a stop may take; after it the process ends with exit 1 |
 
-Cleartext is served on loopback only. Any other address in `AF_API_HOST` is refused with exit 2, because TLS is not built
-yet (`security.md` T25, the row "Switch on a non-loopback bind of the API"; `api.md` "Authentication"; `client.md`
-"Network").
+Cleartext is served on loopback only. Any other address in `AF_API_HOST` is refused with exit 2, because the API itself
+never speaks TLS: a client on another machine reaches it through the TLS proxy ("TLS proxy" below), which is the only
+process that listens on an external address (`security.md` T25; `api.md` "Authentication"; `client.md` "Network").
 
 Stop: Ctrl+C (SIGINT) or SIGTERM. The server stops taking requests, finishes the running ones, stops the re-embedding
 loop and closes the database pool, then exits 0. Windows cannot deliver SIGTERM to a process, so a supervisor that
@@ -266,9 +273,10 @@ record of a completed initialisation is refused (see "A start that refuses" belo
 
 ## Accounts
 
-The six accounts and their rights are in `database.md` "Accounts and rights". Only the application database is reachable
-over the network and only by the five application accounts; `af_bootstrap` (the superuser) works only on the container's
-local socket, for init and recovery.
+The seven accounts and their rights are in `database.md` "Accounts and rights". The application database is reachable
+over the network only by the five application accounts; `af_bootstrap` (the superuser) works only on the container's
+local socket, for init and recovery. The seventh account, `af_temporal`, belongs to Temporal: it reaches only the two
+Temporal databases (`database.md` "The Temporal databases"), and no application account reaches those.
 
 The `pg_hba.conf` host lines for the application accounts use the address `samenet`: a connection is accepted only
 from a subnet the server itself is attached to, which is the project's own docker network (`agent-factory_default`; in
@@ -350,12 +358,14 @@ backup before it, the proof that the same data is served afterwards and the way 
 below; a stack that already restarts in a loop has its own way out there. The two commands that do the marking are
 described here. The check is a script, read-only, run from the repository root:
 
-`node factory/deploy/verify-init.ts`
+`node factory/deploy/verify-init.ts --without-temporal`
 
-For another project name, run the same command with `--project` and the name added at the end; for a container made by
+(Without the flag the command also judges the Temporal part, see below; a database made before Temporal existed has
+none, hence the flag in this marking.) For another project name, run the same command with `--project` and the name added at the end; for a container made by
 hand that belongs to no project (the restart-loop way out below), name the container instead, as in the checks of that procedure (the two options
 cannot be combined: exit 2). It verifies, as `af_backup` in one session, every postcondition of
-`init/10-roles.sh` and `init/99-finish.sh`: the six roles and their attributes (only `af_bootstrap` is a superuser;
+`init/10-roles.sh`, `init/20-temporal.sh` and `init/99-finish.sh`: the seven roles (`af_bootstrap`, the five application
+roles and `af_temporal`) and their attributes (only `af_bootstrap` is a superuser;
 no other role may create roles or databases, replicate or bypass row security), that no role is a member of another,
 the read-only and timeout settings of `af_reader`, the owner of the database and of its schemas, the connect and schema
 rights of `PUBLIC` and of the application roles, the effective privileges of every role on every table, view, sequence
@@ -374,6 +384,16 @@ them pass (1 when any fails, 2 on a wrong argument). The list of checks is `fact
 test (`factory/tests/verify-init.test.ts`) fails when a statement of the init scripts has no check, so the two cannot
 drift apart. Passwords are not in the catalogs, so they are proved by the real logins, not read.
 
+The same command also proves the two Temporal databases (their owner, that the Temporal role logs in to each with the
+password of its secret file, that it is refused by the rules and holds no right in `agent_factory`, `postgres` and
+`template1`, and that no application role holds any right in a Temporal database). A database made before Temporal
+existed has neither the role nor the databases, so for it (the marking below and the steps of the upgrade that run
+against it) the command takes the flag --without-temporal: the role `af_temporal`, its databases and its rule in
+`pg_hba.conf` are then neither required nor forbidden (the rule is accepted only in its intended form, absent or present;
+any other rule that names the Temporal role is still reported), and everything else is checked as above. The flag is never used on a
+new installation, and `deploy/bootstrap-temporal.ts` ("Adding Temporal to an existing installation") is what makes a
+legacy database complete, after which the command without the flag must pass.
+
 If any check fails, do not create the marker: the database is half-made or was changed, and the recovery is a restore
 from a known-good backup (`recovery.md`), not a marking.
 
@@ -386,7 +406,7 @@ project name:
 
 Then confirm it, which adds the check that the marker exists:
 
-`node factory/deploy/verify-init.ts --with-marker`
+`node factory/deploy/verify-init.ts --with-marker --without-temporal`
 
 Start (or wait for the next automatic attempt) and wait for `healthy` as in Install step 3. Do not use `compose start`
 or `docker start` on the old container to bring it back after an update: they restart the container as it was made, with
@@ -416,6 +436,12 @@ Upgrade, in this order:
 
    `git pull --ff-only`
 
+   The new revision mounts a seventh secret, `af_temporal`, which the old directory does not have, and compose refuses to
+   create the container (step 8) while a secret file is missing. Add it now; the command creates only the files that
+   are missing and leaves the six that exist as they are:
+
+   `node factory/deploy/setup-secrets.ts $secrets`
+
 3. Take a backup and check it restores (see "Backup" and "Restore check"). The backup command prints `backup written: <manifest path>`;
    the check takes exactly that manifest, never "the newest one" of the directory, which may belong to another backup:
 
@@ -438,9 +464,11 @@ Upgrade, in this order:
    The record must show a container id, the volume `agent-factory_pgdata` and a system identifier of about 19 digits.
 
 5. Check the database that runs, with the old container still up (read-only; every line must be `ok`, see "A start that
-   refuses" for what it covers):
+   refuses" for what it covers). The database was made before Temporal existed and has no Temporal role or databases
+   yet, so the Temporal part is left out (the flag --without-temporal, here and in every check of this section until
+   "Adding Temporal to an existing installation" has been run):
 
-   `node factory/deploy/verify-init.ts`
+   `node factory/deploy/verify-init.ts --without-temporal`
 
    When it exits 1, do not go on: restore from a known-good backup (`recovery.md`).
 
@@ -448,7 +476,7 @@ Upgrade, in this order:
 
    `docker exec -u postgres agent-factory-postgres-1 touch /var/lib/postgresql/data/.af-init-complete`
 
-   `node factory/deploy/verify-init.ts --with-marker`
+   `node factory/deploy/verify-init.ts --with-marker --without-temporal`
 
 7. Stop the old container and wait until the daemon has recorded the stop:
 
@@ -458,7 +486,10 @@ Upgrade, in this order:
 
 8. Create the container of the new revision on the same volume, with the same secrets directory and port:
 
-   `& $proveVolume 'agent-factory'; docker compose -p agent-factory -f factory/deploy/compose.yml up -d`
+   `& $proveVolume 'agent-factory'; docker compose -p agent-factory -f factory/deploy/compose.yml up -d postgres`
+
+   (`up -d postgres` names the service on purpose: the file now also holds the Temporal services, which cannot start
+   on a volume that has no Temporal role yet. They are started by "Adding Temporal to an existing installation".)
 
 9. Wait for `healthy` (at most 3 minutes), then confirm that this is the new container on the old data before any
    client connects. Each line below stops with `refusing` when its fact is wrong; when one does, do not start any client
@@ -480,7 +511,12 @@ Upgrade, in this order:
 
    `$sysid = ((docker exec -u postgres agent-factory-postgres-1 /usr/lib/postgresql/16/bin/pg_controldata /var/lib/postgresql/data | Select-String 'Database system identifier').Line -replace '\D', ''); if (-not $r.system -or -not $sysid -or $sysid -ne $r.system) { throw "refusing: the database is not the one recorded, or an identifier is missing" }`
 
-   `node factory/deploy/verify-init.ts --with-marker`
+   `node factory/deploy/verify-init.ts --with-marker --without-temporal`
+
+The upgrade ends here, and the stack runs without Temporal: the new container has the rule of the Temporal role in its
+`pg_hba.conf` and mounts its secret, but the role and the databases are not made yet (an existing data directory does
+not run the init scripts again). When Temporal is wanted, run "Adding Temporal to an existing installation" below once
+the upgrade has passed; from then on the checks are run without the flag --without-temporal.
 
 Roll back, when step 9 failed or the new revision is not wanted. The old revision is started again from the copy of
 step 1, on the same volume (the data was not changed by the upgrade except for the marker file, which the old revision
@@ -505,7 +541,10 @@ the repository; it is made again from the copy:
 
    `$sysid = ((docker exec -u postgres agent-factory-postgres-1 /usr/lib/postgresql/16/bin/pg_controldata /var/lib/postgresql/data | Select-String 'Database system identifier').Line -replace '\D', ''); if (-not $r.system -or -not $sysid -or $sysid -ne $r.system) { throw "refusing: the database is not the one recorded, or an identifier is missing" }`
 
-   `node factory/deploy/verify-init.ts --with-marker`
+   `node factory/deploy/verify-init.ts --with-marker --without-temporal`
+
+   (The old revision does not know the Temporal role. Whether or not Temporal was added in between, the database keeps it
+   and the old revision ignores it; the flag --without-temporal makes the check neither require nor forbid it.)
 
 A stack that already restarts in a loop (the repository was updated and `up -d` was run before the database was
 marked): the container never becomes healthy and `docker logs agent-factory-postgres-1` says `refusing to start`. The
@@ -532,11 +571,11 @@ service again:
 
    `$i = 0; while ($i -lt 60 -and (docker exec agent-factory-oneoff pg_isready -h 127.0.0.1 -U af_backup) -notmatch 'accepting') { Start-Sleep 3; $i++ }`
 
-   `node factory/deploy/verify-init.ts --container agent-factory-oneoff`
+   `node factory/deploy/verify-init.ts --container agent-factory-oneoff --without-temporal`
 
    `docker exec -u postgres agent-factory-oneoff touch /var/lib/postgresql/data/.af-init-complete`
 
-   `node factory/deploy/verify-init.ts --container agent-factory-oneoff --with-marker`
+   `node factory/deploy/verify-init.ts --container agent-factory-oneoff --with-marker --without-temporal`
 
 4. Stop the one-off container, wait for the stop, remove it (only after checking that it is the one-off container of
    this project) and make the container of the service on the marked volume:
@@ -547,10 +586,249 @@ service again:
 
    `if ((docker inspect --format '{{json .Config.Labels}}' agent-factory-oneoff | ConvertFrom-Json).'com.docker.compose.oneoff' -ne 'True') { throw "refusing: not a one-off container" } else { docker rm agent-factory-oneoff }`
 
-   `& $proveVolume 'agent-factory'; docker compose -p agent-factory -f factory/deploy/compose.yml up -d`
+   `& $proveVolume 'agent-factory'; docker compose -p agent-factory -f factory/deploy/compose.yml up -d postgres`
 
    Then confirm as in step 9 (the record of step 4 exists only when step 4 was run before the update; without it, check
-   the health, the entrypoint and `verify-init.ts --with-marker`).
+   the health, the entrypoint and `verify-init.ts --with-marker --without-temporal`). The new container needs the
+   `af_temporal` secret, so run `node factory/deploy/setup-secrets.ts $secrets` before this `up -d` when the secrets
+   directory is older than this revision.
+
+## Adding Temporal to an existing installation
+
+A new installation gets the Temporal role and its two databases from `20-temporal.sh` at the first start, and needs
+nothing from this section. An installation whose data directory exists already does not run the init scripts again, so
+the role and the databases are added by one command that runs as `af_bootstrap` over the local socket and applies the
+same idempotent SQL (`factory/deploy/postgres/init/lib/temporal.sql`) the init script applies. It never touches
+`agent_factory`. In this order, from the repository root:
+
+1. Add the missing secret. The command creates only the file that is missing (`af_temporal`) and leaves every other
+   file as it is:
+
+   `node factory/deploy/setup-secrets.ts $secrets`
+
+2. Recreate the stack, so the container mounts the seventh secret and the new `pg_hba.conf` (with the rule of the
+   Temporal role). A stack made before the marker existed was recreated by "Upgrade of a running stack" above (do that
+   first); a stack that already has the marker is recreated by the command of its step 8:
+
+   `$env:AF_SECRETS_DIR = $secrets; & $proveVolume 'agent-factory'; docker compose -p agent-factory -f factory/deploy/compose.yml up -d postgres`
+
+   Wait until the container is `healthy`.
+
+3. Apply the role and the databases:
+
+   `node factory/deploy/bootstrap-temporal.ts`
+
+   For another project or container the same command takes `--project` and a project name, or `--container` and a
+   container name, added at the end (not both). On success it prints that `af_temporal` and the two databases
+   `af_temporal` and `af_temporal_visibility` are in place and that the role logs in over TCP to its database. It exits 1
+   with the reason when the secret `af_temporal` is not mounted in the container (step 1 or 2 was skipped), when the
+   container does not exist or when the login does not work, and 2 on a wrong argument.
+
+4. Check the whole set, which now includes the Temporal role, the ownership and the rights of both databases, and the
+   two sides of the separation (the Temporal role is refused by the rules and holds no right in `agent_factory`,
+   `postgres` and `template1`, and no application role holds any right in a Temporal database):
+
+   `node factory/deploy/verify-init.ts`
+
+The command can be repeated at any time: when everything is in place it changes nothing, and when something was changed
+by hand (an attribute of the role, a missing database, a wrong owner, a grant to PUBLIC) it puts it back. It also sets
+the role's password again from the secret file, so it is the way a changed `af_temporal` secret reaches the server.
+
+## Temporal server
+
+The Temporal server is three compose services next to Postgres. They hold no data: all of it is in the databases
+`af_temporal` (persistence) and `af_temporal_visibility` (visibility, SQL, no Elasticsearch) that "Adding Temporal to an
+existing installation" or the first start made. Their images are pinned by digest in `factory/deploy/compose.yml`, the
+way the Postgres image is:
+
+| Service | Image | Role |
+|---|---|---|
+| `temporal-setup` | `temporalio/admin-tools:1.32.2` (digest `sha256:4a95866e...`) | one-shot: creates and updates the schema of both databases, then exits |
+| `temporal` | `temporalio/server:1.32.2` (digest `sha256:7bf69188...`) | the server, frontend gRPC on `127.0.0.1:7233` |
+| `temporal-ui` | `temporalio/ui:2.58.1` (digest `sha256:ac3c13ed...`) | the web UI, only with the profile `ui`, `127.0.0.1:8233` |
+
+The ports of Postgres and Temporal are published on `127.0.0.1` only; the only service that can be published on another
+address is the TLS proxy ("TLS proxy", `AF_PROXY_BIND`). `AF_TEMPORAL_PORT` and `AF_TEMPORAL_UI_PORT` change the two host ports (the
+same way `AF_PG_PORT` does for Postgres). The Python and TypeScript SDK of the application connects to
+`127.0.0.1:7233`, and so does the Control Worker, in plaintext and without the proxy (`security.md` D6): the loopback
+port is the owner's, not a worker's. `factory/tests/deploy-ports.test.ts` fails when a port is published on any address
+but `127.0.0.1`. The stack creates no namespace: the application registers its own.
+
+**Start.** The `af_temporal` secret and the role and databases must exist (Install, or "Adding Temporal to an existing
+installation"). Then, from the repository root, with `AF_SECRETS_DIR` set as above:
+
+`$env:AF_SECRETS_DIR = $secrets; & $proveVolume 'agent-factory'; docker compose -p agent-factory -f factory/deploy/compose.yml up -d temporal`
+
+This starts Postgres if it is not running, waits until it is `healthy`, runs the schema step to its end, and only then
+starts the server, which becomes `healthy` when its HTTP API answers a request that needs the cluster record in the
+database. Starting the stack without a service name starts everything but the UI, the TLS proxy included, which needs its
+certificate files ("TLS proxy"); name the services (`postgres`, `temporal`) to start without it. The UI is started with
+the profile:
+
+`$env:AF_SECRETS_DIR = $secrets; & $proveVolume 'agent-factory'; docker compose -p agent-factory -f factory/deploy/compose.yml --profile ui up -d temporal-ui`
+
+**The schema step** runs at every `up`, not only at the first. `temporal-sql-tool` creates the versioning tables when
+they are missing and then applies every versioned file above the version stored in the database, for the persistence
+database and then the visibility database. It is forward only (never `--overwrite`, which drops the tables) and does
+nothing when the database is at the version of the image, so it is safe to run again after a restart or a restore. If it
+fails the server does not start, and `docker compose ... logs temporal-setup` says why.
+
+**Passwords.** The server's configuration (`factory/deploy/temporal/config.yaml.tmpl`) holds a marker instead of the
+password; the wrapper writes the real configuration into tmpfs from the secret file, then runs the server as the image's
+unprivileged user. The schema tool takes its password only from a flag or the variable `SQL_PASSWORD` (it does not read a
+passfile); the script sets the variable on the one command that needs it, so no password is in `docker inspect`, in the
+container's environment or in any command line. `factory/tests/temporal-compose.test.ts` scans all three.
+
+**`numHistoryShards` is 512 and is never changed.** The number is written into the persistence database at the first
+start and cannot be changed afterwards, and the server refuses to start when the stored value differs from the
+configuration. 512 is the value the Temporal project recommends for a small production cluster ("Scaling Temporal: the
+basics", temporal.io/blog; the development default is 4); the comment in `config.yaml.tmpl` names the source. A different
+number means a new cluster in a new database.
+
+**Restart and reboot.** `docker compose restart temporal` and a stop of the whole stack followed by a start of every
+container started at once with no order (what a reboot does: Docker starts the containers with `unless-stopped` together,
+without the `depends_on` order) both leave the workflow history in place. A server that is started before Postgres can
+answer exits, and the restart policy starts it again until it does not. `factory/tests/temporal-compose.test.ts` runs a
+workflow, does each of the two, and reads the history back. A reboot of the machine itself and a restart of Docker
+Desktop were not tested here (the Docker daemon was not to be restarted).
+
+**Upgrade.** The rule (`audit.md`) is one minor version at a time, each at its latest patch: from 1.32 to 1.33, never
+1.32 to 1.34. For each step, in this order: take a backup ("Backup"), set the new image tags and digests of
+`temporal-setup`, `temporal` and `temporal-ui` in `compose.yml`, then run `up -d temporal`. The order of the work is the
+order of the compose dependencies: the persistence schema, then the visibility schema (both by `temporal-setup` with the
+new admin-tools image), then the server binary. The schema tools are forward only, so a rollback is the binary only: put
+the previous server tag back and run `up -d temporal` again; the schema stays at the newer version. If the previous
+binary does not start on it, the way back is a restore from the backup taken before the step. `numHistoryShards` is not
+touched by an upgrade.
+
+**Recovery order.** PostgreSQL restored and healthy, then the schema step, then the server, then workers and the API;
+`recovery.md` ("Temporal server") has the steps, and "Temporal in backup and recovery" below says what the backup holds.
+
+## TLS proxy
+
+The proxy is the one entrance of the stack from outside the machine (`security.md` T25). It is an Envoy container, the
+service `proxy` in `compose.yml`, pinned by version and digest like the others (`envoyproxy/envoy:v1.34.1`, digest
+`sha256:007da57c...`). Temporal and the API stay on `127.0.0.1`; nothing else listens on an external address.
+
+| Listener (in the container) | Host port setting | Default | What it does |
+|---|---|---|---|
+| `7234` | `AF_PROXY_TEMPORAL_PORT` | `7234` | Temporal gRPC with mutual TLS: a client without a certificate of the proxy's CA is refused in the handshake. Calls are checked against a method allowlist per certificate identity ("Allowlist" below), then passed to `temporal:7233`. |
+| `8443` | `AF_PROXY_API_PORT` | `8443` | the API over TLS with the proxy's server certificate. No client certificate: the API authenticates by device token (`security.md` D5). Passed to the API on the host loopback. |
+
+`AF_PROXY_BIND` is the address both ports are published on. Its default is `127.0.0.1`, so nothing leaves the machine
+until the operator names an address (for example the LAN address of the machine); the Windows firewall rule that lets
+that address in is the operator's. `AF_API_PORT` (default 8787, the port of the API process) tells the proxy where the
+API is: the container reaches it through the name `host.docker.internal`, which Docker Desktop for Windows maps to the
+host and which `compose.yml` also maps to the host gateway. On a native Linux Docker the host gateway is not the
+loopback, so a loopback-bound API is not reachable from the container there; that setup is not covered.
+
+**Certificates.** One CA signs everything; the files are made by one command, and no certificate is made by hand. The
+files are written into `proxy` under the secrets directory, the key files restricted the way the secrets directory is
+(a key file that cannot be restricted is not written), and nothing is overwritten: to issue again, remove the old file
+first. The algorithm is ECDSA P-256 with SHA-256; the lifetimes are 5 years for the CA, 1 year for the server
+certificate and 90 days for a worker certificate. A worker certificate works only while its id is in the allowlist
+(`workers.allow`, kept by the command from a registry of the ids it issued), so a certificate is retired by revoking its
+id, not by waiting ("Revoking").
+
+1. The CA, once. `ca.key` stays in this directory only; it is not given to the proxy container or to any worker:
+
+   `npm --prefix factory run proxy-certs -- ca --dir "$secrets/proxy"`
+
+2. The server certificate, for the names and IPv4 addresses a client connects to (the first is the common name). A
+   client that connects to a name that is not in the list refuses the certificate:
+
+   `npm --prefix factory run proxy-certs -- server --dir "$secrets/proxy" --names "192.168.1.20,af.example.lan"`
+
+3. One worker certificate per worker machine. Its identity is the URI `spiffe://agent-factory/worker/<id>` in the
+   certificate; the proxy accepts exactly the ids of the allowlist, one principal per id, and no other identity even
+   when the CA signed it. `--out` is required: it is the directory to copy to the worker machine and receives
+   `worker-<id>.crt`, `worker-<id>.key` and `ca.crt` (the public half). It cannot be the CA directory or inside it, so
+   a worker's key is never written beside `ca.key`; the command also adds the id to the registry and the allowlist:
+
+   `npm --prefix factory run proxy-certs -- worker --dir "$secrets/proxy" --id worker-1 --out "$secrets/worker-1"`
+
+   Without a queue gateway there is one live worker id: issuing a second is refused (the message names `revoke`) and
+   writes nothing, because a second machine's certificate would be on the allowlist although its registration is
+   refused (D28). `--replaces worker-1` (the id being replaced) renews under a new id and revokes that old one in the same write.
+
+   A CA made before the allowlist existed has none, and the proxy refuses to start until it is written from the CA's
+   registry (it names the ids issued since then, so a worker made earlier is issued again):
+
+   `npm --prefix factory run proxy-certs -- allowlist --dir "$secrets/proxy"`
+
+A worker connects to `<name>:7234` with TLS, `ca.crt` as the root, and its certificate and key as the client pair.
+
+**Start.** The four files the proxy reads (`ca.crt`, `server.crt`, `server.key` and the allowlist `workers.allow`) are compose secrets of the `proxy`
+service only: `up -d postgres` and `up -d temporal` work before they exist, and `up -d proxy` without them refuses to
+start the proxy. They are copied into tmpfs at the start and the wrapper `factory/deploy/proxy/entrypoint.sh` renders
+the configuration (`factory/deploy/proxy/envoy.yaml.tmpl`) there, so no key is in the image, in `docker inspect` or in
+a command line. From the repository root:
+
+`$env:AF_SECRETS_DIR = $secrets; & $proveVolume 'agent-factory'; docker compose -p agent-factory -f factory/deploy/compose.yml up -d proxy`
+
+The proxy starts after the Temporal server is `healthy` and becomes `healthy` itself when its listeners are up (the
+admin port, `127.0.0.1` inside the container, is not published). Starting the stack without naming a service starts
+the proxy too, so that start needs the four files.
+
+**Allowlist (`security.md` S6).** The rule is default deny: a call that matches no entry is answered
+`PERMISSION_DENIED` (HTTP 403, gRPC status 7). The identities with an entry are the worker certificates of the
+allowlist, one exact principal per id; a certificate the CA signed whose id is not listed passes the handshake and is
+refused every call. A worker may
+call `PollActivityTaskQueue`, the `RespondActivityTask` calls (`Completed`, `Failed`, `Canceled`, each also by id),
+`RecordActivityTaskHeartbeat` (also by id), and the three calls the TypeScript worker makes around its polling
+(`GetSystemInfo`, `DescribeNamespace`, `ShutdownWorker`). It is refused everything else, in particular
+`StartWorkflowExecution`, `UpdateWorkflowExecution`, `PollWorkflowTaskQueue` and `RespondWorkflowTaskCompleted`, so a
+worker can neither start nor decide a workflow. The owner does not use the proxy: the owner's tools reach Temporal on
+the loopback port 7233. The proxy decides by identity and method, not by task queue name (the queue is in the message
+body, which its rule does not read), so it cannot refuse a worker a queue; what keeps the queue `control` away from
+workers is that no activity task is ever put on it: the server steps are local activities of the workflow worker
+(`security.md` D28, T26). With one machine every identity is that machine's, so binding a certificate to its queues is
+not needed now; with a second machine any worker certificate could take another's activities, which is why a second
+machine is refused until a gateway does the binding, and the certificate command refuses a second live worker id for the same reason. Each call is logged to the container's output with the
+certificate identity, the method, the HTTP status and the gRPC status (`docker compose -p agent-factory -f factory/deploy/compose.yml logs proxy`).
+
+**Rotation.** The proxy reads its files once, at the start; a changed file takes effect with
+the "Start" line run again with `--force-recreate` added before `proxy` (and the same proof).
+A worker certificate is renewed before its 90 days end: issue a new one under a new id and copy it to the worker
+machine with `npm --prefix factory run proxy-certs -- worker --dir "$secrets/proxy" --id worker-2 --out "$secrets/worker-2" --replaces worker-1`
+(`worker-1` is the old id, `worker-2` the new one): the old id leaves the allowlist in
+the same write and stops being accepted at the proxy restart. An id is never issued twice: a revoked id stays in the registry. The server certificate
+is renewed before its year ends (remove the old `server.*` files and issue it again); clients that pin `ca.crt` need no
+change while the CA stays.
+
+**Revoking.** There is no revocation list. `npm --prefix factory run proxy-certs -- revoke --dir "$secrets/proxy" --id worker-1`
+removes the id from the allowlist; it takes effect at the next proxy start (the "Start" line with `--force-recreate`),
+which also drops the open connections, and until then the running proxy still accepts the id. A certificate of an id
+that is still listed stays valid until it expires (90 days), so give each worker its own id. When the CA's key leaks
+(`ca.key` leaving `$secrets/proxy`), nothing short of replacing the CA helps: remove the `ca.*`, `workers.*` and
+`server.*` files, make the CA, the server certificate and every worker certificate again, and start the proxy again.
+The same text is in `security.md` ("Revoking a worker certificate") and `recovery.md`.
+
+## Temporal in backup and recovery
+
+Only the Postgres side of Temporal is backed up: the Temporal server keeps no state of its own outside the two
+databases, so its container and its schema step are made again from `compose.yml` ("Temporal server" above). When the server holds both Temporal databases the backup carries them too, in this order: the
+application dump first, then each of `af_temporal` and `af_temporal_visibility`, dumped as the role `af_temporal` with
+`pg_dump -Fc`, each in its own snapshot. The files are `af-<UTC stamp>-<8 hex>.<database>.dump` and a `.sha256` file
+for each, next to the application dump, and the manifest gets a `temporal` section with the databases and their row
+counts. A server that holds both databases is backed up with both, and one that holds neither (a stack that was never
+given Temporal) is backed up as before, with no `temporal` section. A server that holds only one of them is refused
+before a backup is written, with the advice to repair it with `node factory/deploy/bootstrap-temporal.ts`.
+
+The restore check restores the Temporal dumps into the empty databases its scratch server made at its own init, as the
+role `af_temporal` (the owner the objects have in the live system, not the superuser), compares the row counts with the
+manifest, exactly as it does for the application database, and reads the owner of every restored table, sequence and
+schema: any object not owned by `af_temporal` fails the check. `restore.ts` does the same in the new project. A backup
+with a `temporal` section whose file is missing or whose checksum does not match is refused by content, like the
+application dump. A manifest without a `temporal` section that has `<name>.af_temporal.dump` or
+`<name>.af_temporal_visibility.dump` files next to it is refused too, so a Temporal history cannot be left out of a
+restore unnoticed.
+
+The three dumps are not one snapshot: the application database and the two Temporal databases are read at slightly
+different moments, so after a restore the workflow state that Temporal holds and the application tables it refers to
+can differ by what happened in between. Reconcile them after the restore as `database.md` ("The Temporal databases")
+describes, before the Temporal server is started on the restored project. These tools restore the databases and do not
+start the Temporal server; its place in the recovery order is in "Temporal server" above and in `recovery.md`.
 
 ## Backup
 
@@ -587,7 +865,9 @@ before the first dump byte is written, so no dump is ever written under an acces
 It writes `af-<UTC stamp>-<8 hex>.dump`, `.dump.sha256` and `.manifest.json`; the UTC stamp has the form `yyyyMMddTHHmmssZ`. The name is the UTC time plus 8 random hex digits, so two runs never
 share a name, also when started at once into one directory; every file is created exclusively (an existing file is
 never overwritten or removed), and the manifest is linked into place last, so only a backup with a manifest is
-complete. A failed write or a dying `pg_dump` removes this run's own partial files and exits non-zero. Row counts and
+complete. When the server holds the two Temporal databases, each also gets its own `.<database>.dump` and `.sha256`
+file (see "Temporal in backup and recovery"). A failed write or a dying `pg_dump` removes this run's own partial files
+and exits non-zero. Row counts and
 foreign keys in the manifest come from the same snapshot as the dump, so a backup taken while the application writes
 is still consistent. The command first waits for a healthy server (bounded, 60 s) instead of failing on a starting
 one. No password is in any command line or environment: each tool gets a passfile that exists only while it runs. On
@@ -605,13 +885,20 @@ The manifest file name must be exactly `af-<UTC stamp>-<8 hex>.manifest.json` (a
 without the hex part is refused). The scratch project is named `af-restore-check-<hex>`; the `--prefix` argument followed by a name replaces the
 `af-restore-check` part, as a separate run of the same command with that argument added. The command verifies the manifest, the dump and the checksum file by content, starts
 a scratch server (own project `af-restore-check-<hex>`, own throw-away secrets in a temporary directory, a free
-loopback port), restores into it, compares major version, row counts and foreign keys, and removes the scratch server
+loopback port), restores into it, compares the server image and major version, row counts and foreign keys (a key the
+backup recorded as NOT VALID may restore NOT VALID; one recorded valid must restore valid), runs the migrations to head over
+the restored database (the recorded history must match the migration files), and removes the scratch server
 and its volume and network whatever happened. Everything it creates carries the label `af.run=<hex>` and removal
 selects only by that label, so nothing else on the machine can be removed. It takes about 40 seconds. Exit code 0
 means all matched; 1 lists the differences or errors; 2 means a usage error.
 
 The check also covers the tables of the applied migrations: row counts and foreign keys are compared per table, so
-a backup of a migrated database is proven table by table.
+a backup of a migrated database is proven table by table. A backup with a `temporal` section is checked the same way for
+each Temporal database: its dump and checksum by content, the restore into the scratch server's empty Temporal
+databases (as `af_temporal`, with the owner of every object checked), and the row counts.
+
+The check does not prove artifact checksums (a backup holds no artifact files yet, see `database.md`) and does not run
+the reconciliation with Temporal (it needs a running Temporal server; it is an operator step in `recovery.md`).
 
 ## Restore
 
@@ -620,7 +907,9 @@ root, with `$manifest` set as above:
 
 `npm --prefix factory run restore -- --manifest $manifest --secrets $secrets`
 
-It picks a free loopback port itself; to choose one, run the same command with `--port` and a port number added at the end. The
+A backup with a `temporal` section is restored into the new project's Temporal databases too, and their row counts are
+compared with the manifest, as the restore check does (same image, row counts, foreign keys and Temporal ownership
+checks); the migrations to head are not run by this command, they are a step of the switch-over. It picks a free loopback port itself; to choose one, run the same command with `--port` and a port number added at the end. The
 whole procedure, including the manual switch-over, is in `recovery.md`.
 
 ## Tests
@@ -633,11 +922,25 @@ is never removed for being named like a test's or being found next to it. `facto
 when any other file under `factory/` holds a removal command. `factory/tests/first-start.test.ts` covers the first
 start (no password in any process, no trust rule ever written, wrapper started as documented), and
 `factory/tests/verify-init.test.ts` covers `verify-init.ts` against a real database with a table of deliberate
-breakages. `factory/tests/volume-identity.test.ts` runs every command of this document and of `recovery.md` that
+breakages. `factory/tests/temporal-bootstrap.test.ts` covers the Temporal role and databases: the isolation in both
+directions, the bootstrap command run twice and its repair of drift. `factory/tests/volume-identity.test.ts` runs every command of this document and of `recovery.md` that
 mounts or removes the data volume against a same-name volume that compose did not make: each must refuse and leave it
 whole. `factory/tests/docs-commands.test.ts` runs the emergency volume copy of `recovery.md` (existing name, full disk,
 interruption, unprotected directory), and `factory/tests/upgrade-rehearsal.test.ts` the upgrade, rollback and
-restart-loop procedures described above. A file
+restart-loop procedures described above. `factory/tests/proxy-certs.test.ts` covers the certificate command without Docker: a worker's key is never written into
+the CA directory (`--out` is required), and the registry and allowlist follow issue and revoke.
+`factory/tests/proxy.test.ts` starts the real proxy with certificates made by
+the documented command (in a temporary directory, deleted afterwards) and checks `security.md` S6 against it: a
+connection without a certificate and one with a certificate of another CA are refused; a certificate of the CA that the
+command did not issue (an id not in the allowlist) is refused every call, and an id that was revoked is refused after the
+proxy is started again, while the other worker still works; a worker certificate cannot call other methods than the
+allowlist (a table of calls); a worker certificate runs an
+activity of its own queue to its end through the proxy (the workflow worker on the loopback port, the activity worker
+through the proxy) and is refused `StartWorkflowExecution`, `UpdateWorkflowExecution`, `PollWorkflowTaskQueue` and
+`RespondWorkflowTaskCompleted`, while the same calls of the owner on the loopback port are answered by the server (the
+controls that show the refusal comes from the proxy, which also names the identity and method in its log); a workflow
+on the queue `control` runs with no activity task on any queue (D28); the API answers over TLS through the proxy and
+on no other address. A file
 shares one started server across its tests where they do not change it; `streams.test.ts` needs no docker and uses an
 injected clock, so nothing waits in real time. `npm --prefix factory run typecheck` checks the types. From the root,
 `bun test tests/factory-isolation.test.ts` checks that the factory package does not reach into the product code.
@@ -648,5 +951,13 @@ injected clock, so nothing waits in real time. `npm --prefix factory run typeche
 - Encryption of backups and of the secrets directory (the secrets are protected by Windows file rights only).
 - An off-host copy: backups and secrets are on the same machine and the same disk as the data.
 - Retention: old backups are never deleted.
-- The Temporal pair (server and its database) of the architecture: not part of phase 1.
-- Reboot and Docker restart behaviour: not tested.
+- Temporal workers and the application's workflows: not part of this package. The Temporal server, its schema step and
+  its Postgres side are covered ("Temporal server", "Adding Temporal to an existing installation" and "Temporal in
+  backup and recovery").
+- The TLS proxy: no revocation list (a revoked id is refused from the next proxy start; a listed id works until its
+  certificate expires; replacing the CA ends all), no rate limit, no filtering by task queue name (it sees identity and
+  method only; not needed with one machine), and no native Linux Docker setup (the container reaches the
+  loopback-bound API through `host.docker.internal`, which is the host loopback only on Docker Desktop). The firewall
+  rule for the external address is the operator's.
+- Reboot and Docker restart behaviour of the Postgres container alone: not tested. The Temporal stack's restart and
+  reboot cases are tested ("Temporal server").
