@@ -13,6 +13,7 @@ import { installRig } from "./commands/install.js";
 import { setLanguage, showLanguage } from "./commands/language.js";
 import { createRealRuntime, readRealLanguage } from "./commands/real-runtime.js";
 import { readStatus } from "./commands/status.js";
+import { FACTORY_FLAGS, isFactoryAction, runFactoryCommand, type FactoryAction } from "./commands/factory.js";
 import { runRegistryCommand, type RegistryAction } from "./commands/registry.js";
 import { isSessionCommand, runSessionCommand } from "./commands/session.js";
 import { runExecCommand } from "./commands/exec.js";
@@ -59,6 +60,11 @@ const USAGE: string[] = [
 	"rig exec status <id> [--from <byte offset> [--wait <ms>]]",
 	"rig exec stop <id>",
 	"rig exec list",
+	"rig factory install [--rollback] [--no-autostart]",
+	"rig factory start",
+	"rig factory stop [--kill-agents]",
+	"rig factory status",
+	"rig factory diagnose",
 	"rig factory registry find <problem> <category> [options]",
 	"rig factory registry verdict <inquiry-id> <record-id> <verdict> [options]",
 	"rig factory registry propose <record-json>",
@@ -79,6 +85,7 @@ export type Command =
 	| { name: "info"; session: string }
 	| { name: "session"; subcommand: string; args: string[] }
 	| { name: "exec"; subcommand: string; args: string[] }
+	| { name: "factory"; action: FactoryAction; args: string[] }
 	| { name: "factory-registry"; action: RegistryAction; args: string[] }
 	| { name: "exec-runner"; id: string }
 	| { name: "update-step"; step: UpdateStep; owner: LockOwner };
@@ -112,7 +119,15 @@ export const parseCommand = (args: string[]): ParsedCommand => {
 	if (head === "factory" && rest[0] === "registry" && rest.length >= 2 && ["find", "verdict", "propose", "import"].includes(rest[1]!)) {
 		return { ok: true, command: { name: "factory-registry", action: rest[1] as RegistryAction, args: rest.slice(2) } };
 	}
-	if (head === "factory" && (rest[0] === "registry" || rest.length === 0)) return { ok: false, error: (messages) => messages.registry.usage() };
+	if (head === "factory" && isFactoryAction(rest[0])) {
+		const flags = FACTORY_FLAGS[rest[0]];
+		const args = rest.slice(1);
+		return args.every((argument) => flags.includes(argument)) && new Set(args).size === args.length
+			? { ok: true, command: { name: "factory", action: rest[0], args } }
+			: { ok: false, error: (messages) => messages.factory.usage() };
+	}
+	if (head === "factory" && rest[0] === "registry") return { ok: false, error: (messages) => messages.registry.usage() };
+	if (head === "factory" && rest.length === 0) return { ok: false, error: (messages) => messages.factory.usage() };
 	if (head === "exec-runner" && rest.length === 1) return { ok: true, command: { name: "exec-runner", id: rest[0] } };
 	if (head === "update-step") return parseUpdateStep(rest) ?? { ok: false, error: (messages) => messages.cli.usageUpdateStep() };
 	return { ok: false, error: (messages) => messages.cli.unknownCommand(args.join(" ")) };
@@ -181,6 +196,7 @@ const COMMAND_NAMES = {
 	"info": true,
 	"session": true,
 	"exec": true,
+	factory: true,
 	"factory-registry": true,
 	"exec-runner": true,
 	"update-step": true,
@@ -269,6 +285,8 @@ const execute = async (command: Command, context: CommandContext): Promise<Comma
 			return { kind: "json", result: await runSessionCommand(runtime, command.subcommand, command.args, context.writeProgress) };
 		case "exec":
 			return { kind: "json", result: await runExecCommand(runtime, command.subcommand, command.args) };
+		case "factory":
+			return { kind: "json", result: await runFactoryCommand(runtime, command, context.writeProgress) };
 		case "factory-registry":
 			return { kind: "json", result: await runRegistryCommand(runtime, command) };
 		case "exec-runner":

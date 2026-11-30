@@ -41,6 +41,19 @@ export const EXEC_INVALID = "exec-invalid";
 export const EXEC_IO = "exec-io";
 export const EXEC_UNAVAILABLE = "exec-unavailable";
 export const EXEC_LAUNCH = "exec-launch";
+export const FACTORY_NOT_INSTALLED = "factory-not-installed";
+export const FACTORY_NO_PREVIOUS = "factory-no-previous";
+export const FACTORY_UNPINNED = "factory-unpinned";
+export const FACTORY_CORRUPT = "factory-corrupt";
+export const FACTORY_INSTALL = "factory-install";
+export const FACTORY_GIT = "factory-git";
+export const FACTORY_NODE = "factory-node";
+export const FACTORY_LAUNCH = "factory-launch";
+export const FACTORY_STOP = "factory-stop";
+export const FACTORY_AUTOSTART = "factory-autostart";
+export const FACTORY_IO = "factory-io";
+// `rig factory stop --kill-agents` is about to kill these agent processes; data: {agents: [{pid}]}.
+export const PROGRESS_CODE_FACTORY_KILLING = "factory-killing";
 export const PROGRESS_CODE_SESSION_WAITING = "session-waiting";
 // An ending operation is starting its compaction step; no data.
 export const PROGRESS_CODE_SESSION_COMPACTING = "session-compacting";

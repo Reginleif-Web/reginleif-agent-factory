@@ -46,6 +46,7 @@ const FIXTURES: Record<string, Fixture> = {
 	"info": { success: ["info", "--session", SESSION_ID], failure: ["info", "--session", "missing-session"], failureSeeding: "installed", usage: ["info"] },
 	"session": { success: ["session", "list"], failure: null, failureSeeding: "none", usage: ["session", "unknown"] },
 	"exec": { success: ["exec", "list"], failure: ["exec", "stop", "../bad"], failureSeeding: "none", usage: ["exec", "unknown"] },
+	"factory": { success: ["factory", "status"], failure: ["factory", "start"], failureSeeding: "none", usage: ["factory", "status", "--bogus"] },
 	"factory-registry": { success: ["factory", "registry", "find", "a problem", "operations"], failure: ["factory", "registry", "import", "/missing/record.json"], failureSeeding: "none", usage: ["factory", "registry"] },
 	"exec-runner": { success: ["exec-runner", "test"], failure: ["exec-runner", "missing"], failureSeeding: "none", usage: ["exec-runner"] },
 	"update-step": { success: ["update-step", "apply", "10", "20"], failure: ["update-step", "apply", "10", "20"], failureSeeding: "installed", usage: ["update-step", "rollback", "10", "20"] },
