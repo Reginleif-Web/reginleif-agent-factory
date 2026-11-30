@@ -261,10 +261,13 @@ describe("a scratch server whose rules the tests set", () => {
 		const touched = await asPostgres(`touch -d 'now + 1 minute' ${dir}/data/pg_hba.conf`);
 		assert.equal(touched.code, 0, touched.stderr);
 	};
-	// The file, then a restart: the server really uses these rules.
+	// The file, then a restart: the server really uses these rules. The stop is immediate (SIGQUIT): the scratch server
+		// holds nothing worth keeping, so there is no shutdown checkpoint to wait for, and a slow disk or a stalled process
+		// cannot make the restart outlast pg_ctl's 60 s (a fast stop did, see the last test of this suite). The start after it
+		// replays the little WAL since the last checkpoint, which does not sync with fsync off.
 	const load = async (lines: readonly string[]): Promise<void> => {
 		await writeFile(lines);
-		const restarted = await asPostgres(`${PG_BIN}/pg_ctl -D ${dir}/data -w -l ${dir}/log restart >/dev/null`);
+		const restarted = await asPostgres(`${PG_BIN}/pg_ctl -D ${dir}/data -w -l ${dir}/log -m immediate restart >/dev/null`);
 		// On a failure the server log says which phase (shutdown checkpoint, start) took the time.
 		const log = restarted.code === 0 ? "" : `\n${(await asPostgres(`tail -n 30 ${dir}/log`)).stdout}`;
 		assert.equal(restarted.code, 0, restarted.stderr + restarted.stdout + log);
@@ -386,5 +389,21 @@ describe("a scratch server whose rules the tests set", () => {
 		const problems = await checkActiveHba(stack.container, { port: PORT });
 		assert.match(problems.join("\n"), /trust/);
 		assert.match((await wrongPassword("af_api")) ?? "", /accepted/);
+	});
+
+	// A full run once failed every test of this suite at about 60 s each with "server does not shut down": the first
+	// restart waited for a shutdown checkpoint that the busy disk held up for minutes, and each later restart signalled the
+	// same server that was still shutting down and waited another 60 s. A stopped checkpointer (SIGSTOP) is that stall
+	// without a disk: it never finishes a shutdown checkpoint. A restart that waited for the checkpoint fails here after
+	// pg_ctl's 60 s; the restart of this suite does not wait for it, so it passes (the postmaster kills a child that does
+	// not obey SIGQUIT after 5 s).
+	it("a restart does not wait for a shutdown checkpoint: a stalled checkpointer cannot hold the load up", async () => {
+		const held = await asPostgres(
+			`pid=$(head -n 1 ${dir}/data/postmaster.pid); ` +
+				`for d in /proc/[0-9]*; do if grep -qE "^PPid:[[:space:]]+$pid$" $d/status 2>/dev/null && tr "\\000" " " < $d/cmdline | grep -q checkpointer; then kill -STOP $(basename $d) && echo held; fi; done`,
+		);
+		assert.equal(held.stdout.trim(), "held", "the checkpointer of the scratch server must be found and stopped: " + held.stderr);
+		await load(INTENDED);
+		assert.deepEqual(await checkActiveHba(stack.container, { port: PORT }), []);
 	});
 });
