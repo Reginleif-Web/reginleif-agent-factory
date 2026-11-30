@@ -186,12 +186,31 @@ publication tail (the task is already final or already blocked there, so a repea
 for the database the same way without a state change. The wait has no attempt limit, because the database coming back is
 the only exit and no state change is possible without it. The timer is one `infraPace` (the schedule-to-close of
 `PersistTaskEvent`, at least one second) for the first round and doubles each round up to 16 paces (`BACKOFF_CAP_FACTOR`).
-Why a backoff: one failed round writes about 7 history events (workflow task, timer start and fire, local-activity
-markers), so a fixed one-second pace spends the server's 51,200-event limit in about two hours of outage, and every wait
-is a round trip to the Temporal server; the cap keeps the delay between the database coming back and the workflow noticing
-at 16 paces. The same wait serves the lifecycle and the decision handler; the schedule is behind the patch `infra-backoff`
-(a history recorded before it waited a fixed pace). A bug that is not an activity failure fails the workflow task, not the
-execution: Temporal retries the task, and the history stays replayable.
+Why a backoff: one failed round writes 6 history events (workflow task, timer start and fire, local-activity markers;
+measured, on top of a baseline of about 41), so the server's 51,200-event limit, which terminates the workflow, is spent in
+8,526 rounds: about 2.4 hours of outage at a fixed one-second pace, and about 38 hours at the 16-pace cap. A cap alone is a
+longer fuse, not a bound (the principle is that an outage of any length never ends a task workflow), so the wait stretches
+further once the history is under pressure (below). The same wait serves the lifecycle and the decision handler; the
+schedule is behind the patches `infra-backoff` (a history recorded before it waited a fixed pace) and `infra-stretch`.
+A bug that is not an activity failure fails the workflow task, not the execution: Temporal retries the task, and the
+history stays replayable.
+
+**Unbounded outage.** Waits in a parked driver roll over (Continue-As-New below) and so cost no history for good. Three
+waits are not parked: the decision handler's write of its outcome (it holds the mutex, and a handler in flight forbids
+the roll-over), the lifecycle's notice of an owner block, and the publication tail. A long outage would pile history on
+them with no way out. Their schedule therefore carries a second stage, the history-pressure stretch (`createBackoff` in
+`task-lifecycle.ts`, `historyPressed` in `rollover.ts`): once the history is pressed (the server suggests
+Continue-As-New, or `history.maxEvents` is passed) each further wait doubles beyond the 16-pace cap, at most
+`STRETCH_MAX_DOUBLINGS` (20) times, so the rounds that remain cost a vanishing share of the limit (about 120 events for
+all twenty doublings; one more doubling doubles the outage that fits). The stretch reads only `historyLength` and
+`continueAsNewSuggested`, which replay returns as recorded, and its patch is evaluated only when the history is pressed,
+so its marker appears only in histories that reached the pressure. Trade-off: under pressure the delay between the
+database coming back and the workflow noticing grows to about the length of the outage so far; the owner's decisions are
+not delayed by it where the driver is parked, and a decision handler waits for the database anyway. The count is checked
+by `task-infra-outage-unbounded.test.ts`: time skipping, `history.maxEvents` of 300 standing in for the server limit
+(the test server does not enforce 51,200), and an outage of 50 virtual minutes on the decision handler and on the owner's
+notice (the old schedule reaches about 1,100 events there, the new one stays within 540), plus a regression for the parked
+wait. The publication tail uses the same wait function and is not exercised separately.
 
 A data conflict (`StaleProjection`, `DedupeKeyConflict`: the write is refused because of what the rows say, not because the
 database is away) cannot cure itself: the memory never re-reads the row, and the BLOCKED commit carries the same stale
@@ -537,7 +556,7 @@ have nothing further to confirm and end `done` directly, as does `notify`.
 ## Continue-As-New
 
 Triggered when `continueAsNewSuggested` is true or `history.maxEvents` is passed, only at a quiet point: no activity in
-flight and `allHandlersFinished()`. A long `MonitorExecution` does not force it (heartbeats add no events). It carries:
+flight and `allHandlersFinished()`. A long `MonitorExecution` does not force it (heartbeats add no events). The waits that cannot roll over use the same pressure test to stretch their pause ("An exhausted activity never ends the workflow", unbounded outage). It carries:
 task id, status and flags (`pauseRequested`, `stopping`, `endUnconfirmed`, `resumeTo`, `blockKind`, `blockHandler`, `blockReason`),
 `revision`, `attempt`, `rework`, `autoFix`, current `executionId` and machine, worktree reference, `allowedAgents`,
 `handled` (decision ids and outcomes), dependency and child ids, the settings snapshot, `regulationVersionId`, budget used, the contract
@@ -620,8 +639,8 @@ continuation`.
 - Every release carries a deployment version (Worker Versioning); its general-availability status is to be checked
   (audit 8.5). Until confirmed, a code change on a live path uses `patched()`, removed by `deprecatePatch()` later.
   Live patch ids are the list `PATCHES` in `factory/workflows/patch-gate.ts`. Now: `decision-durable-outcome` (the
-  durable decision handler above) and `infra-backoff` (the wait schedule and the data-conflict notice of "An exhausted
-  activity never ends the workflow"). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
+  durable decision handler above), `infra-backoff` (the wait schedule and the data-conflict notice of "An exhausted
+  activity never ends the workflow") and `infra-stretch` (the history-pressure stretch of that wait). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
   drop the id from the list after the histories that carry it have closed.
 - Replay of saved histories (one per state path, from integration tests) runs against new code by hand before a release
   (there is no CI, see testing.md); a failed replay stops the release.

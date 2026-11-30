@@ -18,14 +18,16 @@ import { allTimeoutKeys, createActivityCatalog, type ActivityName } from "../con
 import { patchGate } from "./patch-gate.ts";
 import { stableId } from "./stable-id.ts";
 import { applyCell, memoryRefusal, resolveCell } from "./task-matrix.ts";
-import { DATA_CONFLICT_TYPES, DEPENDENCY_CYCLE, LIFECYCLE_SETTING_KEYS, NO_ELIGIBLE_AGENT, failureType, infraWaitOf, runLifecycle, type LifecycleControl, type LifecycleEvent, type LifecycleHost } from "./task-lifecycle.ts";
+import { DATA_CONFLICT_TYPES, DEPENDENCY_CYCLE, LIFECYCLE_SETTING_KEYS, NO_ELIGIBLE_AGENT, createBackoff, failureType, runLifecycle, type LifecycleControl, type LifecycleEvent, type LifecycleHost } from "./task-lifecycle.ts";
 import {
 	UPDATE_KINDS, isFinal, initialState, normalizeCarried, projectionOf,
 	type DecisionUpdateInput, type HandledOutcome, type TaskState, type TaskWorkflowInput, type UpdateKind,
 } from "./task-state.ts";
 
+import { HISTORY_MAX_EVENTS_KEY, historyPressed, maxEventsOf } from "./rollover.ts";
+
 /** Global settings key: the history length (events) at which the workflow continues as new; absent means only the server's suggestion counts. */
-export const HISTORY_MAX_EVENTS_KEY = "history.maxEvents";
+export { HISTORY_MAX_EVENTS_KEY };
 
 // Failure types that retrying cannot cure (the type is the name the activity's error carries over the wire).
 // StaleProjection: the row of `tasks` moved away from what this workflow decided against; a repeat reads the same row (decisions.ts).
@@ -95,8 +97,7 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 			ChooseBlockHandler: proxyLocalActivities<Pick<ControlActivities, "ChooseBlockHandler">>(optionsOf("ChooseBlockHandler")).ChooseBlockHandler,
 			CreateChildTasks: proxyLocalActivities<Pick<ControlActivities, "CreateChildTasks">>(optionsOf("CreateChildTasks")).CreateChildTasks,
 		};
-		const bound = settings[HISTORY_MAX_EVENTS_KEY];
-		maxEvents = typeof bound === "number" && Number.isFinite(bound) && bound > 0 ? bound : null;
+		maxEvents = maxEventsOf(settings);
 	};
 	const ready = bootstrap();
 	ready.catch(() => { /* the main loop awaits `ready` and surfaces the failure; this keeps the rejection handled meanwhile */ });
@@ -113,6 +114,7 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 	// pace, not turned into a failed Update: a failed Update is stored by its id and every redelivery gets the same failure, even when the
 	// event behind it committed (temporal.md "Operations"). A failure that retrying cannot cure (NON_RETRYABLE) still surfaces at once.
 	const durably = async <T>(work: () => Promise<T>): Promise<T> => {
+		const backoff = createBackoff(catalog as Catalog, maxEvents);
 		for (let round = 0; ; round += 1) {
 			try {
 				return await work();
@@ -120,7 +122,7 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 				const infra = error instanceof ActivityFailure || error instanceof ApplicationFailure;
 				const type = failureType(error);
 				if (!infra || (type !== null && NON_RETRYABLE.includes(type))) throw error;
-				await condition(() => false, infraWaitOf(catalog as Catalog, round));
+				await condition(() => false, backoff.wait(round));
 			}
 		}
 	};
@@ -254,7 +256,7 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 
 	// Continue-As-New is due on the server's suggestion or at the settings bound, and happens only at a quiet point:
 	// no handler running and, with the driver, the driver parked in a wait.
-	const due = (): boolean => (!decisionsOnly || handledHere > 0) && (workflowInfo().continueAsNewSuggested || (maxEvents !== null && workflowInfo().historyLength >= maxEvents));
+	const due = (): boolean => (!decisionsOnly || handledHere > 0) && historyPressed(maxEvents);
 	await condition(() => (decisionsOnly ? isFinal(state.status) : driverDone) || (due() && allHandlersFinished() && (decisionsOnly || parkedFlag)));
 	if (driverError !== null) throw driverError instanceof TemporalFailure ? new Error(`the task lifecycle ended in an unsettled activity failure: ${driverError.message}`) : driverError;
 	if (isFinal(state.status) || (!decisionsOnly && driverDone)) {

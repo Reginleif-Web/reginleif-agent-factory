@@ -82,14 +82,16 @@ const controlActivities = (outage: Outage) => {
 };
 
 /** Polls the `state` query; unlike a plain wait it fails at once when the workflow execution has ended, which is the defect under test. */
-const untilAlive = async (handle: WorkflowHandle, label: string, done: (state: TaskState) => boolean, stepMs = 1_100): Promise<TaskState> => {
+const untilAlive = async (handle: WorkflowHandle, label: string, done: (state: TaskState) => boolean, stepMs = PACE_MS + 100, withinMs = 2 * OUTAGE_MS): Promise<TaskState> => {
 	let last = null as TaskState | null;
-	for (let round = 0; round < 400; round += 1) {
+	for (let waited = 0; waited <= withinMs; waited += stepMs) {
 		const status = (await handle.describe()).status.name;
 		assert.equal(status, "RUNNING", `${label}: the workflow execution ended as ${status} (the last state was ${last?.status})`);
 		last = await handle.query(stateQuery);
 		if (done(last)) return last;
-		// The fake clock passes the workflow's pace timer (one second, the C of PersistTaskEvent below); no wall-clock wait.
+		// The fake clock passes the workflow's timer; no wall-clock wait. Every query is a full replay of the history (`maxCachedWorkflows: 0`,
+		// ~140 ms measured at ~300 events, against ~1 ms for a describe), so the step is the longest the workflow itself sleeps between two
+		// looks at the database: a shorter one only repeats replays that cannot see a change. The bound is virtual time, not a round count.
 		await env.sleep(stepMs);
 	}
 	assert.fail(`${label}: not reached, the last state was ${last?.status}`);
@@ -195,7 +197,7 @@ describe("waiting out an outage is bounded in history growth (temporal.md \"Retr
 		const machine = await Worker.create({ connection: env.nativeConnection, taskQueue: fakes.PrepareWorkspace.queue!, activities });
 		await control.runUntil(machine.runUntil((async () => {
 			const handle = await env.client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(taskId), args: [{ taskId }] });
-			await untilAlive(handle, "execution block", (s) => s.status === "BLOCKED" && s.blockKind === "execution", 5_000);
+			await untilAlive(handle, "execution block", (s) => s.status === "BLOCKED" && s.blockKind === "execution", BACKOFF_CAP_FACTOR * PACE_MS);
 			const events = (await handle.fetchHistory()).events?.length ?? 0;
 			// Rounds: the ramp (one pace, then doubling) plus the capped pace for the rest of the outage, plus the round that meets the recovery
 			// and the one in flight when the outage began. A fixed pace would ask OUTAGE_MS / pace times.
@@ -203,7 +205,7 @@ describe("waiting out an outage is bounded in history growth (temporal.md \"Retr
 			// The outage must have been lived through (a test that never meets it would pass for any schedule): the ramp alone is log2(cap) rounds.
 			assert.ok(outage.failed >= Math.log2(BACKOFF_CAP_FACTOR), `the outage was lived through: ${outage.failed} failed calls`);
 			assert.ok(outage.failed <= rounds, `the outage of ${OUTAGE_MS / 1000} s was asked again ${outage.failed} times, expected at most ${rounds}`);
-			// About 7 history events per round (task-lifecycle.ts BACKOFF_CAP_FACTOR) plus what the task writes around the outage.
+			// 6 history events per failed round measured (task-lifecycle.ts BACKOFF_CAP_FACTOR), allowance 8, plus what the task writes around the outage.
 			assert.ok(events <= rounds * 8 + EVENTS_AROUND, `the history holds ${events} events for ${outage.failed} failed rounds (limit ${rounds * 8 + EVENTS_AROUND})`);
 			await handle.terminate("test done");
 		})()));

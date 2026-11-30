@@ -5,7 +5,7 @@
 import { deprecatePatch, patched } from "@temporalio/workflow";
 
 /** Patch ids still in live histories. A lane adds an id here when it changes a live path, removes it after deprecation. */
-export const PATCHES = ["decision-durable-outcome", "infra-backoff"] as const satisfies readonly string[];
+export const PATCHES = ["decision-durable-outcome", "infra-backoff", "infra-stretch"] as const satisfies readonly string[];
 export type PatchId = (typeof PATCHES)[number] | (string & {});
 
 export interface PatchGate {

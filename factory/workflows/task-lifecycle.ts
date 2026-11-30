@@ -14,6 +14,7 @@ import type { ControlActivities } from "../control/activities/index.ts";
 import type { ActivityCatalog, ActivityName } from "../control/activity-catalog.ts";
 import { ATTEMPT_MAX_KEY, AUTO_FIX_MAX_KEY, REWORK_MAX_ROUNDS_KEY } from "../control/lifecycle-settings.ts";
 import { patchGate } from "./patch-gate.ts";
+import { historyPressed, INFRA_STRETCH_PATCH, maxEventsOf, STRETCH_MAX_DOUBLINGS } from "./rollover.ts";
 import { stableId } from "./stable-id.ts";
 import { blockTask, FORWARD_EXITS, moveTo } from "./task-matrix.ts";
 import type { BlockCause } from "../rights/blocks.ts";
@@ -112,18 +113,46 @@ export const DATA_CONFLICT_TYPES = ["StaleProjection", "DedupeKeyConflict"];
 /** Patch id of the backoff and of the data-conflict notice (patch-gate.ts): a history recorded before waited a fixed pace and sent no notice. */
 export const INFRA_BACKOFF_PATCH = "infra-backoff";
 /**
- * The wait doubles from one pace up to this many paces. Source: a probe of one failed PersistTaskEvent round writes about 7 history events
- * (workflow task, timer start and fire, local activity markers), so a fixed pace spends 51,200 events (the server's limit) in
- * 51,200 / 7 rounds; at the 1 s minimum pace that is about 2 hours. A cap of 16 paces cuts the growth to 7 events per 16 paces once the
- * ramp (1, 2, 4, 8 paces) is spent, and bounds the delay between the database coming back and the workflow noticing at 16 paces.
+ * The wait doubles from one pace up to this many paces. Source: a measured failed PersistTaskEvent round writes 6 history events (workflow
+ * task, timer start and fire, local activity markers; tests/task-infra-outage-unbounded.test.ts), on a baseline of 41, so a fixed pace spends
+ * the 51,200 events of the server's limit in 8,526 rounds, about 2.4 hours at the 1 s minimum pace. A cap of 16 paces cuts the growth to 6
+ * events per 16 paces once the ramp (1, 2, 4, 8 paces) is spent: 37.9 hours at the 1 s pace, and bounds the delay between the database coming
+ * back and the workflow noticing at 16 paces. A cap alone is a bound of days; the stretch below (`createBackoff`) removes it.
  */
 export const BACKOFF_CAP_FACTOR = 16;
 /** The round (0-based) from which a data conflict is announced: after the ramp 1 + 2 + 4 + 8 paces, so a conflict that a decision resolves in the meantime stays quiet. */
 export const CONFLICT_NOTICE_ROUND = Math.log2(BACKOFF_CAP_FACTOR);
 
-/** The wait before round `round` (0-based) of asking again after an exhausted activity: one pace, doubling up to BACKOFF_CAP_FACTOR paces; the old fixed pace for a history recorded before the patch. */
-export const infraWaitOf = (catalog: ActivityCatalog, round: number): number =>
-	infraPaceOf(catalog) * (patchGate.isNew(INFRA_BACKOFF_PATCH) ? Math.min(2 ** Math.min(round, 30), BACKOFF_CAP_FACTOR) : 1);
+export interface InfraBackoff {
+	/** The wait before round `round` (0-based) of asking again after an exhausted activity. */
+	readonly wait: (round: number) => number;
+	/** The database answered: the stretch starts over if the history is pressed again. */
+	readonly reset: () => void;
+}
+
+/**
+ * The wait of an infrastructure outage: one pace, doubling up to BACKOFF_CAP_FACTOR paces (the old fixed pace for a history recorded before
+ * the patch `infra-backoff`). A wait that no Continue-As-New can follow (a decision Update, the notice of a block, the publish tail) cannot
+ * start a new run, so once the history is pressed (`historyPressed`, the one predicate of Continue-As-New) each further wait doubles beyond
+ * the cap, at most STRETCH_MAX_DOUBLINGS times: the history then grows by about 6 events per round at ever longer intervals, and an outage
+ * of any length stays inside the server's limit. The price is the delay between the database coming back and the workflow noticing, which
+ * under pressure is about as long as the outage so far. The marker `infra-stretch` is recorded only when the pressure is met; a history
+ * without it replays the capped pace.
+ */
+export const createBackoff = (catalog: ActivityCatalog, maxEvents: number | null): InfraBackoff => {
+	let stretched = 0;
+	return {
+		wait: (round) => {
+			const pace = infraPaceOf(catalog);
+			if (!patchGate.isNew(INFRA_BACKOFF_PATCH)) return pace;
+			const capped = pace * Math.min(2 ** Math.min(round, 30), BACKOFF_CAP_FACTOR);
+			if (!historyPressed(maxEvents) || !patchGate.isNew(INFRA_STRETCH_PATCH)) return capped;
+			stretched = Math.min(stretched + 1, STRETCH_MAX_DOUBLINGS);
+			return capped * 2 ** stretched;
+		},
+		reset: () => { stretched = 0; },
+	};
+};
 
 const limitOf = (settings: Readonly<Record<string, unknown>>, key: string): number => {
 	const value = settings[key];
@@ -227,7 +256,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	 * operator gave the database writer: the schedule-to-close of PersistTaskEvent (else its start-to-close), at least one second,
 	 * so a database that is down costs one failed round per budget and not a busy loop. The wait is a workflow timer (durable).
 	 */
-	const infraWaitMs = (round: number): number => infraWaitOf(catalog, round);
+	const backoff = createBackoff(catalog, maxEventsOf(settings));
 
 	/**
 	 * A data conflict (StaleProjection, DedupeKeyConflict) cannot cure itself: the memory never re-reads the row, so the same write is refused
@@ -250,14 +279,16 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	/** One wait of round `round` after `error`: backs off, and announces a data conflict once the ramp is spent. `until` ends the wait early. */
 	const waitOut = async (round: number, error: unknown, until: () => boolean = () => false): Promise<void> => {
 		if (round >= CONFLICT_NOTICE_ROUND && DATA_CONFLICT_TYPES.includes(failureType(error) ?? "") && patchGate.isNew(INFRA_BACKOFF_PATCH)) await noticeConflict(error);
-		await condition(until, infraWaitMs(round));
+		await condition(until, backoff.wait(round));
 	};
 
 	/** Runs `work` again after each exhausted infra failure until it answers; a failure that retrying cannot cure (`invalid`) is not waited out. */
 	const durably = async <T>(work: () => Promise<T>): Promise<T> => {
 		for (let round = 0; ; round += 1) {
 			try {
-				return await work();
+				const answer = await work();
+				backoff.reset();
+				return answer;
 			} catch (error) {
 				if (!isInfra(error) || INVALID_TYPES.includes(failureType(error) ?? "")) throw error;
 				await waitOut(round, error);
@@ -932,6 +963,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		try {
 			const more = await step(s);
 			infraStreak = 0;
+			backoff.reset();
 			if (more) continue;
 		} catch (error) {
 			// A control activity out of retries (temporal.md class `infra`) ends the step, never the workflow: the task blocks `execution`.
