@@ -107,9 +107,12 @@ after(async () => {
 });
 
 /** A decisions-only TaskWorkflow of a fresh task (status CREATED), served by a Control Worker whose RecordDecisionOutcome follows `outage`. */
-const withTask = async (outage: Outage, body: (taskId: string, handle: WorkflowHandle) => Promise<void>, decisionsOnly = true): Promise<void> => {
+const withTask = async (outage: Outage, body: (taskId: string, handle: WorkflowHandle) => Promise<void>, options: { decisionsOnly?: boolean; seed?: (taskId: string) => Promise<void> } = {}): Promise<void> => {
+	const decisionsOnly = options.decisionsOnly ?? true;
 	const taskId = nextId();
 	await migratorRepo.tasks.create({ id: taskId, projectId: project, title: `recovery-${taskId}`, priority: 1 }, { id: nextId(), requirements: "test", acceptanceCriteria: [], constraints: {} });
+	// A row change a scenario needs before the workflow's first commit is made here, before the workflow exists: after the start it would race that commit.
+	await options.seed?.(taskId);
 	const control = await Worker.create({
 		connection: env.nativeConnection, taskQueue: CONTROL_QUEUE, workflowBundle: await controlBundle(),
 		activities: controlActivities(outage), enableNonLocalActivities: false, maxCachedWorkflows: 0,
@@ -218,8 +221,8 @@ describe("a lifecycle commit against a row that moved away from the state the wo
 	test("the write is refused and parks: the row keeps the newer status, no event is written, the workflow backs off, tells the owner once and keeps asking at the capped pace", async () => {
 		const outage: Outage = { failuresLeft: 0, failed: 0, persisted: 0 };
 		await withTask(outage, async (taskId, handle) => {
-			// The workflow's memory is CREATED; the row was moved to PAUSED (a transition the guard allows from CREATED) by something else before the first commit (temporal.md "Operations").
-			await migratorClient`UPDATE tasks SET status = 'PAUSED', resume_to = 'CREATED' WHERE id = ${taskId}`;
+			// The workflow's memory is CREATED; the row was moved to PAUSED (a transition the guard allows from CREATED) by something else before the first commit
+			// (temporal.md "Operations"). The move is seeded before the workflow starts (`seed` of withTask), so no commit of the workflow can land ahead of it.
 			// The infra pace of the lifecycle is the schedule-to-close of PersistTaskEvent: 7 s here (the beforeAll timeout settings), so a round of
 			// 8 s of fake time passes one pace. Two refused commits show that the workflow asked again and did not give up or overwrite.
 			// A data conflict cannot cure itself (the memory never re-reads the row), so the wait backs off 1, 2, 4, 8 paces and then the owner is told once.
@@ -236,7 +239,7 @@ describe("a lifecycle commit against a row that moved away from the state the wo
 			const lifecycleEvents = (await migratorClient<{ n: number }[]>`SELECT count(*)::int AS n FROM task_events WHERE task_id = ${taskId} AND dedupe_key LIKE 'lifecycle:%'`)[0]!.n;
 			assert.equal(lifecycleEvents, 0, "a refused write leaves no event behind");
 			assert.equal((await handle.query<TaskState, []>(stateQuery)).status, "CREATED", "the memory did not move on a refused write");
-		}, false);
+		}, { decisionsOnly: false, seed: async (taskId) => { await migratorClient`UPDATE tasks SET status = 'PAUSED', resume_to = 'CREATED' WHERE id = ${taskId}`; } });
 	});
 
 	// The decision waits out an outage of its outcome write with the same backoff as the lifecycle (temporal.md "Retry classes and limits"):
