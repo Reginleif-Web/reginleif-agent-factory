@@ -79,7 +79,11 @@ const fsRemovalPatterns = (names: string[]): RegExp[] => {
 		new RegExp(String.raw`\.\s*(?:${any})\b`, "g"),
 		new RegExp(String.raw`\[\s*["'\`](?:${any})["'\`]\s*\]`, "g"),
 		new RegExp(String.raw`\b(?:import|export)\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{[^}]*\b(?:${any})\b[^}]*\}\s*from\s*["'](?:node:)?fs(?:/promises)?["']`, "g"),
-		new RegExp(String.raw`\b(?:const|let|var)\s*\{[\s\S]*?\b(?:${any})\b[\s\S]*?\}\s*=`, "g"),
+		// The pattern stays inside one destructuring (one level of nesting, `{ promises: { rm } }`), so a remover word in a
+		// later statement is not read as part of an earlier, harmless destructuring.
+		// The lookahead requires one whole destructuring followed by "="; the scan then finds the name at its top level or
+		// inside one nested group, never past the destructuring's closing brace.
+		new RegExp(String.raw`\b(?:const|let|var)\s*(?=\{(?:[^{}]|\{[^{}]*\})*\}\s*=)\{(?:[^{}]|\{[^{}]*\})*?(?:\{[^{}]*?)?\b(?:${any})\b`, "g"),
 	];
 };
 
@@ -224,6 +228,8 @@ describe("removal guard", () => {
 			'import { readFile as read, rename } from "node:fs/promises";',
 			'const { readFile: read } = fs.promises;',
 			'import { rmdirSyncLike } from "./other.ts";',
+			// A harmless destructuring followed, statements later, by a remover word and another destructuring.
+			'const { files, missing } = closure(scripts);\n// no rm, here\nconst { a } = b;',
 		]) assert.deepEqual(removalSites("tests/x.ts", fine), [], fine);
 	});
 
