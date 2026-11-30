@@ -66,7 +66,8 @@ describe("backup and restore check", () => {
 			"INSERT INTO child SELECT g, 1 + g % 50 FROM generate_series(1, 200) g;",
 		].join("\n"));
 		good = await backup({ project: stack.project, target: join(work, "good") });
-		// The real command starts its own scratch server (about 40 s), so it runs while the in-process cases use the shared one;
+		// The real command starts its own scratch server (fsync on, production settings: 57 to 59 s measured inside a full run,
+		// its health wait is HEALTHY_BOUND_MS in deploy/lib.ts), so it runs while the in-process cases use the shared one;
 		// the test that reports its result awaits this promise (run() never rejects, so it cannot go unhandled).
 		cliCheck = checkCli(good.manifestPath);
 		scratch = await scratchStarting;
