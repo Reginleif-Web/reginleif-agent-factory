@@ -749,7 +749,7 @@ id, not by waiting ("Revoking").
 
    Without a queue gateway there is one live worker id: issuing a second is refused (the message names `revoke`) and
    writes nothing, because a second machine's certificate would be on the allowlist although its registration is
-   refused (D28). `--replaces <old id>` renews under a new id and revokes the old one in the same write.
+   refused (D28). `--replaces` followed by the old id renews under a new id and revokes the old one in the same write.
 
    A CA made before the allowlist existed has none, and the proxy refuses to start until it is written from the CA's
    registry (it names the ids issued since then, so a worker made earlier is issued again):

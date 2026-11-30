@@ -6,11 +6,11 @@
 // two node tools that default to the real project, and `git pull` is replaced by copying the deploy files of this revision
 // over the legacy ones (the update the pull makes).
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { freePort, run, runChecked, stackEnv, waitHealthy } from "../deploy/lib.ts";
-import { REPO_ROOT, RUN_LABEL_FILE, adaptCommand, commandsOf, docText, proofDefinition, psq, restrictDir, runPs } from "./doc-lib.ts";
+import { REPO_ROOT, RUN_LABEL_FILE, adaptCommand, commandsOf, docText, importClosure, proofDefinition, psq, restrictDir, runPs, scriptsOfDocs } from "./doc-lib.ts";
 import { Cleanups, newSecretsDir, trackedProject } from "./helpers.ts";
 import { composeUpFrom } from "./owned-docker.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
@@ -36,6 +36,21 @@ const writeLegacyTree = async (repo: string): Promise<void> => {
 		writeFileSync(target, await git("show", `${hash}:${file}`));
 	}
 	writeFileSync(join(repo, "factory", "package.json"), await git("show", "HEAD:factory/package.json"));
+	installDependencies(repo);
+};
+
+// The owner installed the node dependencies once (deployment.md, `npm --prefix factory install`; a pull does not bring them).
+// The fixture gets the packages that the scripts of the docs import, with the packages those need, read from the sources and
+// from the packages' own manifests, copied from this worktree's installed ones.
+const installDependencies = (repo: string): void => {
+	const modules = join(REPO_ROOT, "factory", "node_modules");
+	const wanted = [...importClosure(scriptsOfDocs(["deployment.md", "recovery.md"])).packages];
+	for (let i = 0; i < wanted.length; i++) {
+		const name = wanted[i] as string;
+		const manifest = JSON.parse(readFileSync(join(modules, name, "package.json"), "utf8")) as { dependencies?: Record<string, string> };
+		for (const dep of Object.keys(manifest.dependencies ?? {})) if (!wanted.includes(dep)) wanted.push(dep);
+		cpSync(join(modules, name), join(repo, "factory", "node_modules", name), { recursive: true });
+	}
 };
 
 interface Fixture {
@@ -126,10 +141,12 @@ const stepsOf = (text: string, fixture: Fixture): string[] =>
 
 const upgradeSteps = (fixture: Fixture): string[] => {
 	const steps = stepsOf(part("Upgrade, in this order:", ROLLBACK), fixture);
-	// `git pull` is the update; here the files of this revision are copied over the legacy ones.
+	// `git pull` is the update: it brings the whole factory tree of this revision, not only the deploy directory (the doc's
+	// commands run scripts of db/, api/ and lib/ too, e.g. restore-check.ts imports db/migrate.ts), so the whole tree is
+	// copied over the legacy files. node_modules is left out: a pull does not bring it (installDependencies provides it).
 	const at = steps.findIndex((step) => step === "git pull --ff-only");
 	assert.ok(at >= 0, "the doc updates the repository with git pull");
-	steps[at] = `Copy-Item -Recurse -Force ${psq(`${REPO_ROOT}/factory/deploy/*`)} 'factory/deploy'`;
+	steps[at] = `Copy-Item -Recurse -Force (Get-ChildItem ${psq(`${REPO_ROOT}/factory`)} -Exclude node_modules).FullName 'factory'`;
 	// The doc has the reader copy the `<UTC stamp>-<8 hex>` part of the name the backup command printed into $manifest; the
 	// rehearsal does the same reading, from that command's own output, and nothing else (never the newest file of the directory).
 	const backup = steps.findIndex((step) => /\bbackup\.ts\b/.test(step));
