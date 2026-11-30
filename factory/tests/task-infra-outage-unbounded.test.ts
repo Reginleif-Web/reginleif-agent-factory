@@ -65,7 +65,7 @@ const STEP_MS = 30_000;
 const EVENTS_PER_ROUND_MIN = 5;
 const EVENTS_PER_ROUND_MAX = 9;
 
-/** What the fake database does: `RecordDecisionOutcome`, `PersistTaskEvent` and `NotifyUser` fail while their own clock says "down". */
+/** What the fake database does: `RecordDecisionOutcome`, `PersistTaskEvent` and `NotifyUser` fail while their own clock reports the state down. */
 interface Outage {
 	/** RecordDecisionOutcome fails this many more calls, or (when `decisionMs` is set) from its first call for that many virtual ms. */
 	failuresLeft: number; failed: number; decisionMs?: number; decisionUntil?: number;

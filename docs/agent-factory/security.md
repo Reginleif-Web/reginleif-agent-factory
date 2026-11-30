@@ -130,7 +130,7 @@ proxy, with the few calls its allowlist gives them.
 | Secret | Where it lives | Rotation |
 |---|---|---|
 | API tokens | hash in PostgreSQL; plain value shown once | owner creates a new token, old one revoked; two valid at once during a short overlap |
-| Worker certificate and key | Windows credential storage on the PC, restricted files on the server | issue a new one for a new id with `--replaces <old id>` (the old id leaves the allowlist in the same write) and restart the worker (see Revoking a worker certificate below) |
+| Worker certificate and key | Windows credential storage on the PC, restricted files on the server | issue a new one for a new id with `--replaces worker-1` naming the old id (the old id leaves the allowlist in the same write) and restart the worker (see Revoking a worker certificate below) |
 | Temporal CA and server certificates | server files, restricted rights | planned reissue before expiry; the expiry date is checked by diagnose |
 | PostgreSQL passwords (two accounts) | server secret files, never in Compose text | change on the server, restart the two consumers |
 | Hub per-client key | PC, restricted file | regenerate, restart hub and client |
@@ -153,7 +153,7 @@ allowlist. `certs.ts` keeps a registry of the ids it issued (`workers.json`, in 
 - A credential grants only what its registration allows. The proxy cannot bind a certificate to its own queue, and a
   second machine is refused at registration (409 `queue_isolation_required`, D28, T26); so without a queue gateway
   `certs.ts` keeps at most one live id: issuing a second is refused, naming `revoke`, and writes nothing, and `allowlist`
-  refuses a registry that holds two. `worker --replaces <old id>` renews under a new id and revokes the old one in the
+  refuses a registry that holds two. `worker --replaces worker-1` (the old id) renews under a new id and revokes the old one in the
   same write. A queue gateway is declared in `workers.json` (`queueGateway`, set by `declareQueueGateway`; there is no
   command yet) and lifts the rule.
 - `revoke --id <id>` removes the id from the allowlist and keeps it in the registry as revoked: that id is never issued

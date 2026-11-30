@@ -749,7 +749,7 @@ id, not by waiting ("Revoking").
 
    Without a queue gateway there is one live worker id: issuing a second is refused (the message names `revoke`) and
    writes nothing, because a second machine's certificate would be on the allowlist although its registration is
-   refused (D28). `--replaces <old id>` renews under a new id and revokes the old one in the same write.
+   refused (D28). `--replaces worker-1` (the id being replaced) renews under a new id and revokes that old one in the same write.
 
    A CA made before the allowlist existed has none, and the proxy refuses to start until it is written from the CA's
    registry (it names the ids issued since then, so a worker made earlier is issued again):
@@ -790,7 +790,8 @@ certificate identity, the method, the HTTP status and the gRPC status (`docker c
 **Rotation.** The proxy reads its files once, at the start; a changed file takes effect with
 the "Start" line run again with `--force-recreate` added before `proxy` (and the same proof).
 A worker certificate is renewed before its 90 days end: issue a new one under a new id and copy it to the worker
-machine with `proxy-certs -- worker ... --id <new id> --out <dir> --replaces <old id>`: the old id leaves the allowlist in
+machine with `npm --prefix factory run proxy-certs -- worker --dir "$secrets/proxy" --id worker-2 --out "$secrets/worker-2" --replaces worker-1`
+(`worker-1` is the old id, `worker-2` the new one): the old id leaves the allowlist in
 the same write and stops being accepted at the proxy restart. An id is never issued twice: a revoked id stays in the registry. The server certificate
 is renewed before its year ends (remove the old `server.*` files and issue it again); clients that pin `ca.crt` need no
 change while the CA stays.
