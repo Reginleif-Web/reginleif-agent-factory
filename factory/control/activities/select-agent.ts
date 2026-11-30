@@ -45,6 +45,6 @@ export const SelectAgent = async (deps: SelectAgentDeps, { taskId, attempt }: Se
 	const row = await deps.taskEvents.persist({
 		id: stableId("event", taskId, dedupeKey), taskId, runId: null, eventType: ROUTED_EVENT, actorType: "workflow", actorId: null,
 		payload: decision, correlationId: null, dedupeKey,
-	});
+		}, undefined, { adoptStored: true });
 	return settle(row.payload as RoutingDecision);
 };

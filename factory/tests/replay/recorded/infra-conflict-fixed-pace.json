@@ -1,0 +1,1892 @@
+{
+  "events": [
+    {
+      "eventId": "1",
+      "eventTime": "2026-11-29T19:32:16.123Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+      "workflowExecutionStartedEventAttributes": {
+        "workflowType": {
+          "name": "TaskWorkflow"
+        },
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZWNpc2lvbnNPbmx5IjpmYWxzZX0="
+            }
+          ]
+        },
+        "workflowExecutionTimeout": "315360000s",
+        "workflowRunTimeout": "315360000s",
+        "workflowTaskTimeout": "10s",
+        "originalExecutionRunId": "801d90f1-a3e4-45ba-99ba-1cffaa469203",
+        "identity": "9652@PC-MIKHAIL",
+        "firstExecutionRunId": "801d90f1-a3e4-45ba-99ba-1cffaa469203",
+        "attempt": 1,
+        "firstWorkflowTaskBackoff": "0s",
+        "header": {}
+      }
+    },
+    {
+      "eventId": "2",
+      "eventTime": "2026-11-29T19:32:16.123Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "3",
+      "eventTime": "2026-11-29T19:32:16.123Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "2",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "311"
+      }
+    },
+    {
+      "eventId": "4",
+      "eventTime": "2026-11-29T19:32:16.233Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "2",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {
+          "coreUsedFlags": [
+            4,
+            2,
+            3,
+            1
+          ],
+          "sdkName": "temporal-typescript",
+          "sdkVersion": "1.27.0"
+        },
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "5",
+      "eventTime": "2026-11-29T19:32:16.233Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJhY3QuUHJlcGFyZVRhc2suUyI6NywiYWN0LlByZXBhcmVUYXNrLkMiOjcsImFjdC5SZXNvbHZlRGVwZW5kZW5jaWVzLlMiOjcsImFjdC5SZXNvbHZlRGVwZW5kZW5jaWVzLkMiOjcsImFjdC5TZWxlY3RBZ2VudC5TIjo3LCJhY3QuU2VsZWN0QWdlbnQuQyI6NywiYWN0LlJlYWREZWNpc2lvbi5TIjo3LCJhY3QuUmVhZERlY2lzaW9uLkMiOjcsImFjdC5SZWNvcmREZWNpc2lvbk91dGNvbWUuUyI6NywiYWN0LlJlY29yZERlY2lzaW9uT3V0Y29tZS5DIjo3LCJhY3QuUGVyc2lzdFRhc2tFdmVudC5TIjo3LCJhY3QuUGVyc2lzdFRhc2tFdmVudC5DIjo3LCJhY3QuTm90aWZ5VXNlci5TIjo3LCJhY3QuTm90aWZ5VXNlci5DIjo3LCJhY3QuQ3JlYXRlQ2hpbGRUYXNrcy5TIjo3LCJhY3QuQ3JlYXRlQ2hpbGRUYXNrcy5DIjo3LCJhY3QuUmVxdWVzdFJldmlldy5TIjo3LCJhY3QuUmVxdWVzdFJldmlldy5DIjo3LCJhY3QuUmVjb3JkUnVuLlMiOjcsImFjdC5SZWNvcmRSdW4uQyI6NywiYWN0LlJlY29yZFJldmlldy5TIjo3LCJhY3QuUmVjb3JkUmV2aWV3LkMiOjcsImFjdC5Mb2FkU2V0dGluZ3MuUyI6NywiYWN0LlJlY29yZFByZWNlZGVudC5TIjo3LCJhY3QuUmVjb3JkUHJlY2VkZW50LkMiOjcsImFjdC5Bc2tRdWVzdGlvbkdhdGUuUyI6NywiYWN0LkFza1F1ZXN0aW9uR2F0ZS5DIjo3LCJhY3QuQ2hvb3NlQmxvY2tIYW5kbGVyLlMiOjcsImFjdC5DYXB0dXJlUmVndWxhdGlvblZlcnNpb24uUyI6NywiYWN0LkNhcHR1cmVSZWd1bGF0aW9uVmVyc2lvbi5DIjo3LCJhY3QuUHJlcGFyZVdvcmtzcGFjZS5TIjo3LCJhY3QuUHJlcGFyZVdvcmtzcGFjZS5RIjo3LCJhY3QuUHJlcGFyZVdvcmtzcGFjZS5DIjo3LCJhY3QuSW5zcGVjdFdvcmtzcGFjZS5TIjo3LCJhY3QuSW5zcGVjdFdvcmtzcGFjZS5RIjo3LCJhY3QuU3RhcnRBZ2VudEV4ZWN1dGlvbi5TIjo3LCJhY3QuU3RhcnRBZ2VudEV4ZWN1dGlvbi5RIjo3LCJhY3QuU3RhcnRBZ2VudEV4ZWN1dGlvbi5DIjo3LCJhY3QuTW9uaXRvckV4ZWN1dGlvbi5TIjo3LCJhY3QuTW9uaXRvckV4ZWN1dGlvbi5RIjo3LCJhY3QuTW9uaXRvckV4ZWN1dGlvbi5IIjo3LCJhY3QuU3RvcEV4ZWN1dGlvbi5TIjo3LCJhY3QuU3RvcEV4ZWN1dGlvbi5RIjo3LCJhY3QuU3RvcEV4ZWN1dGlvbi5DIjo3LCJhY3QuQ29sbGVjdFJlc3VsdHMuUyI6NywiYWN0LkNvbGxlY3RSZXN1bHRzLlEiOjcsImFjdC5Db2xsZWN0UmVzdWx0cy5DIjo3LCJhY3QuVXBsb2FkUmVzdWx0cy5TIjo3LCJhY3QuVXBsb2FkUmVzdWx0cy5RIjo3LCJhY3QuVXBsb2FkUmVzdWx0cy5DIjo3LCJhY3QuUnVuQXV0b21hdGVkQ2hlY2tzLlMiOjcsImFjdC5SdW5BdXRvbWF0ZWRDaGVja3MuUSI6NywiYWN0LlJ1bkF1dG9tYXRlZENoZWNrcy5IIjo3LCJhY3QuUHVibGlzaEFydGlmYWN0cy5TIjo3LCJhY3QuUHVibGlzaEFydGlmYWN0cy5RIjo3LCJhY3QuUHVibGlzaEFydGlmYWN0cy5DIjo3LCJhY3QuQ2xlYW51cFdvcmtzcGFjZS5TIjo3LCJhY3QuQ2xlYW51cFdvcmtzcGFjZS5RIjo3LCJhY3QuUnVuR3B1Sm9iLlMiOjcsImFjdC5SdW5HcHVKb2IuUSI6NywiYWN0LlJ1bkdwdUpvYi5IIjo3LCJhY3QuUmVjb25jaWxlTWFjaGluZS5TIjo3LCJhY3QuTWFjaGluZUxpdmVuZXNzLlMiOjd9"
+              }
+            ]
+          },
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjEsImF0dGVtcHQiOjEsImFjdGl2aXR5X2lkIjoiMSIsImFjdGl2aXR5X3R5cGUiOiJMb2FkU2V0dGluZ3MiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzYsIm5hbm9zIjoxNDcyODA2MDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzYsIm5hbm9zIjoxNjk0OTMwMDB9LCJhY3RpdmF0aW9uX2luZGV4IjoxfQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "3"
+      }
+    },
+    {
+      "eventId": "6",
+      "eventTime": "2026-11-29T19:32:16.233Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          },
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjIsImF0dGVtcHQiOjEsImFjdGl2aXR5X2lkIjoiMiIsImFjdGl2aXR5X3R5cGUiOiJQcmVwYXJlVGFzayIsImNvbXBsZXRlX3RpbWUiOnsic2Vjb25kcyI6MTc5NTk4MDczNiwibmFub3MiOjE1NDMzNTcwMH0sImJhY2tvZmYiOm51bGwsIm9yaWdpbmFsX3NjaGVkdWxlX3RpbWUiOnsic2Vjb25kcyI6MTc5NTk4MDczNiwibmFub3MiOjIwMTY0NjcwMH0sImFjdGl2YXRpb25faW5kZXgiOjJ9"
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "3"
+      }
+    },
+    {
+      "eventId": "7",
+      "eventTime": "2026-11-29T19:32:16.233Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjMsImF0dGVtcHQiOjEsImFjdGl2aXR5X2lkIjoiMyIsImFjdGl2aXR5X3R5cGUiOiJQZXJzaXN0VGFza0V2ZW50IiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6MTY1MzA4MTAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6MjEzMDE0MjAwfSwiYWN0aXZhdGlvbl9pbmRleCI6M30="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "3",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "8",
+      "eventTime": "2026-11-29T19:32:16.233Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "1",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "3"
+      }
+    },
+    {
+      "eventId": "9",
+      "eventTime": "2026-11-29T19:32:23.233Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "1",
+        "startedEventId": "8"
+      }
+    },
+    {
+      "eventId": "10",
+      "eventTime": "2026-11-29T19:32:23.233Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "11",
+      "eventTime": "2026-11-29T19:32:23.233Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "10",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "5071"
+      }
+    },
+    {
+      "eventId": "12",
+      "eventTime": "2026-11-29T19:32:23.270Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "10",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "13",
+      "eventTime": "2026-11-29T19:32:23.270Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          },
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjQsImF0dGVtcHQiOjEsImFjdGl2aXR5X2lkIjoiNCIsImFjdGl2aXR5X3R5cGUiOiJQcmVwYXJlVGFzayIsImNvbXBsZXRlX3RpbWUiOnsic2Vjb25kcyI6MTc5NTk4MDc0MywibmFub3MiOjIzOTI3NTkwMH0sImJhY2tvZmYiOm51bGwsIm9yaWdpbmFsX3NjaGVkdWxlX3RpbWUiOnsic2Vjb25kcyI6MTc5NTk4MDczNiwibmFub3MiOjI1MjY3MjEwMH0sImFjdGl2YXRpb25faW5kZXgiOjF9"
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "11"
+      }
+    },
+    {
+      "eventId": "14",
+      "eventTime": "2026-11-29T19:32:23.270Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjUsImF0dGVtcHQiOjEsImFjdGl2aXR5X2lkIjoiNSIsImFjdGl2aXR5X3R5cGUiOiJQZXJzaXN0VGFza0V2ZW50IiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzQzLCJuYW5vcyI6MjQ0NzgzMTAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6MjYyMDU2NjAwfSwiYWN0aXZhdGlvbl9pbmRleCI6Mn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "11",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "15",
+      "eventTime": "2026-11-29T19:32:23.270Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "2",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "11"
+      }
+    },
+    {
+      "eventId": "16",
+      "eventTime": "2026-11-29T19:32:30.271Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "2",
+        "startedEventId": "15"
+      }
+    },
+    {
+      "eventId": "17",
+      "eventTime": "2026-11-29T19:32:30.271Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "18",
+      "eventTime": "2026-11-29T19:32:30.271Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "17",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "7813"
+      }
+    },
+    {
+      "eventId": "19",
+      "eventTime": "2026-11-29T19:32:30.317Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "17",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "20",
+      "eventTime": "2026-11-29T19:32:30.317Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjYsImF0dGVtcHQiOjEsImFjdGl2aXR5X2lkIjoiNiIsImFjdGl2aXR5X3R5cGUiOiJQcmVwYXJlVGFzayIsImNvbXBsZXRlX3RpbWUiOnsic2Vjb25kcyI6MTc5NTk4MDc1MCwibmFub3MiOjI3NzUxMjkwMH0sImJhY2tvZmYiOm51bGwsIm9yaWdpbmFsX3NjaGVkdWxlX3RpbWUiOnsic2Vjb25kcyI6MTc5NTk4MDczNiwibmFub3MiOjI5NzIyMTMwMH0sImFjdGl2YXRpb25faW5kZXgiOjF9"
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "18"
+      }
+    },
+    {
+      "eventId": "21",
+      "eventTime": "2026-11-29T19:32:30.317Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjcsImF0dGVtcHQiOjEsImFjdGl2aXR5X2lkIjoiNyIsImFjdGl2aXR5X3R5cGUiOiJQZXJzaXN0VGFza0V2ZW50IiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzUwLCJuYW5vcyI6Mjg0ODMzNjAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6MzA2ODQ4NjAwfSwiYWN0aXZhdGlvbl9pbmRleCI6Mn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "18",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "22",
+      "eventTime": "2026-11-29T19:32:30.317Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "3",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "18"
+      }
+    },
+    {
+      "eventId": "23",
+      "eventTime": "2026-11-29T19:32:37.317Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "3",
+        "startedEventId": "22"
+      }
+    },
+    {
+      "eventId": "24",
+      "eventTime": "2026-11-29T19:32:37.317Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "25",
+      "eventTime": "2026-11-29T19:32:37.317Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "24",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "10556"
+      }
+    },
+    {
+      "eventId": "26",
+      "eventTime": "2026-11-29T19:32:37.368Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "24",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "27",
+      "eventTime": "2026-11-29T19:32:37.368Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          },
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjgsImF0dGVtcHQiOjEsImFjdGl2aXR5X2lkIjoiOCIsImFjdGl2aXR5X3R5cGUiOiJQcmVwYXJlVGFzayIsImNvbXBsZXRlX3RpbWUiOnsic2Vjb25kcyI6MTc5NTk4MDc1NywibmFub3MiOjMyMjgwNjAwMH0sImJhY2tvZmYiOm51bGwsIm9yaWdpbmFsX3NjaGVkdWxlX3RpbWUiOnsic2Vjb25kcyI6MTc5NTk4MDczNiwibmFub3MiOjM1Mzc4MDQwMH0sImFjdGl2YXRpb25faW5kZXgiOjF9"
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "25"
+      }
+    },
+    {
+      "eventId": "28",
+      "eventTime": "2026-11-29T19:32:37.368Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjksImF0dGVtcHQiOjEsImFjdGl2aXR5X2lkIjoiOSIsImFjdGl2aXR5X3R5cGUiOiJQZXJzaXN0VGFza0V2ZW50IiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzU3LCJuYW5vcyI6MzI4NTkzMTAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6MzYyMjU5NDAwfSwiYWN0aXZhdGlvbl9pbmRleCI6Mn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "25",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "29",
+      "eventTime": "2026-11-29T19:32:37.368Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "4",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "25"
+      }
+    },
+    {
+      "eventId": "30",
+      "eventTime": "2026-11-29T19:32:44.368Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "4",
+        "startedEventId": "29"
+      }
+    },
+    {
+      "eventId": "31",
+      "eventTime": "2026-11-29T19:32:44.368Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "32",
+      "eventTime": "2026-11-29T19:32:44.368Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "31",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "13299"
+      }
+    },
+    {
+      "eventId": "33",
+      "eventTime": "2026-11-29T19:32:44.420Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "31",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "34",
+      "eventTime": "2026-11-29T19:32:44.420Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          },
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjEwLCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjEwIiwiYWN0aXZpdHlfdHlwZSI6IlByZXBhcmVUYXNrIiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzY0LCJuYW5vcyI6MzcyODcwNjAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6NDA4NDUxMTAwfSwiYWN0aXZhdGlvbl9pbmRleCI6MX0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "32"
+      }
+    },
+    {
+      "eventId": "35",
+      "eventTime": "2026-11-29T19:32:44.420Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjExLCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjExIiwiYWN0aXZpdHlfdHlwZSI6IlBlcnNpc3RUYXNrRXZlbnQiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3NjQsIm5hbm9zIjozNzgwMjQ0MDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzYsIm5hbm9zIjo0MTU2MzUzMDB9LCJhY3RpdmF0aW9uX2luZGV4IjoyfQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "32",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "36",
+      "eventTime": "2026-11-29T19:32:44.420Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "5",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "32"
+      }
+    },
+    {
+      "eventId": "37",
+      "eventTime": "2026-11-29T19:32:51.420Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "5",
+        "startedEventId": "36"
+      }
+    },
+    {
+      "eventId": "38",
+      "eventTime": "2026-11-29T19:32:51.420Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "39",
+      "eventTime": "2026-11-29T19:32:51.420Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "38",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "16046"
+      }
+    },
+    {
+      "eventId": "40",
+      "eventTime": "2026-11-29T19:32:51.475Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "38",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "41",
+      "eventTime": "2026-11-29T19:32:51.475Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjEyLCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjEyIiwiYWN0aXZpdHlfdHlwZSI6IlByZXBhcmVUYXNrIiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzcxLCJuYW5vcyI6NDI1NjI3MzAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6NDY1MTQ0MjAwfSwiYWN0aXZhdGlvbl9pbmRleCI6MX0="
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "39"
+      }
+    },
+    {
+      "eventId": "42",
+      "eventTime": "2026-11-29T19:32:51.475Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjEzLCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjEzIiwiYWN0aXZpdHlfdHlwZSI6IlBlcnNpc3RUYXNrRXZlbnQiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3NzEsIm5hbm9zIjo0MzAyNTI0MDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzYsIm5hbm9zIjo0NzMxNDkyMDB9LCJhY3RpdmF0aW9uX2luZGV4IjoyfQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "39",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "43",
+      "eventTime": "2026-11-29T19:32:51.475Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "6",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "39"
+      }
+    },
+    {
+      "eventId": "44",
+      "eventTime": "2026-11-29T19:32:58.475Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "6",
+        "startedEventId": "43"
+      }
+    },
+    {
+      "eventId": "45",
+      "eventTime": "2026-11-29T19:32:58.475Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "46",
+      "eventTime": "2026-11-29T19:32:58.475Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "45",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "18793"
+      }
+    },
+    {
+      "eventId": "47",
+      "eventTime": "2026-11-29T19:32:58.534Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "45",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "48",
+      "eventTime": "2026-11-29T19:32:58.534Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjE0LCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjE0IiwiYWN0aXZpdHlfdHlwZSI6IlByZXBhcmVUYXNrIiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzc4LCJuYW5vcyI6NDc5ODQyNjAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6NTI3ODMxOTAwfSwiYWN0aXZhdGlvbl9pbmRleCI6MX0="
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "46"
+      }
+    },
+    {
+      "eventId": "49",
+      "eventTime": "2026-11-29T19:32:58.534Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjE1LCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjE1IiwiYWN0aXZpdHlfdHlwZSI6IlBlcnNpc3RUYXNrRXZlbnQiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3NzgsIm5hbm9zIjo0ODQzNjk4MDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzYsIm5hbm9zIjo1MzQ5NDAwMDB9LCJhY3RpdmF0aW9uX2luZGV4IjoyfQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "46",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "50",
+      "eventTime": "2026-11-29T19:32:58.534Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "7",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "46"
+      }
+    },
+    {
+      "eventId": "51",
+      "eventTime": "2026-11-29T19:33:05.534Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "7",
+        "startedEventId": "50"
+      }
+    },
+    {
+      "eventId": "52",
+      "eventTime": "2026-11-29T19:33:05.534Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "53",
+      "eventTime": "2026-11-29T19:33:05.534Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "52",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "21541"
+      }
+    },
+    {
+      "eventId": "54",
+      "eventTime": "2026-11-29T19:33:05.604Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "52",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "55",
+      "eventTime": "2026-11-29T19:33:05.604Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjE2LCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjE2IiwiYWN0aXZpdHlfdHlwZSI6IlByZXBhcmVUYXNrIiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzg1LCJuYW5vcyI6NTM4Mzg5MTAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6NTk4MTE5NTAwfSwiYWN0aXZhdGlvbl9pbmRleCI6MX0="
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "53"
+      }
+    },
+    {
+      "eventId": "56",
+      "eventTime": "2026-11-29T19:33:05.604Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjE3LCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjE3IiwiYWN0aXZpdHlfdHlwZSI6IlBlcnNpc3RUYXNrRXZlbnQiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3ODUsIm5hbm9zIjo1NDI1MDc0MDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzYsIm5hbm9zIjo2MDQ3NjUxMDB9LCJhY3RpdmF0aW9uX2luZGV4IjoyfQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "53",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "57",
+      "eventTime": "2026-11-29T19:33:05.604Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "8",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "53"
+      }
+    },
+    {
+      "eventId": "58",
+      "eventTime": "2026-11-29T19:33:12.604Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "8",
+        "startedEventId": "57"
+      }
+    },
+    {
+      "eventId": "59",
+      "eventTime": "2026-11-29T19:33:12.604Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "60",
+      "eventTime": "2026-11-29T19:33:12.605Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "59",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "24289"
+      }
+    },
+    {
+      "eventId": "61",
+      "eventTime": "2026-11-29T19:33:12.683Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "59",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "62",
+      "eventTime": "2026-11-29T19:33:12.683Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjE4LCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjE4IiwiYWN0aXZpdHlfdHlwZSI6IlByZXBhcmVUYXNrIiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzkyLCJuYW5vcyI6NjEwNDcwNDAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6Njc4NjM3ODAwfSwiYWN0aXZhdGlvbl9pbmRleCI6MX0="
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "60"
+      }
+    },
+    {
+      "eventId": "63",
+      "eventTime": "2026-11-29T19:33:12.683Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjE5LCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjE5IiwiYWN0aXZpdHlfdHlwZSI6IlBlcnNpc3RUYXNrRXZlbnQiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3OTIsIm5hbm9zIjo2MTU0MDUwMDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzYsIm5hbm9zIjo2ODYzOTAyMDB9LCJhY3RpdmF0aW9uX2luZGV4IjoyfQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "60",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "64",
+      "eventTime": "2026-11-29T19:33:12.683Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "9",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "60"
+      }
+    },
+    {
+      "eventId": "65",
+      "eventTime": "2026-11-29T19:33:19.683Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "9",
+        "startedEventId": "64"
+      }
+    },
+    {
+      "eventId": "66",
+      "eventTime": "2026-11-29T19:33:19.683Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "67",
+      "eventTime": "2026-11-29T19:33:19.683Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "66",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "27037"
+      }
+    },
+    {
+      "eventId": "68",
+      "eventTime": "2026-11-29T19:33:19.765Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "66",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "69",
+      "eventTime": "2026-11-29T19:33:19.765Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          },
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjIwLCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjIwIiwiYWN0aXZpdHlfdHlwZSI6IlByZXBhcmVUYXNrIiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzk5LCJuYW5vcyI6Njg3OTU5NTAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6NzYxNjU3OTAwfSwiYWN0aXZhdGlvbl9pbmRleCI6MX0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "67"
+      }
+    },
+    {
+      "eventId": "70",
+      "eventTime": "2026-11-29T19:33:19.765Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjIxLCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjIxIiwiYWN0aXZpdHlfdHlwZSI6IlBlcnNpc3RUYXNrRXZlbnQiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3OTksIm5hbm9zIjo2OTMxNjk4MDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzYsIm5hbm9zIjo3Njk0NjgzMDB9LCJhY3RpdmF0aW9uX2luZGV4IjoyfQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "67",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "71",
+      "eventTime": "2026-11-29T19:33:19.765Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "10",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "67"
+      }
+    },
+    {
+      "eventId": "72",
+      "eventTime": "2026-11-29T19:33:26.765Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "10",
+        "startedEventId": "71"
+      }
+    },
+    {
+      "eventId": "73",
+      "eventTime": "2026-11-29T19:33:26.765Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "74",
+      "eventTime": "2026-11-29T19:33:26.765Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "73",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "29787"
+      }
+    },
+    {
+      "eventId": "75",
+      "eventTime": "2026-11-29T19:33:26.848Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "73",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "76",
+      "eventTime": "2026-11-29T19:33:26.848Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjIyLCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjIyIiwiYWN0aXZpdHlfdHlwZSI6IlByZXBhcmVUYXNrIiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwODA2LCJuYW5vcyI6NzY5NTg5MDAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6ODQ2NzU4OTAwfSwiYWN0aXZhdGlvbl9pbmRleCI6MX0="
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "74"
+      }
+    },
+    {
+      "eventId": "77",
+      "eventTime": "2026-11-29T19:33:26.848Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjIzLCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjIzIiwiYWN0aXZpdHlfdHlwZSI6IlBlcnNpc3RUYXNrRXZlbnQiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA4MDYsIm5hbm9zIjo3NzQwNzM4MDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzYsIm5hbm9zIjo4NTMzNDk2MDB9LCJhY3RpdmF0aW9uX2luZGV4IjoyfQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "74",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "78",
+      "eventTime": "2026-11-29T19:33:26.848Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "11",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "74"
+      }
+    },
+    {
+      "eventId": "79",
+      "eventTime": "2026-11-29T19:33:33.848Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "11",
+        "startedEventId": "78"
+      }
+    },
+    {
+      "eventId": "80",
+      "eventTime": "2026-11-29T19:33:33.848Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "81",
+      "eventTime": "2026-11-29T19:33:33.848Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "80",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "32537"
+      }
+    },
+    {
+      "eventId": "82",
+      "eventTime": "2026-11-29T19:33:33.941Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "80",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "83",
+      "eventTime": "2026-11-29T19:33:33.941Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          },
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjI0LCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjI0IiwiYWN0aXZpdHlfdHlwZSI6IlByZXBhcmVUYXNrIiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwODEzLCJuYW5vcyI6ODUyMTQyMzAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM2LCJuYW5vcyI6OTQwNjI0NTAwfSwiYWN0aXZhdGlvbl9pbmRleCI6MX0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "81"
+      }
+    },
+    {
+      "eventId": "84",
+      "eventTime": "2026-11-29T19:33:33.941Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjI1LCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjI1IiwiYWN0aXZpdHlfdHlwZSI6IlBlcnNpc3RUYXNrRXZlbnQiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA4MTMsIm5hbm9zIjo4NTY2ODUzMDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzYsIm5hbm9zIjo5NDYyMDEzMDB9LCJhY3RpdmF0aW9uX2luZGV4IjoyfQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "81",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "85",
+      "eventTime": "2026-11-29T19:33:33.941Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "12",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "81"
+      }
+    },
+    {
+      "eventId": "86",
+      "eventTime": "2026-11-29T19:33:40.941Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "12",
+        "startedEventId": "85"
+      }
+    },
+    {
+      "eventId": "87",
+      "eventTime": "2026-11-29T19:33:40.941Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "88",
+      "eventTime": "2026-11-29T19:33:40.941Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "87",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "35287"
+      }
+    },
+    {
+      "eventId": "89",
+      "eventTime": "2026-11-29T19:33:41.038Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "87",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "90",
+      "eventTime": "2026-11-29T19:33:41.038Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjI2LCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjI2IiwiYWN0aXZpdHlfdHlwZSI6IlByZXBhcmVUYXNrIiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwODIwLCJuYW5vcyI6OTQ1NzE4OTAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM3LCJuYW5vcyI6Mzg3OTg3MDB9LCJhY3RpdmF0aW9uX2luZGV4IjoxfQ=="
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "88"
+      }
+    },
+    {
+      "eventId": "91",
+      "eventTime": "2026-11-29T19:33:41.038Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjI3LCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjI3IiwiYWN0aXZpdHlfdHlwZSI6IlBlcnNpc3RUYXNrRXZlbnQiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA4MjAsIm5hbm9zIjo5NDk3ODU4MDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzcsIm5hbm9zIjo0NTQwODYwMH0sImFjdGl2YXRpb25faW5kZXgiOjJ9"
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "88",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "92",
+      "eventTime": "2026-11-29T19:33:41.038Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "13",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "88"
+      }
+    },
+    {
+      "eventId": "93",
+      "eventTime": "2026-11-29T19:33:48.038Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "13",
+        "startedEventId": "92"
+      }
+    },
+    {
+      "eventId": "94",
+      "eventTime": "2026-11-29T19:33:48.038Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "95",
+      "eventTime": "2026-11-29T19:33:48.038Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "94",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "38029"
+      }
+    },
+    {
+      "eventId": "96",
+      "eventTime": "2026-11-29T19:33:48.138Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "94",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "97",
+      "eventTime": "2026-11-29T19:33:48.138Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjI4LCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjI4IiwiYWN0aXZpdHlfdHlwZSI6IlByZXBhcmVUYXNrIiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwODI4LCJuYW5vcyI6NDI3NzQ1MDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzcsIm5hbm9zIjoxNDIyODc2MDB9LCJhY3RpdmF0aW9uX2luZGV4IjoxfQ=="
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "95"
+      }
+    },
+    {
+      "eventId": "98",
+      "eventTime": "2026-11-29T19:33:48.138Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjI5LCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjI5IiwiYWN0aXZpdHlfdHlwZSI6IlBlcnNpc3RUYXNrRXZlbnQiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA4MjgsIm5hbm9zIjo0NjUyODgwMH0sImJhY2tvZmYiOm51bGwsIm9yaWdpbmFsX3NjaGVkdWxlX3RpbWUiOnsic2Vjb25kcyI6MTc5NTk4MDczNywibmFub3MiOjE0ODQ4NzkwMH0sImFjdGl2YXRpb25faW5kZXgiOjJ9"
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "95",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "99",
+      "eventTime": "2026-11-29T19:33:48.138Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "14",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "95"
+      }
+    },
+    {
+      "eventId": "100",
+      "eventTime": "2026-11-29T19:33:55.138Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "14",
+        "startedEventId": "99"
+      }
+    },
+    {
+      "eventId": "101",
+      "eventTime": "2026-11-29T19:33:55.138Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "102",
+      "eventTime": "2026-11-29T19:33:55.138Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "101",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "40770"
+      }
+    },
+    {
+      "eventId": "103",
+      "eventTime": "2026-11-29T19:33:55.241Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "101",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "104",
+      "eventTime": "2026-11-29T19:33:55.241Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjMwLCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjMwIiwiYWN0aXZpdHlfdHlwZSI6IlByZXBhcmVUYXNrIiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwODM1LCJuYW5vcyI6MTQyODY0MTAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM3LCJuYW5vcyI6MjQ1NDI4NDAwfSwiYWN0aXZhdGlvbl9pbmRleCI6MX0="
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "102"
+      }
+    },
+    {
+      "eventId": "105",
+      "eventTime": "2026-11-29T19:33:55.241Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjMxLCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjMxIiwiYWN0aXZpdHlfdHlwZSI6IlBlcnNpc3RUYXNrRXZlbnQiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA4MzUsIm5hbm9zIjoxNDY0NTIzMDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzcsIm5hbm9zIjoyNTE5MTA4MDB9LCJhY3RpdmF0aW9uX2luZGV4IjoyfQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "102",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "106",
+      "eventTime": "2026-11-29T19:33:55.241Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "15",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "102"
+      }
+    },
+    {
+      "eventId": "107",
+      "eventTime": "2026-11-29T19:34:02.241Z",
+      "eventType": "EVENT_TYPE_TIMER_FIRED",
+      "timerFiredEventAttributes": {
+        "timerId": "15",
+        "startedEventId": "106"
+      }
+    },
+    {
+      "eventId": "108",
+      "eventTime": "2026-11-29T19:34:02.241Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "control",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "109",
+      "eventTime": "2026-11-29T19:34:02.241Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "108",
+        "identity": "9652@PC-MIKHAIL",
+        "historySizeBytes": "43513"
+      }
+    },
+    {
+      "eventId": "110",
+      "eventTime": "2026-11-29T19:34:02.360Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "108",
+        "identity": "9652@PC-MIKHAIL",
+        "binaryChecksum": "@temporalio/worker@1.27.0+0f8ae05e4ac5e3efbd04671bfce98ae9c05aad548b0f044e98061ad707cba840",
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "111",
+      "eventTime": "2026-11-29T19:34:02.360Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjMyLCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjMyIiwiYWN0aXZpdHlfdHlwZSI6IlByZXBhcmVUYXNrIiwiY29tcGxldGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwODQyLCJuYW5vcyI6MjQ3NjIwNzAwfSwiYmFja29mZiI6bnVsbCwib3JpZ2luYWxfc2NoZWR1bGVfdGltZSI6eyJzZWNvbmRzIjoxNzk1OTgwNzM3LCJuYW5vcyI6MzU2NzMyMDAwfSwiYWN0aXZhdGlvbl9pbmRleCI6MX0="
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJ0YXNrSWQiOiIyYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJyZXZpc2lvbiI6MSwicHJvamVjdElkIjoiMmIwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidGl0bGUiOiJyZWNvdmVyeS0yYjAwMDAwMC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAxMDAiLCJkZXNjcmlwdGlvbiI6bnVsbCwicHJpb3JpdHkiOjEsInJlcXVpcmVtZW50cyI6InRlc3QiLCJhY2NlcHRhbmNlQ3JpdGVyaWEiOltdLCJjb25zdHJhaW50cyI6e30sInJlcG9zaXRvcnlVcmwiOiJodHRwczovL2V4YW1wbGUuaW52YWxpZC9yZXBvLmdpdCIsImRlZmF1bHRCcmFuY2giOiJtYWluIn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "109"
+      }
+    },
+    {
+      "eventId": "112",
+      "eventTime": "2026-11-29T19:34:02.360Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "markerRecordedEventAttributes": {
+        "markerName": "core_local_activity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJzZXEiOjMzLCJhdHRlbXB0IjoxLCJhY3Rpdml0eV9pZCI6IjMzIiwiYWN0aXZpdHlfdHlwZSI6IlBlcnNpc3RUYXNrRXZlbnQiLCJjb21wbGV0ZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA4NDIsIm5hbm9zIjoyNTMxMTQ5MDB9LCJiYWNrb2ZmIjpudWxsLCJvcmlnaW5hbF9zY2hlZHVsZV90aW1lIjp7InNlY29uZHMiOjE3OTU5ODA3MzcsIm5hbm9zIjozNjgxNzg3MDB9LCJhY3RpdmF0aW9uX2luZGV4IjoyfQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "109",
+        "failure": {
+          "message": "task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided",
+          "source": "TypeScriptSDK",
+          "stackTrace": "StaleProjection: task 2b000000-0000-7000-8000-000000000100 row moved since the projection was decided\n    at projectTask (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:270:38)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/db/repo/decisions.ts:195:20\n    at async scope (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:260:18)\n    at async sql.begin (file:///E:/Github/reginleif-agent-factory-p3-ff/factory/node_modules/postgres/src/index.js:243:14)\n    at async PersistTaskEvent (file:///E:/Github/reginleif-agent-factory/.tmp/wt-4ca/factory/control/activities/persist-task-event.ts:30:17)\n    at async Activity.execute (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:108:20)\n    at async NativeConnection.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\connection.js:172:16)\n    at async Client.withAbortSignal (E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\client\\lib\\base-client.js:67:16)\n    at async E:\\Github\\reginleif-agent-factory-p3-ff\\factory\\node_modules\\@temporalio\\worker\\lib\\activity.js:174:32",
+          "applicationFailureInfo": {
+            "type": "StaleProjection"
+          }
+        }
+      }
+    },
+    {
+      "eventId": "113",
+      "eventTime": "2026-11-29T19:34:02.360Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "timerStartedEventAttributes": {
+        "timerId": "16",
+        "startToFireTimeout": "7s",
+        "workflowTaskCompletedEventId": "109"
+      }
+    }
+  ]
+}

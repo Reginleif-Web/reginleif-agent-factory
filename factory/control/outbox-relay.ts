@@ -110,6 +110,23 @@ const isNotFound = (error: unknown): boolean => (error as { name?: string } | nu
 // drizzle wraps a driver error in its own: the SQLSTATE sits on the error or on its cause.
 const isUniqueViolation = (error: unknown): boolean => [error, (error as { cause?: unknown } | null)?.cause].some((e) => (e as { code?: string } | null)?.code === "23505");
 
+/**
+ * The refusal code of an Update that failed with a data conflict the workflow does not retry: `StaleProjection` (the task row moved
+ * away from what the decision was decided against) or `DedupeKeyConflict` (an event key already holds other content). The SDK
+ * wraps the workflow's ApplicationFailure in WorkflowUpdateFailedError (`cause`); both are matched by name, so the relay needs no SDK import.
+ */
+export const dataConflictRefusal = (error: unknown): "stale_projection" | "dedupe_conflict" | undefined => {
+	if ((error as { name?: string } | null)?.name !== "WorkflowUpdateFailedError") return undefined;
+	switch ((error as { cause?: { type?: string } }).cause?.type) {
+		case "StaleProjection": return "stale_projection";
+		case "DedupeKeyConflict": return "dedupe_conflict";
+		default: return undefined;
+	}
+};
+
+// The states a decision is still waiting for its outcome in; the relay's write of a refusal is conditional on them (the first outcome wins).
+const UNRESOLVED = ["recorded", "delivering"] as const;
+
 export const createOutboxRelay = (options: RelayOptions) => {
 	const { repo, workflows, effects, owner } = options;
 	const timers = options.timers ?? realTimers;
@@ -122,7 +139,17 @@ export const createOutboxRelay = (options: RelayOptions) => {
 	const refuseClosed = async (decisionId: string): Promise<void> => {
 		const decision = await repo.decisions.get(decisionId);
 		if (!decision || decision.deliveryState === "applied" || decision.deliveryState === "refused") return;
-		await repo.decisions.updateDelivery(decisionId, { deliveryState: "refused", refusalReason: "task_closed", resolvedAt: clock() });
+		await repo.decisions.updateDelivery(decisionId, { deliveryState: "refused", refusalReason: "task_closed", resolvedAt: clock() }, UNRESOLVED);
+	};
+
+	// One open notice per dedup key (`notifications_open_dedup`): the unique violation of a second insert only means "already raised".
+	const notice = async (taskId: string | null, eventType: "retry_limit_exceeded" | "decision_refused", dedupKey: string): Promise<void> => {
+		const at = clock();
+		try {
+			await repo.notifications.create({ id: randomUUID(), taskId, eventType, state: "open", dedupKey, occurrences: 1, firstRaisedAt: at, lastRaisedAt: at });
+		} catch (error) {
+			if (!isUniqueViolation(error)) throw error;
+		}
 	};
 
 	const startWorkflow = async (row: Row): Promise<Verdict> => {
@@ -145,8 +172,21 @@ export const createOutboxRelay = (options: RelayOptions) => {
 			await refuseClosed(decision.id);
 			return { end: "done" };
 		}
-		if (decision.deliveryState === "recorded") await repo.decisions.updateDelivery(decision.id, { deliveryState: "delivering", deliveredAt: clock() });
-		await workflows.sendDecision(task.id, decision.kind!, decision.id);
+		// Conditional on the state the row was read in: a null means the workflow resolved the decision since the read, which is fine, the
+		// Update is still sent and returns the stored outcome (the relay never moves a decision back to `delivering`).
+		if (decision.deliveryState === "recorded") await repo.decisions.updateDelivery(decision.id, { deliveryState: "delivering", deliveredAt: clock() }, ["recorded"]);
+		try {
+			await workflows.sendDecision(task.id, decision.kind!, decision.id);
+		} catch (error) {
+			// An Update the workflow ended in a non-retryable data conflict (temporal.md "Refusal codes"): a repeat reads the same rows and
+			// fails the same way, so it is neither a delivery failure to retry (it would burn relay.maxAttempts and end `failed`, holding
+			// back the task's later rows) nor an `applied` outcome. The decision is resolved as refused, the owner is told, the row is done.
+			const code = dataConflictRefusal(error);
+			if (!code) throw error;
+			await notice(task.id, "decision_refused", `decision-refused:${decision.id}`);
+			await repo.decisions.updateDelivery(decision.id, { deliveryState: "refused", refusalReason: code, resolvedAt: clock() }, UNRESOLVED);
+			return { end: "done" };
+		}
 		return { end: "sent" };
 	};
 
@@ -185,14 +225,7 @@ export const createOutboxRelay = (options: RelayOptions) => {
 	// temporal.md "Retry limit": a row that cannot be delivered ends `failed`, and the owner is told once (dedup key per row). The
 	// notification comes first: a crash between the two leaves the row `pending`, its next try ends here again, and the second
 	// insert is the unique violation of `notifications_open_dedup`, which only means "already raised".
-	const raise = async (row: Row): Promise<void> => {
-		const at = clock();
-		try {
-			await repo.notifications.create({ id: randomUUID(), taskId: row.taskId, eventType: "retry_limit_exceeded", state: "open", dedupKey: `outbox-failed:${row.id}`, occurrences: 1, firstRaisedAt: at, lastRaisedAt: at });
-		} catch (error) {
-			if (!isUniqueViolation(error)) throw error;
-		}
-	};
+	const raise = (row: Row): Promise<void> => notice(row.taskId, "retry_limit_exceeded", `outbox-failed:${row.id}`);
 
 	const fail = async (row: Row, error: string, settings: RelaySettings): Promise<RowOutcome> => {
 		try {

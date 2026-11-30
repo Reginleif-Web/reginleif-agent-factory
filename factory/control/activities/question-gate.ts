@@ -66,7 +66,7 @@ export const createQuestionGate = (deps: QuestionGateDeps) => async (input: Ques
 		await deps.persistEvent({
 			id: eventId(`${input.taskId}|${dedupeKey}`), taskId: input.taskId, runId: input.runId, eventType: "registry_fail_open",
 			actorType: "workflow", actorId: null, payload: { inquiryId: event.inquiryId, reason: event.reason, timeoutMs },
-			correlationId: null, dedupeKey,
+			correlationId: null, dedupeKey, adoptStored: true,
 		});
 	}
 	return answer.pass ? { gated: true, pass: true, failedOpen: failOpens.length > 0 } : { gated: true, pass: false, records: answer.records };

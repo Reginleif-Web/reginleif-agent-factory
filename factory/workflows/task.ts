@@ -15,20 +15,27 @@ import {
 import type { ControlActivities } from "../control/activities/index.ts";
 import { TASK_CLOSED } from "../control/activities/refusal.ts";
 import { allTimeoutKeys, createActivityCatalog, type ActivityName } from "../control/activity-catalog.ts";
+import { patchGate } from "./patch-gate.ts";
 import { stableId } from "./stable-id.ts";
 import { applyCell, memoryRefusal, resolveCell } from "./task-matrix.ts";
-import { DEPENDENCY_CYCLE, LIFECYCLE_SETTING_KEYS, NO_ELIGIBLE_AGENT, runLifecycle, type LifecycleControl, type LifecycleEvent, type LifecycleHost } from "./task-lifecycle.ts";
+import { DATA_CONFLICT_TYPES, DEPENDENCY_CYCLE, LIFECYCLE_SETTING_KEYS, NO_ELIGIBLE_AGENT, createBackoff, failureType, runLifecycle, type LifecycleControl, type LifecycleEvent, type LifecycleHost } from "./task-lifecycle.ts";
 import {
 	UPDATE_KINDS, isFinal, initialState, normalizeCarried, projectionOf,
 	type DecisionUpdateInput, type HandledOutcome, type TaskState, type TaskWorkflowInput, type UpdateKind,
 } from "./task-state.ts";
 
+import { HISTORY_MAX_EVENTS_KEY, historyPressed, maxEventsOf } from "./rollover.ts";
+
 /** Global settings key: the history length (events) at which the workflow continues as new; absent means only the server's suggestion counts. */
-export const HISTORY_MAX_EVENTS_KEY = "history.maxEvents";
+export { HISTORY_MAX_EVENTS_KEY };
 
 // Failure types that retrying cannot cure (the type is the name the activity's error carries over the wire).
-const NON_RETRYABLE = ["DecisionNotFoundError", TASK_CLOSED, "UnknownTask", DEPENDENCY_CYCLE, NO_ELIGIBLE_AGENT];
+// StaleProjection: the row of `tasks` moved away from what this workflow decided against; a repeat reads the same row (decisions.ts).
+// DedupeKeyConflict: the key already names an event with other content; a repeat finds the same stored event.
+const NON_RETRYABLE = ["DecisionNotFoundError", TASK_CLOSED, "UnknownTask", DEPENDENCY_CYCLE, NO_ELIGIBLE_AGENT, ...DATA_CONFLICT_TYPES];
 const KIND_MISMATCH = "DecisionKindMismatch";
+// Patch id of the durable decision handler (memory follows the committed event at once, activities wait out an outage); see patch-gate.ts.
+const DECISION_DURABLE_PATCH = "decision-durable-outcome";
 // An applied decision whose stored event disagrees with what the memory now gives: the memory moved between the first run and this one.
 const DIVERGED = "DecisionReplayDiverged";
 
@@ -90,8 +97,7 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 			ChooseBlockHandler: proxyLocalActivities<Pick<ControlActivities, "ChooseBlockHandler">>(optionsOf("ChooseBlockHandler")).ChooseBlockHandler,
 			CreateChildTasks: proxyLocalActivities<Pick<ControlActivities, "CreateChildTasks">>(optionsOf("CreateChildTasks")).CreateChildTasks,
 		};
-		const bound = settings[HISTORY_MAX_EVENTS_KEY];
-		maxEvents = typeof bound === "number" && Number.isFinite(bound) && bound > 0 ? bound : null;
+		maxEvents = maxEventsOf(settings);
 	};
 	const ready = bootstrap();
 	ready.catch(() => { /* the main loop awaits `ready` and surfaces the failure; this keeps the rejection handled meanwhile */ });
@@ -102,6 +108,23 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 		const run = tail.then(body, body);
 		tail = run.catch(() => undefined);
 		return run;
+	};
+
+	// An activity of a decision that ran out of its own retries because the database or the worker was unreachable is asked again after one
+	// pace, not turned into a failed Update: a failed Update is stored by its id and every redelivery gets the same failure, even when the
+	// event behind it committed (temporal.md "Operations"). A failure that retrying cannot cure (NON_RETRYABLE) still surfaces at once.
+	const durably = async <T>(work: () => Promise<T>): Promise<T> => {
+		const backoff = createBackoff(catalog as Catalog, maxEvents);
+		for (let round = 0; ; round += 1) {
+			try {
+				return await work();
+			} catch (error) {
+				const infra = error instanceof ActivityFailure || error instanceof ApplicationFailure;
+				const type = failureType(error);
+				if (!infra || (type !== null && NON_RETRYABLE.includes(type))) throw error;
+				await condition(() => false, backoff.wait(round));
+			}
+		}
 	};
 
 	// An activity failure becomes a failure of the Update alone (a plain error would fail the workflow task and loop).
@@ -123,8 +146,12 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 			if (again !== undefined) return again;
 			await ready;
 			const { ReadDecision, RecordDecisionOutcome, PersistTaskEvent } = acts as DecisionActivities;
+			// A history recorded before this change replays the old handler: the memory follows after the outcome write, and an activity that
+			// ran out of retries fails the Update (temporal.md "Replay and versions"). New executions use the durable handler.
+			const durable = patchGate.isNew(DECISION_DURABLE_PATCH) ? durably : <T>(work: () => Promise<T>): Promise<T> => work();
+			const memoryFirst = durable === durably;
 			try {
-				const read = await ReadDecision({ decisionId });
+				const read = await durable(() => ReadDecision({ decisionId }));
 				if (read.kind !== kind || read.taskId !== state.taskId) throw ApplicationFailure.nonRetryable(`decision ${decisionId} is not a ${kind} of task ${state.taskId}`, KIND_MISMATCH);
 				// A decision whose effect a first run already committed (its event is stored): the rows and this memory are not checked against the
 				// effect again; the application repeats with the same keys and only the outcome and the memory are completed (D28).
@@ -137,22 +164,34 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 				if (replayed !== null && (cell === "R" || cell === "X")) throw ApplicationFailure.nonRetryable(`decision ${decisionId} is applied (${replayed.from} to ${replayed.to}) but this state refuses it`, DIVERGED);
 				if (refusal !== null || cell === "R" || cell === "X") {
 					outcome = { outcome: "refused", refusal: refusal ?? "not_allowed_in_state", status: state.status };
-					await RecordDecisionOutcome({ decisionId, outcome: "refused", refusalReason: outcome.refusal as string });
+					const refusalReason = outcome.refusal as string;
+					await durable(() => RecordDecisionOutcome({ decisionId, outcome: "refused", refusalReason }));
 				} else {
 					const applied = applyCell(state, kind, cell, read.payload);
 					next = applied.state;
 					if (replayed !== null && next.status !== replayed.to) throw ApplicationFailure.nonRetryable(`decision ${decisionId} was applied to ${replayed.to}, this state gives ${next.status}`, DIVERGED);
 					outcome = { outcome: "applied", refusal: null, status: next.status };
-					await PersistTaskEvent({
-						id: stableId("event", state.taskId, `decision:${decisionId}`), taskId: state.taskId, runId: null, eventType: `decision_${kind}`,
+					const before = state;
+					await durable(() => PersistTaskEvent({
+						id: stableId("event", before.taskId, `decision:${decisionId}`), taskId: before.taskId, runId: null, eventType: `decision_${kind}`,
 						actorType: read.actorId === null ? "system" : "owner", actorId: read.actorId,
-						payload: { decisionId, kind, from: state.status, to: next.status, effect: applied.effect, revision: next.revision },
+						payload: { decisionId, kind, from: before.status, to: next.status, effect: applied.effect, revision: next.revision },
 						correlationId: decisionId, dedupeKey: `decision:${decisionId}`,
-						projection: projectionOf(next),
-					});
+						projection: projectionOf(next), expect: projectionOf(before),
+					}));
+					// The event and the row are committed: the memory follows them at once, before the outcome write, so it never lags the row
+					// (every later write of this workflow is conditional on the memory, and a lagging memory would turn it into a stale write).
+					// The decision row is completed next; a failure there that only a repeat can cure is waited out, not turned into a failed Update.
+					if (memoryFirst) {
+						state = { ...next, handled: { ...next.handled, [decisionId]: outcome } };
+						handledHere += 1;
+						nudges += 1;
+						await durable(() => RecordDecisionOutcome({ decisionId, outcome: "applied" }));
+						return outcome;
+					}
 					await RecordDecisionOutcome({ decisionId, outcome: "applied" });
 				}
-				// The in-memory change is committed only after both writes: a failure above leaves the decision pending and retryable.
+				// A refusal changes no row: the memory takes it after the outcome write.
 				state = { ...next, handled: { ...next.handled, [decisionId]: outcome } };
 				handledHere += 1;
 				nudges += 1;
@@ -182,13 +221,13 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 			const { PersistTaskEvent } = acts as DecisionActivities;
 			const before = state;
 			const next = change === null ? before : change(before);
-			await PersistTaskEvent({
+			const input = {
 				id: stableId("event", before.taskId, `lifecycle:${before.eventSeq}`), taskId: before.taskId, runId: null, eventType: `lifecycle_${event.type}`,
-				actorType: "workflow", actorId: null,
+				actorType: "workflow" as const, actorId: null,
 				payload: { ...event.payload, from: before.status, to: next.status },
 				correlationId: `lifecycle-${before.taskId}`, dedupeKey: `lifecycle:${before.eventSeq}`,
-				...(change === null ? {} : { projection: projectionOf(next) }),
-			});
+			};
+			await (change === null ? PersistTaskEvent(input) : PersistTaskEvent({ ...input, projection: projectionOf(next), expect: projectionOf(before) }));
 			state = { ...next, eventSeq: before.eventSeq + 1 };
 			return true;
 		});
@@ -217,7 +256,7 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 
 	// Continue-As-New is due on the server's suggestion or at the settings bound, and happens only at a quiet point:
 	// no handler running and, with the driver, the driver parked in a wait.
-	const due = (): boolean => (!decisionsOnly || handledHere > 0) && (workflowInfo().continueAsNewSuggested || (maxEvents !== null && workflowInfo().historyLength >= maxEvents));
+	const due = (): boolean => (!decisionsOnly || handledHere > 0) && historyPressed(maxEvents);
 	await condition(() => (decisionsOnly ? isFinal(state.status) : driverDone) || (due() && allHandlersFinished() && (decisionsOnly || parkedFlag)));
 	if (driverError !== null) throw driverError instanceof TemporalFailure ? new Error(`the task lifecycle ended in an unsettled activity failure: ${driverError.message}`) : driverError;
 	if (isFinal(state.status) || (!decisionsOnly && driverDone)) {

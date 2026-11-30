@@ -67,8 +67,14 @@ export const fakeStore = (settings: Record<string, unknown> = {}) => {
 		notifications: notificationRepo,
 		tasks: { get: async (id: string) => tasks.get(id) },
 		decisions: {
-			get: async (id: string) => decisions.get(id),
-			updateDelivery: async (id: string, patch: Partial<FakeDecision>) => { const row = decisions.get(id); if (row) Object.assign(row, patch); return row ?? null; },
+			// A read is a snapshot (a later change of the row does not reach it), and the write honors `from` like the SQL does.
+			get: async (id: string) => { const row = decisions.get(id); return row ? { ...row } : undefined; },
+			updateDelivery: async (id: string, patch: Partial<FakeDecision>, from: readonly string[]) => {
+				const row = decisions.get(id);
+				if (!row || !from.includes(row.deliveryState)) return null;
+				Object.assign(row, patch);
+				return row;
+			},
 		},
 		settings: { snapshot: async (keys: readonly string[]) => Object.fromEntries(keys.filter((key) => key in settings).map((key) => [key, settings[key]])) },
 	} as unknown as RelayRepo;

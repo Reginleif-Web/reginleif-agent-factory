@@ -318,13 +318,28 @@ exists since 0001 to 0004. It refers to nothing in 0014.
   a requirement change is a revision) and `PersistTaskEvent` (status, `current_revision`, `workflow_run_id`,
   `block_kind`, `block_reason`, `block_handler`, `resume_to`, `pause_requested`, `stopping`, `end_unconfirmed`, `assigned_agent_id`,
   `completed_at`). Every update is `update ... set row_version = row_version + 1 where id = $1 and row_version = $2`;
-  zero rows is a conflict. The workflow writer (`PersistTaskEvent`, in the same transaction as the event) reads the row
-  without a lock; a row that already equals the projection is left alone (a replay of the same write), otherwise it
-  updates under that `row_version`. On a conflict it re-reads once. When a column it owns changed between the two reads
-  (a newer status, revision or block), or the second attempt conflicts too, it throws the retryable
-  `TaskRowConflictError`; the transaction rolls back, so the event is not left without its projection and the retry of
-  the local activity repeats the whole write against the newer row. It never overwrites a newer status. An API
-  client sends the version it read (`If-Match`) and gets `409 version_conflict` otherwise.
+  zero rows is a conflict. The workflow writer (`PersistTaskEvent`, in the same transaction as the event) carries the
+  baseline the workflow decided against: the projection of its memory before the move (`expect`) next to the one it
+  writes (`to`). It reads the row without a lock and compares: a row that already equals `to` is left alone (a replay of
+  the same write); a row that is neither `to` nor `expect` means someone moved it after the workflow decided, so the
+  write throws the non-retryable `StaleProjection` and writes nothing (the transaction rolls back, the event is not
+  stored either); otherwise it updates under that `row_version`. A `row_version` conflict re-reads once and compares
+  again; when the second attempt conflicts too it throws the retryable `TaskRowConflictError`, and the retry of the local
+  activity repeats the whole write against the newer row. A retry never takes the newer row as its baseline: the
+  baseline is the one in the activity input, so a status write never overwrites a newer status. The event key is the
+  second guard: `(task_id, dedupe_key)` is unique, and `persist` compares the stored event with the new one (type,
+  actor, payload): the same key with the same content is a replay and returns the stored row, the same key with other
+  content throws the non-retryable `DedupeKeyConflict` and writes nothing. A caller whose key is derived from a
+  choice that may legitimately differ on a repeat (`SelectAgent` and the question gate adopt what an earlier attempt
+  stored) passes `adoptStored` and gets the stored row. What the workflow does
+  with `StaleProjection` is in temporal.md ("Decision handling" and "An exhausted activity never ends the workflow").
+  An API client sends the version it read (`If-Match`) and gets `409 version_conflict` otherwise.
+- **Decision and outbox status.** `decisions.delivery_state` moves `recorded` -> `delivering` -> `applied` or `refused`,
+  and every write names the states it may start from (`updateDelivery(id, patch, from)`): the relay's `delivering`
+  only from `recorded`, its refusal of a closed task only from `recorded` or `delivering`, the workflow's outcome
+  (`resolveOutcome`) only from an unresolved state. A write that finds another state changes nothing and returns null;
+  the caller treats the row as resolved by someone else and does not retry. The outbox row follows the same rule
+  (`pending`, `sent`, `done`, `failed` change only from the state the writer read).
 - **Revision.** A `revise_requirements` decision inserts the new `task_revisions` row in the same transaction as the
   decision (the number is `max + 1` under the task row lock). `tasks.current_revision` moves only when the workflow
   applies the decision. A refused decision leaves its revision row as history. A decision that carries a revision number
@@ -520,7 +535,7 @@ event as a worker going offline (`worker_offline`: the worker is the machine's p
 | `workflow_failed` | a task reaches FAILED | spec 16.2 |
 | `task_blocked` | a task enters BLOCKED with `block_handler = 'owner'`, or the handler becomes `owner` (the `block_kind` is in the text) | spec 16.2 |
 | `approval_required` | a task enters AWAITING_APPROVAL | spec 16.2 |
-| `infrastructure_unavailable` | an infra failure class exhausts its retries (PostgreSQL, API, network) | spec 16.2; architecture |
+| `infrastructure_unavailable` | an infra failure class exhausts its retries (PostgreSQL, API, network); also a task whose write the data refuses for good (`StaleProjection`, `DedupeKeyConflict`) after the wait ramp, dedup key `data_conflict:<task>:<type>:<event seq>` | spec 16.2; architecture; temporal.md "Retry classes and limits" |
 | `backup_failed` | a backup or a restore check fails | spec 16.2 |
 | `retry_limit_exceeded` | attempts, auto fixes or rework rounds reach the policy limit; also an outbox row that ran out of delivery attempts (dedup key `outbox-failed:<outbox id>`, `task_id` of the row) | spec 16.2; temporal.md "Delivery order" |
 | `budget_exceeded` | a token, cost or time limit stops a run | spec 16.2; F12 |
@@ -529,7 +544,7 @@ event as a worker going offline (`worker_offline`: the worker is the machine's p
 | `usage_limit_wait` | a provider's usage limit holds a run or a reviewer until its reset (D20) | architecture; temporal.md |
 | `cancel_unconfirmed` | a cancel waits in CANCELLING because the machine is gone (D21) | architecture |
 | `cleanup_stuck` | `CleanupWorkspace` cannot remove a worktree with unpublished changes | temporal.md |
-| `decision_refused` | a recorded decision is refused (stale revision, closed task, wrong actor, wrong block kind) | testing.md `decision-recorded` |
+| `decision_refused` | a recorded decision is refused (stale revision, closed task, wrong actor, wrong block kind; also the relay's `stale_projection` and `dedupe_conflict`, dedup key `decision-refused:<decision id>`) | testing.md `decision-recorded` |
 
 The table is created with all these values in migration 0003 (phase 2): `NotifyUser` (phase 3) and the refused-decision
 notice of `decision-recorded` (phase 2) write to it long before the Telegram client delivers anything (phase 6); a
