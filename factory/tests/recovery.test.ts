@@ -9,6 +9,7 @@ import { after, before, describe, it } from "node:test";
 import { backup, type BackupResult } from "../deploy/backup/backup.ts";
 import { restore } from "../deploy/backup/restore.ts";
 import { freePort, findContainer, psql, tryPsql } from "../deploy/lib.ts";
+import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { Cleanups, createTestStack, leftovers, trackedProject, type TestStack } from "./helpers.ts";
 import { createNetwork } from "./owned-docker.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
@@ -92,7 +93,7 @@ describe("recovery into a new project", () => {
 	});
 
 	it("restores into a new project, verified, and every account behaves as before", async () => {
-		const result = await restore({ manifestPath: backupResult.manifestPath, secretsDir: old.secretsDir, port: newPort, runId: newRun });
+		const result = await restore({ manifestPath: backupResult.manifestPath, secretsDir: old.secretsDir, port: newPort, runId: newRun, composeFiles: TEST_COMPOSE_FILES });
 		assert.deepEqual(result.problems, []);
 		assert.equal(result.ok, true);
 		// The name is generated from the run id; nobody can point the command at an existing project.
@@ -122,7 +123,7 @@ describe("recovery into a new project", () => {
 		const { runId: victim } = trackedProject(cleanups);
 		const name = `agent-factory-restored-${victim}_squat`;
 		await createNetwork(squatter, name);
-		const result = await restore({ manifestPath: backupResult.manifestPath, secretsDir: old.secretsDir, runId: victim });
+		const result = await restore({ manifestPath: backupResult.manifestPath, secretsDir: old.secretsDir, runId: victim, composeFiles: TEST_COMPOSE_FILES });
 		assert.equal(result.ok, false);
 		assert.match(result.problems.join("\n"), /refused: agent-factory-restored-.* already exists/);
 		assert.deepEqual(await leftovers(victim), []);
@@ -131,19 +132,19 @@ describe("recovery into a new project", () => {
 
 	it("refuses a damaged backup before creating anything", async () => {
 		const missing = join(work, "backups", "af-20000101T000000Z-00000000.manifest.json");
-		const result = await restore({ manifestPath: missing, secretsDir: old.secretsDir });
+		const result = await restore({ manifestPath: missing, secretsDir: old.secretsDir, composeFiles: TEST_COMPOSE_FILES });
 		assert.equal(result.ok, false);
 		assert.match(result.problems.join("\n"), /manifest missing/);
 		assert.deepEqual(await leftovers(result.runId), []);
 	});
 
 	it("refuses a manifest that is not the final completion marker", async () => {
-		const partial = await restore({ manifestPath: `${backupResult.manifestPath}.partial`, secretsDir: old.secretsDir });
+		const partial = await restore({ manifestPath: `${backupResult.manifestPath}.partial`, secretsDir: old.secretsDir, composeFiles: TEST_COMPOSE_FILES });
 		assert.equal(partial.ok, false);
 		assert.match(partial.problems.join("\n"), /\.partial/);
 		const renamed = join(work, "backups", "manifest.json");
 		await copyFile(backupResult.manifestPath, renamed);
-		const odd = await restore({ manifestPath: renamed, secretsDir: old.secretsDir });
+		const odd = await restore({ manifestPath: renamed, secretsDir: old.secretsDir, composeFiles: TEST_COMPOSE_FILES });
 		assert.equal(odd.ok, false);
 		assert.match(odd.problems.join("\n"), /its name is not af-/);
 	});

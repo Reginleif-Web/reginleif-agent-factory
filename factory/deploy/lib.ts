@@ -230,8 +230,12 @@ const runLabelFilePath = (): string => decodeURIComponent(new URL("./compose.run
 
 // Same, for a project that a command created itself: a second compose file puts the label af.run=<runId> on its
 // container, volume and network, so that removal can select exactly what this run created.
-export const ownedComposeArgs = (project: string, runId: string, ...rest: string[]): string[] => [
-	"compose", "-p", project, "-f", composeFilePath(), "-f", runLabelFilePath(), ...rest,
+//
+// Extra files come after them, in the order given. The caller names them: production passes none (a real stack is exactly
+// compose.yml plus the label file), and the test harness passes tests/compose.test.yml (no fsync in a test stack). Nothing
+// in the environment adds a file, so the durability settings of a stack never depend on what an operator has set.
+export const ownedComposeArgs = (project: string, runId: string, composeFiles: readonly string[], ...rest: string[]): string[] => [
+	"compose", "-p", project, "-f", composeFilePath(), "-f", runLabelFilePath(), ...composeFiles.flatMap((file) => ["-f", file]), ...rest,
 ];
 
 export const RUN_LABEL = "af.run";
@@ -265,6 +269,11 @@ export interface WaitDeps {
 
 // Polls the container's healthcheck until it reports healthy; gives up at the deadline. A poll on a state, not a sleep
 // that guesses a duration: the healthcheck turns healthy only after init finished and the final server accepts logins.
+//
+// The default bound of 180 s is a fixed number, not derived from the healthcheck settings (a container may go from unhealthy
+// back to healthy, so they give no final verdict). Source: a fresh stack is healthy in ~27 s alone, and the one slow step, the
+// fsync of the init shutdown checkpoint (~900 files, 34 to 55 s measured when several fresh clusters start at once), is switched
+// off in test stacks (tests/compose.test.yml), which keeps a start far inside the bound.
 export const waitHealthy = async (container: string, timeoutMs = 180_000, deps: WaitDeps = {}): Promise<void> => {
 	const clock = deps.clock ?? realClock;
 	const inspect = deps.inspect ?? inspectHealth;
@@ -286,6 +295,9 @@ export interface StackOptions {
 	readonly port: number;
 	// The run that owns the project: every resource it creates carries the label af.run=<runId>.
 	readonly runId: string;
+	// Extra compose files after the production ones. Absent for a real stack; the test harness names its own (see
+	// tests/compose-files.ts). Production code never passes one.
+	readonly composeFiles?: readonly string[];
 }
 
 export const stackEnv = (options: StackOptions): Record<string, string> => {
@@ -303,7 +315,7 @@ export const stackEnv = (options: StackOptions): Record<string, string> => {
 };
 
 // The compose command line of a stack that a run owns.
-export const stackArgs = (options: StackOptions, ...rest: string[]): string[] => ownedComposeArgs(options.project, options.runId, ...rest);
+export const stackArgs = (options: StackOptions, ...rest: string[]): string[] => ownedComposeArgs(options.project, options.runId, options.composeFiles ?? [], ...rest);
 
 // Starts a compose project of the server and waits until it is healthy; returns the container id.
 export const startStack = async (options: StackOptions): Promise<string> => {

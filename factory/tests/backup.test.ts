@@ -10,6 +10,7 @@ import { backup, type Manifest } from "../deploy/backup/backup.ts";
 import { compareTemporalRestored, restoreCheck, startScratch, verifyBackupFiles, type ScratchServer } from "../deploy/backup/restore-check.ts";
 import { psql, run } from "../deploy/lib.ts";
 import { OwnedDir } from "../deploy/owned.ts";
+import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { createTestStack, leftovers, type TestStack } from "./helpers.ts";
 import { createHash } from "node:crypto";
 
@@ -53,7 +54,7 @@ describe("backup and restore check", () => {
 		workDir = await OwnedDir.make(tmpdir(), "af-test-backup-");
 		work = workDir.path;
 		// The shared scratch server does not depend on the stack: it starts at the same time (its removal is in after()).
-		scratchStarting = startScratch("af-test-rc");
+		scratchStarting = startScratch("af-test-rc", TEST_COMPOSE_FILES);
 		scratchStarting.catch(() => {});
 		stack = await createTestStack();
 		const c = stack.container;

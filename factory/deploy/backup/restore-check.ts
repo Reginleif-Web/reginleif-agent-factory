@@ -42,6 +42,8 @@ export interface RestoreCheckOptions {
 	// A scratch server shared by several checks (one start instead of one per check); the caller closes it.
 	readonly scratch?: ScratchServer;
 	readonly hooks?: RestoreDumpHooks;
+	// Tests only: extra compose files of the scratch stack this check starts itself (StackOptions.composeFiles).
+	readonly composeFiles?: readonly string[];
 }
 
 export interface RestoreCheckResult {
@@ -420,7 +422,7 @@ export const restoreCheck = async (options: RestoreCheckOptions): Promise<Restor
 	// A server the caller passes in is theirs to close; otherwise this check starts its own and removes it.
 	let own: ScratchServer | undefined;
 	try {
-		const scratch = options.scratch ?? (own = await startScratch(options.prefix ?? "af-restore-check"));
+		const scratch = options.scratch ?? (own = await startScratch(options.prefix ?? "af-restore-check", options.composeFiles ?? []));
 		await scratch.prepare();
 		const restoreError = await restoreDump(scratch.container, dumpPath, manifest.dump, options.hooks);
 		if (restoreError) return { ok: false, problems: [restoreError] };
@@ -460,7 +462,9 @@ export interface ScratchServer {
 	close(): Promise<void>;
 }
 
-export const startScratch = async (prefix: string): Promise<ScratchServer> => {
+// `composeFiles` are the extra compose files of the scratch stack: the caller states them (production passes none, tests pass
+// TEST_COMPOSE_FILES), so a scratch server never gets a durability setting by accident.
+export const startScratch = async (prefix: string, composeFiles: readonly string[]): Promise<ScratchServer> => {
 	const runId = newRunId();
 	const project = `${prefix}-${runId}`;
 	// A private directory (mkdtemp) whose identity is recorded; the secret files createSecrets writes into it are recorded
@@ -487,7 +491,7 @@ export const startScratch = async (prefix: string): Promise<ScratchServer> => {
 		await secrets.adoptChildren();
 		recorded = true;
 		const port = await freePort();
-		const container = await startStack({ project, secretsDir, port, runId });
+		const container = await startStack({ project, secretsDir, port, runId, composeFiles });
 		return {
 			container,
 			project,

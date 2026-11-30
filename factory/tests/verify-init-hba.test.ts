@@ -265,7 +265,9 @@ describe("a scratch server whose rules the tests set", () => {
 	const load = async (lines: readonly string[]): Promise<void> => {
 		await writeFile(lines);
 		const restarted = await asPostgres(`${PG_BIN}/pg_ctl -D ${dir}/data -w -l ${dir}/log restart >/dev/null`);
-		assert.equal(restarted.code, 0, restarted.stderr + restarted.stdout);
+		// On a failure the server log says which phase (shutdown checkpoint, start) took the time.
+		const log = restarted.code === 0 ? "" : `\n${(await asPostgres(`tail -n 30 ${dir}/log`)).stdout}`;
+		assert.equal(restarted.code, 0, restarted.stderr + restarted.stdout + log);
 	};
 
 	before(async () => {
@@ -274,10 +276,13 @@ describe("a scratch server whose rules the tests set", () => {
 		assert.equal(made.code, 0, made.stderr);
 		dir = made.stdout.trim();
 		try {
-			// Small, because it lives next to the real server in the same container.
+			// Small, because it lives next to the real server in the same container. It does not fsync, like every test stack
+				// (tests/compose.test.yml): each `load` restarts it, and a shutdown checkpoint flushing to the shared Docker VM disk took
+				// 2 to 3 s alone but passed pg_ctl's 60 s while other fresh clusters flushed at the same time (pg_ctl restart reuses
+				// these options, postmaster.opts).
 			const started = await asPostgres(
-				`${PG_BIN}/initdb -D ${dir}/data -U ${BOOTSTRAP_ROLE} --auth=trust >/dev/null && ` +
-					`${PG_BIN}/pg_ctl -D ${dir}/data -w -l ${dir}/log -o "-p ${PORT} -c listen_addresses=127.0.0.1 -c max_connections=10 -c shared_buffers=16MB" start >/dev/null`,
+				`${PG_BIN}/initdb -D ${dir}/data -U ${BOOTSTRAP_ROLE} --auth=trust --no-sync >/dev/null && ` +
+					`${PG_BIN}/pg_ctl -D ${dir}/data -w -l ${dir}/log -o "-p ${PORT} -c listen_addresses=127.0.0.1 -c max_connections=10 -c shared_buffers=16MB -c fsync=off" start >/dev/null`,
 			);
 			assert.equal(started.code, 0, started.stderr + started.stdout);
 			// The roles with the passwords of their secret files (read as root, which may read them), while the server still
