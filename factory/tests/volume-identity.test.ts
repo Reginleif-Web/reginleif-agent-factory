@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import { freePort, runChecked, stackArgs, stackEnv } from "../deploy/lib.ts";
 import type { OwnedDir } from "../deploy/owned.ts";
 import { adaptCommand, commandsOf, docText, gateDefinition, isMountSite, proofBefore, proofDefinition, projectOfSite, restrictDir, runPs } from "./doc-lib.ts";
+import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { Cleanups, newSecretsDir, trackedProject } from "./helpers.ts";
 import { createVolume, runContainer } from "./owned-docker.ts";
 import { makeScratch, disposeScratch } from "./scratch.ts";
@@ -98,7 +99,7 @@ describe("volume identity: the doc proves the data volume before it acts on it",
 
 			// The stack's own: created by compose itself, not started.
 			const own = trackedProject(cleanups);
-			const options = { project: own.project, runId: own.runId, secretsDir, port };
+			const options = { project: own.project, runId: own.runId, secretsDir, port, composeFiles: TEST_COMPOSE_FILES };
 			await runChecked("docker", stackArgs(options, "create", "postgres"), { env: stackEnv(options) });
 			const ok = await runPs([`& $proveVolume '${own.project}'`], { prelude: [definition] });
 			assert.equal(ok.code, 0, ok.stderr);

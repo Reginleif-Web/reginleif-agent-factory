@@ -108,7 +108,10 @@ describe("first start", () => {
 		// starts and the gate holds the initialisation, the samplers attach and say they are ready, and only then does it begin.
 		const override = join(scratch, "gate.yml");
 		await writeFile(override, GATE_OVERRIDE);
-		await runChecked("docker", ownedComposeArgs(project, runId, "-f", override, "create", "postgres"), { env });
+		// This test watches the processes of the production initialisation, and a psql call is met only because it lasts tens of
+		// milliseconds there (fsync on); without fsync (tests/compose.test.yml) the calls end between two sweeps and the
+		// samplers see none. So this stack is built from the production files only: no extra compose file is passed.
+		await runChecked("docker", ownedComposeArgs(project, runId, [], "-f", override, "create", "postgres"), { env });
 		const created = (await ownedResources(runId)).containers;
 		assert.equal(created.length, 1);
 		container = created[0] as string;

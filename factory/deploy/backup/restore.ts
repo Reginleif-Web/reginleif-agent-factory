@@ -31,6 +31,8 @@ export interface RestoreOptions {
 	readonly port?: number;
 	// Tests only: the run id the project name is built from (lets a test occupy that name first).
 	readonly runId?: string;
+	// Tests only: extra compose files of the new stack (StackOptions.composeFiles); production never passes one.
+	readonly composeFiles?: readonly string[];
 }
 
 export interface RestoreResult {
@@ -73,7 +75,7 @@ export const restore = async (options: RestoreOptions): Promise<RestoreResult> =
 		return fail([`could not check whether ${project} exists: ${error instanceof Error ? error.message : String(error)}`]);
 	}
 
-	const stack: StackOptions = { project, secretsDir: resolve(options.secretsDir), port, runId };
+	const stack: StackOptions = { project, secretsDir: resolve(options.secretsDir), port, runId, composeFiles: options.composeFiles };
 	let keep = false;
 	try {
 		const container = await startStack(stack);

@@ -1,0 +1,18 @@
+# Extra compose file of every stack the test harness creates (tests only; production never reads it): the server and the
+# initdb of a test stack do not fsync. A test passes it as an explicit composeFiles entry (tests/compose-files.ts lists it);
+# ownedComposeArgs adds it after compose.run.yml only then, so production stacks never get it.
+#
+# Why: the first start of a fresh cluster ends with a shutdown checkpoint that fsyncs ~900 files. Measured on the shared
+# Docker VM disk, a fresh stack alone is healthy in ~27 s; with several fresh clusters and heavy tests flushing at once the
+# checkpoint alone took 34 to 55 s, so a stack stayed "starting" past the 180 s of waitHealthy (verify-init: "not healthy
+# after 180000 ms"), and the restarts of the scratch server in verify-init-hba passed the 60 s of pg_ctl. A test
+# never needs durability across a host or VM crash: it kills or stops the container, and the page cache of the VM survives
+# that. So the flushes are the one cost that buys a test nothing.
+#
+# `command` and POSTGRES_INITDB_ARGS replace the values of compose.yml as a whole; tests/test-stack-fsync.test.ts checks
+# that they equal those values plus exactly the two options below, so a change in compose.yml cannot leave this file behind.
+services:
+  postgres:
+    command: ["postgres", "-c", "hba_file=/etc/agent-factory/pg_hba.conf", "-c", "fsync=off"]
+    environment:
+      POSTGRES_INITDB_ARGS: --data-checksums --auth-local=scram-sha-256 --auth-host=scram-sha-256 --pwfile=/run/secrets/af_bootstrap --no-sync

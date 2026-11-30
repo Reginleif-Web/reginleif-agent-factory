@@ -18,6 +18,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { freePort, ownedComposeArgs, ownedResources, run, runChecked, stackEnv } from "../deploy/lib.ts";
+import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { Cleanups, newSecretsDir, sharedStack, trackedProject, type TestStack } from "./helpers.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
 
@@ -261,7 +262,7 @@ describe("interrupted initialisation: a scratch project whose init script fails"
 		const port = await freePort();
 		const { project, runId } = trackedProject(cleanups);
 		const env = stackEnv({ project, secretsDir, port, runId });
-		await runChecked("docker", ownedComposeArgs(project, runId, "create", "postgres"), { env });
+		await runChecked("docker", ownedComposeArgs(project, runId, TEST_COMPOSE_FILES, "create", "postgres"), { env });
 		const created = (await ownedResources(runId)).containers;
 		assert.equal(created.length, 1);
 		container = created[0] as string;

@@ -426,10 +426,10 @@ describe("secrets", () => {
 		const { project, runId } = trackedProject(cleanups);
 		const env = { AF_SECRETS_DIR: "", AF_RUN_ID: runId };
 		try {
-			const result = await run("docker", ownedComposeArgs(project, runId, "config"), { env });
+			const result = await run("docker", ownedComposeArgs(project, runId, [], "config"), { env });
 			assert.notEqual(result.code, 0);
 			assert.match(result.stderr, /AF_SECRETS_DIR/);
-			const up = await run("docker", ownedComposeArgs(project, runId, "up", "-d", "postgres"), { env });
+			const up = await run("docker", ownedComposeArgs(project, runId, [], "up", "-d", "postgres"), { env });
 			assert.notEqual(up.code, 0);
 			assert.deepEqual(await leftovers(runId), []);
 		} finally {
