@@ -1,0 +1,198 @@
+// Assembly of one machine: the settings, the API client, the runner wiring, the two adapters, the gated Git, the ledger and the
+// result store, into the `MachineDeps` the activities stand on. Production passes nothing but settings and credentials; a test
+// passes ports (a launcher over a detached runner process, scripted adapters, a fake API) and gets the same activities.
+import { Context } from "@temporalio/activity";
+import { join } from "node:path";
+
+import { systemClock, nodeCommandRunner, freeDiskBytes } from "../adapters/node-ports.ts";
+import type { AgentAdapter, Clock, CommandRunner } from "../adapters/api.ts";
+import { createClaudeAdapter, parseClaudeSettings } from "../adapters/claude/index.ts";
+import { createCodexAdapter, createCodexRunClient, createGitHubVisibility, parseCodexSettings } from "../adapters/codex/index.ts";
+import type { ProcessKiller, RunnerLauncher } from "../adapters/runner-boundary.ts";
+import { systemProcessControl, systemProcessTable, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
+import type { ActivityRuntime, CheckRunner, MachineDeps } from "./activities/deps.ts";
+import { createCheckRunner } from "./check-runner.ts";
+import { createWorkerApi, type WorkerApi } from "./client.ts";
+import { CREDENTIAL_API_TOKEN, type CredentialStore } from "./credentials.ts";
+import { branchUrl, createGitOps } from "./git-ops.ts";
+import { createGatedGit, createGitGate, type GitOps } from "./git-gate.ts";
+import type { RecoveryPorts } from "./recovery.ts";
+import { createRafLauncher, createProcessKiller, nodeRafCli, openExecutionStore } from "./runner-wiring.ts";
+import { layoutOf, type FactoryLayout, type WorkerSettings } from "./settings.ts";
+import { createLedger, createResultStore, type ResultStore } from "./state.ts";
+
+/** What a test replaces. Every field has a production default built from the settings. */
+export interface MachinePorts {
+	readonly credentials: CredentialStore;
+	readonly fetch?: typeof fetch;
+	readonly api?: WorkerApi;
+	readonly launcher?: RunnerLauncher;
+	readonly killer?: ProcessKiller;
+	readonly adapters?: Readonly<Partial<Record<"claude" | "codex", AgentAdapter>>>;
+	readonly gitOps?: GitOps;
+	readonly table?: ProcessTable;
+	readonly control?: ProcessControl;
+	readonly clock?: Clock;
+	readonly commands?: CommandRunner;
+	readonly runCheck?: CheckRunner;
+	/** Where activity results by key are kept; a test hands a store of its own to model a restart that lost the answer but not the run. */
+	readonly results?: ResultStore;
+	readonly runtime?: () => ActivityRuntime;
+	/** Waits between the polls that verify a kill; tests pass an immediate one. */
+	readonly wait?: (ms: number) => Promise<void>;
+	readonly processEnv?: Readonly<Record<string, string | undefined>>;
+}
+
+export interface Machine {
+	readonly deps: MachineDeps;
+	readonly layout: FactoryLayout;
+	readonly api: WorkerApi;
+	readonly recovery: RecoveryPorts;
+	/** The adapters that are set up on this machine, by provider. */
+	readonly adapters: Readonly<Partial<Record<"claude" | "codex", AgentAdapter>>>;
+	/** Records the server time of a heartbeat answer, for the adapters' clock check. */
+	noteServerTime(serverTime: Date): void;
+}
+
+/** The activity context of Temporal as the activities' port. */
+export const temporalRuntime = (): ActivityRuntime => {
+	const context = Context.current();
+	return { heartbeat: (details) => context.heartbeat(details), signal: context.cancellationSignal, previousDetails: () => context.info.heartbeatDetails as unknown };
+};
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+export function createMachine(options: { readonly settings: WorkerSettings; readonly factoryRoot: string; readonly releaseDir: string; readonly version: string }, ports: MachinePorts): Machine {
+	const { settings } = options;
+	const layout = layoutOf(options.factoryRoot);
+	const table = ports.table ?? systemProcessTable;
+	const control = ports.control ?? systemProcessControl;
+	const clock = ports.clock ?? systemClock;
+	const commands = ports.commands ?? nodeCommandRunner;
+	const open = (executionId: string) => openExecutionStore(layout.executions, executionId, table);
+
+	const api =
+		ports.api ??
+		createWorkerApi({
+			baseUrl: settings.api.baseUrl,
+			token: async () => {
+				const token = await ports.credentials.read(CREDENTIAL_API_TOKEN);
+				if (token === null) throw new Error("the worker token is not in the credential store");
+				return token;
+			},
+			fetch: ports.fetch,
+		});
+
+	let workerId: string | null = null;
+	let serverTime: { readonly server: Date; readonly seenAt: number } | null = null;
+	const noteServerTime = (server: Date): void => {
+		serverTime = { server, seenAt: Date.now() };
+	};
+	const serverNow = async (): Promise<Date> => {
+		if (serverTime === null) {
+			if (workerId === null) throw new Error("the machine is not registered yet: the server time is unknown");
+			noteServerTime((await api.heartbeat(workerId, [])).serverTime);
+		}
+		const known = serverTime as unknown as { server: Date; seenAt: number };
+		return new Date(known.server.getTime() + (Date.now() - known.seenAt));
+	};
+
+	const raf = (): ReturnType<typeof nodeRafCli> => {
+		const rigPath = (settings.claude as { rigPath?: unknown } | null)?.rigPath;
+		if (typeof rigPath !== "string") throw new Error("the settings name no raf program (claude.rigPath), so runs cannot be launched");
+		return nodeRafCli(rigPath);
+	};
+	const unavailable = async (): Promise<never> => {
+		throw new Error("no raf program is set up (claude.rigPath), so no runner can be launched on this machine");
+	};
+	const launcher: RunnerLauncher =
+		ports.launcher ??
+		(settings.claude === null
+			? { launch: unavailable, probe: unavailable, stop: unavailable }
+			: createRafLauncher({
+					raf: raf(),
+					nodePath: settings.nodePath,
+					runnerMain: join(options.releaseDir, "factory", "runner", "main.ts"),
+					executionsRoot: layout.executions,
+					cwd: layout.root,
+					execDirs: settings.rafHomes.map((home) => join(home, "exec")),
+				}));
+	const killer = ports.killer ?? createProcessKiller(table, control);
+
+	const adapters: Partial<Record<"claude" | "codex", AgentAdapter>> = { ...ports.adapters };
+	if (ports.adapters === undefined) {
+		if (settings.claude !== null) {
+			const claude = parseClaudeSettings({
+				hookScriptPath: join(options.releaseDir, "factory", "adapters", "claude", "permission-hook.ts"),
+				nodePath: settings.nodePath,
+				...settings.claude,
+				executionsRoot: layout.executions,
+			});
+			adapters.claude = createClaudeAdapter({ settings: claude, openFolder: open, launcher, killer, commands, clock, serverTime: serverNow, freeDiskBytes });
+		}
+		if (settings.codex !== null) {
+			const codex = parseCodexSettings({ ...settings.codex, executionsRoot: layout.executions });
+			adapters.codex = createCodexAdapter({
+				settings: codex,
+				openFolder: open,
+				client: createCodexRunClient({ commands, settings: codex }),
+				visibility: createGitHubVisibility({ commands, gitPath: codex.gitPath, ghPath: codex.ghPath }),
+				commands,
+				clock,
+				serverTime: serverNow,
+				freeDiskBytes,
+			});
+		}
+	}
+
+	const ledger = createLedger(layout.ledger);
+	const results = ports.results ?? createResultStore(layout.results);
+	const recovery: RecoveryPorts = { open, launcher, table, control, adapters };
+	const gate = createGitGate({ ledger, recovery, wait: ports.wait });
+	const ops = ports.gitOps ?? createGitOps({ repositories: settings.repositories, worktreesRoot: settings.worktreesRoot, credentials: ports.credentials });
+	const git = createGatedGit(ops, gate, ledger);
+
+	const capabilities = async (): Promise<Record<string, unknown>> => {
+		const out: Record<string, unknown> = {};
+		for (const [provider, adapter] of Object.entries(adapters)) {
+			try {
+				const caps = await adapter.getCapabilities();
+				out[provider] = { roles: caps.roles, verified: caps.verified, unverified: caps.unverified, usage: caps.usage };
+			} catch (error) {
+				out[provider] = { error: errorText(error).slice(0, 200) };
+			}
+		}
+		return { providers: out };
+	};
+
+	const deps: MachineDeps = {
+		settings,
+		layout,
+		api,
+		git,
+		gate,
+		ledger,
+		results,
+		recovery,
+		open,
+		adapters,
+		table,
+		control,
+		clock,
+		commands,
+		runtime: ports.runtime ?? temporalRuntime,
+		runCheck: ports.runCheck ?? createCheckRunner(ports.processEnv ?? process.env),
+		workerId: () => workerId,
+		register: async () => {
+			const registered = await api.register({ machineId: settings.machineId, name: settings.name, platform: settings.platform, capabilities: await capabilities(), version: options.version });
+			workerId = registered.workerId;
+			return { workerId: registered.workerId, status: registered.status };
+		},
+		branchUrl: (repoUrl, branch) => {
+			const repository = settings.repositories.find((item) => item.url === repoUrl);
+			return branchUrl(repository?.remotes[repository.defaultTarget] ?? repoUrl, branch);
+		},
+		version: options.version,
+	};
+	return { deps, layout, api, recovery, adapters, noteServerTime };
+}
