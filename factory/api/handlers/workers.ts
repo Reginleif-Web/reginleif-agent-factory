@@ -73,11 +73,9 @@ export function registerWorkerHandlers(api: HandlerRegistrar, { repo, now = () =
       for (const result of input.stop_results ?? []) {
         if (!result.confirmed) continue;
         const order = await tx.workers.stopOrder(params.id, result.order_id);
-        if (!order || await tx.workers.confirmedStop(order.orderId)) continue;
-        await tx.audit.append({
-          id: id(), actorId: identity.ownerId ?? identity.id, principal: principalOf(identity), requestId: context.requestId, action: 'worker.stop_run',
-          targetType: 'outbox_events', targetId: order.orderId, outcome: 'ok', details: { run_id: order.runId, execution_id: order.executionId, worker_id: params.id },
-        });
+        if (!order) continue;
+        // The other way an order is confirmed is the StopExecution activity of the relay; both write through this one step.
+        await tx.workers.confirmStop(order, { path: 'heartbeat', workerId: params.id, actor: { id: id(), actorId: identity.ownerId ?? identity.id, principal: principalOf(identity), requestId: context.requestId } });
       }
       return updated;
     });

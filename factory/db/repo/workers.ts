@@ -1,7 +1,10 @@
 import { and, eq, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { workers } from "../schema/workers.ts";
+import { auditRepo, type AuditInput } from "./audit.ts";
 import { versionedUpdate } from "./errors.ts";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type WorkerInsert = typeof workers.$inferInsert;
 type Worker = typeof workers.$inferSelect;
@@ -72,6 +75,24 @@ export const workerRepo = (db: PostgresJsDatabase<any>) => ({
 		return row === undefined ? undefined : { orderId: row.order_id, runId: row.run_id, executionId: row.execution_id };
 	},
 	confirmedStop: async (orderId: string): Promise<boolean> => (await db.execute(sql`SELECT 1 FROM audit_log WHERE action = 'worker.stop_run' AND target_id = ${orderId} LIMIT 1`)).length > 0,
+	// The one confirmation of a stop order, shared by both ways it reaches the machine (the worker's heartbeat result and the
+	// StopExecution activity of the relay): the audit row `worker.stop_run` of the order. An advisory transaction lock per order makes the
+	// look and the write one step, so two confirmations at the same moment still leave one row. True when this call wrote it.
+	confirmStop: async (order: { orderId: string; runId: string; executionId: string }, by: { path: "heartbeat" | "temporal"; workerId: string | null; actor: Pick<AuditInput, "id" | "actorId" | "requestId" | "principal"> }): Promise<boolean> => db.transaction(async (tx) => {
+		await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`stop_run:${order.orderId}`}, 0))`);
+		if ((await tx.execute(sql`SELECT 1 FROM audit_log WHERE action = 'worker.stop_run' AND target_id = ${order.orderId} LIMIT 1`)).length > 0) return false;
+		await auditRepo(tx).append({
+			...by.actor, action: "worker.stop_run", targetType: "outbox_events", targetId: order.orderId, outcome: "ok",
+			details: { run_id: order.runId, execution_id: order.executionId, worker_id: by.workerId, path: by.path },
+		});
+		return true;
+	}),
+	// The machine that runs an execution (the queue `machine-<id>` the order is sent to); undefined when the run has no worker on record.
+	machineOfExecution: async (executionId: string): Promise<string | undefined> => {
+		if (!UUID.test(executionId)) return undefined;
+		const rows = await db.execute<{ machine_id: string | null }>(sql`SELECT w.machine_id FROM task_runs r JOIN workers w ON w.id = r.worker_id WHERE r.execution_id = ${executionId}`);
+		return rows[0]?.machine_id ?? undefined;
+	},
 	update: async (id: string, expectedVersion: bigint, patch: WorkerPatch): Promise<Worker | null> => versionedUpdate({
 		subject: ["worker", id].join(" "), expectedVersion,
 		update: async () => (await db.update(workers).set({ ...patch, updatedAt: new Date(), rowVersion: expectedVersion + 1n }).where(and(eq(workers.id, id), eq(workers.rowVersion, expectedVersion))).returning())[0],

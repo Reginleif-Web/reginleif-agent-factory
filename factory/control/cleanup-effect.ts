@@ -1,0 +1,28 @@
+// The relay's effect for a `cleanup` order (database.md "Cleanup on command (D24)", temporal.md "Orders of the outbox"): the worktrees of
+// the task are removed by the activity CleanupWorkspace on the machine that holds each one. The order names the task; PostgreSQL names
+// the worktrees (`workspaces`: path and worker) and Temporal carries the activity (control/machine-orders.ts).
+//
+// Idempotent in three layers: the workflow id of one worktree of one order is stable, so a repeated delivery joins the finished
+// workflow and runs the activity no second time; the activity itself is keyed by the worktree path and answers a removed worktree the
+// same way; and a worktree already marked `cleaned` is not asked again. A worktree the worker keeps (unpublished changes) is marked
+// `kept` and the order still ends; the worktree stays for a later cleanup. The contract of CleanupWorkspace has no force flag, so the
+// owner's `force` is not carried to the worker: a worktree with unpublished changes is kept even on a forced cleanup.
+import type { Repo } from "../db/repo/index.ts";
+import type { MachineOrders } from "./machine-orders.ts";
+import type { RelayEffects } from "./outbox-relay.ts";
+
+export interface CleanupEffectDeps {
+	readonly tasks: Pick<Repo["tasks"], "cleanupWorktrees" | "markWorktree">;
+	readonly orders: Pick<MachineOrders, "cleanupWorkspace">;
+	readonly now?: () => Date;
+}
+
+export const createCleanupEffect = (deps: CleanupEffectDeps): RelayEffects["cleanup"] => async (payload, row) => {
+	const taskId = payload.task_id ?? payload.taskId;
+	if (typeof taskId !== "string" || taskId === "") throw new Error("a cleanup order without a task id");
+	// One after the other: a machine that does not answer fails the order as a whole, and the relay tries it again with its backoff.
+	for (const tree of await deps.tasks.cleanupWorktrees(taskId)) {
+		const result = await deps.orders.cleanupWorkspace(tree.machineId, row.id, tree.id, tree.worktreePath);
+		await deps.tasks.markWorktree(tree.id, result.status === "removed" ? "cleaned" : "kept", deps.now?.());
+	}
+};

@@ -23,7 +23,9 @@ import { createControlActivities } from "./activities/index.ts";
 import { createBlockAnswerLoop } from "./block-answer-loop.ts";
 import { connectControl, controlPassword } from "./index.ts";
 import { createOutboxRelay, loadRelaySettings, type RelayEffects, type RelayRepo, type RelayTimers } from "./outbox-relay.ts";
-import { createStopRunEffect, folderBypass, loadStopOrderSeconds } from "./stop-run-effect.ts";
+import { createCleanupEffect } from "./cleanup-effect.ts";
+import { createMachineOrders, type MachineOrders } from "./machine-orders.ts";
+import { createStopRunEffect, folderBypass, loadStopOrderSeconds, temporalStop } from "./stop-run-effect.ts";
 import { createWorkflowClient } from "./workflow-client.ts";
 import { ControlSettingsError, createControlWorker, readControlSettings } from "./worker.ts";
 
@@ -91,19 +93,22 @@ export interface StartControlOptions {
 
 /**
  * The effects of the outbox orders the relay carries out itself. `stop_run`: closed by the worker's confirmation, else bypassed on this
- * machine through the runner's stop-request file after `stop.orderSeconds` (stop-run-effect.ts). `cleanup`: no handler exists yet, so such
- * a row fails with this message, is tried again, and after `relay.maxAttempts` the owner is told once (temporal.md "Retry limit"); it is
- * never reported as done.
+ * machine through the runner's stop-request file after `stop.orderSeconds` (stop-run-effect.ts); it is also sent at once to the machine's
+ * queue as StopExecution when `orders` is given. `cleanup`: CleanupWorkspace on the machine of each worktree of the task (cleanup-effect.ts);
+ * without `orders` such a row fails with a message, is tried again, and after `relay.maxAttempts` the owner is told once (temporal.md
+ * "Retry limit"); it is never reported as done.
  */
-export const controlEffects = (repo: Pick<Repo, "settings" | "workers">, executionsRoot: string | undefined): RelayEffects => ({
+export const controlEffects = (repo: Pick<Repo, "settings" | "workers" | "tasks">, executionsRoot: string | undefined, orders?: MachineOrders, log?: (message: string, error: unknown) => void): RelayEffects => ({
 	stopRun: createStopRunEffect({
 		settings: repo.settings,
 		confirmed: (orderId) => repo.workers.confirmedStop(orderId),
 		bypass: executionsRoot === undefined
 			? async () => { throw new Error("AF_FACTORY_ROOT is not set: the stop order cannot be carried out without the worker"); }
 			: folderBypass(executionsRoot),
+		...(orders === undefined ? {} : temporalStop(repo, orders)),
+		...(log === undefined ? {} : { onDispatchError: (error: unknown, order: { orderId: string }) => log(`stop order ${order.orderId}: Temporal did not carry it out, the heartbeat still will`, error) }),
 	}),
-	cleanup: async () => { throw new Error("no cleanup handler is wired into the Control Worker"); },
+	cleanup: orders === undefined ? async () => { throw new Error("no machine orders are wired into the Control Worker") } : createCleanupEffect({ tasks: repo.tasks, orders }),
 });
 
 export interface RunningControl {
@@ -146,7 +151,7 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 	const relay = createOutboxRelay({
 		repo: options.repo as unknown as RelayRepo,
 		workflows: createWorkflowClient(options.client),
-		effects: options.effects ?? controlEffects(options.repo, options.executionsRoot),
+		effects: options.effects ?? controlEffects(options.repo, options.executionsRoot, createMachineOrders(options.client, options.repo.settings), log),
 		owner: options.owner,
 		...(options.timers !== undefined ? { timers: options.timers } : {}),
 		log,

@@ -54,11 +54,12 @@ export const loadRelaySettings = async (settings: SettingsReader): Promise<Relay
 	};
 };
 
-/** `stop_run` and `cleanup` are carried out by activities (StopExecution, CleanupWorkspace); the relay only calls them. */
+/** `stop_run` and `cleanup` are carried out by activities (StopExecution, CleanupWorkspace) that the effects send through Temporal; the relay only calls the effects. */
 export interface RelayEffects {
 	/** `row` is the outbox row of the order: its id names the order for the worker's confirmation, its age decides the bypass (stop-run-effect.ts). */
 	readonly stopRun: (payload: Record<string, unknown>, row: { readonly id: string; readonly createdAt: Date | null }) => Promise<void>;
-	readonly cleanup: (payload: Record<string, unknown>) => Promise<void>;
+	/** `row.id` names the order: it keys the workflow that runs CleanupWorkspace, so a repeated delivery runs the activity once. */
+	readonly cleanup: (payload: Record<string, unknown>, row: { readonly id: string; readonly createdAt: Date | null }) => Promise<void>;
 }
 
 export interface RelayRepo {
