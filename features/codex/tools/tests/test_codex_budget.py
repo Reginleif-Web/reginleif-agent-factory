@@ -24,6 +24,7 @@ T0 = 1_796_000_000.0  # a fixed instant (December 2026)
 DAY = 86400
 WEEK = 7 * DAY
 RESETS = T0 + 3 * DAY  # the weekly window of these tests ends three days after T0
+DAYSTART = datetime.fromtimestamp(T0).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()  # local midnight of T0
 LUNA_CACHE = {"models": [{"slug": "gpt-6-luna", "visibility": "list", "supported_reasoning_levels": [{"effort": "high"}]}]}
 
 
@@ -80,6 +81,32 @@ class BudgetCase(unittest.TestCase):
         return [p for p in (self.tmp / "jobs").iterdir()]
 
 
+class DayStartTest(BudgetCase):
+    """Usage spent before the first check of the day counts: the baseline comes from the logs, not from the first check."""
+
+    def test_usage_before_the_first_check_of_the_day_is_counted(self):
+        self.log(40.0, at=DAYSTART - 600)  # 23:50 yesterday
+        self.log(52.0, at=T0)  # today, no codex-run check happened before
+        code, out, err = self.start()
+        self.assertEqual(code, cr.BUDGET_EXIT_CODE)
+        self.assertIn("today", err)
+        status = cr.budget_status()
+        self.assertEqual((status["day_baseline_percent"], status["today_used_percent"]), (40.0, 12.0))
+
+    def test_a_window_that_began_today_has_baseline_zero(self):
+        self.log(60.0, resets=RESETS - WEEK, at=DAYSTART - 600)  # the previous window
+        self.log(3.0, at=T0)
+        status = cr.budget_status()
+        self.assertEqual((status["day_baseline_percent"], status["today_used_percent"]), (0.0, 3.0))
+
+    def test_a_stale_cache_file_is_not_the_source(self):
+        cr.write_json(cr.budget_file(), {"day": cr.datetime.fromtimestamp(T0).strftime("%Y-%m-%d"), "baseline": 52.0,
+                                         "last_used": 52.0, "resets_at": RESETS})
+        self.log(40.0, at=DAYSTART - 600)
+        self.log(52.0, at=T0)
+        self.assertEqual(cr.budget_status()["today_used_percent"], 12.0)
+
+
 class WeeklyCapTest(BudgetCase):
     def test_refuses_at_seventy_percent_and_creates_no_job(self):
         self.log(70.0)
@@ -89,6 +116,7 @@ class WeeklyCapTest(BudgetCase):
         self.assertEqual(self.jobs(), [])
 
     def test_below_the_cap_the_weekly_rule_does_not_refuse(self):
+        self.log(69.0, at=DAYSTART - 600)
         self.log(69.9)
         self.assertIsNone(cr.budget_refusal(mock.Mock(budget_unknown_ok=False)))
 
@@ -108,7 +136,8 @@ class WeeklyCapTest(BudgetCase):
 
 
 class DailyCapTest(BudgetCase):
-    def test_ten_points_since_the_first_check_of_the_day_refuse(self):
+    def test_ten_points_since_the_start_of_the_day_refuse(self):
+        self.log(20.0, at=DAYSTART - 600)
         self.log(20.0)
         self.assertIsNone(cr.budget_refusal(mock.Mock(budget_unknown_ok=False)))  # baseline 20 recorded
         self.log(29.9, at=T0 + 60)
@@ -122,31 +151,26 @@ class DailyCapTest(BudgetCase):
         self.assertEqual(self.jobs(), [])
 
     def test_the_baseline_belongs_to_the_local_day(self):
-        self.log(20.0)
-        cr.budget_refusal(mock.Mock(budget_unknown_ok=False))
+        self.log(20.0, at=DAYSTART - 600)
         self.log(35.0, at=T0 + 60)
         self.clock[0] = T0 + 60
-        self.assertEqual(cr.budget_refusal(mock.Mock(budget_unknown_ok=False))[0], "daily_cap")
-        # the next local day: the first check records 35 as the new baseline, so 15 points of yesterday no longer count
-        self.clock[0] = T0 + 30 * 3600
-        self.assertIsNone(cr.budget_refusal(mock.Mock(budget_unknown_ok=False)))
+        self.assertEqual(cr.budget_refusal(mock.Mock())[0], "daily_cap")
+        # the next local day: the newest record before its midnight (35) is the baseline, so the 15 points of yesterday
+        # no longer count
+        self.clock[0] = DAYSTART + DAY + 3600
+        self.assertIsNone(cr.budget_refusal(mock.Mock()))
         self.assertEqual(cr.read_json(cr.budget_file())["baseline"], 35.0)
 
-    def test_a_new_weekly_window_resets_the_baseline(self):
-        self.log(60.0)
-        cr.budget_refusal(mock.Mock(budget_unknown_ok=False))
-        shutil.rmtree(self.sessions)
-        self.sessions.mkdir()
-        # the window rolled over (reset time moved a week on) and usage restarted at 2%
+    def test_a_new_weekly_window_has_baseline_zero(self):
+        self.log(60.0, at=DAYSTART - 600)
         self.clock[0] = T0 + 60
-        self.log(2.0, resets=RESETS + WEEK, at=T0 + 60)
+        self.log(2.0, resets=RESETS + WEEK, at=T0 + 60)  # the window rolled over and usage restarted at 2%
         status = cr.budget_status()
-        self.assertEqual((status["day_baseline_percent"], status["today_used_percent"]), (2.0, 0.0))
+        self.assertEqual((status["day_baseline_percent"], status["today_used_percent"]), (0.0, 2.0))
 
-    def test_a_usage_drop_alone_resets_the_baseline(self):
-        self.log(60.0)
-        cr.budget_status()
-        self.log(5.0, at=T0 + 60)  # same reset time, lower usage: treated as a new window
+    def test_a_usage_drop_in_the_same_window_counts_as_zero_today(self):
+        self.log(60.0, at=DAYSTART - 600)
+        self.log(5.0, at=T0 + 60)
         self.clock[0] = T0 + 60
         status = cr.budget_status()
         self.assertEqual((status["window_used_percent"], status["today_used_percent"]), (5.0, 0.0))
@@ -156,7 +180,7 @@ class DailyCapTest(BudgetCase):
         status = cr.budget_status()
         self.assertEqual(status["window_used_percent"], 0.0)
         self.assertGreater(status["window_resets_at"], T0)
-        self.assertIsNone(cr.budget_refusal(mock.Mock(budget_unknown_ok=False)))
+        self.assertIsNone(cr.budget_refusal(mock.Mock()))
 
 
 class UnreadableUsageTest(BudgetCase):
@@ -176,15 +200,16 @@ class UnreadableUsageTest(BudgetCase):
         self.log(5.0, limit_id="codex_other")
         self.assertEqual(self.start()[0], cr.BUDGET_EXIT_CODE)
 
-    def test_budget_unknown_ok_lets_the_start_through(self):
-        with mock.patch.object(cr, "spawn_supervisor"), mock.patch.object(cr, "resolve_model", return_value=("gpt-6-luna", ["high"])):
-            code, out, err = self.start("--budget-unknown-ok")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(len(self.jobs()), 1)
+    def test_unreadable_refusal_names_the_refresh_command(self):
+        code, out, err = self.start()
+        self.assertEqual(code, cr.BUDGET_EXIT_CODE)
+        self.assertIn("budget --refresh", err)
 
-    def test_budget_unknown_ok_does_not_override_a_known_cap(self):
-        self.log(90.0)
-        self.assertEqual(self.start("--budget-unknown-ok")[0], cr.BUDGET_EXIT_CODE)
+    def test_the_unknown_ok_flag_no_longer_exists(self):
+        code, out, err = self.start("--budget-unknown-ok")
+        self.assertEqual(code, 2)  # argparse: unrecognized arguments
+        self.assertIn("unrecognized arguments", err)
+        self.assertEqual(self.jobs(), [])
 
 
 class NewestRecordTest(BudgetCase):
@@ -205,6 +230,7 @@ class NewestRecordTest(BudgetCase):
 
 class BudgetCommandTest(BudgetCase):
     def test_text_output_shows_window_today_and_reset(self):
+        self.log(34.0, at=DAYSTART - 600)
         self.log(34.0)
         code, out, err = self.run_main("budget")
         self.assertEqual(code, 0, err)
@@ -213,8 +239,7 @@ class BudgetCommandTest(BudgetCase):
         self.assertIn(datetime.fromtimestamp(RESETS).strftime("%Y-%m-%d %H:%M"), out)
 
     def test_json_output(self):
-        self.log(34.0)
-        self.run_main("budget")
+        self.log(34.0, at=DAYSTART - 600)
         self.log(38.5, at=T0 + 60)
         self.clock[0] = T0 + 60
         code, out, err = self.run_main("budget", "--json")
@@ -304,6 +329,7 @@ class RefreshTest(BudgetCase):
 
 class UnderBudgetTest(BudgetCase):
     def test_start_proceeds_and_the_job_runs_to_done_with_a_fake_codex(self):
+        self.log(6.0, at=DAYSTART - 600)
         self.log(12.0)
         real_command = cr.Supervisor.command
 

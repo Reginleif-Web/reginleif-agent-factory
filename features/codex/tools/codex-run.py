@@ -15,9 +15,9 @@ start and reply refuse on a cswap account outside "codex" in ~/.raf/account-allo
 
 Usage budget (owner rule): start and reply read the weekly usage from Codex's session logs (~/.codex/sessions) and refuse,
 with exit code 3 and no job, when the weekly window is at 70% or today's usage (against the baseline of the first check of
-the local day, kept in codex-budget.json beside the jobs folder) is 10 points; with --json the error code is
-`budget_refused` (reason weekly_cap, daily_cap or unreadable, plus the budget numbers). Unreadable usage refuses too unless
---budget-unknown-ok. Running jobs are never stopped. `budget [--json]` prints the numbers (added to the JSON interface:
+the local day: the newest log record of the same window before midnight, else 0; codex-budget.json beside the jobs folder is
+only a cache) is 10 points; with --json the error code is `budget_refused` (reason weekly_cap, daily_cap or unreadable,
+plus the budget numbers). Unreadable usage always refuses; `budget --refresh` gets a reading. Running jobs are never stopped. `budget [--json]` prints the numbers (added to the JSON interface:
 the `budget` command, error code `budget_refused`, exit code 3; version unchanged, nothing was removed).
 
 
@@ -631,8 +631,8 @@ def spawn_supervisor(d):
 #
 # Codex writes `rate_limits` into the token_count events of its session logs; `secondary` is the weekly window. Before
 # `start` and `reply` the guard reads the newest record and refuses (exit code BUDGET_EXIT_CODE, no job created) when the
-# window is at the weekly cap or today's usage reached the daily cap. Usage that cannot be read refuses too, unless
-# --budget-unknown-ok. Running jobs are never stopped by it.
+# window is at the weekly cap or today's usage reached the daily cap. Usage that cannot be read refuses too, always.
+# Running jobs are never stopped by it.
 WEEKLY_CAP_PERCENT = 70.0
 DAILY_CAP_PERCENT = 10.0
 BUDGET_EXIT_CODE = 3
@@ -640,6 +640,8 @@ BUDGET_EXIT_CODE = 3
 # record is in one of the most recently written logs; 20 covers many sessions running at once.
 BUDGET_LOGS_SCANNED = 20
 BUDGET_LOG_TAIL_BYTES = 2_000_000
+# Logs examined for the day's baseline (a record from before today): every log written today plus the days before it.
+BUDGET_BASELINE_LOGS_SCANNED = 2000
 # The weekly reset time of one window varies by less than this between records; a larger change is a new window.
 BUDGET_RESET_TOLERANCE_SECONDS = 600
 BUDGET_REFRESH_MIN_SECONDS = 600  # the owner's rule: a refresh costs real usage, so it cannot be looped
@@ -657,8 +659,9 @@ def budget_file():
     return JOBS_DIR.parent / "codex-budget.json"
 
 
-def newest_rate_limits(path):
-    """(timestamp text, weekly dict) of the last token_count record of one session log with a weekly window, or None."""
+def newest_rate_limits(path, before=None, resets=None):
+    """(timestamp, weekly dict) of the last token_count record of one session log with a weekly window, or None. `before`:
+    only records older than this instant; `resets`: only records of the window that resets at that time (within tolerance)."""
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -676,13 +679,38 @@ def newest_rate_limits(path):
             weekly = limits["secondary"]
             if limits.get("limit_id") not in (None, "codex"):
                 continue
-            used, resets = float(weekly["used_percent"]), float(weekly["resets_at"])
+            used, used_resets = float(weekly["used_percent"]), float(weekly["resets_at"])
             window = float(weekly.get("window_minutes") or 10080)
             stamp = datetime.fromisoformat(str(rec["timestamp"]).replace("Z", "+00:00")).timestamp()
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
-        return stamp, {"used_percent": used, "resets_at": resets, "window_minutes": window}
+        if before is not None and stamp >= before:
+            continue
+        if resets is not None and abs(used_resets - resets) > BUDGET_RESET_TOLERANCE_SECONDS:
+            continue
+        return stamp, {"used_percent": used, "resets_at": used_resets, "window_minutes": window}
     return None
+
+
+def day_baseline(resets, day_start):
+    """Weekly used_percent at the start of the local day: the newest record older than `day_start` of the same window
+    (`resets`) in any session log, 0 when the window has no such record (it began today). Logs are visited newest-modified
+    first; a log's records are not newer than its modification time, so the search ends below the best record found."""
+    try:
+        logs = sorted((p for p in sessions_dir().rglob("rollout-*.jsonl") if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return 0.0
+    best = None
+    for path in logs[:BUDGET_BASELINE_LOGS_SCANNED]:
+        try:
+            if best is not None and path.stat().st_mtime < best[0]:
+                break
+        except OSError:
+            continue
+        found = newest_rate_limits(path, before=day_start, resets=resets)
+        if found and (best is None or found[0] > best[0]):
+            best = found
+    return best[1]["used_percent"] if best else 0.0
 
 
 def read_weekly_usage():
@@ -716,14 +744,8 @@ def budget_status():
         return None
     used, resets = usage["used_percent"], usage["resets_at"]
     today = datetime.fromtimestamp(now()).strftime("%Y-%m-%d")
-    saved = read_json(budget_file())
-    if not isinstance(saved, dict):
-        saved = {}
-    try:
-        same_window = abs(float(saved["resets_at"]) - resets) <= BUDGET_RESET_TOLERANCE_SECONDS and used >= float(saved["last_used"])
-        baseline = float(saved["baseline"]) if same_window and saved.get("day") == today else used
-    except (KeyError, TypeError, ValueError):
-        baseline = used
+    day_start = datetime.fromtimestamp(now()).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    baseline = day_baseline(resets, day_start)  # always from the logs; the file below is only a cache for readers
     write_json(budget_file(), {"day": today, "baseline": baseline, "last_used": used, "resets_at": resets})
     today_used = max(0.0, used - baseline)
     return {
@@ -745,9 +767,7 @@ def budget_refusal(a):
     else:
         error = f"no weekly rate_limits record in {sessions_dir()}"
     if status is None:
-        if flag(a, "budget_unknown_ok"):
-            return None
-        return ("unreadable", f"REFUSED: Codex usage cannot be read ({error}); pass --budget-unknown-ok to run anyway", None)
+        return ("unreadable", f"REFUSED: Codex usage cannot be read ({error}); run `codex-run.py budget --refresh` to get a reading", None)
     if status["window_used_percent"] >= WEEKLY_CAP_PERCENT:
         return ("weekly_cap", f"REFUSED: weekly Codex usage {status['window_used_percent']:g}% is at the cap of "
                 f"{WEEKLY_CAP_PERCENT:g}%; the window resets {status['window_resets_at_local']}{RECHECK_HINT}", status)
@@ -1339,7 +1359,6 @@ def main():
     s.add_argument("--run-seconds", type=int, help="run time limit of a factory job")
     s.add_argument("--tag", help="a label the factory finds the job by (its execution id)")
     s.add_argument("--codex-path", help="absolute path of the codex program to run")
-    s.add_argument("--budget-unknown-ok", action="store_true", help="run even when Codex usage cannot be read")
     add_json_switch(s)
     for name in ("wait", "attach"):
         w = sub.add_parser(name)
@@ -1351,7 +1370,6 @@ def main():
     r.add_argument("--prompt-file", required=True)
     r.add_argument("--interval", type=int, default=DEFAULT_INTERVAL)
     r.add_argument("--run-seconds", type=int, help="run time limit of the resumed turn of a factory job")
-    r.add_argument("--budget-unknown-ok", action="store_true", help="run even when Codex usage cannot be read")
     add_json_switch(r)
     c = sub.add_parser("cancel")
     c.add_argument("job")
