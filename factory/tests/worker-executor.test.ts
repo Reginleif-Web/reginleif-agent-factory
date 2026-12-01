@@ -9,6 +9,7 @@ import type { TestWorkflowEnvironment } from "@temporalio/testing";
 
 import { writeFileAtomic } from "../deploy/owned-write.ts";
 import { CONTRACT_VERSION } from "../contracts/machine-activities.ts";
+import { machineGpuQueue, machineQueue } from "../contracts/machine-queue.ts";
 import { createMachineActivities } from "../worker/activities/index.ts";
 import { runExecutor, type LogFields } from "../worker/executor.ts";
 import { temporalRuntime } from "../worker/machine.ts";
@@ -17,6 +18,10 @@ import { eventuallyDead, isAlive, untilFile } from "./runner-wait.ts";
 import { startTimeSkipping, workflowsPathOf } from "./temporal/bench.ts";
 
 const V = CONTRACT_VERSION;
+// The fake API of worker-helpers registers the machine as the worker row "worker-1"; the executor serves the queues named by that id
+// (contracts/machine-queue.ts), not by the machine's text name "m1".
+const QUEUE = machineQueue("worker-1");
+const GPU_QUEUE = machineGpuQueue("worker-1");
 const STOP_LIMIT_MS = 10_000; // modules.md "Executor start contract": the worker ends within 10 s of the stop file.
 
 let env: TestWorkflowEnvironment;
@@ -57,17 +62,17 @@ describe("the executor on Temporal", () => {
 		const world = await makeWorld(t);
 		const events: [string, LogFields | undefined][] = [];
 		const serving = serve(world, events);
-		assert.deepEqual(await call("machine-m1", "ReconcileMachine", { contractVersion: V }), { registered: true });
+		assert.deepEqual(await call(QUEUE, "ReconcileMachine", { contractVersion: V }), { registered: true });
 		assert.ok(world.api.registers.length >= 1, "the machine registered with the API before it polled");
 		// The gpu queue is served by its own worker with the one activity it has: phase 5 supplies the generators.
-		const gpu = await failureOf(call("machine-m1-gpu", "RunGpuJob", { contractVersion: V, jobKey: "j", executionId: "e" }));
+		const gpu = await failureOf(call(GPU_QUEUE, "RunGpuJob", { contractVersion: V, jobKey: "j", executionId: "e" }));
 		assert.equal(gpu.type, "ValidationError");
 		assert.equal(gpu.nonRetryable, true);
-		const bad = await failureOf(call("machine-m1", "InspectWorkspace", { contractVersion: V }));
+		const bad = await failureOf(call(QUEUE, "InspectWorkspace", { contractVersion: V }));
 		assert.equal(bad.type, "BadInput");
 		assert.equal(bad.nonRetryable, true);
 		// A call to the gpu activity on the plain queue is nobody's: only the catalog's queue serves it.
-		assert.deepEqual(events.filter(([event]) => event === "serving").map(([, fields]) => fields?.queues), [["machine-m1", "machine-m1-gpu"]]);
+		assert.deepEqual(events.filter(([event]) => event === "serving").map(([, fields]) => fields?.queues), [[QUEUE, GPU_QUEUE]]);
 
 		const startedAt = Date.now();
 		await writeFileAtomic(join(world.factoryRoot, "executor.stop"), "stop");
@@ -92,7 +97,7 @@ describe("the executor on Temporal", () => {
 
 		const events: [string, LogFields | undefined][] = [];
 		const serving = serve(world, events);
-		const monitoring = env.client.workflow.start("callMachine", { taskQueue: "wf-test", workflowId: `monitor-${counter++}`, args: ["machine-m1", "MonitorExecution", { contractVersion: V, executionId: id, logOffset: 0 }] });
+		const monitoring = env.client.workflow.start("callMachine", { taskQueue: "wf-test", workflowId: `monitor-${counter++}`, args: [QUEUE, "MonitorExecution", { contractVersion: V, executionId: id, logOffset: 0 }] });
 		const handle = await monitoring;
 		// Wait until the monitor activity is running on the executor (state STARTED = 2 of the pending activity), then stop it.
 		for (let attempt = 0; ; attempt++) {

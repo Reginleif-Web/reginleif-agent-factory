@@ -87,11 +87,12 @@ export const workerRepo = (db: PostgresJsDatabase<any>) => ({
 		});
 		return true;
 	}),
-	// The machine that runs an execution (the queue `machine-<id>` the order is sent to); undefined when the run has no worker on record.
-	machineOfExecution: async (executionId: string): Promise<string | undefined> => {
+	// The worker row of the machine that runs an execution: the id its queue `machine-<id>` is named by (contracts/machine-queue.ts), where a
+	// stop order is sent; undefined when the run has no worker on record or that worker never registered a machine.
+	workerOfExecution: async (executionId: string): Promise<string | undefined> => {
 		if (!UUID.test(executionId)) return undefined;
-		const rows = await db.execute<{ machine_id: string | null }>(sql`SELECT w.machine_id FROM task_runs r JOIN workers w ON w.id = r.worker_id WHERE r.execution_id = ${executionId}`);
-		return rows[0]?.machine_id ?? undefined;
+		const rows = await db.execute<{ id: string }>(sql`SELECT w.id FROM task_runs r JOIN workers w ON w.id = r.worker_id WHERE r.execution_id = ${executionId} AND w.machine_id IS NOT NULL`);
+		return rows[0]?.id ?? undefined;
 	},
 	update: async (id: string, expectedVersion: bigint, patch: WorkerPatch): Promise<Worker | null> => versionedUpdate({
 		subject: ["worker", id].join(" "), expectedVersion,

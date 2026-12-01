@@ -41,7 +41,14 @@ function briefRight(value: unknown): BriefRight | undefined {
 
 const asRight = (right: BriefRight): Right => ({ action: right.action, target: right.target, conditions: right.conditions });
 
-export async function runRights(tx: Store, subject: RunRightsSubject): Promise<BriefRight[]> {
+/** A right of a run's profile with where it came from: `role`, or the id of the permission record or the grant (database.md, `task_runs.profile_rights`). */
+export type ProfileRight = BriefRight & { source: string };
+
+/** The right as the brief and the adapters carry it: the source is the server's own bookkeeping and never leaves it. */
+export const withoutSource = ({ action, target, conditions }: ProfileRight): BriefRight => ({ action, target, conditions });
+
+/** The run's profile as `task_runs.profile_rights` stores it: what the profile is, and the one place each right comes from (the first that gives it). */
+export async function runProfile(tx: Store, subject: RunRightsSubject): Promise<ProfileRight[]> {
   if (subject.agentId && await tx.rightsSuspensions.openForAgent(subject.agentId)) return [];
   const role = subject.participant ? await roleForParticipant(tx, subject.taskId, subject.participant) : undefined;
   const deny = (Array.isArray(role?.deny) ? role.deny : []).map(canonicalJson);
@@ -62,14 +69,29 @@ export async function runRights(tx: Store, subject: RunRightsSubject): Promise<B
   // express, so every right is expressible here.
   const profile = profileRights(roleRights, [...recordRights, ...grants], () => true);
   const seen = new Set<string>();
-  const out: BriefRight[] = [];
+  const out: ProfileRight[] = [];
   for (const right of profile) {
     const shaped = briefRight({ action: right.action, target: right.target, conditions: right.conditions });
     if (!shaped) continue;
     const key = canonicalJson(shaped);
     if (deny.includes(key) || seen.has(key)) continue;
     seen.add(key);
-    out.push(shaped);
+    out.push({ ...shaped, source: right.source });
   }
   return out;
+}
+
+export async function runRights(tx: Store, subject: RunRightsSubject): Promise<BriefRight[]> {
+  return (await runProfile(tx, subject)).map(withoutSource);
+}
+
+/**
+ * The rights a run's brief hands to the machine: the profile stored on the run when it was assigned (what `task_runs.profile_rights`
+ * holds is exactly what the agent gets, so a right that ends is found in the profile the run really holds), minus every right once the
+ * agent is suspended. A run recorded without a profile (a row older than the profile) gets the rights as they are now.
+ */
+export async function briefRights(tx: Store, stored: unknown, subject: RunRightsSubject): Promise<BriefRight[]> {
+  if (!Array.isArray(stored)) return runRights(tx, subject);
+  if (subject.agentId && await tx.rightsSuspensions.openForAgent(subject.agentId)) return [];
+  return stored.flatMap(item => { const right = briefRight(item); return right ? [right] : []; });
 }

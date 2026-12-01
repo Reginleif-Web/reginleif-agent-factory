@@ -23,7 +23,7 @@ export const createCleanupEffect = (deps: CleanupEffectDeps): RelayEffects["clea
 	if (typeof taskId !== "string" || taskId === "") throw new Error("a cleanup order without a task id");
 	// One after the other: a machine that does not answer fails the order as a whole, and the relay tries it again with its backoff.
 	for (const tree of await deps.tasks.cleanupWorktrees(taskId)) {
-		const result = await deps.orders.cleanupWorkspace(tree.machineId, row.id, tree.id, tree.worktreePath);
+		const result = await deps.orders.cleanupWorkspace(tree.workerId, row.id, tree.id, tree.worktreePath);
 		await deps.tasks.markWorktree(tree.id, result.status === "removed" ? "cleaned" : "kept", deps.now?.());
 	}
 };

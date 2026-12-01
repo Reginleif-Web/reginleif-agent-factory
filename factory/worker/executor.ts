@@ -1,11 +1,12 @@
 // The executor: what runs inside `worker/main.ts` (modules.md, "Executor start contract"). It looks over the execution folders
 // it finds (startup recovery), registers the machine with the API, then serves the queues `machine-<id>` and `machine-<id>-gpu`
-// of Temporal through the TLS proxy until `<root>/executor.stop` appears, and beats to the API meanwhile. Stopping closes its
+// (`<id>` is the worker row the registration answered, contracts/machine-queue.ts) of Temporal through the TLS proxy until `<root>/executor.stop` appears, and beats to the API meanwhile. Stopping closes its
 // connections only: the agents and their runners are separate processes and go on (`raf factory stop` leaves them running).
 import { access, readFile, readdir } from "node:fs/promises";
 import { NativeConnection, Worker } from "@temporalio/worker";
 
 import { MACHINE_ACTIVITY_NAMES } from "../contracts/machine-activities.ts";
+import { machineGpuQueue, machineQueue } from "../contracts/machine-queue.ts";
 import { asTemporalFailure, createMachineActivities } from "./activities/index.ts";
 import { syncAgentRecord } from "./agent-records.ts";
 import { CREDENTIAL_CERTIFICATE, CREDENTIAL_KEY } from "./credentials.ts";
@@ -158,18 +159,21 @@ export async function runExecutor(options: ExecutorOptions, ports: ExecutorPorts
 			},
 		]),
 	);
-	const machineQueue = `machine-${settings.machineId}`;
+	// The queues are named by the worker row the server registered this machine as, the id the workflow and the relay's orders route by
+	// (contracts/machine-queue.ts), never by the machine's own text name.
+	const queue = machineQueue(workerId);
+	const gpuQueue = machineGpuQueue(workerId);
 	const subset = (names: readonly string[]): Record<string, (input: unknown) => Promise<unknown>> => Object.fromEntries(names.map((name) => [name, wrapped[name] as (input: unknown) => Promise<unknown>]));
 	const grace = ports.shutdownGraceMs ?? 2000;
 	const workers =
 		connected === null
 			? []
 			: [
-					await Worker.create({ connection: connected.connection, namespace: settings.temporal.namespace, taskQueue: machineQueue, activities: subset(MACHINE_ACTIVITY_NAMES.filter((name) => name !== "RunGpuJob")), shutdownGraceTime: grace }),
+					await Worker.create({ connection: connected.connection, namespace: settings.temporal.namespace, taskQueue: queue, activities: subset(MACHINE_ACTIVITY_NAMES.filter((name) => name !== "RunGpuJob")), shutdownGraceTime: grace }),
 					// One slot: a machine runs one GPU job at a time (architecture.md, Task queues).
-					await Worker.create({ connection: connected.connection, namespace: settings.temporal.namespace, taskQueue: `${machineQueue}-gpu`, activities: subset(["RunGpuJob"]), maxConcurrentActivityTaskExecutions: 1, shutdownGraceTime: grace }),
+					await Worker.create({ connection: connected.connection, namespace: settings.temporal.namespace, taskQueue: gpuQueue, activities: subset(["RunGpuJob"]), maxConcurrentActivityTaskExecutions: 1, shutdownGraceTime: grace }),
 				];
-	log("serving", { queues: workers.length === 0 ? [] : [machineQueue, `${machineQueue}-gpu`] });
+	log("serving", { queues: workers.length === 0 ? [] : [queue, gpuQueue] });
 
 	let reason: "stop-file" | "abort" = "stop-file";
 	let stopping = false;
