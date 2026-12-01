@@ -9,11 +9,14 @@ import { migrate } from '../db/migrate.ts';
 import { createRepo, type Repo } from '../db/repo/index.ts';
 import { connectBench, databaseBench, jsonb } from './database-bench.ts';
 import { issueConfirmation } from '../api/second-press.ts';
+import { erasureFileIn } from '../history/erasure-file.ts';
+import { disposeScratch, makeScratch } from './scratch.ts';
 
 const benchPromise = databaseBench(import.meta.url);
 const owner = randomUUID(), project = randomUUID(), secret = randomUUID(), relaySecret = randomUUID();
 const clock = new Date();
 let sql: ReturnType<typeof connectBench>, repo: Repo, api: ReturnType<typeof createApiServer>, base: string;
+let backups: Awaited<ReturnType<typeof makeScratch>> | undefined;
 
 // Discover registrations from the same entry point used in production, so later packages enter this test automatically.
 const probe = createApiServer({ tokens: { byHash: async () => undefined } });
@@ -39,10 +42,12 @@ before(async () => {
   await repo.settings.set('registry.enabled', true, owner);
   await repo.settings.set('registry.clauseMaxBytes', 4096, owner);
   api = createApiServer({ tokens: repo.tokens, clock: () => clock });
-  registerAllHandlers(api, repo, { now: () => clock });
+  // The emergency erasure refuses without an erasure file (history.md "Emergency erase"): a disposable backups directory.
+  backups = await makeScratch('af-test-second-press-backups-');
+  registerAllHandlers(api, repo, { now: () => clock, erasureFile: erasureFileIn(backups.path) });
   base = `http://127.0.0.1:${(await api.listen(0)).port}`;
 });
-after(async () => { await api?.close(); await sql?.end(); });
+after(async () => { try { await api?.close(); await sql?.end(); } finally { if (backups !== undefined) await disposeScratch(backups); } });
 
 type Fixture = { path: string; body?: unknown; secondBody?: unknown; headers?: Record<string, string> };
 async function call(route: Pick<Route, 'method' | 'secondPress'>, fixture: Fixture, key: string, confirmation?: string, method: string = route.method) {

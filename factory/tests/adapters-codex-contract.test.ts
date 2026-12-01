@@ -28,6 +28,32 @@ const python = ((): string => {
 
 const LUNA_CACHE = { models: [{ slug: "gpt-6.1-terra", visibility: "list", supported_reasoning_levels: [{ effort: "high" }, { effort: "medium" }] }] };
 
+/**
+ * `start` and `reply` of codex-run.py refuse when Codex usage cannot be read (the owner's budget rule, fail-closed). The
+ * guard reads the session logs of the folder CODEX_RUN_SESSIONS_DIR names (the mechanism of test_codex_budget.py); here it is
+ * a disposable folder with one rollout whose token_count record says the weekly window is at 1% and resets in three days,
+ * well under the caps (70% a window, 10 points a day), so the real supervisor starts the job and the real ~/.codex is never read.
+ */
+async function writeBudgetRollout(sessionsDir: string): Promise<void> {
+	const now = Date.now();
+	const record = {
+		timestamp: new Date(now).toISOString(),
+		type: "event_msg",
+		payload: {
+			type: "token_count",
+			info: null,
+			rate_limits: {
+				limit_id: "codex",
+				primary: { used_percent: 1.0, window_minutes: 300, resets_at: Math.floor(now / 1000) + 3600 },
+				secondary: { used_percent: 1.0, window_minutes: 10080, resets_at: Math.floor(now / 1000) + 3 * 86400 },
+			},
+		},
+	};
+	const dir = path.join(sessionsDir, "2026", "12", "01");
+	await fs.mkdir(dir, { recursive: true });
+	await fs.writeFile(path.join(dir, "rollout-budget.jsonl"), `${JSON.stringify({ type: "session_meta" })}\n${JSON.stringify(record)}\n`);
+}
+
 interface RealWorld {
 	readonly root: string;
 	readonly settings: CodexSettings;
@@ -64,13 +90,15 @@ async function makeRealWorld(): Promise<RealWorld> {
 	for (const dir of [jobsDir, home, executionsRoot, path.join(worktree, ".git"), path.join(root, "bin")]) await fs.mkdir(dir, { recursive: true });
 	const modelsCache = path.join(root, "models_cache.json");
 	await fs.writeFile(modelsCache, JSON.stringify(LUNA_CACHE));
+	const sessionsDir = path.join(root, "sessions");
+	await writeBudgetRollout(sessionsDir);
 	const codexPath = await codexProgram(path.join(root, "bin"));
 	const settings = parseCodexSettings({ pythonPath: python, codexRunPath: CODEX_RUN, codexPath, jobsDir, gitPath: "git", ghPath: null, allowedModels: ["terra"], executionsRoot, minFreeGb: 0, prices: null });
 	const agentEnv: Record<string, string> = {};
 	const commands: CommandRunner = {
 		run: (file, args, options = {}) =>
 			new Promise((resolve) => {
-				const env: NodeJS.ProcessEnv = { ...questionEnv(), CODEX_RUN_JOBS_DIR: jobsDir, CODEX_RUN_MODELS_CACHE: modelsCache, USERPROFILE: home, HOME: home, ...agentEnv };
+				const env: NodeJS.ProcessEnv = { ...questionEnv(), CODEX_RUN_JOBS_DIR: jobsDir, CODEX_RUN_MODELS_CACHE: modelsCache, CODEX_RUN_SESSIONS_DIR: sessionsDir, USERPROFILE: home, HOME: home, ...agentEnv };
 				let stdout = "";
 				let stderr = "";
 				const child = spawn(file, [...args], { env, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
