@@ -18,7 +18,7 @@
 //    global-setup.ts, tests/dead-owners.ts), so a stack that outlived its process is removed at the next start anywhere,
 //    not only at the next start in the same worktree.
 import { randomBytes } from "node:crypto";
-import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
+import { spawnSurvivor } from "../process-hygiene/hidden-process.ts";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -105,7 +105,8 @@ const leaveReaperBehind = (): void => {
 	if (reaperStarted || !Cleanups.hasLive()) return;
 	reaperStarted = true;
 	const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
-	spawn(process.execPath, [REAPER, String(process.pid)], { detached: true, stdio: "ignore", windowsHide: true, env }).unref();
+	// Not recorded in the run's ledger: the exit sweep of this process runs right after this handler and would close a recorded reaper.
+	spawnSurvivor(process.execPath, [REAPER, String(process.pid)], { detached: true, stdio: "ignore", windowsHide: true, env }).unref();
 };
 process.once("exit", leaveReaperBehind);
 // A handler replaces the default end of the process on these signals, so each one ends it itself (the conventional 128 + n).

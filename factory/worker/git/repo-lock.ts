@@ -7,8 +7,16 @@
 // releases the queue like a finished one.
 const tails = new Map<string, Promise<void>>();
 
+/**
+ * The point of this module a test can act at (production sets nothing): called with the repository's key the moment a write
+ * joins the queue. Whether two real Git writes overlap depends on how long Git runs, so a test of "every config write of a
+ * repository goes through this queue, under one key" cannot rest on watching for a collision; it watches the queue instead.
+ */
+export const queueSeams: { onQueued?: (repositoryKey: string) => void } = {};
+
 /** Runs `work` after every earlier call with the same `repositoryKey` has settled (finished or failed); the result or the error is the work's own. */
 export async function serializedPerRepository<T>(repositoryKey: string, work: () => Promise<T>): Promise<T> {
+	queueSeams.onQueued?.(repositoryKey);
 	const earlier = tails.get(repositoryKey) ?? Promise.resolve();
 	const run = earlier.then(work);
 	const tail = run.then(() => undefined, () => undefined);

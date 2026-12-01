@@ -93,6 +93,14 @@ const spawnUnsafe = (...call: unknown[]): ChildProcess => {
 /** `child_process.spawn` with the window always hidden; the process is recorded in the run's ledger. */
 export const spawnHidden = spawnUnsafe as unknown as typeof spawn;
 
+/**
+ * `child_process.spawn` with the window always hidden, NOT recorded in the ledger: for the one kind of process that is meant to
+ * outlive the process that starts it (a reaper that cleans up after its starter has ended). A recorded process would be closed
+ * by the starter's own exit sweep, which runs right after the exit handler that started it, so it could never do its work. The
+ * caller owns its end: it must end by itself within a bound.
+ */
+export const spawnSurvivor = ((...call: unknown[]) => (spawn as (...parameters: unknown[]) => ChildProcess)(...withHiddenWindow(call))) as unknown as typeof spawn;
+
 /** `child_process.spawnSync` with the window always hidden (the process has ended when it returns, so it is not recorded). */
 export const spawnSyncHidden = ((...call: unknown[]) => (spawnSync as (...parameters: unknown[]) => unknown)(...withHiddenWindow(call))) as unknown as typeof spawnSync;
 

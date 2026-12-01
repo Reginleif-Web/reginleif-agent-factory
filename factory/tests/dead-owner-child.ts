@@ -12,5 +12,14 @@ const port = ANY_PORT; // the test never connects to the database port
 const { project, runId } = trackedProject(cleanups);
 const stack = { project, secretsDir, port, runId, composeFiles: TEST_COMPOSE_FILES };
 await runChecked("docker", stackArgs(stack, "up", "-d", "postgres"), { env: stackEnv(stack) });
-process.stdout.write(JSON.stringify({ runId, secretsDir, token: OwnedDir.tokenOf(secretsDir) }));
-process.exit(0);
+const made = JSON.stringify({ runId, secretsDir, token: OwnedDir.tokenOf(secretsDir) });
+if (process.argv[2] === "hold") {
+	// A test that must look at the stack while its owner is alive (no other process's sweep may take it yet) holds this process until
+	// it closes its stdin: the end is the same abrupt one, process.exit with no cleanup.
+	process.stdout.write(`${made}\n`);
+	process.stdin.resume();
+	process.stdin.once("end", () => process.exit(0));
+} else {
+	process.stdout.write(made);
+	process.exit(0);
+}

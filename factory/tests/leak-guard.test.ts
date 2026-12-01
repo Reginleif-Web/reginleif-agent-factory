@@ -1,14 +1,15 @@
 // Guards against stacks left behind by a test run (a container, volume and network labelled af.run, and an
 // af-test-secrets-* directory): every way a process can end must leave nothing, or leave only what the next run removes.
 import assert from "node:assert/strict";
-import { execFileHiddenAsync as execFile } from "../process-hygiene/hidden-process.ts";
+import { execFileHiddenAsync as execFile, spawnHidden } from "../process-hygiene/hidden-process.ts";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { OwnedDir } from "../deploy/owned.ts";
 import { leftovers, Cleanups } from "./helpers.ts";
-import { removeOwned, stackEnv } from "../deploy/lib.ts";
+import { newRunId, removeOwned, stackEnv } from "../deploy/lib.ts";
+import { createNetwork, createVolume } from "./owned-docker.ts";
 import { sweepStale } from "./dead-owners.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
 
@@ -94,12 +95,40 @@ describe("stack labels", () => {
 	});
 });
 
+describe("removeOwned beside another remover", () => {
+	it("several removers of one run at the same moment all succeed and leave nothing (what docker says about an object another remover took is not a failure)", async () => {
+		const runId = newRunId();
+		const cleanups = new Cleanups();
+		cleanups.add(() => removeOwned(runId));
+		try {
+			await createNetwork(runId, `af-test-${runId}`);
+			await createVolume(runId, `af-test-${runId}`);
+			// Every remover lists the run before any has removed it, then they all remove: all but one meet an object that is gone.
+			await Promise.all(Array.from({ length: 6 }, () => removeOwned(runId)));
+			assert.deepEqual(await leftovers(runId), []);
+		} finally {
+			await cleanups.runAll();
+		}
+	});
+});
+
 describe("a process that ends without running its cleanup", () => {
 	it("leaves a stack that the next run of this worktree removes, with its secrets directory", async () => {
 		const cleanups = new Cleanups();
 		// NODE_TEST_CONTEXT is cleared so that the child is not taken for a test file (it would register the root hook).
-		const { stdout } = await execFile(process.execPath, ["tests/dead-owner-child.ts"], { env: { ...process.env, NODE_TEST_CONTEXT: "" } });
-		const made = JSON.parse(stdout) as { runId: string; secretsDir: string; token: string };
+		// The child is held alive while the test looks at its stack: every test process sweeps the stacks of dead owners when it starts, so
+		// a child that had already ended could have its stack taken by another process before the test looks. Closing its stdin ends it.
+		const child = spawnHidden(process.execPath, ["tests/dead-owner-child.ts", "hold"], { env: { ...process.env, NODE_TEST_CONTEXT: "" }, stdio: ["pipe", "pipe", "inherit"] });
+		const ended = new Promise<void>((resolve) => { child.once("exit", () => { resolve(); }); });
+		const made = await new Promise<{ runId: string; secretsDir: string; token: string }>((resolve, reject) => {
+			let text = "";
+			child.stdout.on("data", (chunk: Buffer) => {
+				text += chunk.toString("utf8");
+				if (text.includes("\n")) resolve(JSON.parse(text.split("\n")[0] as string) as { runId: string; secretsDir: string; token: string });
+			});
+			child.once("error", reject);
+			child.once("exit", () => { reject(new Error(`the child ended before it printed its stack: ${text}`)); });
+		});
 		// Safety net for a failing sweep: only this child's own resources, by its run id and by the recorded identity.
 		cleanups.add(() => removeOwned(made.runId));
 		cleanups.add(async () => {
@@ -108,13 +137,24 @@ describe("a process that ends without running its cleanup", () => {
 			await dir?.remove();
 		});
 		try {
-			assert.ok((await leftovers(made.runId)).length >= 3, "the dead process left a container, a volume and a network");
+			assert.ok((await leftovers(made.runId)).length >= 3, "the process left a container, a volume and a network");
 			assert.equal(await exists(made.secretsDir), true);
-			const result = await sweepStale();
-			assert.ok(result.swept.includes(made.runId));
-			assert.deepEqual(await leftovers(made.runId), []);
+			assert.ok((await sweepStale()).kept.includes(made.runId), "a stack of a live owner is kept");
+			child.stdin.end();
+			await ended;
+			// Now the owner is dead. This sweep, or the start-up sweep of another test process that got there first, removes the stack;
+			// the other one may still be at work when this returns, so the end state is awaited (bounded).
+			await sweepStale();
+			const deadline = Date.now() + 30_000;
+			let left = await leftovers(made.runId);
+			while (left.length > 0 && Date.now() < deadline) {
+				await new Promise((resolve) => { setTimeout(resolve, 250); });
+				left = await leftovers(made.runId);
+			}
+			assert.deepEqual(left, []);
 			assert.equal(await exists(made.secretsDir), false);
 		} finally {
+			child.kill();
 			await cleanups.runAll();
 		}
 	});

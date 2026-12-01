@@ -371,6 +371,15 @@ export const ownedResources = async (runId: string): Promise<OwnedResources> => 
 // label, or a name the run recorded at creation and re-verified), never by a project name, a name pattern or a flag that
 // cascades to other objects. `keepVolumes` leaves the labelled volumes in place (a stack that is taken down and brought
 // up again on the same data); the final check then ignores them.
+//
+// Another process may be removing the same run at the same moment (every test process sweeps the stacks of dead owners of any
+// worktree, and the run being removed may be one a test made dead on purpose). A removal that docker refuses because the other
+// remover took the object away, or is taking it away ("already in progress", "unknown network", "no such container": the words
+// differ per object kind and per docker version) is not a failure when the run is gone: the end state is the only verdict. So the
+// errors are held, and judged by a final check that waits (bounded) for another remover still at work; they are thrown only if
+// something of the run remains.
+const FINAL_CHECK_WAIT_MS = 10_000;
+const FINAL_CHECK_POLL_MS = 250;
 export const removeOwned = async (runId: string, options: { keepVolumes?: boolean } = {}): Promise<void> => {
 	const found = await ownedResources(runId);
 	const errors: string[] = [];
@@ -382,10 +391,17 @@ export const removeOwned = async (runId: string, options: { keepVolumes?: boolea
 	await step(["rm", "-f"], found.containers);
 	await step(["network", "rm"], found.networks);
 	if (!options.keepVolumes) await step(["volume", "rm"], found.volumes);
-	if (errors.length > 0) throw new Error(errors.join("; "));
-	const left = await ownedResources(runId);
-	const count = left.containers.length + left.networks.length + (options.keepVolumes ? 0 : left.volumes.length);
-	if (count > 0) throw new Error(`${count} resource(s) with label ${RUN_LABEL}=${runId} remain after removal`);
+	const countLeft = async (): Promise<number> => {
+		const left = await ownedResources(runId);
+		return left.containers.length + left.networks.length + (options.keepVolumes ? 0 : left.volumes.length);
+	};
+	let count = await countLeft();
+	const deadline = Date.now() + FINAL_CHECK_WAIT_MS;
+	while (count > 0 && errors.length > 0 && Date.now() < deadline) {
+		await new Promise((resolvePromise) => { setTimeout(resolvePromise, FINAL_CHECK_POLL_MS); });
+		count = await countLeft();
+	}
+	if (count > 0) throw new Error([...errors, `${count} resource(s) with label ${RUN_LABEL}=${runId} remain after removal`].join("; "));
 };
 
 // The names of the volumes a container of this run has mounted, read from the container itself (docker inspect). A test

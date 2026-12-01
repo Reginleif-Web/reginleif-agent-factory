@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 
 import { OwnedFiles, type OwnedDir } from "../deploy/owned.ts";
 import { GitLayerError, createWorktree, type GitLayerPaths } from "../worker/git/index.ts";
-import { repositoriesInFlight, serializedPerRepository } from "../worker/git/repo-lock.ts";
+import { queueSeams, repositoriesInFlight, serializedPerRepository } from "../worker/git/repo-lock.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
@@ -48,6 +48,22 @@ describe("parallel preparation on one repository", () => {
 			assert.ok(g(paths.repoRoot, "config", "--local", "--get", `branch.task/p${i}.factoryworktree`).length > 0);
 		}
 		assert.equal(g(paths.repoRoot, "worktree", "list").split("\n").length, n + 1);
+	});
+
+	test("every config write of the preparations joins the one queue of the repository, however fast Git runs", async () => {
+		// Whether two unqueued writes collide depends on how long Git runs, so the test above can pass without the queue (a mutation
+		// that removed it passed once in five runs). This one watches the queue: a write that skips it, or queues under another key, fails it every time.
+		const n = 12;
+		const queued: string[] = [];
+		queueSeams.onQueued = (key) => { queued.push(key); };
+		try {
+			await Promise.all(Array.from({ length: n }, (_, i) => createWorktree(paths, { key: `exec-${i}`, branch: `task/q${i}`, baseRef: "main" })));
+		} finally {
+			delete queueSeams.onQueued;
+		}
+		// Two writes per new worktree: the owner of its directory and the base of its branch.
+		assert.deepEqual(queued, Array.from({ length: 2 * n }, () => fs.realpathSync(paths.repoRoot)));
+		assert.equal(repositoriesInFlight(), 0);
 	});
 
 	test("a config write that Git refuses (a lock a crashed Git left) fails that call alone: no half-made directory, the queue is free for the next call", async () => {

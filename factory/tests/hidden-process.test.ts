@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -242,6 +242,18 @@ describe("real processes", () => {
 		assert.equal(code, 0);
 		assert.equal(pids.length, 2);
 		assert.deepEqual(await untilDead(pids), []);
+	});
+
+	test("a survivor (a reaper left behind by an exit handler) is not closed by the exit sweep that closes the recorded children", async () => {
+		const directory = await makeDirectory();
+		const ledger = join(directory.path, "ledger.jsonl");
+		const { pids, code } = await runFixture("survive", 0, ledger);
+		const [survivor, ordinary] = pids as [number, number];
+		assert.equal(code, 0);
+		assert.deepEqual(await untilDead([ordinary]), [], "the recorded child is closed");
+		// The exit sweep has run (the recorded child is gone); a survivor it would close is closed by now as well.
+		assert.equal(isAlive(survivor), true, "the survivor is still alive");
+		assert.equal(readFileSync(ledger, "utf8").includes(`"pid":${survivor},`), false, "the survivor is not in the ledger");
 	});
 
 	test("an aborted run closes the processes it started and exits non-zero", async () => {

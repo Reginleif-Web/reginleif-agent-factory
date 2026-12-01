@@ -15,7 +15,7 @@ const VECTORS: string[][] = [
 	["session", "rename", "s1", "a", "b"], ["session", "autocompact", "s1", "auto"], ["session", "stop", "s1"], ["session", "cleanup", "s1"],
 	["session", "run", "s1", "--mode", "plan", "--account", "1"], ["session", "mode", "s1", "plan"],
 	["exec", "start", "bash", "--cwd", "/work"], ["exec", "start", "raf", "--", "status"], ["exec", "status", "id1", "--from", "0", "--wait", "5"],
-	["exec", "stop", "id1"], ["exec", "list"], ["factory", "install", "--rollback", "--no-autostart"], ["factory", "machine", "add", "laptop"], ["factory", "start"], ["factory", "stop", "--kill-agents"],
+	["exec", "stop", "id1"], ["exec", "list"], ["factory", "install", "--rollback", "--no-autostart"], ["factory", "machine", "add", "laptop"], ["factory", "owner", "token"], ["factory", "start"], ["factory", "stop", "--kill-agents"],
 	["factory", "status"], ["factory", "diagnose"], ["factory", "registry", "find", "p", "c"], ["factory", "registry", "verdict", "i", "r", "v"],
 	["factory", "registry", "propose", "{}"], ["factory", "registry", "import", "f.json"],
 ];
