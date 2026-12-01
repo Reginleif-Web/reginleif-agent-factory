@@ -3,7 +3,8 @@
 // folder, the models cache and the home folder of every run are disposable folders (mkdtemp, removed in `finally`); the real
 // `codex`, the real Codex login and the real jobs folder are never touched. Python is the one on the machine.
 import assert from "node:assert/strict";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { spawnHidden as spawn, spawnSyncHidden as spawnSync } from "../process-hygiene/hidden-process.ts";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";

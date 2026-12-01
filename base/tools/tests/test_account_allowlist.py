@@ -15,6 +15,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[3] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
+
 MODULE = Path(__file__).resolve().parents[1] / "account-allowlist.py"
 SPEC = importlib.util.spec_from_file_location("account_allowlist", MODULE)
 al = importlib.util.module_from_spec(SPEC)
@@ -222,7 +228,7 @@ class CliRunner(unittest.TestCase):
         env["HOME"] = env["USERPROFILE"] = str(home.root)
         if own_config_dir is not None:
             env["CLAUDE_CONFIG_DIR"] = own_config_dir
-        return subprocess.run([sys.executable, "-I", str(MODULE), *argv], env=env, capture_output=True,
+        return process_spawn.run([sys.executable, "-I", str(MODULE), *argv], env=env, capture_output=True,
                               encoding="utf-8", timeout=CLI_TIMEOUT_SECONDS, check=False)
 
 

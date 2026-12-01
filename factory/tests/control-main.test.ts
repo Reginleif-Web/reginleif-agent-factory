@@ -3,7 +3,7 @@
 // the model is the fake that implements the AgentAdapter interface (tests/fake-engineer-adapter.ts). The real Temporal server of the
 // compose stack, the Schedule and the real process are in control-main-stack.test.ts.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";

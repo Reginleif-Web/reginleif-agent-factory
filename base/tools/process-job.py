@@ -1,10 +1,17 @@
 """Own a child process tree; loaded by path by the agent run launchers."""
 
+import importlib.util
 import os
 import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
+
+# Every process this module starts goes through the shared hidden-window, ledgered starter next to it.
+_spawn_spec = importlib.util.spec_from_file_location("process_spawn", Path(__file__).resolve().parent / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
 
 # Microsoft Win32 Job Objects and process creation flags documentation.
 CREATE_SUSPENDED = 0x00000004
@@ -78,7 +85,7 @@ def start(cmd, **popen_kwargs):
         if "start_new_session" in popen_kwargs:
             raise ValueError("start_new_session is managed by process-job")
         args = [sys.executable, "-I", os.path.abspath(__file__), "reap", str(os.getpid()), "--", *cmd]
-        proc = subprocess.Popen(args, start_new_session=True, **popen_kwargs)
+        proc = process_spawn.popen(args, start_new_session=True, **popen_kwargs)
         return proc, Job(proc)
 
     handle = kernel32.CreateJobObjectW(None, None)  # Default security attributes are non-inheritable.
@@ -92,7 +99,7 @@ def start(cmd, **popen_kwargs):
                                                 ctypes.byref(limits), ctypes.sizeof(limits)):
             raise ctypes.WinError(ctypes.get_last_error())
         flags = popen_kwargs.pop("creationflags", 0)
-        proc = subprocess.Popen(cmd, creationflags=flags | CREATE_SUSPENDED, **popen_kwargs)
+        proc = process_spawn.popen(cmd, creationflags=flags | CREATE_SUSPENDED, **popen_kwargs)
         if not kernel32.AssignProcessToJobObject(handle, int(proc._handle)):
             raise ctypes.WinError(ctypes.get_last_error())
         status = ntdll.NtResumeProcess(int(proc._handle))
@@ -161,7 +168,7 @@ def _processes():
                 continue
         return result
     # macOS has no subreaper: only direct children and the process group are visible.
-    proc = subprocess.Popen(["ps", "-axo", "pid=,ppid=,pgid="], stdout=subprocess.PIPE, text=True)
+    proc = process_spawn.popen(["ps", "-axo", "pid=,ppid=,pgid="], stdout=subprocess.PIPE, text=True)
     output, _ = proc.communicate()
     if proc.returncode:
         raise subprocess.CalledProcessError(proc.returncode, proc.args)
@@ -207,7 +214,7 @@ def _reap(parent_pid, cmd):
                     raise OSError(ctypes.get_errno(), "prctl failed")
             if os.getppid() != parent_pid:
                 return status
-        proc = subprocess.Popen(cmd)
+        proc = process_spawn.popen(cmd)
         code = proc.wait()
         status = code if code >= 0 else SHELL_SIGNAL_OFFSET - code
     except Terminated:

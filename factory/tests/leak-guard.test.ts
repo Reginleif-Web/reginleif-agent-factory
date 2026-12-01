@@ -1,12 +1,11 @@
 // Guards against stacks left behind by a test run (a container, volume and network labelled af.run, and an
 // af-test-secrets-* directory): every way a process can end must leave nothing, or leave only what the next run removes.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFileHiddenAsync as execFile } from "../process-hygiene/hidden-process.ts";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { OwnedDir } from "../deploy/owned.ts";
 import { leftovers, Cleanups } from "./helpers.ts";
 import { removeOwned, stackEnv } from "../deploy/lib.ts";
@@ -69,7 +68,7 @@ describe("the root hook", () => {
 			const fixture = fileURLToPath(new URL("./leak-root-fixture.ts", import.meta.url));
 			// NODE_TEST_CONTEXT is removed (an empty value is not enough) so that the nested runner starts as a top-level one.
 			const { NODE_TEST_CONTEXT: _outer, ...env } = process.env;
-			await promisify(execFile)(process.execPath, ["--test", fixture], { env: { ...env, AF_FIXTURE_MARKER: marker } });
+			await execFile(process.execPath, ["--test", fixture], { env: { ...env, AF_FIXTURE_MARKER: marker } });
 			assert.equal(await exists(marker), true, "the root after hook ran the registered cleanup");
 		} finally {
 			await disposeScratch(dir);
@@ -99,7 +98,7 @@ describe("a process that ends without running its cleanup", () => {
 	it("leaves a stack that the next run of this worktree removes, with its secrets directory", async () => {
 		const cleanups = new Cleanups();
 		// NODE_TEST_CONTEXT is cleared so that the child is not taken for a test file (it would register the root hook).
-		const { stdout } = await promisify(execFile)(process.execPath, ["tests/dead-owner-child.ts"], { env: { ...process.env, NODE_TEST_CONTEXT: "" } });
+		const { stdout } = await execFile(process.execPath, ["tests/dead-owner-child.ts"], { env: { ...process.env, NODE_TEST_CONTEXT: "" } });
 		const made = JSON.parse(stdout) as { runId: string; secretsDir: string; token: string };
 		// Safety net for a failing sweep: only this child's own resources, by its run id and by the recorded identity.
 		cleanups.add(() => removeOwned(made.runId));

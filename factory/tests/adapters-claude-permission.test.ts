@@ -2,7 +2,7 @@
 // no prompt, so every doubt is a denial). The decision is a pure function of the profile and the call, so it is tested
 // directly; the hook program is also started once as a real process with a profile file and a call on stdin.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";

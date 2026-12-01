@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 

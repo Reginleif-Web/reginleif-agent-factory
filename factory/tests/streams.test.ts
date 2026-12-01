@@ -1,7 +1,7 @@
 // Backup plumbing that needs no server: stream failures, the wait for a healthy server with a fake clock, and the
 // strict, content-level validation of a backup's files. Fast: no docker, no real waiting.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";

@@ -11,6 +11,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[3] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
+
 SCRIPT = Path(__file__).resolve().parents[1] / "session_record.py"
 SPEC = importlib.util.spec_from_file_location("session_record", SCRIPT)
 RECORD = importlib.util.module_from_spec(SPEC)
@@ -473,7 +479,7 @@ class CommandLineTests(unittest.TestCase):
     def run_script(self, event, text):
         env = {key: value for key, value in os.environ.items() if not key.startswith("CLAUDE_")}
         env.update({"HOME": str(self.home), "USERPROFILE": str(self.home)})
-        return subprocess.run([sys.executable, "-I", str(SCRIPT), event], input=text.encode("utf-8"), capture_output=True, env=env, check=False)
+        return process_spawn.run([sys.executable, "-I", str(SCRIPT), event], input=text.encode("utf-8"), capture_output=True, env=env, check=False)
 
     def test_end_from_the_command_line_exits_zero_with_empty_stdout(self):
         result = self.run_script("end", json.dumps({"session_id": SESSION, "hook_event_name": "SessionEnd"}))

@@ -9,7 +9,7 @@
 //   {"waitFor": "<file>"} wait until <file> holds text (the test releases the agent by writing it)
 //   {"report": <json>}   write report.json in the current directory
 //   {"hang": true}       wait until killed        {"exit": N}         exit with code N
-import { spawn } from 'node:child_process';
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { writeFileSync } from 'node:fs';
 
 type Step =

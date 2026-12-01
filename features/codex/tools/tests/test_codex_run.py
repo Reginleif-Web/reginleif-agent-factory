@@ -17,6 +17,12 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[4] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
+
 SCRIPT = Path(__file__).resolve().parent.parent / "codex-run.py"
 spec = importlib.util.spec_from_file_location("codex_run", SCRIPT)
 cr = importlib.util.module_from_spec(spec)
@@ -25,10 +31,13 @@ spec.loader.exec_module(cr)
 GIT_BASH_MARK = "bash.exe"
 SANDBOX_MARK = "Sandbox limits"
 # The job starts a child that outlives it unless the cancel kills the whole job's process group.
-JOB_SCRIPT = """
+SPAWN_PRELUDE = ("import importlib.util as _iu\n_s = _iu.spec_from_file_location('process_spawn', %r)\n"
+                 "process_spawn = _iu.module_from_spec(_s); _s.loader.exec_module(process_spawn)\n"
+                 % str(Path(__file__).resolve().parents[4] / "base" / "tools" / "process-spawn.py"))
+JOB_SCRIPT = SPAWN_PRELUDE + """
 import os, subprocess, sys, time
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+child = process_spawn.popen([sys.executable, "-c", "import time; time.sleep(600)"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 with open(sys.argv[1], "w") as f:
     f.write(f"{os.getpid()} {child.pid}")
 time.sleep(600)
@@ -383,7 +392,7 @@ def job_process_ids(handle):
 
 def image_names():
     """PID to image name for every running process, from one tasklist call."""
-    out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=True).stdout
+    out = process_spawn.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=True).stdout
     names = {}
     for row in csv.reader(out.splitlines()):
         if len(row) > 1 and row[1].isdigit():

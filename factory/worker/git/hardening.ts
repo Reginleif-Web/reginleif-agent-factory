@@ -33,7 +33,7 @@
  * `.git`, outside every agent's writable roots) together with a `filter.*` key: it would run with the worker's rights but
  * with no secret in its environment (security.md T18 names it).
  */
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../../process-hygiene/hidden-process.ts";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 

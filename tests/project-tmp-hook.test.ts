@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSyncHidden as spawnSync } from "../src/hidden-process.js";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";

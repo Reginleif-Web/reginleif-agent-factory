@@ -7,7 +7,7 @@ import type { RigState } from "../state.js";
 import type { RepositoryName, UpdatePorts } from "../update/update.js";
 
 import { createHash, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../hidden-process.js";
 import { constants, promises as fs } from "node:fs";
 import { homedir, platform as hostPlatform, tmpdir } from "node:os";
 import { join, resolve } from "node:path";

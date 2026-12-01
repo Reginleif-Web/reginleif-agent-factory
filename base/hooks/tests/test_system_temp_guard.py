@@ -6,6 +6,12 @@ import subprocess
 import sys
 import unittest
 
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[3] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
+
 SCRIPT = Path(__file__).resolve().parents[1] / "system-temp-guard.py"
 SPEC = importlib.util.spec_from_file_location("system_temp_guard", SCRIPT)
 GUARD = importlib.util.module_from_spec(SPEC)
@@ -102,7 +108,7 @@ class SystemTempGuardTests(unittest.TestCase):
             data["cwd"] = r"C:\work\project"
             data["tool_input"]["file_path"] = r"C:\Users\Ada\AppData\Local\Temp\x"
         env = {"HOME": "/home/ada", **WIN_ENV}
-        result = subprocess.run([sys.executable, "-I", str(SCRIPT)], input=json.dumps(data), text=True, capture_output=True, env=env, check=True)
+        result = process_spawn.run([sys.executable, "-I", str(SCRIPT)], input=json.dumps(data), text=True, capture_output=True, env=env, check=True)
         self.assertEqual(json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
 

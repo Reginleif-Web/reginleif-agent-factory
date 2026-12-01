@@ -1,6 +1,6 @@
 // Secrets: created once and never overwritten, kept out of the container's inspect data, required to start the stack.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSyncHidden as spawnSync } from "../process-hygiene/hidden-process.ts";
 import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, statSync, symlinkSync, writeFileSync, type BigIntStats } from "node:fs";
 import { mkdtemp, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";

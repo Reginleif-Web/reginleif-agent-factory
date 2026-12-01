@@ -3,13 +3,19 @@
 python benchmark.py DATASET_JSON CONTAINER_ID [URL]
 Requires Docker CLI and the original measurement set; reports ONNX versus torch.
 """
+import importlib.util
 import json
 import math
 import statistics
-import subprocess
 import sys
 import time
 import urllib.request
+from pathlib import Path
+
+# A host-side script run from the clone: the docker call goes through the hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location("process_spawn", Path(__file__).resolve().parents[3] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
 
 dataset = json.load(open(sys.argv[1], encoding="utf-8"))
 container = sys.argv[2]
@@ -46,7 +52,7 @@ for q, expected, _ in questions:
         rank = sum(score >= scores[expected] for score in scores)
         ranks.append(rank)
         found += rank <= 5 and scores[expected] >= 0.47
-memory = subprocess.check_output(["docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", container], text=True).strip()
+memory = process_spawn.check_output(["docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", container], text=True).strip()
 latencies.sort()
 report = {"memory_note": "Container memory is a docker stats snapshot; torch memory is peak process working set. These figures are not comparable.", "onnx": {"recall_at_1": sum(r <= 1 for r in ranks) / len(ranks), "recall_at_3": sum(r <= 3 for r in ranks) / len(ranks), "recall_at_5": sum(r <= 5 for r in ranks) / len(ranks), "found_at_047": found / len(ranks), "false_hit_at_047": false / len(dataset["unrelated"]), "median_ms": statistics.median(latencies), "p95_ms": latencies[math.ceil(len(latencies) * .95) - 1], "container_memory": memory}, "torch_report": {"recall_at_1": .850, "recall_at_3": .967, "recall_at_5": .975, "found_at_047": .88, "false_hit_at_047": .033, "median_ms": 110.5, "p95_ms": 139.6, "peak_process_gb": 2.31}}
 print(json.dumps(report, indent=2))

@@ -3,7 +3,8 @@
 // did not take is never confirmed; pending orders are carried out before anything is served, and the results ride on the next
 // heartbeat. Real processes: the runner, the stand-in agent and its grandchild; no provider program and no server.
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { join } from "node:path";
 import { describe, test, type TestContext } from "node:test";
 

@@ -20,6 +20,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[4] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
+
 HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent
 FAKE_OPENCODE = HERE / "fake_opencode.py"
@@ -35,7 +41,7 @@ def kill_pid(pid):
         return
     try:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+            process_spawn.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
         else:
             os.kill(pid, 9)
     except OSError:
@@ -288,7 +294,7 @@ class WhitelistTests(unittest.TestCase):
         prompt.write_text("task", encoding="utf-8")
         isolated_home = jobs / "home"
         isolated_home.mkdir()
-        r = subprocess.run([sys.executable, "-I", str(SCRIPT), "start", "--prompt-file", str(prompt),
+        r = process_spawn.run([sys.executable, "-I", str(SCRIPT), "start", "--prompt-file", str(prompt),
                             "--cwd", str(jobs)], capture_output=True, text=True,
                            env=dict(os.environ, USERPROFILE=str(isolated_home), HOME=str(isolated_home),
                                     VOLUNTEER_JOBS_DIR=str(jobs / "run-jobs")))
@@ -297,7 +303,7 @@ class WhitelistTests(unittest.TestCase):
         self.assertEqual(list((jobs / "jobs").glob("*")) if (jobs / "jobs").exists() else [], [])
 
     def test_prompt_path_is_under_cwd_tmp(self):
-        r = subprocess.run([sys.executable, "-I", str(SCRIPT), "prompt-path", "--cwd", str(HERE)],
+        r = process_spawn.run([sys.executable, "-I", str(SCRIPT), "prompt-path", "--cwd", str(HERE)],
                            capture_output=True, text=True)
         out = Path(r.stdout.strip())
         self.assertEqual(out.parent.name, ".tmp")
@@ -1274,7 +1280,7 @@ class NoWindowTests(Base):
     @unittest.skipUnless(os.name == "nt", "Windows only")
     def test_every_subprocess_call_has_create_no_window(self):
         seen = []
-        real_popen, real_run = subprocess.Popen, subprocess.run
+        real_popen, real_run = subprocess.Popen, subprocess.run  # process-spawn-ok: wraps the real Popen to record the flags the helper passes
 
         class Recording(real_popen):
             def __init__(self, args, *a, **kw):
@@ -1355,7 +1361,7 @@ class JobObjectTests(unittest.TestCase):
         info.Basic.LimitFlags = kill_on_close
         self.assertTrue(kernel32.SetInformationJobObject(job, extended_info_class, ctypes.byref(info),
                                                          ctypes.sizeof(info)))
-        launcher = subprocess.Popen([sys.executable, "-I", str(HERE / "job_launcher.py"), str(go), str(pid_file),
+        launcher = process_spawn.popen([sys.executable, "-I", str(HERE / "job_launcher.py"), str(go), str(pid_file),
                                      str(self_pid_file)], creationflags=vr.CREATE_NO_WINDOW)
         child_pid = []
         closed = []
@@ -1424,7 +1430,7 @@ class JobObjectTests(unittest.TestCase):
         handle.wait(PROCESS_EXIT_SECONDS)
 
     def test_kill_pid_spares_a_process_with_another_creation_time(self):
-        proc = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(%d)" % WAIT_SECONDS])
+        proc = process_spawn.popen([sys.executable, "-I", "-c", "import time; time.sleep(%d)" % WAIT_SECONDS])
         self.addCleanup(lambda: (proc.kill(), proc.wait()))
         created = vr.pid_created(proc.pid)
         if created is not None:

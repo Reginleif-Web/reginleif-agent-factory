@@ -112,7 +112,7 @@ class AskCommandTests(ProjectCase):
         envelope = json.dumps({"structured_output": {"verdict": "ok", "problems": []}, "total_cost_usd": 0})
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=envelope, stderr="")
         with mock.patch.object(REFLECT.shutil, "which", return_value="claude"), \
-                mock.patch.object(REFLECT.subprocess, "run", return_value=completed) as run:
+                mock.patch.object(REFLECT.process_spawn, "run", return_value=completed) as run:
             answer, _, _ = REFLECT.ask(model, ["ok", "problem", "unsure"], "turn text", str(self.project), [], time.monotonic())
         self.assertEqual(answer, {"verdict": "ok", "problems": []})
         return run.call_args.args[0]
@@ -137,7 +137,7 @@ class AskDeadlineTests(ProjectCase):
         envelope = json.dumps({"structured_output": {"verdict": "ok"}, "total_cost_usd": 0})
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=envelope, stderr="")
         with mock.patch.object(REFLECT.shutil, "which", return_value="claude"), \
-                mock.patch.object(REFLECT.subprocess, "run", return_value=completed) as run:
+                mock.patch.object(REFLECT.process_spawn, "run", return_value=completed) as run:
             answer, _, error = REFLECT.ask("haiku", ["ok"], "text", str(self.project), [], time.monotonic() - spent, **kwargs)
         return answer, error, run.call_count
 

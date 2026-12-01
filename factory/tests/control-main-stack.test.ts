@@ -3,7 +3,8 @@
 // stop file of Rig's contract. The password reaches it only as the file `af_control` of the stack's secrets directory. The stack is
 // brought up the way tests/machine-liveness-schedule.test.ts does it. The parts with fakes are in control-main.test.ts.
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";

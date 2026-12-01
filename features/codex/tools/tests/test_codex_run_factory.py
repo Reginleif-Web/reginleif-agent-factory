@@ -19,6 +19,12 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[4] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
+
 TESTS = Path(__file__).resolve().parent
 SCRIPT = TESTS.parent / "codex-run.py"
 FAKE_CODEX = TESTS / "fake_codex.py"
@@ -58,7 +64,7 @@ class FactoryCase(unittest.TestCase):
             child.wait()
 
     def sleeper(self):
-        child = subprocess.Popen(SLEEPER, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        child = process_spawn.popen(SLEEPER, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.children.append(child)
         return child
 
@@ -504,7 +510,7 @@ class EndToEndTest(unittest.TestCase):
             "limit_id": "codex", "secondary": {"used_percent": 1.0, "window_minutes": 10080, "resets_at": time.time() + 86400}}}}) + "\n", encoding="utf-8")
 
         def run(*argv):
-            done = subprocess.run([sys.executable, "-I", str(SCRIPT), *argv], capture_output=True, text=True, env=env, timeout=120)
+            done = process_spawn.run([sys.executable, "-I", str(SCRIPT), *argv], capture_output=True, text=True, env=env, timeout=120)
             return done.returncode, json.loads(done.stdout)
 
         code, started = run("start", "--model", "luna", "--effort", "high", "--prompt-file", str(prompt), "--cwd", str(tmp / "work"),

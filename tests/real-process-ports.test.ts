@@ -1,7 +1,7 @@
 import type { ProcessPorts } from "../src/ports.js";
 
 import { afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../src/hidden-process.js";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,7 +78,7 @@ const SLEEPER_SCRIPT = `setTimeout(() => {}, ${CHILD_LIFETIME_MS});\n`;
 const PARENT_SCRIPT = [
 	"const { spawn } = require(\"node:child_process\");",
 	"const { writeFileSync } = require(\"node:fs\");",
-	"const grandchild = spawn(process.execPath, [process.argv[2]], { stdio: \"ignore\" });",
+	"const grandchild = spawn(process.execPath, [process.argv[2]], { stdio: \"ignore\", windowsHide: true });",
 	"writeFileSync(process.argv[3], JSON.stringify({ parent: process.pid, grandchild: grandchild.pid }));",
 	`setTimeout(() => {}, ${CHILD_LIFETIME_MS});`,
 	"",

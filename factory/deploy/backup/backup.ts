@@ -27,7 +27,8 @@
 // linked from, and cleanup removes only a path that still holds a recorded identity. A name that another run created
 // meanwhile, even under this run's own name, is left alone. The staging directory is removed without recursion, so a
 // directory that holds something this run did not create stays, with that thing, and is reported.
-import { spawn, type ChildProcessByStdio } from "node:child_process";
+import type { ChildProcessByStdio } from "node:child_process";
+import { spawnHidden as spawn } from "../../process-hygiene/hidden-process.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";

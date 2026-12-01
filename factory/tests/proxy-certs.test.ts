@@ -2,7 +2,7 @@
 // reads (F2/F3, F5). The proxy itself refusing a certificate that is not on the list is proven against the real Envoy in
 // proxy.test.ts.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSyncHidden as spawnSync } from "../process-hygiene/hidden-process.ts";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";

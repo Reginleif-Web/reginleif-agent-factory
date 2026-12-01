@@ -8,7 +8,7 @@
 		"node": ">=24"
 	},
 	"scripts": {
-		"test": "node --test --test-concurrency=3 --test-global-setup=./tests/global-setup.ts \"tests/**/*.test.ts\"",
+		"test": "node tests/run-suite.ts",
 		"typecheck": "tsc --noEmit",
 		"start": "node api/main.ts",
 		"setup-secrets": "node deploy/setup-secrets.ts",

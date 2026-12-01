@@ -9,6 +9,14 @@ import os
 import subprocess
 import sys
 import time
+import importlib.util
+from pathlib import Path
+
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[4] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
 
 CHILD_SLEEP_SECONDS = 120
 WAIT_FOR_FILE_SECONDS = 30
@@ -68,16 +76,16 @@ def main():
         elif "sleep" in act:
             time.sleep(act["sleep"])
         elif "child" in act:
-            child = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({CHILD_SLEEP_SECONDS})"])
+            child = process_spawn.popen([sys.executable, "-c", f"import time; time.sleep({CHILD_SLEEP_SECONDS})"])
             with open(act["child"], "w") as f:
                 f.write(str(child.pid))
         elif "detached_child" in act:
             child_code = f"import time; time.sleep({CHILD_SLEEP_SECONDS})"
             if os.name == "nt":
                 flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-                child = subprocess.Popen([sys.executable, "-c", child_code], creationflags=flags)
+                child = process_spawn.popen([sys.executable, "-c", child_code], creationflags=flags)
             else:
-                child = subprocess.Popen([sys.executable, "-c", f"import os; os.setsid(); {child_code}"])
+                child = process_spawn.popen([sys.executable, "-c", f"import os; os.setsid(); {child_code}"])
             with open(act["detached_child"], "w", encoding="utf-8") as f:
                 f.write(str(child.pid))
         elif "wait_for_file" in act:

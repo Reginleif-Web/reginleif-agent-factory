@@ -14,11 +14,18 @@ HELPER = Path(__file__).resolve().parents[1] / "process-job.py"
 SPEC = importlib.util.spec_from_file_location("process_job", HELPER)
 process_job = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(process_job)
+SPAWN = Path(__file__).resolve().parents[1] / "process-spawn.py"
+SPAWN_SPEC = importlib.util.spec_from_file_location("process_spawn", SPAWN)
+process_spawn = importlib.util.module_from_spec(SPAWN_SPEC)
+SPAWN_SPEC.loader.exec_module(process_spawn)
+# Prefix of every embedded script: it starts its own processes through the shared hidden-window, ledgered starter too.
+SPAWN_PRELUDE = ("import importlib.util as _iu\n_s = _iu.spec_from_file_location('process_spawn', %r)\n"
+                 "process_spawn = _iu.module_from_spec(_s); _s.loader.exec_module(process_spawn)\n" % str(SPAWN))
 
 # Bounds process startup and termination; polling only waits for observable state changes.
 TIMEOUT_SECONDS = 10
 POLL_SECONDS = 0.01
-CHILD = r'''
+CHILD = SPAWN_PRELUDE + r'''
 import os, subprocess, sys
 # Win32 CREATE_BREAKAWAY_FROM_JOB.
 breakaway = 0x01000000
@@ -26,13 +33,13 @@ flags = 0
 if os.name == "nt":
     flags = int(sys.argv[2])
 try:
-    child = subprocess.Popen([sys.executable, "-c", "import threading; threading.Event().wait()"],
+    child = process_spawn.popen([sys.executable, "-c", "import threading; threading.Event().wait()"],
                              creationflags=flags, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 except OSError:
     if not flags & breakaway:
         raise
-    child = subprocess.Popen([sys.executable, "-c", "import threading; threading.Event().wait()"],
+    child = process_spawn.popen([sys.executable, "-c", "import threading; threading.Event().wait()"],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 with open(sys.argv[1] + ".tmp", "w") as output:
     output.write(str(child.pid))
@@ -48,7 +55,7 @@ proc, job = module.start([sys.executable, "-c", sys.argv[2], sys.argv[3], sys.ar
 proc.wait()
 threading.Event().wait()
 '''
-POSIX_CHILD = r'''
+POSIX_CHILD = SPAWN_PRELUDE + r'''
 import subprocess, sys, threading
 grandchild = """import os,sys,threading
 os.setsid()
@@ -57,7 +64,7 @@ with open(sys.argv[1] + '.tmp', 'w') as output:
 os.replace(sys.argv[1] + '.tmp', sys.argv[1])
 threading.Event().wait()
 """
-child = subprocess.Popen([sys.executable, "-c", grandchild, sys.argv[1]],
+child = process_spawn.popen([sys.executable, "-c", grandchild, sys.argv[1]],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 while not __import__("os").path.exists(sys.argv[1]):
     child.poll()
@@ -181,7 +188,7 @@ class ProcessJobTest(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows job handles provide hard-owner-death cleanup")
     def test_owner_hard_death_kills_grandchild(self):
         flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        owner = subprocess.Popen([sys.executable, "-c", OWNER, str(HELPER), CHILD,
+        owner = process_spawn.popen([sys.executable, "-c", OWNER, str(HELPER), CHILD,
                                   str(self.pid_file), str(flags)])
         self.processes.append(owner)
         child = self.read_child()
@@ -217,7 +224,7 @@ class ProcessJobTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux subreaper required")
     def test_owner_sigkill_cleans_session_escape(self):
-        owner = subprocess.Popen([sys.executable, "-c", POSIX_OWNER, str(HELPER), POSIX_CHILD,
+        owner = process_spawn.popen([sys.executable, "-c", POSIX_OWNER, str(HELPER), POSIX_CHILD,
                                   str(self.pid_file)])
         self.processes.append(owner)
         child = self.read_child()

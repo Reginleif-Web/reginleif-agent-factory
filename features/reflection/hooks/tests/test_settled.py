@@ -6,6 +6,13 @@ from pathlib import Path
 from unittest import mock
 
 from test_reflect import ProjectCase, REFLECT, text_entry, tool_entries
+import importlib.util
+
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[4] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
 
 
 class SettledTests(ProjectCase):
@@ -39,7 +46,7 @@ class SettledTests(ProjectCase):
         self.assertIn("current answer", turn)
 
     def test_state_branch_and_non_repository(self):
-        subprocess.run(["git", "init", "-q", "-b", "example-branch", str(self.project)], check=True, capture_output=True)
+        process_spawn.run(["git", "init", "-q", "-b", "example-branch", str(self.project)], check=True, capture_output=True)
         text = self.review_input(self.payload("check", "done"))
         self.assertIn("example-branch", text.split("STATE\n", 1)[1].split("\n\n", 1)[0])
         payload = self.payload("check", "done")

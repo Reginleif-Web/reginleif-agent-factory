@@ -1,7 +1,7 @@
 import type { RigState } from "../src/state.js";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawnSyncHidden as spawnSync } from "../src/hidden-process.js";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

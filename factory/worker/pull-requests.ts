@@ -5,7 +5,7 @@
 // can steer it, and its config folder is the worker's, not the owner's login.
 // Key: `${branch}@${base}`. The lookup comes first (any state), so a repeated call, or a retry after the effect, finds the request
 // and opens no second one.
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { mkdir } from "node:fs/promises";
 
 import { githubRepository } from "../adapters/codex/repository.ts";

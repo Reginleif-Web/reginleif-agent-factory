@@ -2,7 +2,8 @@
 // one unit the runner records before the agent starts, and that unit is killed as a whole at the time limit, on stop,
 // after a normal exit and by recovery when the runner itself is gone.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from "node:child_process";
+import { execFileSyncHidden as execFileSync, spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';

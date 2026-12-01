@@ -2226,7 +2226,7 @@ class SharedAskTests(AssistCase):
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=envelope, stderr="")
         with mock.patch.object(REFLECT, "ask", ORIGINAL_ASK), \
                 mock.patch.object(REFLECT.shutil, "which", return_value="claude"), \
-                mock.patch.object(REFLECT.subprocess, "run", return_value=completed) as run:
+                mock.patch.object(REFLECT.process_spawn, "run", return_value=completed) as run:
             answer, _, _ = REFLECT.ask("haiku", ["ok", "idle"], "text", str(self.project), [], time.monotonic(), **kwargs)
         self.assertEqual(answer, {"verdict": "ok"})
         return run.call_args

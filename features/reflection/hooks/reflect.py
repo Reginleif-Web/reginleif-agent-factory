@@ -18,6 +18,7 @@ Replay for tests, never blocks: python reflect.py --replay <transcript.jsonl> <l
 reviews the turn that ends before that line of the transcript.
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -37,6 +38,11 @@ sys.path.insert(0, str(REPOSITORY_ROOT / "features" / "analysis-gate" / "hooks")
 from compact_history import block_text, clip, iter_line_events  # noqa: E402
 from analysis_file import check as analysis_check, project_root  # noqa: E402
 from transcript_file import resolve as resolve_transcript  # noqa: E402
+
+# Every process the hook starts goes through the hidden-window, ledgered starter (hooks run from the clone).
+_spawn_spec = importlib.util.spec_from_file_location("process_spawn", REPOSITORY_ROOT / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
 
 HOME_CLAUDE = Path.home() / ".claude"
 # raf apply records which features are on in this file: {"features": {"<name>": true|false}}.
@@ -379,14 +385,14 @@ def prior_reflections(transcript: Path) -> str:
 
 def session_state(cwd: str) -> str:
     try:
-        result = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd,
-                                capture_output=True, text=True, encoding="utf-8", timeout=BRANCH_TIMEOUT)
+        result = process_spawn.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd,
+                                   capture_output=True, text=True, encoding="utf-8", timeout=BRANCH_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return "(none)"
     if result.returncode != 0:
         try:
-            result = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], cwd=cwd,
-                                    capture_output=True, text=True, encoding="utf-8", timeout=BRANCH_TIMEOUT)
+            result = process_spawn.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], cwd=cwd,
+                                       capture_output=True, text=True, encoding="utf-8", timeout=BRANCH_TIMEOUT)
         except (OSError, subprocess.TimeoutExpired):
             return "(none)"
     return f"git branch: {clip(result.stdout.strip(), TEXT_LIMIT)}" if result.returncode == 0 and result.stdout.strip() else "(none)"
@@ -442,7 +448,7 @@ def ask(model: str, verdicts: list[str], text: str, cwd: str, dirs: list[Path], 
         if attempt:
             time.sleep(RETRY_PAUSE)
         try:
-            proc = subprocess.run(cmd, input=text, capture_output=True, text=True, encoding="utf-8", env=env, cwd=cwd, timeout=CALL_TIMEOUT)
+            proc = process_spawn.run(cmd, input=text, capture_output=True, text=True, encoding="utf-8", env=env, cwd=cwd, timeout=CALL_TIMEOUT)
             envelope = json.loads(proc.stdout)
         except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as e:
             error = f"{type(e).__name__}: {str(e)[:200]}"

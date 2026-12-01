@@ -2,7 +2,7 @@
 // repeated start, over the real runner and the stand-in agent as real processes: the runner outlives the worker, a restarted
 // worker attaches to the same agent, one start marker, one result, a repeated start never launches a second agent.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";

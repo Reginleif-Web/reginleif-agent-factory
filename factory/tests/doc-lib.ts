@@ -1,7 +1,7 @@
 // Shared by the tests that run the commands of the operator docs (docs/agent-factory/*.md) as written: running them in Windows
 // PowerShell 5.1, the shell they are written for, and restricting a directory of copies. The pure parsers live in
 // doc-parse.ts (no child_process there) and are re-exported below, so the importers of this module keep working.
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT } from "./doc-parse.ts";

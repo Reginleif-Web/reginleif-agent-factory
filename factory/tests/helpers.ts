@@ -18,7 +18,7 @@
 //    global-setup.ts, tests/dead-owners.ts), so a stack that outlived its process is removed at the next start anywhere,
 //    not only at the next start in the same worktree.
 import { randomBytes } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";

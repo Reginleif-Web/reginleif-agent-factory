@@ -4,7 +4,7 @@
 // plants one thing an agent could write AFTER the guard passed (the `afterCheck` seam of `runGit`), runs a worker call, and
 // requires that the program the config names did not run. A control with plain Git and the same planted input shows the program
 // would have run, so none of the cases is vacuous.
-import { execFileSync } from "node:child_process";
+import { execFileSyncHidden as execFileSync } from "../process-hygiene/hidden-process.ts";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";

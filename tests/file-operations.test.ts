@@ -2,7 +2,7 @@ import type { ProcessOptions, ProcessOutput } from "../src/ports.js";
 import type { Result } from "../src/result.js";
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../src/hidden-process.js";
 import { promises as nodeFs } from "node:fs";
 import { chmod, lstat, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

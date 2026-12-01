@@ -3,7 +3,7 @@
 //  2. a process that can still run code when it is told to end takes its stacks down (the reaper it leaves behind);
 //  3. a stack that is down holds nothing of the worktree: its container, which carried the bind mounts, is gone.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSyncHidden as spawnSync } from "../process-hygiene/hidden-process.ts";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { findContainer, newRunId, removeOwned, run, runChecked } from "../deploy/lib.ts";
