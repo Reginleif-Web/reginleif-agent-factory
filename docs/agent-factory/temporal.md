@@ -323,9 +323,11 @@ independent evaluator is a run of its own role, and its server steps are local a
 (stop the run, close the rights, notify the owner), from phase 4, is no workflow step: it is one transaction of the
 control component (`af_control`): the suspension, the grants ended `critical`, the tokens revoked, the audit row
 `rights.suspend`, the outbox order `stop_run` (the run killed by its identity, whole tree) and the notice to the owner,
-with the outbox orders carried out without Temporal: the `stop_run` order reaches the worker in its heartbeat answer and
-the relay's effect closes it on the worker's confirmation (database.md, Where a right can live); the `notify` order is
-closed by the relay and the notice is read from the outbox row. It never waits for a workflow or the Temporal server. A measure or a replacement decided by the owner is an ordinary recorded decision read by
+with the same `StopExecution` activity carrying out the `stop_run` order at once on the machine's queue, and the worker's
+heartbeat answer as the second way when Temporal cannot be reached; the relay's effect closes the order on the one
+confirmation either way leaves (database.md, Where a right can live, and "Orders of the outbox" below); the `notify` order is
+closed by the relay and the notice is read from the outbox row. It never waits for a workflow or the Temporal server: the
+transaction commits first, and a Temporal failure only leaves the heartbeat way. A measure or a replacement decided by the owner is an ordinary recorded decision read by
 `ReadDecision`. Nothing is added to the
 operation matrix and personnel adds no BLOCKED kind.
 
@@ -565,6 +567,33 @@ like the retry delay above (`next_attempt_at`), never delivered again by the swe
 for it (the same dedup key `outbox-failed:<outbox id>`). If the notice cannot be written the row stays `sent` and is
 looked at again, never failed unseen. A `failed` row blocks the later rows of its task as above. `wake` (a Signal), `stop_run` and `cleanup` (an activity return)
 have nothing further to confirm and end `done` directly, as does `notify`.
+
+### Orders of the outbox
+
+Two outbox kinds are carried out by a machine activity, not by a workflow of a task: `stop_run` (`StopExecution`) and `cleanup`
+(`CleanupWorkspace`). The relay is a client and cannot schedule an activity itself, so its effect starts
+`MachineOrderWorkflow` on the queue `control`; the workflow runs the one activity on the queue `machine-<id>` of the machine
+that holds the run or the worktree, with the timeouts `act.<Name>.*`. The workflow id is stable per order (`stop-order-<outbox id>`,
+`cleanup-order-<outbox id>-<workspace id>`), with `USE_EXISTING` and `ALLOW_DUPLICATE_FAILED_ONLY`: a repeated delivery of the
+same row joins the running workflow or reads the finished one, and only a failed workflow is started again, so one order is
+one activity run. A `StopExecution` that returns "not confirmed" fails the workflow for that reason.
+
+- `stop_run` reaches the machine two ways, either one enough (database.md, Where a right can live). The effect starts the
+  workflow at once and, in the same loop, waits for the order's confirmation row `worker.stop_run`. The activity kills the
+  run's process tree by its identity and verifies the end (the same `stopRun` as the stop orders of the heartbeat), and the
+  control component writes the confirmation row from its answer. The second way is the worker's heartbeat: the answer lists the
+  open orders, the worker carries them out and returns the confirmed ones. Both end in the one audit row (written under a lock
+  per order, so a simultaneous confirmation writes nothing twice), and the worker serializes the kills of one execution, so an
+  order delivered by both ways is one kill and one confirmation. The reaction itself never waits for Temporal: its transaction
+  commits first, the effect only starts the workflow without waiting for it, and a Temporal failure (down, no queue, no answer)
+  is logged and leaves the heartbeat way. A worker that has answered nothing within `stop.orderSeconds` of the order is
+  bypassed through the runner's stop-request file, as before.
+- `cleanup` carries the task id (and the owner's `force`). The effect reads the worktrees of the task from `workspaces` (rows not
+  yet `cleaned`, with the machine of their worker), runs `CleanupWorkspace` for each, and marks the row `cleaned` or, when the
+  worker keeps a worktree with unpublished changes, `kept`. A machine that does not answer fails the order, which the relay
+  tries again with its backoff and ends with the one notice at `relay.maxAttempts`. The contract of the activity has no force
+  flag, so a forced cleanup does not remove a worktree with unpublished changes. Logs, artifacts and execution folders are not
+  removed by this order.
 
 ## Continue-As-New
 

@@ -5,6 +5,7 @@ import { refusing, versionedUpdate } from "./errors.ts";
 import { taskDependencies } from "../schema/task-dependencies.ts";
 import { taskRevisions } from "../schema/decisions.ts";
 import { tasks } from "../schema/tasks.ts";
+import { workers } from "../schema/workers.ts";
 import { taskArtifacts, taskRuns, workspaces } from "../schema/runs.ts";
 
 type Task = typeof tasks.$inferSelect;
@@ -82,6 +83,17 @@ export const taskRepo = (db: PostgresJsDatabase<any>) => ({
 			...runs.map(row => ({ kind: "execution_folder" as const, ref: row.executionId ?? row.id, size: null })),
 			...trees.filter(row => row.state !== "cleaned" && row.state !== "kept").map(row => ({ kind: "worktree" as const, ref: row.id, size: null })),
 		];
+	},
+	// The worktrees of a task a cleanup order still has to remove (database.md "Cleanup on command"): the workspace rows that are not
+	// cleaned yet, each with the machine of the worker that holds it. A row with no path or no machine has nothing the worker could remove.
+	cleanupWorktrees: async (taskId: string): Promise<{ id: string; worktreePath: string; machineId: string }[]> => {
+		const rows = await db.select({ id: workspaces.id, worktreePath: workspaces.worktreePath, state: workspaces.state, machineId: workers.machineId })
+			.from(workspaces).innerJoin(workers, eq(workers.id, workspaces.workerId)).where(eq(workspaces.taskId, taskId)).orderBy(asc(workspaces.createdAt), asc(workspaces.id));
+		return rows.filter((row) => row.state !== "cleaned" && row.worktreePath !== null && row.machineId !== null).map((row) => ({ id: row.id, worktreePath: row.worktreePath!, machineId: row.machineId! }));
+	},
+	// What the worker answered for the worktree: `cleaned` (removed) or `kept` (it holds unpublished work). Only a worktree not cleaned yet moves.
+	markWorktree: async (id: string, state: "cleaned" | "kept", at: Date = new Date()): Promise<void> => {
+		await db.update(workspaces).set({ state, ...(state === "cleaned" ? { cleanedAt: at } : {}), updatedAt: at, rowVersion: sql`${workspaces.rowVersion} + 1` }).where(and(eq(workspaces.id, id), sql`${workspaces.state} IS DISTINCT FROM 'cleaned'`));
 	},
 	list: async ({
 		includeDeleted = false, projectId, status, priorityGte, agentId, parentId, createdAfter, createdBefore, updatedAfter,

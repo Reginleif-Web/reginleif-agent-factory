@@ -43,7 +43,23 @@ const ROUNDS = 3;
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+// An order reaches this machine two ways (the StopExecution activity and the heartbeat's order list, database.md "Where a right can
+// live"), so two stops of one execution can run at the same moment. They run one after the other: the second finds the unit gone
+// and kills nothing, so one order is one kill however it was delivered.
+const inFlight = new Map<string, Promise<unknown>>();
+
 export async function stopRun(ports: StopRunPorts, executionId: string): Promise<StopOutcome> {
+	const previous = inFlight.get(executionId) ?? Promise.resolve();
+	const run = previous.then(() => undefined, () => undefined).then(() => stopOnce(ports, executionId));
+	inFlight.set(executionId, run);
+	try {
+		return await run;
+	} finally {
+		if (inFlight.get(executionId) === run) inFlight.delete(executionId);
+	}
+}
+
+async function stopOnce(ports: StopRunPorts, executionId: string): Promise<StopOutcome> {
 	const provider = (await ports.providerOf(executionId)) ?? "claude";
 	let killed = false;
 	for (let round = 0; round < ROUNDS; round++) {

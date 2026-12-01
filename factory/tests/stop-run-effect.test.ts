@@ -81,6 +81,55 @@ describe("stop_run effect of the control component", () => {
 		assert.deepEqual(bypasses, ["22222222-2222-4222-8222-222222222222"], "only the order nobody confirmed is bypassed");
 	});
 
+	it("the Temporal way: StopExecution is sent once, its confirmation is recorded and closes the order before the worker's heartbeat or any bypass", async () => {
+		const clock = clockOf();
+		const sent: string[] = [];
+		const recorded: string[] = [];
+		const bypasses: string[] = [];
+		const effect = createStopRunEffect({
+			settings: settingsOf({ "stop.orderSeconds": 600 }), confirmed: async (id) => recorded.includes(id), bypass: async (id) => void bypasses.push(id),
+			dispatch: async (order) => { sent.push(order.orderId); return { confirmed: true }; }, confirm: async (order) => void recorded.push(order.orderId), ...clock,
+		});
+		await effect(ORDER, { id: "order-1", createdAt: new Date(clock.now()) });
+		assert.deepEqual(sent, ["order-1"]);
+		assert.deepEqual(recorded, ["order-1"]);
+		assert.deepEqual(bypasses, []);
+		assert.ok(clock.now() - 1_000_000 < 600_000, "closed long before stop.orderSeconds");
+	});
+
+	it("a Temporal way that fails is reported and leaves the heartbeat way; a machine with no known queue sends nothing", async () => {
+		const clock = clockOf();
+		const errors: unknown[] = [];
+		let looks = 0;
+		const failing = createStopRunEffect({
+			settings: settingsOf({ "stop.orderSeconds": 600 }), confirmed: async () => ++looks >= 4, bypass: async () => { throw new Error("no bypass: the heartbeat answers"); },
+			dispatch: async () => { throw new Error("Temporal is down"); }, confirm: async () => { throw new Error("never reached"); }, onDispatchError: (error) => void errors.push(error), ...clock, pollMs: 1000,
+		});
+		await failing(ORDER, { id: "order-1", createdAt: new Date(clock.now()) });
+		assert.equal(errors.length, 1);
+		assert.match((errors[0] as Error).message, /Temporal is down/);
+
+		const unknown = createStopRunEffect({
+			settings: settingsOf({ "stop.orderSeconds": 5 }), confirmed: async () => false, bypass: async () => undefined,
+			dispatch: async () => undefined, confirm: async () => { throw new Error("nothing to confirm"); }, onDispatchError: (error) => void errors.push(error), ...clock,
+		});
+		await unknown(ORDER, { id: "order-2", createdAt: new Date(clock.now()) });
+		assert.equal(errors.length, 1, "no error for a run without a machine");
+	});
+
+	it("an unconfirmed answer of the activity records nothing: the heartbeat way and the bypass decide", async () => {
+		const clock = clockOf();
+		const recorded: string[] = [];
+		const bypasses: string[] = [];
+		const effect = createStopRunEffect({
+			settings: settingsOf({ "stop.orderSeconds": 10 }), confirmed: async (id) => recorded.includes(id), bypass: async (id) => void bypasses.push(id),
+			dispatch: async () => ({ confirmed: false }), confirm: async (order) => void recorded.push(order.orderId), ...clock,
+		});
+		await effect(ORDER, { id: "order-1", createdAt: new Date(clock.now()) });
+		assert.deepEqual(recorded, []);
+		assert.deepEqual(bypasses, [ORDER.execution_id]);
+	});
+
 	it("the bypass of production writes the runner's stop-request file in the executions folder", async (t) => {
 		const root = await makeScratch("af-stop-bypass-");
 		t.after(() => disposeScratch(root));

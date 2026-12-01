@@ -5,6 +5,7 @@
 import { AdapterError, type AgentAdapter, type UsageReport } from "../../adapters/api.ts";
 import { ActivityError, AgentReport, MACHINE_CONTRACTS, type ActivityHeartbeat, type RunUsageValue } from "../../contracts/machine-activities.ts";
 import { decide } from "../recovery.ts";
+import { stopRun } from "../stop-run.ts";
 import type { WorktreeEntry } from "../state.ts";
 import { syncAgentRecord } from "../agent-records.ts";
 import { defineActivity, type ActivityFn } from "./wrap.ts";
@@ -121,16 +122,16 @@ export function executionActivities(deps: MachineDeps): {
 			}
 		}),
 
-		// Key: the execution id; only a confirmed end is remembered (the contract). The adapter kills by identity when the grace passes.
+		// Key: the execution id; only a confirmed end is remembered (the contract). The same kill-and-verify as the stop orders of the
+		// heartbeat (stop-run.ts): the process tree is killed by its identity, never waiting for a grace, and the end is verified. The
+		// stop of a run is one rule on this machine, whichever way it was asked for.
 		StopExecution: defineActivity("StopExecution", deps, async (input) => {
-			const entry = await deps.ledger.get(input.executionId);
-			if (entry === null) {
-				// Never prepared on this machine: there is nothing to stop.
-				const verdict = await decide(deps.recovery, input.executionId);
-				return { confirmed: verdict.action === "start" || verdict.action === "collect" || verdict.action === "died" };
-			}
-			const result = await adapterOf(entry).cancel(input.executionId);
-			return { confirmed: result.endConfirmed };
+			const outcome = await stopRun({
+				recovery: deps.recovery,
+				providerOf: async (executionId) => (await deps.ledger.get(executionId))?.provider ?? null,
+				wait: (ms) => deps.clock.sleep(ms),
+			}, input.executionId);
+			return { confirmed: outcome.confirmed };
 		}),
 
 		// Reads the worker's own execution folder, never the `raf exec` log. Changed files and commits come from Git.
