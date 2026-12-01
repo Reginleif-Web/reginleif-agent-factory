@@ -48,7 +48,8 @@ export interface OutcomeInput {
 	readonly now: Date;
 }
 
-function fromFinalMessage(role: RunRole, text: string | null, sessionId: string | null): CollectOutcomeValue {
+/** The outcome a final message stands for, by role; shared by every adapter whose agent ends with the JSON report (the Codex adapter too). */
+export function fromFinalMessage(role: RunRole, text: string | null, sessionId: string | null): CollectOutcomeValue {
 	if (text === null || text.trim() === "") return finding("the final message is empty: no report");
 	const object = extractJsonObject(text);
 	if (object === null) return finding("the final message holds no JSON report");

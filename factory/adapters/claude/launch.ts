@@ -49,7 +49,8 @@ export function sessionIdOf(executionId: string): string {
 	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
 }
 
-const REPORT_SHAPES: Record<RunRole, string> = {
+/** What the final message of each role holds; the same JSON for every provider (the Codex adapter's task document uses it too). */
+export const REPORT_SHAPES: Record<RunRole, string> = {
 	implement: [
 		"Your last message is the report: one JSON object in a ```json block with exactly these fields:",
 		'actions (list of text), changedFiles (list of paths), commits (list of {hash, subject}), testResults (list of {checkId, command, exitCode, status: "passed"|"failed"|"not_run", logRef}),',
@@ -71,7 +72,7 @@ const REPORT_SHAPES: Record<RunRole, string> = {
 	].join("\n"),
 };
 
-const QUESTION_SHAPE = [
+export const QUESTION_SHAPE = [
 	"If you cannot go on without an answer of the owner, open the inquiry as your instructions say, then end with one JSON object in a ```json block instead of the report:",
 	'{"status": "question", "question": text, "inquiryId": the inquiry id, "tokenId": the token id}.',
 ].join("\n");
