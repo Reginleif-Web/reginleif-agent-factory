@@ -31,6 +31,7 @@ switches off a security guard; a registry that stops ordinary work when it is do
 | G11 | Drafts are confirmed as one list, daily or on demand. | Owner |
 | G12 | The hub's buttons and the relay for the registry are built in phase 2. | Owner |
 | G13 | Every participant of a task has a role with the rights the task needs. An agent that needs more asks the chief engineer, who grants by the regulation, refuses an unfounded request, or calls the owner in an extreme case. An agent whose superior is unavailable goes on with the work that needs nothing from it and queues the rest; nobody goes over the superior's head and no prompt or notice reaches the owner. The exception is a critical security or data-loss event (a list in code), which notifies the owner and suspends the agent (closing every right at once) whatever the hierarchy says ([personnel.md](personnel.md)). | Owner |
+| G19 | A chief engineer that is only away (a usage limit, an outage, suspended) is silent, as G13 says. One whose adapter cannot run at all, for a reason that repeating will not change (its environment checks fail, a path or the model is not accepted), is broken, not away, and only the owner can fix it: one `infrastructure_unavailable` notice (dedup key `infrastructure_unavailable:chief-engineer-adapter`) tells the owner on the first such refusal, and the first start that works resolves it. This adds a case to G13; it does not change G13's text. (Decided 1 Dec.) | Owner |
 | G14 | The chief engineer is always Claude until the owner orders otherwise. | Owner |
 | G15 | The chief engineer gives participants their roles. Only the owner decides: the regulation, switching off a guard, and a part of the publications and deletions (the list in Rights). | Owner |
 | G16 | A right granted by the chief engineer is not written into the registry. | Owner |
@@ -270,7 +271,7 @@ operation, raises a budget, or carries a secret is replaced by a `code` call to 
 choices counts as no answer. The effect is the engineer's `resolve_block` decision, applied by the workflow like the
 owner's. With the engineer unavailable (limit, outage, suspended) the block waits and nobody is told (G13), as before. An engineer
 whose adapter cannot run at all (its environment checks fail, a path or the model is not accepted) is not away but broken, and
-only the owner can fix it: one `infrastructure_unavailable` notice tells the owner, and the first start that works resolves it.
+only the owner can fix it: one `infrastructure_unavailable` notice tells the owner (G19, decided 1 Dec), and the first start that works resolves it.
 
 **The record.** Each answer is one immutable row of the ledger `block_answers` (database.md "Block answers"): the kind,
 the choice or the answer text, the reason, the basis (the regulation clauses it cites that exist, the code rule that decided,

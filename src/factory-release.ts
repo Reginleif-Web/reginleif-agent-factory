@@ -47,6 +47,12 @@ export type FactoryLayout = {
 	// The file that makes this machine a server: where the secrets are and the settings of the API and the Control Worker.
 	server: string;
 	processes: Record<HostProcessName, ProcessFiles>;
+	// The supervisor `raf factory start` leaves running (src/factory-supervisor.ts): it is Rig's own process, not a host process of the
+	// release, so it has the same three files but no place in HOST_PROCESS_NAMES (which the factory's process contract compares), plus
+	// the file of its state (`supervisor-report.json`, what `raf factory status` shows), and the lock that serializes starting a process.
+	supervisor: ProcessFiles;
+	supervisorState: string;
+	processLock: string;
 };
 
 export type Pointer = { commit: string; previous: string | null };
@@ -55,7 +61,7 @@ export type InstallOutcome = { commit: string; previous: string | null; changed:
 
 export const layoutOf = (runtime: RuntimePorts): FactoryLayout => {
 	const root = joinPath(runtime.dataRoot, "factory");
-	const filesOf = (name: HostProcessName): ProcessFiles => ({ identity: joinPath(root, `${name}.json`), stop: joinPath(root, `${name}.stop`), stderr: joinPath(root, `${name}.stderr`) });
+	const filesOf = (name: HostProcessName | "supervisor"): ProcessFiles => ({ identity: joinPath(root, `${name}.json`), stop: joinPath(root, `${name}.stop`), stderr: joinPath(root, `${name}.stderr`) });
 	return {
 		root,
 		releases: joinPath(root, "releases"),
@@ -68,6 +74,9 @@ export const layoutOf = (runtime: RuntimePorts): FactoryLayout => {
 		launcher: joinPath(root, "executor-start.cmd"),
 		server: joinPath(root, "server.json"),
 		processes: { executor: filesOf("executor"), api: filesOf("api"), control: filesOf("control") },
+		supervisor: filesOf("supervisor"),
+		supervisorState: joinPath(root, "supervisor-report.json"),
+		processLock: joinPath(root, "processes.lock"),
 	};
 };
 

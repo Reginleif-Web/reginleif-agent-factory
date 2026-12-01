@@ -162,7 +162,9 @@ describe("status", () => {
 		expect(await executorStatus(world.runtime)).toEqual({
 			ok: true,
 			value: {
+				role: "worker",
 				executor: { running: false, pid: null, commit: null, startedAt: null },
+				supervisor: { running: false, pid: null, commit: null, startedAt: null, phase: null, waiting: [], gaveUp: [] },
 				release: { commit: null, previous: null, intact: false },
 				autostart: "disabled",
 				executions: 0,
@@ -180,7 +182,9 @@ describe("status", () => {
 		expect(await executorStatus(world.runtime)).toEqual({
 			ok: true,
 			value: {
+				role: "worker",
 				executor: { running: true, pid: WORKER_PID, commit: COMMIT_A, startedAt: "2026-10-30T00:00:00.000Z" },
+				supervisor: { running: false, pid: null, commit: null, startedAt: null, phase: null, waiting: [], gaveUp: [] },
 				release: { commit: COMMIT_A, previous: null, intact: true },
 				autostart: "enabled",
 				executions: 2,

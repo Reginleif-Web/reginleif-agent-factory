@@ -66,7 +66,7 @@ export const en = {
 		refused: (): string => "The registry API refused the request.",
 	},
 	factory: {
-		usage: (): string => "Usage: raf factory install [--rollback] [--no-autostart]; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
+		usage: (): string => "Usage: raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <absolute path> [--env AF_NAME=value ...] | --no-server]; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
 		notInstalled: (): string => "No factory release is installed. Run raf factory install first.",
 		gitFailed: (detail: string): string => `Could not read the Rig repository: ${detail}`,
 		installFailed: (detail: string): string => `Installing the factory release failed: ${detail}`,
@@ -81,6 +81,9 @@ export const en = {
 		serverConfigInvalid: (detail: string): string => `The server file server.json is not valid: ${detail}`,
 		hostProcessLaunchFailed: (name: string, detail: string): string => `The factory ${name} process did not start: ${detail}`,
 		hostProcessStopNotConfirmed: (name: string): string => `The factory ${name} process is still running after the stop.`,
+		supervisorLaunchFailed: (detail: string): string => `The factory supervisor did not start: ${detail}`,
+		supervisorProcessEnded: (seconds: number): string => `The process ended ${seconds} s after it started.`,
+		supervisorRetries: (): string => "The supervisor was started and tries again once what the process needs is ready.",
 		autostartFailed: (detail: string): string => `Could not change the autostart setting: ${detail}`,
 		io: (detail: string): string => `Factory: ${detail}`,
 		factoryDirty: (): string => "The factory folder of the Rig repository has uncommitted changes. Commit them first: a release is built from a commit.",

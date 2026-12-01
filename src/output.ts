@@ -52,6 +52,8 @@ export const FACTORY_LAUNCH = "factory-launch";
 export const FACTORY_STOP = "factory-stop";
 export const FACTORY_AUTOSTART = "factory-autostart";
 export const FACTORY_IO = "factory-io";
+// `raf factory install --server` was given a secrets folder or a setting the server file refuses.
+export const FACTORY_SERVER = "factory-server";
 // `rig factory stop --kill-agents` is about to kill these agent processes; data: {agents: [{pid}]}.
 export const PROGRESS_CODE_FACTORY_KILLING = "factory-killing";
 export const PROGRESS_CODE_SESSION_WAITING = "session-waiting";

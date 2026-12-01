@@ -218,7 +218,7 @@ cannot run is told to the owner: the first start the adapter refuses for a reaso
 checks fail, a path or the model is not accepted) opens one `infrastructure_unavailable` notice, dedup key
 `infrastructure_unavailable:chief-engineer-adapter`, and the first start that works resolves it; the run stays `starting` and is
 started again, so a refusal that lasts makes one run row, not one per round. An engineer that is only away (a limit, an outage,
-suspended) stays silent (`governance.md` G13).
+suspended) stays silent (`governance.md` G13); the notice for a broken adapter is the owner's decision of 1 Dec (`governance.md` G19).
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -245,6 +245,17 @@ The server parts of Rig are optional (`architecture.md` anti-goals): a machine i
 `~/.raf/factory/server.json` exists, and only then do `raf factory start|stop|status|diagnose` also handle the API and the Control
 Worker. Without the file a machine starts only the worker and the commands print what they always did.
 
+**Marking the machine.** Nobody writes the file by hand: `raf factory install --server --secrets-dir <absolute path of $secrets>
+[--env AF_NAME=value ...]` writes it, with the secrets folder and any `AF_*` setting of the two tables above (the flag `--env`
+repeats). The mark is checked before anything is installed, by the parser the start uses, so a refused one (no secrets folder, a
+relative path, a name that carries a secret, `AF_FACTORY_ROOT`, an empty value) is the error `factory-server` naming the field
+and the rule, and leaves the machine as it was; a failed install writes no mark. `--server` on a machine that is already a
+server (or already installed) upgrades it in place: the secrets folder and the settings it does not name are kept, the ones it
+names replace the old (`--env` replaces the whole `env`), and the answer says `server: written` or `unchanged`. `--no-server`
+removes the mark (`removed`, or `absent`); the API and the Control Worker that still run are stopped by `raf factory stop`, which
+finds them by their identity files. An install with neither flag leaves the file alone. `--secrets-dir` and `--env` need
+`--server`; `--server` and `--no-server`, or either with `--rollback`, are usage errors.
+
 `server.json` holds facts of the machine and no secret: `{ "secretsDir": "<absolute path of $secrets>", "env": { "AF_PG_PORT": "55432" } }`.
 `secretsDir` is required and becomes `AF_SECRETS_DIR` of the two processes; `env` is optional and holds the `AF_*` settings of the
 two tables above that differ from their defaults, as text. A name that is not `AF_` plus capitals and digits, a name that carries
@@ -257,15 +268,49 @@ that is not valid starts nothing, not even the worker. The passwords stay in the
   commit, start time) and the last bytes of its stderr (`<name>.stderr`). A process already alive is left alone, so a second start is
   harmless. The API gets `--factory-root`, the Control Worker and the worker `--release-dir` and `--factory-root`, all from the one
   layout of Rig. If one fails to start the command reports it and the ones started before it keep running.
-- `raf factory stop` writes `executor.stop`, `control.stop`, `api.stop` in that order and waits up to 10 s for each process to end
+- `raf factory stop` first ends the supervisor (`supervisor.stop`, below), then writes `executor.stop`, `control.stop`, `api.stop` in that order and waits up to 10 s for each process to end
   by itself before it kills that process's tree by pid and creation time; running agents are left alone unless `--kill-agents`.
   It also stops an API or Control Worker that is still running after `server.json` was removed.
-- `raf factory status` adds `api` and `control` (running, pid, commit, start time) beside `executor`; `restartNeeded` is true when
-  any running process runs an older release than `current.json`. An invalid `server.json` shows as `server.problem`.
+- `raf factory status` shows the machine's `role` (`worker`, `server`, or `invalid` for a file that is refused), adds `api` and
+  `control` (running, pid, commit, start time) beside `executor`, and the `supervisor` ("Supervisor" below); `restartNeeded` is true
+  when any running process runs an older release than `current.json`. An invalid `server.json` shows as `server.problem`.
 - `raf factory diagnose` adds the check `server`: valid file, secret files present.
-- Autostart is unchanged: the one Scheduled Task (Linux: the one systemd user unit) runs `raf factory start` at logon, which starts
-  everything this machine runs. Nothing restarts a process that exits later, and at logon the Docker stack may not be up yet, in
-  which case `start` reports the failed process; the way to bring it back is `raf factory start` again.
+- Autostart is still the one Scheduled Task (Linux: the one systemd user unit) that runs `raf factory start` at logon. `start` now
+  also leaves the supervisor running, which is what brings a process back that did not start (the Docker stack was not up yet at
+  logon) or ended later.
+
+### Supervisor
+
+Autostart at logon used to be one `raf factory start`: a process that failed to start (the database container was not up yet, so
+the API refused) or ended later stayed down until someone ran `start` again, and the acceptance test includes a reboot with
+autostart (`architecture.md` "Local deployment", item 4; `testing.md`, the real-logon row; `temporal.md` "Windows restart": "Autostart
+(if enabled) starts the worker"). One supervisor process owns that now. It is started by `raf factory start` (also when a process
+failed to launch, so the logon start that finds Docker down still leaves it running; the start then reports the failure and says
+the supervisor tries again) and runs `raf factory supervise`, the internal entry the usage text does not list, detached like the
+processes, with the same three files (`supervisor.json` with pid and creation time, `supervisor.stop`, `supervisor.stderr`) and
+`supervisor-report.json`, which it writes for `status`. A repeating Scheduled Task was not chosen because a trigger that starts
+`raf factory start` every few minutes has nowhere to remember how often a process crashed, so it could not stop a crash loop.
+
+- **What it keeps up.** The processes this machine runs (the worker; on a server also the API and the Control Worker), looking every
+  5 s. It reads `current.json` and `server.json` at each look, so a machine marked a server by `install --server` gains the two
+  server processes at once. A process that is not running (identity file missing, or its pid gone or reused) is started the way
+  `start` starts it, under one lock (`processes.lock`) shared with `start`, so the two never start the same process twice.
+- **Dependencies first.** On a server, before anything is started: `docker info` answers and the health checks of the containers
+  `agent-factory-postgres-1` and `agent-factory-temporal-1` say `healthy`. Not ready: it looks again after 2 s, then 4, 8, 16,
+  never more than 30 s apart, for at most 30 minutes; `status` names what is missing (`supervisor.waiting`). After 30 minutes it ends
+  with `supervisor.phase` `dependencies-unavailable`. A machine that is not a server has no local dependency to wait for.
+- **Restart with a limit.** A start that does not hold, or a process that ends within two minutes of its start, is a failure; a
+  restart waits 5 s after the first, doubling to at most 60 s. The fifth failure in a row ends the tries for that process
+  (`supervisor.gaveUp` lists it, `supervisor-report.json` keeps the reason) and nothing starts it again until `raf factory start`;
+  when every process of the machine is given up on, the supervisor ends with `supervisor.phase` `gave-up`. That is the status error:
+  Rig has no channel to the owner's notices (those are the server's), so the owner sees it in `raf factory status`. A process that ran
+  two minutes before it ended starts the count again at one. The numbers are estimates for a home PC, not measurements.
+- **Stopped on purpose is not a crash.** A process whose stop file (`<name>.stop`) is there is never started again, and the file is
+  looked at again just before each start. `raf factory start` removes the file, so a start brings back what a stop took down.
+- **`stop` ends the supervisor first**, then the processes in the order above, so nothing it stops is started again; the supervisor
+  leaves the processes alone when it ends, and so every agent: agents are killed only with `--kill-agents`, as before.
+- **If the supervisor itself is gone** (killed, or the machine went down) `status` shows `supervisor.phase` `lost`; autostart at the
+  next logon, or `raf factory start`, starts it again.
 
 ## Embedder container
 

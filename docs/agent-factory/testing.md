@@ -286,7 +286,7 @@ confirms before commit; F5 fails if the worker starts a task while cut.
 | Part | Why | How it is recorded |
 |---|---|---|
 | A real Windows restart (F2) | a suite cannot restart its host | a checklist run by the owner after phase 4: restart, then `raf factory status` and the task state; result stored as a report file in the artifact store, not in this document |
-| Rig autostart after logon | needs a real logon | same checklist, one line per outcome |
+| Rig autostart after logon | needs a real logon | same checklist, one line per outcome: after the logon `raf factory status` shows the supervisor running and every process of the machine up, including when Docker came up after the logon. The supervisor's rules (late dependencies, a crash and its restart, a crash loop and its limit, a stop that is respected, `stop` ending the supervisor) are tested with fake processes and a fake clock in `tests/factory-supervisor.test.ts` |
 | Real network loss on real hardware | containers model it, a cable does not | one recorded run when the server exists |
 | Permanent server operation | needs time and a server | open until a server exists; uptime record |
 | Real Windows credential storage rights | depends on the user profile | recorded check by `raf factory diagnose` output saved in a report |

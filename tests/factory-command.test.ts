@@ -5,7 +5,7 @@ import type { ProgressEvent } from "../src/output.js";
 import { runCli } from "../src/cli.js";
 import { FACTORY_ACTIONS, FACTORY_FLAGS } from "../src/commands/factory.js";
 import { AUTOSTART_TASK_NAME, AUTOSTART_UNIT_NAME } from "../src/factory-autostart.js";
-import { AGENT_PID, COMMIT_A, COMMIT_B, createFactoryWorld, WORKER_PID, WORLD_HOME, WORLD_ROOT, WORLD_STATE_PATH } from "./fakes/factory-world.js";
+import { AGENT_PID, COMMIT_A, COMMIT_B, createFactoryWorld, SUPERVISOR_PID, WORKER_PID, WORLD_HOME, WORLD_ROOT, WORLD_STATE_PATH } from "./fakes/factory-world.js";
 import type { FactoryWorld } from "./fakes/factory-world.js";
 
 type Run = { code: number; lines: unknown[]; progress: ProgressEvent[] };
@@ -124,9 +124,9 @@ describe("start, stop, status, diagnose through the CLI", () => {
 	test("start, status and stop walk the executor through its life", async () => {
 		const world = createFactoryWorld();
 		await run(world, ["factory", "install"]);
-		expect((await run(world, ["factory", "start"])).lines[0]).toEqual({ started: true, running: true, pid: WORKER_PID, commit: COMMIT_A });
-		expect((await run(world, ["factory", "status"])).lines[0]).toMatchObject({ executor: { running: true, pid: WORKER_PID }, release: { commit: COMMIT_A, intact: true }, autostart: "enabled", executions: 0 });
-		expect((await run(world, ["factory", "stop"])).lines[0]).toEqual({ wasRunning: true, stopped: true, agentsLeft: 0, agentsKilled: 0 });
+		expect((await run(world, ["factory", "start"])).lines[0]).toEqual({ started: true, running: true, pid: WORKER_PID, commit: COMMIT_A, supervisor: { started: true, running: true, pid: SUPERVISOR_PID } });
+		expect((await run(world, ["factory", "status"])).lines[0]).toMatchObject({ role: "worker", executor: { running: true, pid: WORKER_PID }, supervisor: { running: true, pid: SUPERVISOR_PID }, release: { commit: COMMIT_A, intact: true }, autostart: "enabled", executions: 0 });
+		expect((await run(world, ["factory", "stop"])).lines[0]).toEqual({ wasRunning: true, stopped: true, agentsLeft: 0, agentsKilled: 0, supervisor: { wasRunning: true, stopped: true } });
 		expect((await run(world, ["factory", "status"])).lines[0]).toMatchObject({ executor: { running: false } });
 	});
 

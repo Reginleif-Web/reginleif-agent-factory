@@ -51,7 +51,7 @@ export const ru: Messages = {
 		refused: (): string => "API реестра отклонил запрос.",
 	},
 	factory: {
-		usage: (): string => "Использование: raf factory install [--rollback] [--no-autostart]; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
+		usage: (): string => "Использование: raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <абсолютный путь> [--env AF_NAME=value ...] | --no-server]; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
 		notInstalled: (): string => "Релиз фабрики не установлен. Сначала выполни raf factory install.",
 		gitFailed: (detail: string): string => `Не удалось прочитать репозиторий Rig: ${detail}`,
 		installFailed: (detail: string): string => `Установка релиза фабрики не удалась: ${detail}`,
@@ -66,6 +66,9 @@ export const ru: Messages = {
 		serverConfigInvalid: (detail: string): string => `Файл сервера server.json неверен: ${detail}`,
 		hostProcessLaunchFailed: (name: string, detail: string): string => `Процесс ${name} фабрики не запустился: ${detail}`,
 		hostProcessStopNotConfirmed: (name: string): string => `Процесс ${name} фабрики всё ещё работает после остановки.`,
+		supervisorLaunchFailed: (detail: string): string => `Надзиратель фабрики не запустился: ${detail}`,
+		supervisorProcessEnded: (seconds: number): string => `Процесс завершился через ${seconds} с после запуска.`,
+		supervisorRetries: (): string => "Надзиратель запущен и попробует снова, когда будет готово то, что нужно процессу.",
 		autostartFailed: (detail: string): string => `Не удалось изменить автозапуск: ${detail}`,
 		io: (detail: string): string => `Фабрика: ${detail}`,
 		factoryDirty: (): string => "В папке factory репозитория Rig есть незакоммиченные изменения. Сначала закоммить их: релиз собирается из коммита.",

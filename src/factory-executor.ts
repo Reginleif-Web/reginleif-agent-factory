@@ -6,9 +6,10 @@ import { messagesFor } from "./messages.js";
 import { apiFail, apiOk, FACTORY_IO, FACTORY_LAUNCH, FACTORY_NOT_INSTALLED, FACTORY_CORRUPT, FACTORY_STOP, PROGRESS_CODE_FACTORY_KILLING } from "./output.js";
 import { autostartStatus } from "./factory-autostart.js";
 import { layoutOf, readPointer, releaseDirOf, verifyRelease } from "./factory-release.js";
-import type { FactoryLayout, HostProcessName, Pointer } from "./factory-release.js";
+import type { FactoryLayout, HostProcessName, Pointer, ProcessFiles } from "./factory-release.js";
 import { missingSecrets, readServerConfig } from "./factory-server.js";
 import type { ServerConfig, ServerConfigState } from "./factory-server.js";
+import { acquireLock } from "./lock.js";
 import { errorText } from "./result.js";
 import { readState } from "./state.js";
 
@@ -41,11 +42,11 @@ const DISK_PROBE_SCRIPT = "const s=require('fs').statfsSync(process.argv[1]);con
 
 // Start order: the API first (the worker registers with it), then the Control Worker, then the worker. Stop is the reverse: the worker
 // stops taking work first, the API goes last.
-const START_ORDER: readonly HostProcessName[] = ["api", "control", "executor"];
+export const START_ORDER: readonly HostProcessName[] = ["api", "control", "executor"];
 const STOP_ORDER: readonly HostProcessName[] = ["executor", "control", "api"];
 const ENTRY: Record<HostProcessName, string> = { executor: EXECUTOR_ENTRY, api: API_ENTRY, control: CONTROL_ENTRY };
 
-type Identity = { pid: number; pidCreated: string; commit: string; startedAt: string };
+export type Identity = { pid: number; pidCreated: string; commit: string; startedAt: string };
 type Agent = { id: string; pid: number; pidCreated: string };
 type Started = { started: boolean; running: boolean; pid: number; commit: string };
 
@@ -71,14 +72,18 @@ const readJson = async (runtime: RuntimePorts, path: string): Promise<Record<str
 	catch { return null; }
 };
 
-const readIdentity = async (runtime: RuntimePorts, layout: FactoryLayout, name: HostProcessName): Promise<Identity | null> => {
-	const value = await readJson(runtime, layout.processes[name].identity);
+// The supervisor is not a host process of the release, but it keeps the same three files and the same identity (pid plus creation time).
+export type ManagedName = HostProcessName | "supervisor";
+export const filesOfManaged = (layout: FactoryLayout, name: ManagedName): ProcessFiles => (name === "supervisor" ? layout.supervisor : layout.processes[name]);
+
+export const readIdentity = async (runtime: RuntimePorts, layout: FactoryLayout, name: ManagedName): Promise<Identity | null> => {
+	const value = await readJson(runtime, filesOfManaged(layout, name).identity);
 	if (value === null || typeof value.pid !== "number" || typeof value.pidCreated !== "string" || typeof value.commit !== "string") return null;
 	return { pid: value.pid, pidCreated: value.pidCreated, commit: value.commit, startedAt: typeof value.startedAt === "string" ? value.startedAt : "" };
 };
 
 // A process is the same one when its creation time still matches; a reused pid has another creation time.
-const isAlive = async (runtime: RuntimePorts, pid: number, created: string): Promise<boolean> => {
+export const isAlive = async (runtime: RuntimePorts, pid: number, created: string): Promise<boolean> => {
 	const times = await runtime.process.createdAt([pid]);
 	return times.ok && times.value[String(pid)] === created;
 };
@@ -117,7 +122,7 @@ const countExecutions = async (runtime: RuntimePorts, layout: FactoryLayout): Pr
 	catch { return 0; }
 };
 
-const removeFile = async (runtime: RuntimePorts, path: string): Promise<void> => {
+export const removeFile = async (runtime: RuntimePorts, path: string): Promise<void> => {
 	try { await runtime.fs.remove(path); }
 	catch { /* the file is already gone */ }
 };
@@ -130,7 +135,7 @@ const launchFailure = (runtime: RuntimePorts, name: HostProcessName, detail: str
 };
 
 // Starts one process of the release and records its identity (pid plus creation time). The caller has checked the release.
-const startProcess = async (runtime: RuntimePorts, layout: FactoryLayout, pointer: Pointer, name: HostProcessName, config: ServerConfig | null): Promise<ApiResult<Started>> => {
+export const startProcess = async (runtime: RuntimePorts, layout: FactoryLayout, pointer: Pointer, name: HostProcessName, config: ServerConfig | null): Promise<ApiResult<Started>> => {
 	const messages = messagesFor(runtime.language).factory;
 	const files = layout.processes[name];
 	const dir = releaseDirOf(layout, pointer.commit);
@@ -154,49 +159,76 @@ const startProcess = async (runtime: RuntimePorts, layout: FactoryLayout, pointe
 };
 
 // Which processes this machine runs: the worker always, the API and the Control Worker only where server.json is.
-const processesOf = (server: ServerConfigState): readonly HostProcessName[] => (server.kind === "ok" ? START_ORDER : ["executor"]);
+export const processesOf = (server: ServerConfigState): readonly HostProcessName[] => (server.kind === "ok" ? START_ORDER : ["executor"]);
+
+// Deciding that a process is not running and starting it is one step: two starters (`raf factory start` and the supervisor) that both
+// found it missing would both spawn it, and the first would run on with no identity file. This lock (the one of Rig's lock module, in its
+// own file) makes the step one at a time; a holder that died is taken over by the lock's own check of pid and start time.
+export const withProcessLock = async <T>(runtime: RuntimePorts, layout: FactoryLayout, action: () => Promise<ApiResult<T>>): Promise<ApiResult<T>> => {
+	const messages = messagesFor(runtime.language);
+	const locked = await acquireLock({ ...runtime.lock, lockPath: layout.processLock, messages }, () => undefined);
+	if (!locked.ok) return apiFail(FACTORY_IO, messages.factory.io(locked.error));
+	let result: ApiResult<T>;
+	try { result = await action(); }
+	finally { await locked.value.release(); }
+	return result;
+};
 
 // The worker's own outcome, with the API's and the Control Worker's beside it on a server machine.
 const withServerParts = (outcomes: Record<HostProcessName, JsonValue | undefined>, server: boolean): JsonValue =>
 	server ? { ...(outcomes.executor as Record<string, JsonValue>), api: outcomes.api ?? null, control: outcomes.control ?? null } : outcomes.executor as JsonValue;
 
-export const startExecutor = async (runtime: RuntimePorts): Promise<ApiResult<JsonValue>> => {
+// `supervise` tells whether a supervisor has something to do after this start: the release is installed and intact and the server file is
+// readable, so a process that failed to launch (the database not up yet at logon) is worth retrying. A start that is refused for another
+// reason (nothing installed, a bad server.json, a corrupt release) is not: a retry would be refused the same way.
+export type StartOutcome = { result: ApiResult<JsonValue>; supervise: boolean };
+
+export const startProcesses = async (runtime: RuntimePorts): Promise<StartOutcome> => {
 	const messages = messagesFor(runtime.language).factory;
 	const layout = layoutOf(runtime);
 	const pointer = await readPointer(runtime, layout);
-	if (pointer === null) return apiFail(FACTORY_NOT_INSTALLED, messages.notInstalled());
+	if (pointer === null) return { result: apiFail(FACTORY_NOT_INSTALLED, messages.notInstalled()), supervise: false };
 	// A server.json that cannot be read starts nothing: half a server would look like a working one.
 	const server = await readServerConfig(runtime, layout);
-	if (server.kind === "invalid") return apiFail(FACTORY_LAUNCH, messages.serverConfigInvalid(server.problem));
+	if (server.kind === "invalid") return { result: apiFail(FACTORY_LAUNCH, messages.serverConfigInvalid(server.problem)), supervise: false };
 	const config = server.kind === "ok" ? server.config : null;
 
-	const outcomes: Record<HostProcessName, JsonValue | undefined> = { executor: undefined, api: undefined, control: undefined };
-	const toStart: HostProcessName[] = [];
-	for (const name of processesOf(server)) {
-		const running = await readIdentity(runtime, layout, name);
-		if (running !== null && await isAlive(runtime, running.pid, running.pidCreated)) outcomes[name] = { started: false, running: true, pid: running.pid, commit: running.commit };
-		else toStart.push(name);
-	}
-	if (toStart.length > 0) {
-		const problems = await verifyRelease(runtime, releaseDirOf(layout, pointer.commit));
-		if (problems.length > 0) return apiFail(FACTORY_CORRUPT, messages.releaseCorrupt(problems.join(",")));
-		for (const name of START_ORDER) {
-			if (!toStart.includes(name)) continue;
-			const started = await startProcess(runtime, layout, pointer, name, config);
-			if (!started.ok) return started;
-			outcomes[name] = started.value;
+	let supervise = false;
+	const result = await withProcessLock(runtime, layout, async (): Promise<ApiResult<JsonValue>> => {
+		const outcomes: Record<HostProcessName, JsonValue | undefined> = { executor: undefined, api: undefined, control: undefined };
+		const toStart: HostProcessName[] = [];
+		for (const name of processesOf(server)) {
+			const running = await readIdentity(runtime, layout, name);
+			if (running !== null && await isAlive(runtime, running.pid, running.pidCreated)) outcomes[name] = { started: false, running: true, pid: running.pid, commit: running.commit };
+			else toStart.push(name);
 		}
-	}
-	return apiOk(withServerParts(outcomes, config !== null));
+		if (toStart.length > 0) {
+			const problems = await verifyRelease(runtime, releaseDirOf(layout, pointer.commit));
+			if (problems.length > 0) return apiFail(FACTORY_CORRUPT, messages.releaseCorrupt(problems.join(",")));
+			supervise = true;
+			for (const name of START_ORDER) {
+				if (!toStart.includes(name)) continue;
+				const started = await startProcess(runtime, layout, pointer, name, config);
+				if (!started.ok) return started;
+				outcomes[name] = started.value;
+			}
+		}
+		supervise = true;
+		return apiOk(withServerParts(outcomes, config !== null));
+	});
+	return { result, supervise };
 };
+
+// The processes only; the command also leaves the supervisor running (src/factory-supervisor.ts `startFactory`).
+export const startExecutor = async (runtime: RuntimePorts): Promise<ApiResult<JsonValue>> => (await startProcesses(runtime)).result;
 
 // ---- stop -----------------------------------------------------------------------------------------------------------
 
 // Asks one process to stop through its stop file and waits for it to end by itself; only a process that does not end in time is killed.
 // Returns whether it was running once it is stopped (or was not running), else the failure.
-const stopProcess = async (runtime: RuntimePorts, layout: FactoryLayout, name: HostProcessName): Promise<{ wasRunning: boolean } | ApiResult<never>> => {
+const stopProcess = async (runtime: RuntimePorts, layout: FactoryLayout, name: ManagedName): Promise<{ wasRunning: boolean } | ApiResult<never>> => {
 	const messages = messagesFor(runtime.language).factory;
-	const files = layout.processes[name];
+	const files = filesOfManaged(layout, name);
 	const identity = await readIdentity(runtime, layout, name);
 	const wasRunning = identity !== null && await isAlive(runtime, identity.pid, identity.pidCreated);
 	if (identity !== null && wasRunning) {
@@ -219,6 +251,10 @@ export const stopExecutor = async (runtime: RuntimePorts, killAgents: boolean, w
 	const agents = await liveAgents(runtime, layout);
 	if (killAgents && agents.length > 0) writeProgress({ code: PROGRESS_CODE_FACTORY_KILLING, data: { agents: agents.map((agent) => ({ pid: agent.pid })) } });
 
+	// The supervisor goes first: a process that ends after this point must not be started again. It leaves the processes alone when it
+	// ends, so agents are untouched by it; they are left alone here too unless `killAgents` is set.
+	const supervisor = await stopProcess(runtime, layout, "supervisor");
+	if (!("wasRunning" in supervisor)) return supervisor;
 	const was: Record<HostProcessName, boolean> = { executor: false, api: false, control: false };
 	for (const name of STOP_ORDER) {
 		const stopped = await stopProcess(runtime, layout, name);
@@ -227,7 +263,10 @@ export const stopExecutor = async (runtime: RuntimePorts, killAgents: boolean, w
 	}
 	const server = await readServerConfig(runtime, layout);
 	const serverParts = server.kind === "ok" || was.api || was.control;
-	const parts: Record<string, JsonValue> = serverParts ?{ api: { wasRunning: was.api, stopped: true }, control: { wasRunning: was.control, stopped: true } } : {};
+	const parts: Record<string, JsonValue> = {
+		...(serverParts ? { api: { wasRunning: was.api, stopped: true }, control: { wasRunning: was.control, stopped: true } } : {}),
+		...(supervisor.wasRunning ? { supervisor: { wasRunning: true, stopped: true } } : {}),
+	};
 
 	if (!killAgents) return apiOk({ wasRunning: was.executor, stopped: true, agentsLeft: agents.length, agentsKilled: 0, ...parts });
 	const stuck: number[] = [];
@@ -240,10 +279,24 @@ export const stopExecutor = async (runtime: RuntimePorts, killAgents: boolean, w
 
 type Report = { running: boolean; pid: number | null; commit: string | null; startedAt: string | null };
 
-const reportOf = async (runtime: RuntimePorts, layout: FactoryLayout, name: HostProcessName): Promise<Report> => {
+const reportOf = async (runtime: RuntimePorts, layout: FactoryLayout, name: ManagedName): Promise<Report> => {
 	const identity = await readIdentity(runtime, layout, name);
 	const running = identity !== null && await isAlive(runtime, identity.pid, identity.pidCreated);
 	return running && identity !== null ? { running: true, pid: identity.pid, commit: identity.commit, startedAt: identity.startedAt } : { running: false, pid: null, commit: null, startedAt: null };
+};
+
+// Phases after which the supervisor is gone on purpose or has given up; a supervisor that is not running in any other phase died.
+const SUPERVISOR_FINAL_PHASES: ReadonlySet<string> = new Set(["stopped", "gave-up", "dependencies-unavailable"]);
+
+// What the supervisor wrote about itself (src/factory-supervisor.ts), with the running flag of its identity. A supervisor that is not
+// running and did not end in a final phase is `lost`: it was killed or the machine went down, and `raf factory start` brings it back.
+const supervisorReport = async (runtime: RuntimePorts, layout: FactoryLayout): Promise<JsonValue> => {
+	const report = await reportOf(runtime, layout, "supervisor");
+	const state = await readJson(runtime, layout.supervisorState);
+	const written = typeof state?.phase === "string" ? state.phase : null;
+	const phase = written === null ? null : report.running || SUPERVISOR_FINAL_PHASES.has(written) ? written : "lost";
+	const list = (value: unknown): JsonValue => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
+	return { ...report, phase, waiting: list(state?.waiting), gaveUp: list(state?.gaveUp) };
 };
 
 export const executorStatus = async (runtime: RuntimePorts): Promise<ApiResult<JsonValue>> => {
@@ -257,7 +310,10 @@ export const executorStatus = async (runtime: RuntimePorts): Promise<ApiResult<J
 	// must not hide a live process).
 	const showServer = server.kind === "ok" || reports.api.running || reports.control.running;
 	return apiOk({
+		// The machine's role: `server` where server.json is valid, `invalid` where it is there and refused, else `worker`.
+		role: server.kind === "ok" ? "server" : server.kind === "invalid" ? "invalid" : "worker",
 		executor: reports.executor,
+		supervisor: await supervisorReport(runtime, layout),
 		...(showServer ? { api: reports.api, control: reports.control } : {}),
 		...(server.kind === "invalid" ? { server: { problem: server.problem } } : {}),
 		release: { commit: pointer?.commit ?? null, previous: pointer?.previous ?? null, intact },
