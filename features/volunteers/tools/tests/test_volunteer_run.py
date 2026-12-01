@@ -35,7 +35,7 @@ def kill_pid(pid):
         return
     try:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, check=False)
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
         else:
             os.kill(pid, 9)
     except OSError:
@@ -1348,15 +1348,15 @@ class JobObjectTests(unittest.TestCase):
         extended_info_class = 9
         tmp = Path(tempfile.mkdtemp(prefix="volunteer-test-")).resolve()
         self.addCleanup(shutil.rmtree, tmp, True)
-        go, pid_file = tmp / "go", tmp / "child.pid"
+        go, pid_file, self_pid_file = tmp / "go", tmp / "child.pid", tmp / "child-self.pid"
         job = kernel32.CreateJobObjectW(None, None)
         self.assertTrue(job)
         info = ExtendedLimits()
         info.Basic.LimitFlags = kill_on_close
         self.assertTrue(kernel32.SetInformationJobObject(job, extended_info_class, ctypes.byref(info),
                                                          ctypes.sizeof(info)))
-        launcher = subprocess.Popen([sys.executable, "-I", str(HERE / "job_launcher.py"), str(go), str(pid_file)],
-                                    creationflags=vr.CREATE_NO_WINDOW)
+        launcher = subprocess.Popen([sys.executable, "-I", str(HERE / "job_launcher.py"), str(go), str(pid_file),
+                                     str(self_pid_file)], creationflags=vr.CREATE_NO_WINDOW)
         child_pid = []
         closed = []
 
@@ -1366,7 +1366,14 @@ class JobObjectTests(unittest.TestCase):
             launcher.kill()
             launcher.wait()
             if child_pid:
-                kill_pid(child_pid[0])
+                vr.kill_pid(*child_pid[0])
+            # Runs last: nothing the launcher started may remain, whatever pid it handed back.
+            try:
+                worker = int(self_pid_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return
+            kill_pid(worker)
+            wait_for_pid_exit(self, worker)
 
         self.addCleanup(cleanup)
         self.assertTrue(kernel32.AssignProcessToJobObject(job, int(launcher._handle)), "cannot put launcher in job")
@@ -1376,13 +1383,56 @@ class JobObjectTests(unittest.TestCase):
             time.sleep(0.1)
         self.assertTrue(pid_file.exists(), "launcher never started the detached child")
         time.sleep(0.3)
-        child_pid.append(int(pid_file.read_text()))
-        self.assertTrue(vr.pid_alive(child_pid[0]))
+        pid_text, created_text = pid_file.read_text(encoding="utf-8").split()
+        child_pid.append((int(pid_text), int(created_text) if created_text != "None" else None))
+        deadline = time.time() + WAIT_SECONDS
+        while not self_pid_file.exists() and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(self_pid_file.exists(), "the detached child never started")
+        time.sleep(0.2)
+        self.assertEqual(child_pid[0][0], int(self_pid_file.read_text(encoding="utf-8")),
+                         "spawn_detached returned the pid of a wrapper, not of the process doing the work")
+        self.assertTrue(vr.pid_alive(*child_pid[0]))
         kernel32.CloseHandle(job)
         closed.append(1)
         launcher.wait(WAIT_SECONDS)
         time.sleep(1)
-        self.assertTrue(vr.pid_alive(child_pid[0]), "the detached child died with the job")
+        self.assertTrue(vr.pid_alive(*child_pid[0]), "the detached child died with the job")
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_stopping_a_wmi_launched_run_ends_the_worker_process(self):
+        tmp = Path(tempfile.mkdtemp(prefix="volunteer-test-")).resolve()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self_pid_file = tmp / "worker.pid"
+        code = ("import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); "
+                "time.sleep(%d)" % WAIT_SECONDS)
+        handle = vr.spawn_via_wmi([sys.executable, "-I", "-c", code, str(self_pid_file)], tmp / "worker.log", None, tmp)
+        self.addCleanup(lambda: handle.kill())
+        deadline = time.time() + WAIT_SECONDS
+        while not self_pid_file.exists() and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(self_pid_file.exists(), "the WMI-launched worker never started")
+        time.sleep(0.2)
+        worker = int(self_pid_file.read_text(encoding="utf-8"))
+        self.addCleanup(lambda: kill_pid(worker))
+        self.assertEqual(handle.pid, worker, "the handle names the wrapper, not the worker")
+        self.assertIsNotNone(handle.created)
+        self.assertTrue(vr.pid_alive(handle.pid, handle.created))
+        # The production stop path: kill_pid on the recorded pid.
+        vr.kill_pid(handle.pid, handle.created)
+        wait_for_pid_exit(self, worker)
+        handle.wait(PROCESS_EXIT_SECONDS)
+
+    def test_kill_pid_spares_a_process_with_another_creation_time(self):
+        proc = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(%d)" % WAIT_SECONDS])
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+        created = vr.pid_created(proc.pid)
+        if created is not None:
+            vr.kill_pid(proc.pid, created + 1)
+            self.assertTrue(vr.pid_alive(proc.pid))
+            self.assertFalse(vr.pid_alive(proc.pid, created + 1))
+        vr.kill_pid(proc.pid, created)
+        proc.wait(PROCESS_EXIT_SECONDS)
 
 
 if __name__ == "__main__":

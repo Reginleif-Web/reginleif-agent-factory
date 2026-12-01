@@ -227,7 +227,35 @@ def write_json(path, data):
             time.sleep(REPLACE_RETRY_SECONDS)
 
 
-def pid_alive(pid):
+def pid_created(pid):
+    """Creation time of a process (Windows FILETIME ticks), or None when unknown or not on Windows.
+
+    A pid is reused after its process exits; (pid, creation time) identifies one process for good.
+    """
+    if not pid or os.name != "nt":
+        return None
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    times = [ctypes.c_ulonglong() for _ in range(4)]  # creation, exit, kernel, user
+    ok = kernel32.GetProcessTimes(ctypes.c_void_p(handle), *[ctypes.byref(t) for t in times])
+    kernel32.CloseHandle(ctypes.c_void_p(handle))
+    return times[0].value if ok else None
+
+
+def pid_alive(pid, created=None):
+    """True when the process is running; with `created`, only when it is the process created at that time."""
+    if not alive_by_pid(pid):
+        return False
+    if created is not None:
+        now_created = pid_created(pid)
+        return now_created is None or now_created == created
+    return True
+
+
+def alive_by_pid(pid):
     if not pid:
         return False
     if os.name != "nt":
@@ -248,11 +276,14 @@ def pid_alive(pid):
     return not ok or code.value == 259  # A failed query is unknown, so assume alive.
 
 
-def kill_pid(pid):
+def kill_pid(pid, created=None):
+    """End a process and, on Windows, everything it started (/T); with `created`, only that exact process."""
     if not pid:
         return
+    if created is not None and not pid_alive(pid, created):
+        return
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True,
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
                        creationflags=CREATE_NO_WINDOW)
     else:
         try:
@@ -309,17 +340,25 @@ def spawn_detached(cmd, log_path, env=None, cwd=None):
 
 
 class Launched:
-    """Handle for a process started through WMI: only the pid is known."""
+    """Handle for a process started through WMI: the pid and creation time of the command itself.
 
-    def __init__(self, pid):
+    They are reported by the `_launch` wrapper, which is only a go-between; waiting on or killing the wrapper
+    would not touch the process that does the work.
+    """
+
+    def __init__(self, pid, created=None):
         self.pid = pid
+        self.created = created
 
     def wait(self, timeout=None):
         deadline = None if timeout is None else now() + timeout
-        while pid_alive(self.pid):
+        while pid_alive(self.pid, self.created):
             if deadline is not None and now() > deadline:
                 raise subprocess.TimeoutExpired("launched", timeout)
             time.sleep(0.2)
+
+    def kill(self):
+        kill_pid(self.pid, self.created)
 
 
 def is_store_python(exe):
@@ -368,9 +407,10 @@ def spawn_via_wmi(cmd, log_path, env, cwd):
     keep = {k: v for k, v in source.items() if k.upper() in LAUNCH_ENV_KEYS or k.startswith("VOLUNTEER_")}
     keep.update({k: v for k, v in (env or {}).items() if os.environ.get(k) != v})
     fd, spec_path = tempfile.mkstemp(prefix="volunteer-launch-", suffix=".json")
+    report_path = spec_path + ".pid"
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump({"cmd": [str(c) for c in cmd], "log": str(log_path), "cwd": str(cwd) if cwd else None,
-                   "env": keep}, f)
+                   "env": keep, "report": report_path}, f)
     launch_cmd = [python, "-I", str(Path(__file__).resolve()), "_launch", spec_path]
     ps1 = TOOLS_DIR / "volunteer-launch.ps1"
     run_env = dict(os.environ, VR_CMDLINE=subprocess.list2cmdline(launch_cmd), VR_CWD=str(cwd or TOOLS_DIR))
@@ -386,11 +426,32 @@ def spawn_via_wmi(cmd, log_path, env, cwd):
         Path(spec_path).unlink(missing_ok=True)
         raise Fail("cannot start a detached process: breakaway from the Job object was refused and WMI failed: "
                    + short((res.stderr or res.stdout or "").strip(), 200))
-    return Launched(int(out[-1].strip()))
+    wrapper = int(out[-1].strip())
+    report = Path(report_path)
+    deadline = now() + WMI_LAUNCH_TIMEOUT
+    while not report.exists():
+        if not pid_alive(wrapper) and not report.exists():
+            Path(spec_path).unlink(missing_ok=True)
+            raise Fail("cannot start a detached process: the WMI launcher exited before starting the command "
+                       f"(see {log_path})")
+        if now() > deadline:
+            kill_pid(wrapper)
+            Path(spec_path).unlink(missing_ok=True)
+            raise Fail("cannot start a detached process: the WMI launcher did not report the command's pid")
+        time.sleep(0.05)
+    try:
+        info = json.loads(report.read_text(encoding="utf-8"))
+        return Launched(int(info["pid"]), info.get("created"))
+    finally:
+        report.unlink(missing_ok=True)
 
 
 def run_launch(spec_path):
-    """Hidden `_launch`: run the command from a spec file written by spawn_via_wmi; exit with its code."""
+    """Hidden `_launch`: run the command from a spec file written by spawn_via_wmi; exit with its code.
+
+    Reports the command's own pid and creation time to the spec's report file, so the caller can wait on and kill
+    the process that does the work, not this wrapper.
+    """
     p = Path(spec_path)
     spec = json.loads(p.read_text(encoding="utf-8"))
     p.unlink(missing_ok=True)
@@ -399,6 +460,11 @@ def run_launch(spec_path):
     with open(spec["log"], "ab") as log:
         proc = subprocess.Popen(spec["cmd"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
                                 cwd=spec.get("cwd"), creationflags=CREATE_NO_WINDOW)
+        if spec.get("report"):
+            report = Path(spec["report"])
+            part = report.with_name(report.name + ".part")
+            part.write_text(json.dumps({"pid": proc.pid, "created": pid_created(proc.pid)}), encoding="utf-8")
+            os.replace(part, report)
         return proc.wait()
 
 
