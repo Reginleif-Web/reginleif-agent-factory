@@ -5,7 +5,6 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { buildAgentEnv } from './env.ts';
 import {
@@ -19,6 +18,7 @@ import {
   writeFileExclusive,
 } from './execution-folder.ts';
 import { identityOf, type ProcessControl, type ProcessTable, systemProcessControl, systemProcessTable } from './identity.ts';
+import { ensureUnitLauncher } from './unit-launcher.ts';
 
 export interface AgentExit {
   code: number | null;
@@ -79,16 +79,17 @@ export const DEFAULT_STOP_POLL_MS = 1000;
  * The real unit. The leader is a process that holds the unit and waits for a gate line on its stdin before it starts
  * the agent; end of input at the gate means the runner died, and the leader exits having started nothing.
  *
- * Windows: the leader is a PowerShell launcher (unit-launcher.ps1 + .cs) that creates an unnamed job object with
- * KILL_ON_JOB_CLOSE, puts itself in it and starts the agent inside it. Every descendant of the agent stays in the job
- * (detached or not), and the job ends with the launcher's death, so killing the launcher ends everything. The launcher is
- * spawned detached so the unit does not depend on the job libuv puts its non-detached children in.
+ * Windows: the leader is a small compiled launcher (unit-launcher.cs, built by unit-launcher.ts) that creates an unnamed
+ * job object with KILL_ON_JOB_CLOSE, puts itself in it and starts the agent inside it. Every descendant of the agent
+ * stays in the job (detached or not, parent alive or not), and the job ends with the launcher's death, so killing the
+ * launcher ends everything. The launcher is spawned detached so the unit does not depend on the job libuv puts its
+ * non-detached children in (that job dies with the runner; the unit must stay findable by recovery instead). Nested
+ * jobs work inside the job `rig exec` puts the runner in (Windows 8 and later).
  *
  * POSIX: the leader is a `sh` that leads its own process group (setsid) and `exec`s the agent after the gate, so the
  * agent is the group's leader and every descendant that does not call setsid itself is in the group. A process that
  * calls setsid or setpgid escapes the group; that is the one limit of the POSIX unit.
  */
-const LAUNCHER_SCRIPT = fileURLToPath(new URL('./unit-launcher.ps1', import.meta.url));
 /** The launcher's exit code for "the agent could not be started"; the error file then holds the reason. */
 const LAUNCHER_START_FAILED = 70001;
 /** The POSIX leader's exit code for the same (127 is the shell's own "command not found"). */
@@ -116,9 +117,16 @@ function quoteWindowsArg(arg: string): string {
   return `${out}${'\\'.repeat(backslashes * 2)}"`;
 }
 
-/** JSON with every non-ASCII character escaped, so the gate line is the same bytes in any console code page. */
-function asciiJson(value: unknown): string {
-  return JSON.stringify(value).replace(/[\u0080-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+/**
+ * The gate of the Windows launcher: base64 (UTF-8) lines, so any text (non-ASCII, spaces, even a newline in a value)
+ * is the same bytes whatever the console code page. Command line, working directory, one NAME=value line per
+ * environment variable, then an empty line.
+ */
+function windowsGate(request: SpawnRequest): string {
+  const b64 = (text: string): string => Buffer.from(text, 'utf8').toString('base64');
+  const commandLine = [request.command, ...request.args].map(quoteWindowsArg).join(' ');
+  const env = Object.entries(request.env).map(([name, value]) => b64(`${name}=${value}`));
+  return [b64(commandLine), b64(request.cwd), ...env, ''].join('\n');
 }
 
 export const realSpawnAgent: SpawnAgent = async (request) => {
@@ -130,13 +138,10 @@ export const realSpawnAgent: SpawnAgent = async (request) => {
 
   let child: ChildProcess;
   try {
+    const launcher = windows ? await ensureUnitLauncher() : '';
     child = await new Promise<ChildProcess>((resolve, reject) => {
       const started = windows
-        ? spawn(
-            'powershell.exe',
-            ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', LAUNCHER_SCRIPT, '-ErrorFile', errorFile],
-            { env: process.env, stdio, windowsHide: true, detached: true },
-          )
+        ? spawn(launcher, [errorFile], { env: process.env, stdio, windowsHide: true, detached: true })
         : spawn('/bin/sh', ['-c', SH_LEADER, 'sh', errorFile, request.command, ...request.args], {
             cwd: request.cwd,
             env: request.env,
@@ -175,9 +180,7 @@ export const realSpawnAgent: SpawnAgent = async (request) => {
     new Promise((resolve, reject) => {
       const stdin = child.stdin;
       if (stdin === null) return reject(new Error('the unit leader has no gate'));
-      const gate = windows
-        ? asciiJson({ commandLine: [request.command, ...request.args].map(quoteWindowsArg).join(' '), cwd: request.cwd, env: request.env })
-        : 'go';
+      const gate = windows ? windowsGate(request) : 'go';
       stdin.write(`${gate}\n`, (err) => {
         if (err) return reject(err);
         stdin.end();

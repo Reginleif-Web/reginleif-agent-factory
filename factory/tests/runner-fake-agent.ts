@@ -12,8 +12,6 @@
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 
-import { untilFile } from './runner-wait.ts';
-
 type Step =
   | { out: string }
   | { err: string }
@@ -44,7 +42,12 @@ for (const step of steps) {
       writeFileSync(step.child, String(child.pid));
     }
   } else if ('pid' in step) writeFileSync(step.pid, String(process.pid));
-  else if ('waitFor' in step) await untilFile(step.waitFor, (text) => text !== '');
+  else if ('waitFor' in step) {
+    // Loaded only by the step that needs it: with the module graph of runner-wait.ts loaded up front, `process.exit`
+    // aborts this agent on Windows (libuv assertion in async.c) and the exit code the tests look at is lost.
+    const { untilFile } = await import('./runner-wait.ts');
+    await untilFile(step.waitFor, (text) => text !== '');
+  }
   else if ('report' in step) writeFileSync('report.json', JSON.stringify(step.report));
   else if ('hang' in step) setInterval(() => undefined, 1 << 30);
   else process.exit(step.exit);
