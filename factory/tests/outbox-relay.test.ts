@@ -338,7 +338,7 @@ describe("relay guards and routing", () => {
 		const wake = await seedRow("wake", wakeTask);
 		const stop = await seedRow("stop_run", await seedTask("RUNNING"));
 		const cleanup = await seedRow("cleanup", await seedTask("RUNNING"));
-		const notify = await seedRow("notify", await seedTask("RUNNING"));
+		const notify = await seedRow("notify", await seedTask("RUNNING"), { event: "stop_all", dedup_key: `stop_all:${randomUUID()}` });
 		const temporal = fakeTemporal();
 		const calls: string[] = [];
 		const effects = { stopRun: async () => { calls.push("stop"); }, cleanup: async () => { calls.push("cleanup"); } };

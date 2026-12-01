@@ -1,0 +1,2 @@
+ALTER TABLE "notifications" DROP CONSTRAINT "notifications_event_type";--> statement-breakpoint
+ALTER TABLE "notifications" ADD CONSTRAINT "notifications_event_type" CHECK ("notifications"."event_type" IN ('worker_offline','workflow_failed','task_blocked','approval_required','infrastructure_unavailable','backup_failed','retry_limit_exceeded','budget_exceeded','no_machine_available','no_eligible_agent','usage_limit_wait','cancel_unconfirmed','cleanup_stuck','decision_refused','engineer_decision','critical_reaction','stop_all'));

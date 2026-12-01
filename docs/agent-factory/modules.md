@@ -126,16 +126,17 @@ Migrations, in order (foreign keys decide the order; each table is in exactly on
 | 0012 | history_events, chronicle_entries, history_erase_list | the history ([history.md](history.md), phase 4): three tables outside the 55; the immutability, link, size and erase triggers; one reference trigger on each of the six source tables (`registry_records`, `regulation_versions`, `audit_log`, `task_events`, `right_grants`, `rights_suspensions`); the erase and restore functions; the first row, the selection rule |
 | next | gpu_leases | (planned as 0013, after the history) lands in phase 5 with its use; its keys target tables that exist by then |
 | 0013 | block_answers | the answers to a block and to an agent's question (governance.md "Blocks and questions", database.md "Block answers", phase 4): one immutable ledger table outside the 55, with its guard (role, order, the block's state, the engineer's own run, the override), the notice type `engineer_decision` (an expand of the `notifications` check) and the replaced `af_task_guard`, which no longer forces `scope` and `agent_question` to the owner (the rule is in code, rights/blocks.ts) |
-| next (planned 0014) | agent_versions, positions, position_assignments, personnel_facts | phase 5 (D32, [personnel.md](personnel.md), database.md Personnel tables); adds the nullable `task_runs.agent_version_id` by `alter` (an expand step); immutability triggers, the one live holder per position, one live chief engineer |
-| next (planned 0015) | assessments, incidents, qualification_reviews, corrective_actions, measures | phase 8; adds `position_assignments.measure_id` by `alter`; the measure triggers (evidence, author, independent check, term, `observe` mode): the independent check is a `qualification_reviews` row of the same incident, verdict `confirmed`, by an author other than the accused and the decider, the same rule for `incidents.classified_by` (set once) and for an unfounded escalation; `incidents.suspension_id` links the critical reaction written since phase 4; the incident status audit |
+| 0014 | (no new table) | the notice types `critical_reaction` and `stop_all` (an expand of the `notifications` check): an emergency action of the factory writes a `notify` outbox row and the relay raises the owner's notice (`F/control/notify-effect.ts`, `emergency-notices`) |
+| next (planned 0015) | agent_versions, positions, position_assignments, personnel_facts | phase 5 (D32, [personnel.md](personnel.md), database.md Personnel tables); adds the nullable `task_runs.agent_version_id` by `alter` (an expand step); immutability triggers, the one live holder per position, one live chief engineer |
+| next (planned 0016) | assessments, incidents, qualification_reviews, corrective_actions, measures | phase 8; adds `position_assignments.measure_id` by `alter`; the measure triggers (evidence, author, independent check, term, `observe` mode): the independent check is a `qualification_reviews` row of the same incident, verdict `confirmed`, by an author other than the accused and the decider, the same rule for `incidents.classified_by` (set once) and for an unfounded escalation; `incidents.suspension_id` links the critical reaction written since phase 4; the incident status audit |
 
 Count: 9+3+12+5+4+6+6+0+0+0+0+1+4+5 = 55 tables, each in exactly one file (see Verification). The three history tables of migration 0012 and the table `block_answers` of migration 0013 are outside this count, like the robotics tables: the 55 keep their meaning, and the planned migrations after
-0013 (gpu_leases, personnel) take the next free numbers when built. The numbers 0013 and 0014 that other passages of the documents give the personnel migrations were planned numbers: 0013 is taken by `block_answers`, so the personnel tables are built as 0014 and 0015 unless another migration comes first.
+0013 (gpu_leases, personnel) take the next free numbers when built. The numbers 0013 and 0014 that other passages of the documents give the personnel migrations were planned numbers: 0013 is taken by `block_answers`, and 0014 by the emergency notice types, so the personnel tables are built as 0015 and 0016 unless another migration comes first.
 
 The robotics migration (D34) is separate and not part of the 55: it adds the eighteen robotics tables (working names in
 [database.md](database.md), Robotics tables) and is built only when robotics starts (Phase R1 below). Numbers are forward
-only and follow build order: 0014 (personnel, phase 8) and the robotics migration are independent, each depends only on
-0001-0013, and the one built first takes the next free number (database.md, Robotics tables, Migration order). The
+only and follow build order: 0016 (personnel, phase 8) and the robotics migration are independent, each depends only on
+0001-0014, and the one built first takes the next free number (database.md, Robotics tables, Migration order). The
 `migration-order` check covers every migration that exists.
 
 Rig files changed: the command `raf factory registry` (the registry client above; the rest of the `raf factory` commands
@@ -275,12 +276,12 @@ Criterion (spec): several agents work without conflicts, authority is separated 
 | `F/control/proposals.ts` | Child tasks and suggestions (D19) | repo |
 | `F/api/handlers/cleanup.ts` | Cleanup command that lists what it would remove first (`cleanup-command`, D24) | repo |
 | `F/personnel/versions.ts` | Configuration versions of an agent ([personnel.md](personnel.md), D32): a change of the model, the instructions or the tools inserts a version row; a run names the version it used | repo |
-| `F/personnel/critical.ts` | The critical reaction (phase 4, in every mode): one `af_control` transaction writes the suspension (event key unique), and through its trigger the ended grants and one `stop_run` per live run of the agent; revokes the run and session tokens; writes the audit row `personnel.critical_reaction` and the `notify` outbox row. The events are a list in code; no caller text enters a row; any failure rolls everything back (`personnel-safety`) | repo, rights |
+| `F/personnel/critical.ts` | The critical reaction (phase 4, in every mode): one `af_control` transaction writes the suspension (event key unique), and through its trigger the ended grants and one `stop_run` per live run of the agent; revokes the run and session tokens; writes the audit row `personnel.critical_reaction` and the `notify` outbox row (the relay raises the owner's notice `critical_reaction`, `F/control/notify-effect.ts`). The events are a list in code; no caller text enters a row; any failure rolls everything back (`personnel-safety`) | repo, rights |
 | `F/personnel/facts.ts` | Fact collection: one fact per source row (check, review outcome, run, request, inquiry), difficulty class from the task, the rights in force; a server component writes it, never a route, and an agent's text is never a source (`personnel-facts`) | repo, versions |
 | `F/personnel/profile.ts` | The profile as a read view over positions, assignments, facts and later assessments, incidents and measures | facts |
 | `F/api/handlers/personnel.ts` | The read routes of api.md for profiles and positions (the rest lands in phase 8) | profile |
 
-Migrations: 0012 (gpu_leases) and 0013 (agent_versions, positions, position_assignments, personnel_facts) here. Rig files: none.
+Migrations: 0012 (gpu_leases) and 0015 (agent_versions, positions, position_assignments, personnel_facts) here. Rig files: none.
 Proving check: `gpu-order`, `review-provider`, `review-same-subject` (a task review of another task, a failing verdict or the subject's own author does not count),
 `cleanup-command`, `policy-diff`, F11, `personnel-facts`. Parallel: each adapter
 directory, review.ts, proposals.ts, gpu and `personnel/` are disjoint lanes.
@@ -297,7 +298,7 @@ Criterion (spec): the owner controls tasks remotely, acceptance and stop include
 | `F/control/notifier.ts` | NotifyUser activity body, `notice.repeatHours` | repo |
 | `F/client/` | The Flutter client for Android and Windows (D33), one code base: `lib/api/` (library generated from `openapi.json`), `lib/state/` (cache, cursor per stream, idempotency keys), `lib/screens/` (login, Dashboard, Chat, Tasks, Agents, Workers, Approvals, Notifications); no web build, no panel. Only API calls leave it; no model connection | contracts, api |
 | `F/client/lib/security/` | Device token in the system key storage, no secret in the build, cache or log; untrusted text stays plain | `F/client/` |
-| `F/api/stop-all.ts` and the PC button | The route exists since phase 2 and the worker executes its `stop_run` orders since phase 4; the button is the path with no client, Temporal or model: it writes the same suspension (`owner_stop`, one transaction) and ends the runs (two presses, D23) | repo, rights, critical reaction |
+| `F/api/stop-all.ts` and the PC button | The route exists since phase 2 and the worker executes its `stop_run` orders since phase 4; the button is the path with no client, Temporal or model: it writes the same suspension (`owner_stop`, one transaction, with the audit rows and the `notify` row of the notice `stop_all`) and ends the runs (two presses, D23) | repo, rights, critical reaction |
 
 Migrations: none (the notifications table is in 0003, the client tables too). Rig files: none. Proving check: `hub-key`, `hub-once`, `button-replay` again for task decisions,
 `second-confirm`, `rotation-old-refused`, and the client checks `client-contract`, `client-resume`, `client-retry`,
@@ -335,7 +336,7 @@ this phase adds the incident record to it.
 | `F/api/handlers/personnel.ts` (extended) | The assessment, incident, decision and owner routes of api.md; the service account of the Control Worker carries the chief engineer's decisions | all above |
 | `F/client/lib/screens/` (extended) | The later sections of the client as their data exists: Personnel, Decision Registry, Governance, Projects, Infrastructure (D33); the same API, the same rules from the server | the routes above, phase 6 client |
 
-Migrations: 0014 (assessments, incidents, qualification_reviews, corrective_actions, measures). Rig files: none. Proving
+Migrations: 0016 (assessments, incidents, qualification_reviews, corrective_actions, measures). Rig files: none. Proving
 check: `personnel-score`, `personnel-protected`, `personnel-decision`, `personnel-effect`, `personnel-chief`,
 `personnel-load`, `review-same-incident` (testing.md), `personnel-safety` again with an incident row linked to the suspension, and `personnel-facts` again with the real rows; the client sections add no check of their own beyond the client checks of phase 6. Parallel: `score`,
 `protected` and `evaluator` are disjoint; `measures` and `replacement` follow `incidents`.
@@ -372,7 +373,7 @@ admission of the owner's regulation; missing hardware is never reported as done.
 | `F/robotics/gates.ts` | The five gates; gates 4 and 5 live on the robot, the server only reads their state | lease, command |
 | `F/workflows/physical-dev.ts` | `PhysicalDevelopmentWorkflow`, a separate workflow, id `physical-dev-<program id>`; the physical BLOCKED kinds and their handlers (temporal.md) | `workflows/task.ts` |
 | `F/api/handlers/robotics.ts` | The robotics routes and role `B` of api.md; a stop in the client is a request, the confirmed state comes from the robot | api, robotics |
-| `F/db/migrations/<next free number>` | The eighteen robotics tables; not in the 55; independent of 0014 | built when robotics starts |
+| `F/db/migrations/<next free number>` | The eighteen robotics tables; not in the 55; independent of 0016 | built when robotics starts |
 | Robot runtime and controller (outside `F/`) | Runtime, controller and independent safety circuit; R2-R4, need hardware | the owner's hardware |
 
 Stages and checks: R0 audit and threat model, check `robot-no-regression` from here on, at every stage; R1 registry,
@@ -426,7 +427,7 @@ shown as current in the client (`robot-stop-view`); a camera recording outside i
 | 28 | client.md says a device never gets an agent role, the API reads a device session as the owner for the client routes | Settled: the role name `device` (owner rights for the client routes only, no token management, no new device); the hub is a separate role `hub` |
 | 29 | D33 put robotics in phase 9 as an extension point (worker kind `device`); D34 makes it a design with its own stages | Settled by D34: phase 9 holds push and voice only; the stages R0-R9 and their place are the owner's decision (robotics.md Phases, Robotics stages above) |
 | 30 | robotics.md says "no new task state", yet the physical BLOCKED kinds are new enum values | Settled: the states of the task are unchanged; only the BLOCKED kind enum grows (four kinds, exits all to ASSIGNED); a revise in a physical BLOCKED stores the revision and the task stays BLOCKED (temporal.md) |
-| 31 | The eighteen robotics tables vs the 55 totals | Settled: outside the 55, own migration numbered by build order, independent of 0014, built when robotics starts; the totals and the fourteen factory migrations stay as they are |
+| 31 | The eighteen robotics tables vs the 55 totals | Settled: outside the 55, own migration numbered by build order, independent of 0016, built when robotics starts; the totals and the sixteen factory migrations stay as they are |
 | 32 | robotics.md Coverage of the source maps source sections 8 and 9 both to "Safety and Development programme" and 24 to "Safety and Devices" | Read as the rows below; the mapping is loose, no section is dropped |
 | 33 | robotics.md says D0 to D10, the first prototype names only D0, D1 | Not a conflict: the first prototype starts with D0 and D1; the rest follow as gates pass |
 | 34 | The owner is asked about `scope` and `agent_question` (D18, temporal.md), but the owner's decision of 1 Dec makes the engineer answer every non-dangerous block and question | Settled by G18: the engineer answers at once, the owner sees every decision (`engineer_decision`) and can override it; only a dangerous operation of security.md goes to the owner first (`block-owner-load`, `chief-engineer-blocks`) |
@@ -489,7 +490,7 @@ reachable before a server exists.
 | 3.1 Remote server | `F/deploy/`, phases 1 to 3 (PostgreSQL, the embedder, then Temporal); permanent operation not reachable before a server exists |
 | 3.2 Local machine | `F/worker/`, `F/runner/`, Rig changes (phase 4) |
 | 3.3 Network model | `F/deploy/proxy/` (mTLS plus method allowlist, S6), phase 3; security.md |
-| 4.1 Tables | `F/db/schema/`, `F/db/migrations/` (0001-0014; robotics separate, numbered by build order), database.md |
+| 4.1 Tables | `F/db/schema/`, `F/db/migrations/` (0001-0016; robotics separate, numbered by build order), database.md |
 | 4.2 Database requirements | triggers and constraints in the migrations; D24 for deletion; Contradictions row 1 |
 | 5.1 Main workflow | `F/workflows/task.ts`, phase 3 |
 | 5.2 Activities | `F/control/activities/`, `F/worker/activities/` |
@@ -549,7 +550,7 @@ reachable before a server exists.
 ## Verification done
 
 - Tables: 55 tables in database.md (`outbox_events` and `execution_policies` counted once; 28 of the architecture plus the
-  six registry tables, the six rights tables, the nine personnel tables and the six client tables). Migrations 0001-0014 hold 9+3+12+5+4+6+6+0+0+0+0+1+4+5 = 55 tables; the eighteen robotics tables (D34) are in their own migration, and the three history tables (0012) in theirs, both outside this count. Each of the 54 first-column names plus
+  six registry tables, the six rights tables, the nine personnel tables and the six client tables). Migrations 0001-0016 hold 9+3+12+5+4+6+6+0+0+0+0+1+4+5 = 55 tables; the eighteen robotics tables (D34) are in their own migration, and the three history tables (0012) in theirs, both outside this count. Each of the 54 first-column names plus
   `task_transitions` appears in exactly one migration row, compared by name.
 - Phase deliverables: every spec phase 1-7 criterion has a module row and a proving check above. The Rig change list
   (feature, command, installer, autostart, codex-run.py) is fully assigned to phase 4, with the audit items (the five

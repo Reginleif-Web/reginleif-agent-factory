@@ -99,7 +99,7 @@ const react = (repo: Repo, input: CriticalInput, now: Date): Promise<CriticalRes
 		await tx.tokens.revokeForStop(agentId === null ? [] : [agentId], sessionRef === null ? [] : [sessionRef]);
 		await tx.outbox.create({
 			id: randomUUID(), kind: "notify", taskId: input.taskId ?? null, decisionId: null, state: "pending", attempts: 0, nextAttemptAt: now,
-			payload: { event: "critical_reaction", critical_event: input.event, event_key: input.eventKey, suspension_id: suspensionId, agent_id: agentId, run_id: input.runId ?? null },
+			payload: { event: "critical_reaction", dedup_key: `critical_reaction:${input.eventKey}`, critical_event: input.event, event_key: input.eventKey, suspension_id: suspensionId, agent_id: agentId, run_id: input.runId ?? null },
 		});
 		return { suspensionId, created: open === undefined, auditId };
 	});

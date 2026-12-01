@@ -577,7 +577,9 @@ async function stopAll(repo: Repo, context: HandlerContext): Promise<Result> {
     for (const grant of grants) await tx.rightGrants.end(grant.id, { endedBy: 'critical', suspensionId: suspensions.get(targetKey(grant))! });
     await tx.tokens.revokeForStop([...targets.values()].flatMap(target => target.agentId ? [target.agentId] : []),
       [...new Set(grants.flatMap(grant => grant.sessionRef ? [grant.sessionRef] : []))]);
-    await audit(tx, context, actor, 'system.stop_all', 'system', null, { reason: 'owner_stop' });
+    const stopAuditId = await audit(tx, context, actor, 'system.stop_all', 'system', null, { reason: 'owner_stop' });
+    // The owner sees every emergency action (database.md "Notifications"): the order is the same transaction as the stop, the relay raises the notice.
+    await tx.outbox.create({ id: randomUUID(), kind: 'notify', taskId: null, decisionId: null, state: 'pending', attempts: 0, payload: { event: 'stop_all', dedup_key: `stop_all:${stopAuditId}`, audit_id: stopAuditId, suspension_ids: [...suspensions.values()] } });
     return { status: 204 };
   });
 }
