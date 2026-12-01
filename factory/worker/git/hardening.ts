@@ -234,6 +234,7 @@ export function configKeyAllowed(key: string, value: string, policy: GitPolicy):
 	}
 	if (section === "branch") {
 		if (name === "factorybase") return FULL_HASH.test(value);
+		if (name === "factoryworktree") return /^\d+:\d+:-?\d+$/.test(value);
 		if (name === "remote") return Object.hasOwn(policy.remotes, value);
 		if (name === "merge") return /^refs\/heads\/[^\s]+$/.test(value);
 	}

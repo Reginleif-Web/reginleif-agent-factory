@@ -1,22 +1,19 @@
 // Shared fakes for the runner tests: a manual scheduler and clock, a fake process table, a fake agent factory and a
 // temp root that is removed after each test. Nothing here waits on wall-clock time.
 import { writeSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TestContext } from 'node:test';
 
+import { ownedTempDir } from './owned-temp.ts';
 import type { ExecutionSpecInput } from '../runner/execution-folder.ts';
 import type { CreationTime, ProcessControl, ProcessTable } from '../runner/identity.ts';
 import type { AgentExit, AgentProcess, RunnerPorts, Scheduler, SpawnAgent, SpawnRequest } from '../runner/run.ts';
 
 export const FAKE_AGENT = fileURLToPath(new URL('./runner-fake-agent.ts', import.meta.url));
 
-export async function makeRoot(t: TestContext): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), 'af-test-runner-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
+/** A private temp root, removed after the test by the identity it was made with (tests/owned-temp.ts). */
+export function makeRoot(t: TestContext): Promise<string> {
+  return ownedTempDir(t, 'af-test-runner-');
 }
 
 export interface Deferred<T> {

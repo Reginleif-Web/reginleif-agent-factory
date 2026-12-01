@@ -10,6 +10,7 @@
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { OwnedDir } from "../../deploy/owned.ts";
 import {
 	type GitCredential,
 	GitLayerError,
@@ -41,6 +42,10 @@ const FACTORY_PATHS = [".tmp/", ".claude/settings.local.json"];
 const isFactoryPath = (p: string): boolean => FACTORY_PATHS.some((f) => (f.endsWith("/") ? p === f.slice(0, -1) || p.startsWith(f) : p === f));
 
 const BASE_CONFIG = (branch: string): string => `branch.${branch}.factorybase`;
+// The identity (device:index:creation time, deploy/owned.ts) of the directory the worker made for the branch's worktree,
+// stored in the repository's config at creation so that a later call, of another process, can prove the directory is
+// still the one it made before it asks Git to remove it.
+const OWNER_CONFIG = (branch: string): string => `branch.${branch}.factoryworktree`;
 
 export interface Baseline {
 	readonly head: string;
@@ -105,6 +110,31 @@ async function listWorktrees(paths: GitLayerPaths): Promise<Map<string, string |
 	return map;
 }
 
+/** The identity token recorded for the worktree directory of `branch`, or null when the worker did not record one. */
+async function storedOwner(paths: GitLayerPaths, branch: string): Promise<string | null> {
+	const r = await repoGit(paths, ["config", "--local", "--get", OWNER_CONFIG(branch)], { okCodes: [1] });
+	return r.code === 0 ? r.stdout.trim() : null;
+}
+
+/** Registered worktrees whose directory is gone (Git marks them `prunable`): path and short branch (null when detached). */
+async function prunableWorktrees(paths: GitLayerPaths): Promise<{ path: string; branch: string | null }[]> {
+	const out = await repoGit(paths, ["worktree", "list", "--porcelain", "-z"]);
+	const found: { path: string; branch: string | null }[] = [];
+	let current: { path: string; branch: string | null; prunable: boolean } | null = null;
+	const flush = (): void => {
+		if (current?.prunable) found.push({ path: current.path, branch: current.branch });
+	};
+	for (const field of out.stdout.split("\0")) {
+		if (field.startsWith("worktree ")) {
+			flush();
+			current = { path: path.resolve(field.slice(9)), branch: null, prunable: false };
+		} else if (current !== null && field.startsWith("branch refs/heads/")) current.branch = field.slice("branch refs/heads/".length);
+		else if (current !== null && field.startsWith("prunable")) current.prunable = true;
+	}
+	flush();
+	return found;
+}
+
 /** Recorded base of a task branch, null when the branch is not a factory branch. */
 async function storedBase(paths: GitLayerPaths, branch: string): Promise<string | null> {
 	const r = await repoGit(paths, ["config", "--local", "--get", BASE_CONFIG(branch)], { okCodes: [1] });
@@ -160,15 +190,25 @@ export async function createWorktree(paths: GitLayerPaths, req: { key: string; b
 	}
 
 	let baseCommit = resolved;
-	if (branchExists) {
-		if (recorded === null || !(await sameBase(paths, recorded, req.baseRef, resolved))) {
-			throw new GitLayerError("WorktreeMismatch", `branch ${req.branch} exists with a different base`);
+	if (branchExists && (recorded === null || !(await sameBase(paths, recorded, req.baseRef, resolved)))) {
+		throw new GitLayerError("WorktreeMismatch", `branch ${req.branch} exists with a different base`);
+	}
+	if (branchExists) baseCommit = recorded as string;
+	// The directory is made here, exclusively (an existing one was refused above), and its identity is recorded before Git
+	// fills it: cleanup removes the worktree only while the path still names this directory. Git accepts an empty directory.
+	const made = await OwnedDir.create(wtPath);
+	try {
+		await repoGit(paths, ["config", "--local", OWNER_CONFIG(req.branch), made.token]);
+		if (branchExists) {
+			await repoGit(paths, ["worktree", "add", "--", wtPath, req.branch]);
+		} else {
+			await repoGit(paths, ["worktree", "add", "--no-track", "-b", req.branch, "--", wtPath, resolved]);
+			await repoGit(paths, ["config", "--local", BASE_CONFIG(req.branch), resolved]);
 		}
-		baseCommit = recorded;
-		await repoGit(paths, ["worktree", "add", "--", wtPath, req.branch]);
-	} else {
-		await repoGit(paths, ["worktree", "add", "--no-track", "-b", req.branch, "--", wtPath, resolved]);
-		await repoGit(paths, ["config", "--local", BASE_CONFIG(req.branch), resolved]);
+	} catch (error) {
+		// Only the empty directory made above can go (taken away by its identity); a partly filled one stays.
+		await made.remove().catch(() => undefined);
+		throw error;
 	}
 	return { worktreePath: wtPath, branch: req.branch, baseCommit, created: true, baseline: await captureBaseline(wtPath, paths) };
 }
@@ -340,7 +380,7 @@ export interface CleanupResult {
 export async function cleanupWorktree(paths: GitLayerPaths, worktreePath: string, target: string, credentials?: GitCredentialProvider): Promise<CleanupResult> {
 	const info = await resolveWorktree(paths, worktreePath);
 	if (!info) {
-		await repoGit(paths, ["worktree", "prune"]);
+		await pruneOwnedRegistrations(paths);
 		return { status: "removed" };
 	}
 	const work = await hasUnpublishedWork(paths, worktreePath, target, credentials);
@@ -350,6 +390,38 @@ export async function cleanupWorktree(paths: GitLayerPaths, worktreePath: string
 			unpublishedCommits: work.unpublishedCommits,
 		});
 	}
-	await repoGit(paths, ["worktree", "remove", "--", info.path]);
+	await removeOwnedWorktree(paths, info);
 	return { status: "removed" };
+}
+
+/**
+ * The one place that asks Git to remove a worktree directory, and only one the worker made: the identity recorded in the
+ * repository's config at creation is re-read from the path now, and a path that holds anything else (another directory put
+ * there since, or a worktree the worker did not create) is refused and left. Git itself refuses a directory with modified
+ * or untracked files (no force flag, which the hardening layer also refuses). Residual window between this check and Git's
+ * own removal: deploy/owned.ts, threat T8.
+ */
+async function removeOwnedWorktree(paths: GitLayerPaths, info: { path: string; branch: string | null }): Promise<void> {
+	const token = info.branch === null ? null : await storedOwner(paths, info.branch);
+	if (token === null) throw new GitLayerError("WorktreeMismatch", `worktree ${info.path} has no recorded identity: the worker did not create it, so it is not removed`);
+	if ((await OwnedDir.reclaim(info.path, token)) === undefined) {
+		throw new GitLayerError("WorktreeMismatch", `worktree ${info.path} is not the directory the worker created (its identity changed): not removed`);
+	}
+	await repoGit(paths, ["worktree", "remove", "--", info.path]);
+}
+
+/**
+ * Drops Git's records of worktrees whose directory is gone. `git worktree prune` takes every such record of the repository,
+ * so it runs only when every one of them is a worktree the worker recorded the creation of (its branch has an identity in
+ * the config) inside its own worktrees root; one record of anyone else and nothing is pruned.
+ */
+async function pruneOwnedRegistrations(paths: GitLayerPaths): Promise<void> {
+	const stale = await prunableWorktrees(paths);
+	if (stale.length === 0) return;
+	for (const entry of stale) {
+		const inside = path.relative(paths.worktreesRoot, entry.path);
+		const ours = entry.branch !== null && inside !== "" && !inside.startsWith("..") && !path.isAbsolute(inside) && (await storedOwner(paths, entry.branch)) !== null;
+		if (!ours) return;
+	}
+	await repoGit(paths, ["worktree", "prune"]);
 }

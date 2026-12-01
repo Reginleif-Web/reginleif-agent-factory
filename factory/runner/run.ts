@@ -2,10 +2,11 @@
 // It never talks to the server and holds no credentials. Every effect on the machine goes through a port, so tests
 // drive it with a manual clock and scheduler and a fake process table.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { OwnedDir } from '../deploy/owned.ts';
 import { buildAgentEnv } from './env.ts';
 import {
   type EndReason,
@@ -131,8 +132,14 @@ function windowsGate(request: SpawnRequest): string {
 
 export const realSpawnAgent: SpawnAgent = async (request) => {
   const windows = process.platform === 'win32';
-  const errorDir = await mkdtemp(join(tmpdir(), 'unit-'));
-  const errorFile = join(errorDir, 'start-error.txt');
+  // A private folder this run makes; the launcher (this run's own child) writes the start error into it. It is removed by the
+  // identity recorded at creation, entry by entry, never by its path.
+  const errorDir = await OwnedDir.make(tmpdir(), 'unit-');
+  const errorFile = join(errorDir.path, 'start-error.txt');
+  const dropErrorDir = async (): Promise<void> => {
+    await errorDir.adoptChildren();
+    await errorDir.remove();
+  };
   const startFailedCode = windows ? LAUNCHER_START_FAILED : SH_START_FAILED;
   const stdio: ['pipe', number, number] = ['pipe', request.stdoutFd, request.stderrFd];
 
@@ -155,7 +162,7 @@ export const realSpawnAgent: SpawnAgent = async (request) => {
       });
     });
   } catch (err) {
-    await rm(errorDir, { recursive: true, force: true });
+    await dropErrorDir().catch(() => undefined);
     throw err;
   }
   // Later errors (a failed kill, a broken gate pipe) must not crash the runner.
@@ -170,7 +177,7 @@ export const realSpawnAgent: SpawnAgent = async (request) => {
           const text = await readFile(errorFile, 'utf8').catch(() => '');
           if (text.trim() !== '') startError = text.trim();
         }
-        await rm(errorDir, { recursive: true, force: true }).catch(() => undefined);
+        await dropErrorDir().catch(() => undefined);
         done(startError === undefined ? { code, signal } : { code: null, signal: null, startError });
       })();
     });

@@ -8,7 +8,6 @@
 // figure is labelled `estimated`.
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { randomUUID } from "node:crypto";
 
 import {
 	AdapterError,
@@ -31,6 +30,7 @@ import {
 	type StreamedOutput,
 	type UsageReport,
 } from "../api.ts";
+import { OwnedFolder } from "../../deploy/owned-write.ts";
 import { commonChecks } from "../common-checks.ts";
 import type { ExecutionStore, ProcessKiller, RunnerLauncher } from "../runner-boundary.ts";
 import { buildLaunchSpec, claudeFiles, settingsDocument, taskDocument } from "./launch.ts";
@@ -94,17 +94,6 @@ const DECLARED = {
 const CORE_CHECKS = [CHECK_EXECUTABLE, CHECK_RIG_EXEC, CHECK_ACCOUNT, "common.git", "common.disk", "common.clock"];
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
-async function writeAtomic(file: string, text: string): Promise<void> {
-	const temp = `${file}.${randomUUID()}.tmp`;
-	try {
-		await fs.writeFile(temp, text, { flag: "wx" });
-		await fs.rename(temp, file);
-	} catch (error) {
-		await fs.rm(temp, { force: true });
-		throw error;
-	}
-}
 
 async function nearestExisting(target: string): Promise<string> {
 	let current = path.resolve(target);
@@ -315,11 +304,13 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		if (built.profile.allowedTools.some((rule) => rule.startsWith("-"))) throw new AdapterError("BadInput", "a tool rule would be read as an option");
 
 		const record: RunRecord = { role: input.role, agentId: input.agentId, model: input.model, sessionId: spec.args[spec.args.indexOf("--session-id") + 1] ?? "", profileRights: built.profile.rights, droppedRights: built.dropped };
-		await fs.mkdir(files.folder, { recursive: true });
-		await writeAtomic(files.task, taskDocument(input.role, input.prompt, input.extraNetworkHosts));
-		await writeAtomic(files.profile, JSON.stringify(built.profile, null, 2));
-		await writeAtomic(files.settings, settingsDocument(settings, files.profile));
-		await writeAtomic(files.run, JSON.stringify(record, null, 2));
+		// The files are written through the folder's ledger: run.json, written last, records the identity of the folder and of every
+		// file, and `cleanup` removes exactly those by identity (deploy/owned-write.ts).
+		const folder = await OwnedFolder.create(files.folder, path.basename(files.run));
+		await folder.write(path.basename(files.task), taskDocument(input.role, input.prompt, input.extraNetworkHosts));
+		await folder.write(path.basename(files.profile), JSON.stringify(built.profile, null, 2));
+		await folder.write(path.basename(files.settings), settingsDocument(settings, files.profile));
+		await folder.writeLedger(record);
 		// The intent is written last and before the launch: a crash before it leaves nothing the runner could start from,
 		// a crash after it is found by `lookup` through the launcher's records, never by a second start.
 		await store.writeSpec(spec);
@@ -511,7 +502,9 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		if (state.state === "running") throw new AdapterError("BadInput", "the run is still alive: cancel it before cleanup");
 		if (state.state === "unclear") throw new AdapterError("Unclear", `the execution folder cannot be read: ${state.reason}`);
 		// Only the adapter's own folder inside the execution folder; the worktree and the runner's files are not ours.
-		await fs.rm(claudeFiles(store.dir).folder, { recursive: true, force: true });
+		const files = claudeFiles(store.dir);
+		const problems = await OwnedFolder.remove(files.folder, path.basename(files.run));
+		if (problems.length > 0) throw new AdapterError("EnvironmentFailed", `the adapter folder could not be removed: ${problems.join("; ").slice(0, 400)}`);
 	};
 
 	return { getCapabilities, validateEnvironment, start, attach, getStatus, streamOutput, cancel, collectResult, cleanup };

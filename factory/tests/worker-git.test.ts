@@ -18,18 +18,23 @@ import {
 	resolveInside,
 	runGit,
 } from "../worker/git/index.ts";
+import { disposeScratch, makeScratch } from "./scratch.ts";
+import type { OwnedDir } from "../deploy/owned.ts";
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
 const g = (cwd: string, ...args: string[]): string => execFileSync("git", args, { cwd, env: ENV, encoding: "utf8" }).trim();
 const fwd = (p: string): string => p.replaceAll("\\", "/");
 
 let root: string;
+let scratch: OwnedDir;
 let paths: GitLayerPaths;
 let remote: string;
 let base: string;
 
-beforeEach(() => {
-	root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "af-git-")));
+// What the tests make lives in a scratch directory recorded when it was made and is removed by those identities (tests/scratch.ts).
+beforeEach(async () => {
+	scratch = await makeScratch("af-git-");
+	root = fs.realpathSync(scratch.path);
 	const repo = path.join(root, "repo");
 	remote = path.join(root, "remote.git");
 	fs.mkdirSync(repo);
@@ -46,9 +51,14 @@ beforeEach(() => {
 	paths = { repoRoot: repo, worktreesRoot: path.join(root, "wt"), remotes: { origin: fwd(remote) } };
 });
 
-afterEach(() => {
-	fs.rmSync(root, { recursive: true, force: true });
+afterEach(async () => {
+	await disposeScratch(scratch);
 });
+
+/** Takes one file of the scenario away on purpose (a hook marker, a tracked file, the `.git` pointer), by the identity recorded just now. */
+const take = async (target: string): Promise<void> => {
+	assert.deepEqual(await scratch.removeBelow(path.join(scratch.path, path.relative(root, target))), []);
+};
 
 const make = (key = "exec-1", branch = "task/one", baseRef = "main") => createWorktree(paths, { key, branch, baseRef });
 const commitIn = (wt: string, file: string, text = "x\n"): string => {
@@ -117,7 +127,7 @@ describe("git-hardening", () => {
 		// control: plain git runs the hook, so the assertion below is not vacuous
 		g(paths.repoRoot, "worktree", "add", "-q", "--detach", path.join(root, "control"), "main");
 		assert.ok(fs.existsSync(marker), "control worktree should have triggered post-checkout");
-		fs.rmSync(marker);
+		await take(marker);
 		const info = await make();
 		fs.writeFileSync(path.join(info.worktreePath, "n.txt"), "n\n");
 		await runGit(["add", "n.txt"], { cwd: info.worktreePath, policy: paths });
@@ -375,7 +385,7 @@ describe("agent-writable git config", () => {
 		if (op === "add" || op === "commit") fs.writeFileSync(path.join(wt, "n.txt"), "n\n");
 		if (op === "commit") g(wt, "add", "n.txt");
 		if (op === "diff") fs.writeFileSync(path.join(wt, "a.txt"), "changed\n");
-		if (op === "checkout") fs.rmSync(path.join(wt, "a.txt"));
+		if (op === "checkout") await take(path.join(wt, "a.txt"));
 		if (op === "publish") commitIn(wt, "x.txt");
 		return wt;
 	};
@@ -461,7 +471,7 @@ describe("agent-writable git config", () => {
 		g(evil, "init", "-q", "-b", "main");
 		fs.appendFileSync(path.join(evil, ".git", "config"), fill("[core]\n\tfsmonitor = $S\n"));
 		const wt = await prepare("status");
-		fs.rmSync(path.join(wt, ".git"), { force: true });
+		await take(path.join(wt, ".git"));
 		fs.writeFileSync(path.join(wt, ".git"), `gitdir: ${fwd(path.join(evil, ".git"))}\n`);
 		await rejectsWith(captureBaseline(wt, paths), "UnsafeGitConfig");
 		await rejectsWith(runGit(["status"], { cwd: wt, policy: paths }), "UnsafeGitConfig");

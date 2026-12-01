@@ -7,7 +7,6 @@
 // unversioned, so every figure is `estimated`); see a usage limit before it hits (the `limit` status is reactive); give a running
 // job a right by message (the sandbox is a snapshot, profile.ts). Two rules of the owner are enforced here, in `start`: one
 // Codex job at a time (the login file must not be shared by concurrent jobs) and private repositories only.
-import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -34,6 +33,7 @@ import {
 } from "../api.ts";
 import { completeUtf8Length } from "../claude/adapter.ts";
 import { isInside } from "../claude/permission.ts";
+import { OwnedFolder } from "../../deploy/owned-write.ts";
 import { commonChecks } from "../common-checks.ts";
 import type { ExecutionStore } from "../runner-boundary.ts";
 import { CodexRunError, type CheckFacts, type CodexRunClient, type JobView } from "./client.ts";
@@ -103,17 +103,6 @@ const CORE_CHECKS = [CHECK_EXECUTABLE, CHECK_SUPERVISOR, CHECK_JOBS, CHECK_IDENT
 const START_CHECKS = [CHECK_EXECUTABLE, CHECK_SUPERVISOR, CHECK_JOBS, CHECK_IDENTITY, CHECK_ACCOUNT, CHECK_MODEL, CHECK_PRIVATE];
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
-async function writeAtomic(file: string, text: string): Promise<void> {
-	const temp = `${file}.${randomUUID()}.tmp`;
-	try {
-		await fs.writeFile(temp, text, { flag: "wx" });
-		await fs.rename(temp, file);
-	} catch (error) {
-		await fs.rm(temp, { force: true });
-		throw error;
-	}
-}
 
 async function nearestExisting(target: string): Promise<string> {
 	let current = path.resolve(target);
@@ -347,10 +336,12 @@ export function createCodexAdapter(deps: CodexAdapterDeps): AgentAdapter {
 				const names = [...active.jobs.map((job) => job.job), ...active.unreadable];
 				throw new AdapterError("EnvironmentFailed", `${BUSY_PREFIX} one Codex job at a time, and ${names.slice(0, 3).join(", ")} ${names.length === 1 ? "has" : "have"} not ended`);
 			}
-			await fs.mkdir(files.folder, { recursive: true });
-			await writeAtomic(files.prompt, taskDocument(input.role, input.prompt, profile));
+			// The files are written through the folder's ledger: run.json, written last, records the identity of the folder and of
+			// every file, and `cleanup` removes exactly those by identity (deploy/owned-write.ts).
+			const folder = await OwnedFolder.create(files.folder, path.basename(files.run));
+			await folder.write(path.basename(files.prompt), taskDocument(input.role, input.prompt, profile));
 			// The intent is written before the job is started: a crash after it is found again by the tag, never by a second start.
-			await writeAtomic(files.run, JSON.stringify(record, null, 2));
+			await folder.writeLedger(record);
 			let view: JobView;
 			try {
 				view = await client.start({ line: choice.line, effort: choice.effort, promptFile: files.prompt, cwd: worktree, readOnly: profile.sandbox === "read-only", runSeconds: Math.ceil(input.maxSeconds), tag: input.executionId });
@@ -529,7 +520,9 @@ export function createCodexAdapter(deps: CodexAdapterDeps): AgentAdapter {
 			}
 		}
 		// Only the adapter's own folder inside the execution folder; the worktree and the runner's files are not ours.
-		await fs.rm(codexFiles(store.dir).folder, { recursive: true, force: true });
+		const files = codexFiles(store.dir);
+		const problems = await OwnedFolder.remove(files.folder, path.basename(files.run));
+		if (problems.length > 0) throw new AdapterError("EnvironmentFailed", `the adapter folder could not be removed: ${problems.join("; ").slice(0, 400)}`);
 	};
 
 	return { getCapabilities, validateEnvironment, start, attach, getStatus, streamOutput, cancel, collectResult, cleanup };

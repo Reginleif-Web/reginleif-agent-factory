@@ -78,7 +78,7 @@ test("validateEnvironment: a named check per item, in a fixed order, and it chan
 test("validateEnvironment: each failure is its own named check", async () => {
 	await withWorld(async (world) => {
 		const status = async (name: string, model = "terra:high"): Promise<string | undefined> => (await world.adapter.validateEnvironment({ model, repositoryPath: world.worktree })).find((check) => check.name === name)?.status;
-		await fs.rm(world.settings.codexPath);
+		await world.take(world.settings.codexPath);
 		assert.equal(await status("codex.executable"), "fail");
 		world.jobs.facts = { ...world.jobs.facts, jobs_dir_writable: false };
 		assert.equal(await status("codex.jobs-folder"), "fail");

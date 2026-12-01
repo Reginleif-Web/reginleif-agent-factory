@@ -2,13 +2,13 @@
 // The adapter (writes the spec), the runner (everything else) and worker recovery (reads) all import this module and
 // nothing else knows a file name. Every reader returns a value and never throws (F10): an absent file, a file that
 // cannot be read and a file that is not what it should be are three different answers.
-import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { link, mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 
+import { writeFileAtomic as writeOwnedAtomic, writeFileExclusive as writeOwnedExclusive } from '../deploy/owned-write.ts';
 import { identityState, type ProcessIdentity, type ProcessTable } from './identity.ts';
 
 /** `~/.agent-rig/factory/executions`; tests pass their own root. */
@@ -157,34 +157,20 @@ async function readJson<T>(path: string, schema: z.ZodType<T>): Promise<Read<T>>
   return parsed.success ? { kind: 'ok', value: parsed.data } : { kind: 'invalid', error: parsed.error.message };
 }
 
-/** Whole-file atomic write: a temp file in the same folder, then rename over the target. A reader sees all or nothing. */
+/**
+ * Whole-file atomic write: a temp file in the same folder, then rename over the target. A reader sees all or nothing. A
+ * failed write removes its temp file by the identity recorded when it was made (deploy/owned-write.ts).
+ */
 export async function writeFileAtomic(path: string, text: string): Promise<void> {
-  const temp = `${path}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temp, text, { flag: 'wx' });
-    await rename(temp, path);
-  } catch (err) {
-    await unlink(temp).catch(() => undefined);
-    throw err;
-  }
+  await writeOwnedAtomic(path, text);
 }
 
 /**
  * Atomic and exclusive: the target appears complete or not at all, and an existing target is never replaced.
  * (A hard link of the finished temp file fails with EEXIST when the target exists.) Returns false when it existed.
  */
-export async function writeFileExclusive(path: string, text: string): Promise<boolean> {
-  const temp = `${path}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temp, text, { flag: 'wx' });
-    await link(temp, path);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    throw err;
-  } finally {
-    await unlink(temp).catch(() => undefined);
-  }
+export function writeFileExclusive(path: string, text: string): Promise<boolean> {
+  return writeOwnedExclusive(path, text);
 }
 
 export class ExecutionFolder {
