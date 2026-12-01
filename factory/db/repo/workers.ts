@@ -102,7 +102,7 @@ export const workerRepo = (db: PostgresJsDatabase<any>) => ({
 	// StopExecution activity of the relay): the audit row `worker.stop_run` of the order. An advisory transaction lock per order makes the
 	// look and the write one step, so two confirmations at the same moment still leave one row. True when this call wrote it.
 	confirmStop: async (order: { orderId: string; runId: string; executionId: string }, by: { path: "heartbeat" | "temporal"; workerId: string | null; actor: Pick<AuditInput, "id" | "actorId" | "requestId" | "principal"> }): Promise<boolean> => db.transaction(async (tx) => {
-		await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`stop_run:${order.orderId}`}, 0))`);
+		await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${["stop_run", order.orderId].join(":")}, 0))`);
 		if ((await tx.execute(sql`SELECT 1 FROM audit_log WHERE action = 'worker.stop_run' AND target_id = ${order.orderId} LIMIT 1`)).length > 0) return false;
 		await auditRepo(tx).append({
 			...by.actor, action: "worker.stop_run", targetType: "outbox_events", targetId: order.orderId, outcome: "ok",

@@ -229,7 +229,15 @@ test('a lost row_version race rolls the idempotency claim back so the key can be
 
 test('second-machine-refused: a second machine needs the queue gateway; never a 403', async () => {
   const machine = (id: string) => ({ machine_id: id, name: id, platform: 'linux', capabilities: {}, version: '1.0.0', contract_version: CONTRACT_VERSION });
-  const first = await call(off, 'POST', '/workers/register', worker, { body: machine('machine-a') });
+  const workerRows = async () => (await client`SELECT count(*)::int AS n FROM workers`)[0]!.n as number;
+  const rowsAtStart = await workerRows();
+  // The cleanup fixture (the tree-holder worker) already holds the machine `admin-machine`, so a first machine of the bootstrap worker is
+  // already a second machine: the queue gateway being off, it is refused (one machine in all until the queue gateway, T26/D28).
+  const isolated = await call(off, 'POST', '/workers/register', worker, { body: machine('machine-a') });
+  assert.equal(isolated.status, 409);
+  assert.equal(isolated.json.code, 'queue_isolation_required');
+  assert.equal((await client`SELECT count(*)::int AS n FROM workers WHERE machine_id = 'machine-a'`)[0]!.n, 0);
+  const first = await call(on, 'POST', '/workers/register', worker, { body: machine('machine-a') });
   assert.equal(first.status, 200);
   // The answer reports the range the server supports, not the version the machine sent.
   assert.deepEqual(first.json.contract_range, { min: String(Math.max(1, CONTRACT_VERSION - 1)), max: String(CONTRACT_VERSION) });
@@ -238,13 +246,13 @@ test('second-machine-refused: a second machine needs the queue gateway; never a 
   assert.equal(again.json.worker_id, first.json.worker_id);
   // Registration updates the worker the token was issued for and binds it to its machine; it never adds a row.
   assert.equal(first.json.worker_id, workerId);
-  assert.equal((await client`SELECT count(*)::int AS n FROM workers`)[0]!.n, 1);
+  assert.equal(await workerRows(), rowsAtStart);
   assert.equal((await client`SELECT machine_id FROM workers WHERE id = ${workerId}`)[0]!.machine_id, 'machine-a');
   // A token stays bound to its one machine.
   const rebound = await call(off, 'POST', '/workers/register', worker, { body: machine('machine-b') });
   assert.equal(rebound.status, 409);
   assert.equal(rebound.json.code, 'machine_mismatch');
-  assert.equal((await client`SELECT count(*)::int AS n FROM workers`)[0]!.n, 1);
+  assert.equal(await workerRows(), rowsAtStart);
   // A second worker token: its own row, never a second row for a machine another worker holds.
   const secondId = randomUUID();
   await client`INSERT INTO workers (id, name, platform, status, concurrency_limit) VALUES (${secondId}, 'second', 'linux', 'online', 1)`;
@@ -260,7 +268,7 @@ test('second-machine-refused: a second machine needs the queue gateway; never a 
   assert.equal(allowed.status, 200);
   assert.equal(allowed.json.worker_id, secondId);
   assert.equal((await call(on, 'POST', '/workers/register', second, { body: machine('machine-b') })).json.worker_id, secondId);
-  assert.equal((await client`SELECT count(*)::int AS n FROM workers`)[0]!.n, 2);
+  assert.equal(await workerRows(), rowsAtStart + 1);
   assert.equal((await client`SELECT machine_id FROM workers WHERE id = ${secondId}`)[0]!.machine_id, 'machine-b');
   assert.equal((await client`SELECT count(*)::int AS n FROM audit_log WHERE action = 'worker.register'`)[0]!.n, 4);
 });

@@ -29,7 +29,7 @@ const scripted = (world: FactoryWorld, answers: { provision?: (args: readonly st
 				const script = args[0] ?? "";
 				if (command === "node" && script.endsWith("/deploy/provision.ts")) {
 					calls.push({ command, args, options });
-					const answer = (answers.provision ?? (() => ({ exitCode: 0 })))(args);
+					const answer = (answers.provision ?? ((): Script => ({ exitCode: 0 })))(args);
 					return { ok: true, value: { stdout: answer.stdout ?? "", stderr: answer.stderr ?? "", exitCode: answer.exitCode } };
 				}
 				if (command === "node" && script.endsWith("/deploy/join.ts")) {

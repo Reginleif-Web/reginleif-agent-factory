@@ -2,11 +2,12 @@
 // launcher over `raf exec`, the machine settings, the agent record `raf factory stop --kill-agents` reads.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { access, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import { writeFileAtomic } from "../deploy/owned-write.ts";
+import { stopFileOf } from "../deploy/process-contract.ts";
 import { ExecutionFolder } from "../runner/execution-folder.ts";
 import { MAX_SECRET_BYTES, windowsCredentials, type ScriptRunner } from "../worker/credentials.ts";
 import { AGENT_RECORD, syncAgentRecord } from "../worker/agent-records.ts";
@@ -26,16 +27,16 @@ describe("the start contract of `raf factory start`", () => {
 		assert.equal(parseArgs(["--release-dir", "R", "--factory-root"]), null);
 	});
 
-	test("Rig's own command line names the same entry, options and stop file", async () => {
-		const rig = await readFile(new URL("../../src/factory-executor.ts", import.meta.url), "utf8");
-		const release = await readFile(new URL("../../src/factory-release.ts", import.meta.url), "utf8");
-		assert.match(rig, /EXECUTOR_ENTRY = joinPath\("factory", "worker", "main\.ts"\)/u);
-		assert.match(rig, /\["node", entry, "--release-dir", dir, "--factory-root", layout\.root\]/u);
-		assert.match(release, /stop: joinPath\(root, "executor\.stop"\)/u);
-		assert.match(release, /executions: joinPath\(root, "executions"\)/u);
-		const layout = layoutOf("/root");
-		assert.ok(layout.stop.replace(/\\/gu, "/").endsWith("/root/executor.stop"));
-		assert.ok(layout.executions.replace(/\\/gu, "/").endsWith("/root/executions"));
+	// The Rig side (tests/factory-executor.test.ts pins the exact command line Rig spawns; tests/factory-process-contract.test.ts pins that its
+	// entries exist and its files are the shared contract's) is compared here from the worker's side by behaviour, not by Rig's source text.
+	test("the worker's entry, options and stop file are the shared contract Rig starts it by", async () => {
+		const root = join("some", "root");
+		const rigCommandTail = ["--release-dir", join("some", "release"), "--factory-root", root];
+		assert.deepEqual(parseArgs(rigCommandTail), { releaseDir: join("some", "release"), factoryRoot: root });
+		const layout = layoutOf(root);
+		assert.equal(layout.stop, stopFileOf(root, "executor"));
+		assert.equal(layout.executions, join(root, "executions"));
+		await access(new URL("../worker/main.ts", import.meta.url));
 		assert.ok((await readFile(new URL("../worker/main.ts", import.meta.url), "utf8")).includes("import.meta.main"));
 	});
 
