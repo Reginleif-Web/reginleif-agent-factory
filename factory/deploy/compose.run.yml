@@ -3,9 +3,9 @@
 # exactly what that run created and nothing else. The real stack is started from compose.yml alone, so its configuration
 # (and its container) does not change.
 #
-# af.owner and af.secrets are set only by the test harness (empty otherwise): the owner is "<worktree>:<pid>" of the process
-# that made the stack, and af.secrets is "<identity of its secrets directory>@<path>". They let the next test run of the same
-# worktree remove a stack whose owner was killed (tests/dead-owners.ts).
+# af.owner and af.secrets are set only by the test harness (empty otherwise): the owner is "<worktree>:<pid>:<creation time>" of
+# the process that made the stack, and af.secrets is "<identity of its secrets directory>@<path>". They let the next test run
+# of any worktree remove a stack whose owner is gone (tests/dead-owners.ts).
 services:
   postgres:
     labels:
