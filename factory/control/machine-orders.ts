@@ -3,6 +3,7 @@
 // The workflow id is stable per order, so a repeated delivery attaches to the same workflow: a running one is waited for, a finished
 // one returns its stored answer, and only a failed one is started again. One order is one activity run, however often it is delivered.
 import { WorkflowIdConflictPolicy, WorkflowIdReusePolicy, type Client } from "@temporalio/client";
+import type { ActivityOutput } from "../contracts/machine-activities.ts";
 import { machineQueue } from "../contracts/machine-queue.ts";
 import type { SettingsReader } from "../db/repo/settings.ts";
 import { MACHINE_NON_RETRYABLE } from "../workflows/task-lifecycle.ts";
@@ -15,9 +16,15 @@ export interface MachineOrders {
 	readonly stopExecution: (workerId: string, orderId: string, executionId: string) => Promise<{ readonly confirmed: boolean }>;
 	/** Runs CleanupWorkspace on the machine; `key` names the one worktree of the order. */
 	readonly cleanupWorkspace: (workerId: string, orderId: string, key: string, worktreePath: string) => Promise<{ readonly status: "removed" | "kept" }>;
+	/**
+	 * Runs SweepExecutionFolders on the machine: removes the named execution folders whose own exit record ended before `endedBefore`.
+	 * `sweepId` names the round (one workflow per machine, round and chunk, so a round never joins an older one that has finished).
+	 */
+	readonly sweepExecutionFolders: (workerId: string, sweepId: string, executionIds: readonly string[], endedBefore: Date) => Promise<ActivityOutput<"SweepExecutionFolders">>;
 }
 
 export const stopOrderWorkflowId = (orderId: string): string => `stop-order-${orderId}`;
+export const sweepOrderWorkflowId = (workerId: string, sweepId: string): string => `retention-order-${workerId}-${sweepId}`;
 export const cleanupOrderWorkflowId = (orderId: string, key: string): string => `cleanup-order-${orderId}-${key}`;
 
 export const createMachineOrders = (client: Client, settings: SettingsReader): MachineOrders => {
@@ -45,5 +52,6 @@ export const createMachineOrders = (client: Client, settings: SettingsReader): M
 	return {
 		stopExecution: (workerId, orderId, executionId) => run(stopOrderWorkflowId(orderId), "StopExecution", workerId, { executionId }),
 		cleanupWorkspace: (workerId, orderId, key, worktreePath) => run(cleanupOrderWorkflowId(orderId, key), "CleanupWorkspace", workerId, { worktreePath }),
+		sweepExecutionFolders: (workerId, sweepId, executionIds, endedBefore) => run(sweepOrderWorkflowId(workerId, sweepId), "SweepExecutionFolders", workerId, { executionIds: [...executionIds], endedBefore: endedBefore.toISOString() }),
 	};
 };

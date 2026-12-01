@@ -3,16 +3,20 @@
 // invalid is skipped, and the plan names the key, so nothing is removed by a value nobody chose.
 //
 // One function plans and removes: `runRetention(deps, { dryRun })` builds the plan and, unless it is a dry run, carries out exactly that
-// plan, so what a dry run lists is what the sweep removes. Every file and folder goes through deploy/owned.ts (identity read before the
-// removal). A running execution is never touched: a folder is a candidate only when its run is ended in PostgreSQL, the task is in a
-// final state, and the folder holds an exit record older than the period; the exit record is read again at the moment of the removal.
-// The row of a removed artifact stays with its key and checksum, marked `removed`.
+// plan, so what a dry run lists is what the sweep asks for. Every file and folder goes through deploy/owned.ts (identity read before the
+// removal). Logs and artifacts lie under `artifacts.root` on the server and are removed here. An execution folder lies on the machine
+// that ran it, so the Control Worker sends each machine one order (SweepExecutionFolders, the same transport as a cleanup order,
+// temporal.md "Orders of the outbox") naming that machine's candidate executions: their runs are ended in PostgreSQL and their tasks are
+// in a final state. The machine has the last word: it removes a folder only when the folder's own exit record is older than the period,
+// read again at the moment of the removal, and so never a running execution's. The row of a removed artifact stays with its key and
+// checksum, marked `removed`; the run of a removed folder is marked `execution_folder_gone_at` and not asked again.
 import { lstat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
+import { KEPT_NOT_OLD_ENOUGH, KEPT_STILL_RUNNING, SWEEP_FOLDERS_PER_ORDER } from "../contracts/machine-activities.ts";
 import type { SettingsReader } from "../db/repo/settings.ts";
 import type { TaskRepository } from "../db/repo/tasks.ts";
-import { OwnedDir, OwnedFiles } from "../deploy/owned.ts";
-import { assertExecutionId, ExecutionFolder } from "../runner/execution-folder.ts";
+import { OwnedFiles } from "../deploy/owned.ts";
+import type { MachineOrders } from "./machine-orders.ts";
 import { realTimers, type RelayTimers } from "./outbox-relay.ts";
 
 export const RETENTION_KEYS = { log: "retention.logSeconds", artifact: "retention.artifactSeconds", execution: "retention.executionSeconds" } as const;
@@ -21,18 +25,16 @@ export const SWEEP_INTERVAL_KEY = "retention.sweepSeconds";
 const SETTING_KEYS = [...Object.values(RETENTION_KEYS), ARTIFACTS_ROOT_KEY] as const;
 
 export interface RetentionDeps {
-	readonly repo: { readonly settings: SettingsReader; readonly tasks: Pick<TaskRepository, "retentionArtifacts" | "retentionExecutions" | "markArtifactRemoved"> };
-	/** The executions folder of this machine; without it execution folders are skipped and the plan says so. */
-	readonly executionsRoot?: string;
+	readonly repo: { readonly settings: SettingsReader; readonly tasks: Pick<TaskRepository, "retentionArtifacts" | "retentionExecutions" | "markArtifactRemoved" | "markExecutionFolderGone"> };
+	/** How an order reaches a machine; without it execution folders are skipped and the plan says so. */
+	readonly orders?: Pick<MachineOrders, "sweepExecutionFolders">;
 	readonly now?: () => Date;
 }
 
-export interface RetentionItem {
-	readonly kind: "log" | "artifact" | "execution_folder";
-	/** The artifact id, or the execution id. */
-	readonly ref: string;
-	readonly path: string;
-}
+export type RetentionItem =
+	| { readonly kind: "log" | "artifact"; /** The artifact id. */ readonly ref: string; readonly path: string }
+	/** `ref` is the execution id; `runId` the run whose folder it is; `workerId` the machine that holds it. */
+	| { readonly kind: "execution_folder"; readonly ref: string; readonly runId: string; readonly workerId: string };
 
 export interface RetentionPlan {
 	readonly items: readonly RetentionItem[];
@@ -62,15 +64,6 @@ const below = (root: string, key: string): string | undefined => {
 	return rel === "" || rel.startsWith("..") || isAbsolute(rel) ? undefined : path;
 };
 
-/** When the execution of `folder` ended, or why it did not (no exit record: it may still be running; or unreadable). */
-const endOf = async (folder: ExecutionFolder): Promise<{ ended: Date } | { skip: "running" } | { skip: "unreadable"; error: string }> => {
-	const exit = await folder.readExit();
-	if (exit.kind === "absent") return { skip: "running" };
-	if (exit.kind !== "ok") return { skip: "unreadable", error: exit.error };
-	const ended = new Date(exit.value.endedAt);
-	return Number.isNaN(ended.getTime()) ? { skip: "unreadable", error: `endedAt ${exit.value.endedAt} is not a time` } : { ended };
-};
-
 export const planRetention = async (deps: RetentionDeps): Promise<RetentionPlan> => {
 	const now = (deps.now ?? (() => new Date()))().getTime();
 	const snapshot = await deps.repo.settings.snapshot(SETTING_KEYS);
@@ -89,7 +82,7 @@ export const planRetention = async (deps: RetentionDeps): Promise<RetentionPlan>
 	if ((logSeconds !== null || artifactSeconds !== null) && root === null) {
 		unset.push(rootValue === undefined || rootValue === null ? `${ARTIFACTS_ROOT_KEY}: not set` : `${ARTIFACTS_ROOT_KEY}: must be an absolute path`);
 	}
-	if (executionSeconds !== null && deps.executionsRoot === undefined) unset.push("executions folder of this machine: not known to the Control Worker");
+	if (executionSeconds !== null && deps.orders === undefined) unset.push("machine orders: not wired into the Control Worker, so the execution folders of the machines cannot be swept");
 
 	const items: RetentionItem[] = [];
 	const refused: string[] = [];
@@ -104,23 +97,10 @@ export const planRetention = async (deps: RetentionDeps): Promise<RetentionPlan>
 		}
 	}
 
-	const executionCut = deps.executionsRoot === undefined ? null : cut(executionSeconds);
-	if (executionCut !== null && deps.executionsRoot !== undefined) {
-		for (const run of await deps.repo.tasks.retentionExecutions(executionCut)) {
-			let folder: ExecutionFolder;
-			try {
-				folder = new ExecutionFolder(deps.executionsRoot, assertExecutionId(run.executionId));
-			} catch (error) {
-				refused.push(`execution ${run.executionId}: ${error instanceof Error ? error.message : String(error)}`);
-				continue;
-			}
-			const end = await endOf(folder);
-			if ("skip" in end) {
-				if (end.skip === "unreadable") refused.push(`execution ${run.executionId}: the exit record cannot be read (${end.error}); kept`);
-				continue;
-			}
-			if (end.ended.getTime() < executionCut.getTime()) items.push({ kind: "execution_folder", ref: run.executionId, path: folder.dir });
-		}
+	const executionCut = deps.orders === undefined ? null : cut(executionSeconds);
+	if (executionCut !== null) {
+		// Candidates by the database alone (ended run, final task, no live run); the exit record of each folder is the machine's to read.
+		for (const run of await deps.repo.tasks.retentionExecutions(executionCut)) items.push({ kind: "execution_folder", ref: run.executionId, runId: run.runId, workerId: run.workerId });
 	}
 	return { items, unset, refused, executionCut };
 };
@@ -148,28 +128,56 @@ export const runRetention = async (deps: RetentionDeps, options: { readonly dryR
 	const removed: RetentionItem[] = [];
 	const problems: string[] = [];
 	const now = deps.now ?? (() => new Date());
+	const folders: Extract<RetentionItem, { kind: "execution_folder" }>[] = [];
 	for (const item of plan.items) {
+		if (item.kind === "execution_folder") { folders.push(item); continue; }
 		try {
-			if (item.kind === "execution_folder") {
-				// The guard is read again at the moment of the removal: only a folder with an old exit record is taken.
-				const end = await endOf(new ExecutionFolder(deps.executionsRoot!, item.ref));
-				if ("skip" in end || plan.executionCut === null || end.ended.getTime() >= plan.executionCut.getTime()) continue;
-				const dir = await OwnedDir.adoptExisting(item.path);
-				if (dir === undefined) continue;
-				const left = await dir.remove();
-				if (left.length > 0) problems.push(...left);
-				else removed.push(item);
-			} else {
-				await removeFile(item.path);
-				if (!(await deps.repo.tasks.markArtifactRemoved(item.ref, now()))) problems.push(`artifact ${item.ref}: its row was not confirmed any more; the file is gone`);
-				else removed.push(item);
-			}
+			await removeFile(item.path);
+			if (!(await deps.repo.tasks.markArtifactRemoved(item.ref, now()))) problems.push(`artifact ${item.ref}: its row was not confirmed any more; the file is gone`);
+			else removed.push(item);
 		} catch (error) {
 			problems.push(`${item.kind} ${item.ref}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
+	await sweepMachines(deps, plan, folders, removed, problems);
 	return { dryRun: false, plan, removed, problems };
 };
+
+/**
+ * One order per machine and chunk (SWEEP_FOLDERS_PER_ORDER). A machine that does not answer is a problem of that machine only: its
+ * folders are asked again at the next sweep, and the other machines are still swept.
+ */
+const sweepMachines = async (deps: RetentionDeps, plan: RetentionPlan, folders: readonly Extract<RetentionItem, { kind: "execution_folder" }>[], removed: RetentionItem[], problems: string[]): Promise<void> => {
+	if (folders.length === 0 || deps.orders === undefined || plan.executionCut === null) return;
+	const now = deps.now ?? (() => new Date());
+	const round = now().getTime().toString();
+	const byMachine = new Map<string, Extract<RetentionItem, { kind: "execution_folder" }>[]>();
+	for (const item of folders) byMachine.set(item.workerId, [...(byMachine.get(item.workerId) ?? []), item]);
+	for (const [workerId, items] of byMachine) {
+		for (let start = 0, chunk = 0; start < items.length; start += SWEEP_FOLDERS_PER_ORDER, chunk += 1) {
+			const part = items.slice(start, start + SWEEP_FOLDERS_PER_ORDER);
+			try {
+				const answer = await deps.orders.sweepExecutionFolders(workerId, `${round}-${chunk}`, part.map((item) => item.ref), plan.executionCut);
+				for (const folder of answer.folders) {
+					const item = part.find((candidate) => candidate.ref === folder.executionId);
+					if (item === undefined) { problems.push(`machine ${workerId}: answered for ${folder.executionId}, which was not asked`); continue; }
+					if (folder.status === "kept") {
+						// A folder still in its period, or of a run that left no exit record, is asked again at the next sweep; only a real obstacle is a problem.
+						if (folder.reason !== undefined && !KEPT_AS_PLANNED.has(folder.reason)) problems.push(`execution_folder ${folder.executionId} on machine ${workerId}: ${folder.reason}`);
+						continue;
+					}
+					await deps.repo.tasks.markExecutionFolderGone(item.runId, now());
+					if (folder.status === "removed") removed.push(item);
+				}
+			} catch (error) {
+				problems.push(`machine ${workerId}: its execution folders were not swept: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		}
+	}
+};
+
+/** The reasons a machine keeps a folder that are the rule working, not a fault. Shared with the activity (worker/activities/workspace.ts). */
+const KEPT_AS_PLANNED: ReadonlySet<string> = new Set([KEPT_STILL_RUNNING, KEPT_NOT_OLD_ENOUGH]);
 
 /** `retention.sweepSeconds`, or null (with the reason) when the sweep is not scheduled. */
 export const loadSweepSeconds = async (settings: SettingsReader): Promise<{ seconds: number } | { reason: string }> => {

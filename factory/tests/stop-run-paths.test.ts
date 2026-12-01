@@ -146,7 +146,7 @@ describe("a stop_run order delivered through Temporal and through the heartbeat"
 		const machine = world.machine({ control: countingControl() });
 		const run = await seedRun(t, world, machine);
 		const errors: unknown[] = [];
-		const down = { stopExecution: async () => { throw new Error("Temporal is not reachable"); }, cleanupWorkspace: async () => { throw new Error("Temporal is not reachable"); } };
+		const down = { stopExecution: async () => { throw new Error("Temporal is not reachable"); }, cleanupWorkspace: async () => { throw new Error("Temporal is not reachable"); }, sweepExecutionFolders: async () => { throw new Error("Temporal is not reachable"); } };
 		const effect = createStopRunEffect({
 			settings: control.settings, confirmed: (id) => control.workers.confirmedStop(id), bypass: async () => { throw new Error("must not be bypassed: the worker answers"); },
 			...temporalStop(control, down), onDispatchError: (error) => void errors.push(error), pollMs: 20,

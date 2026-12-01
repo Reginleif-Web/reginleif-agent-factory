@@ -1,0 +1,1 @@
+ALTER TABLE "task_runs" ADD COLUMN "execution_folder_gone_at" timestamp with time zone;

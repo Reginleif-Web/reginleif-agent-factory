@@ -384,6 +384,7 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
 | `RunAutomatedChecks` | machine (also H when a check is long) | execution id + check id | S Q H | workerLost | tool missing becomes `not_run` | repair run (D26), then BLOCKED `check_environment` |
 | `PublishArtifacts` | machine (credentials stay with the worker) | branch + target, checked first | S Q C | external | `invalid` | BLOCKED `execution` |
 | `CleanupWorkspace` | machine | worktree path | S Q | workerLost | unpublished changes | stays, notice |
+| `SweepExecutionFolders` | machine | none (not remembered) | S Q | workerLost | none: a folder it cannot remove is answered `kept` | asked again at the next sweep |
 | `RunGpuJob` | `machine-<id>-gpu`, one slot | job key in the generator's queue | S Q H | workerLost | `invalid` | BLOCKED `execution` |
 | `ReconcileMachine` | machine, at worker start before polling | none, read mostly | S | infra | none | machine not registered |
 | `LoadSettings` | local | read only | S | infra | none | none |
@@ -601,6 +602,10 @@ one activity run. A `StopExecution` that returns "not confirmed" fails the workf
   flag and refuses an unknown field, so nothing can make it remove a worktree with unpublished changes (owner decision, 1 Dec).
   Logs, artifacts and execution folders are not removed by this order; the retention sweep of the Control Worker removes them
   (database.md "Retention").
+- The retention sweep is no outbox row but uses the same transport: for each machine that holds candidate execution folders it
+  starts `MachineOrderWorkflow` (id `retention-order-<worker id>-<round>-<chunk>`, one round per sweep, at most 200 executions
+  per order) that runs `SweepExecutionFolders` on `machine-<id>` (database.md "Retention"). The activity is not remembered:
+  it reads the exit records again on every call and a removed folder answers `absent`.
 
 ## Continue-As-New
 

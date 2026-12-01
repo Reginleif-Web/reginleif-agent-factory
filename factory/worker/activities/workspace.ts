@@ -1,6 +1,9 @@
 // PrepareWorkspace, InspectWorkspace, PublishArtifacts, CleanupWorkspace (temporal.md, Activities). Every Git call goes through
 // `deps.git`, the gated Git (git-gate.ts): none of these touches Git directly, so none can run it next to a live agent.
-import { ActivityError } from "../../contracts/machine-activities.ts";
+import { lstat } from "node:fs/promises";
+import { ActivityError, KEPT_NOT_OLD_ENOUGH, KEPT_STILL_RUNNING, type ActivityOutput } from "../../contracts/machine-activities.ts";
+import { OwnedDir } from "../../deploy/owned.ts";
+import { ExecutionFolder } from "../../runner/execution-folder.ts";
 import { defineActivity, type ActivityFn } from "./wrap.ts";
 import type { MachineDeps } from "./deps.ts";
 
@@ -9,6 +12,7 @@ export function workspaceActivities(deps: MachineDeps): {
 	InspectWorkspace: ActivityFn<"InspectWorkspace">;
 	PublishArtifacts: ActivityFn<"PublishArtifacts">;
 	CleanupWorkspace: ActivityFn<"CleanupWorkspace">;
+	SweepExecutionFolders: ActivityFn<"SweepExecutionFolders">;
 } {
 	return {
 		// Key: the execution id. The worktree key is the execution id, so a repeat finds its own worktree (createWorktree is idempotent).
@@ -61,6 +65,45 @@ export function workspaceActivities(deps: MachineDeps): {
 		CleanupWorkspace: defineActivity("CleanupWorkspace", deps, async (input) => {
 			const result = await deps.git.cleanup(input.worktreePath);
 			return result.status === "kept" ? { status: "kept", reason: "unpublishedChanges" } : { status: "removed" };
+		}),
+
+		// Not remembered. The retention order of this machine (database.md "Retention"): the server has said the run is ended in a task
+		// in a final state; this machine decides by its own exit record, read again just before the removal, and never takes a folder
+		// without one (a running execution has none). A folder it cannot read or remove is kept and the reason goes back.
+		SweepExecutionFolders: defineActivity("SweepExecutionFolders", deps, async (input) => {
+			const cut = new Date(input.endedBefore).getTime();
+			const folders: ActivityOutput<"SweepExecutionFolders">["folders"] = [];
+			for (const executionId of input.executionIds) {
+				const kept = (reason: string) => folders.push({ executionId, status: "kept", reason });
+				let folder: ExecutionFolder;
+				try {
+					folder = new ExecutionFolder(deps.layout.executions, executionId);
+				} catch (error) {
+					kept(error instanceof Error ? error.message : String(error));
+					continue;
+				}
+				const exit = await folder.readExit();
+				if (exit.kind === "absent") {
+					// No exit record: the folder is gone, or the execution may still be running (or died without one).
+					if (await lstat(folder.dir).then(() => true, () => false)) kept(KEPT_STILL_RUNNING);
+					else folders.push({ executionId, status: "absent" });
+					continue;
+				}
+				if (exit.kind !== "ok") { kept(`the exit record cannot be read (${exit.error})`); continue; }
+				const ended = new Date(exit.value.endedAt).getTime();
+				if (Number.isNaN(ended)) { kept(`endedAt ${exit.value.endedAt} is not a time`); continue; }
+				if (ended >= cut) { kept(KEPT_NOT_OLD_ENOUGH); continue; }
+				try {
+					const dir = await OwnedDir.adoptExisting(folder.dir);
+					if (dir === undefined) { folders.push({ executionId, status: "absent" }); continue; }
+					const left = await dir.remove();
+					if (left.length > 0) kept(`could not remove: ${left.join("; ")}`);
+					else folders.push({ executionId, status: "removed" });
+				} catch (error) {
+					kept(error instanceof Error ? error.message : String(error));
+				}
+			}
+			return { folders };
 		}),
 	};
 }

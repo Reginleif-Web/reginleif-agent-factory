@@ -1,13 +1,14 @@
 // MachineOrderWorkflow (temporal.md "Orders of the outbox"): the one machine activity of an outbox order, run on the queue of the
 // machine that holds the run. The outbox relay (a client, not a workflow) cannot schedule an activity itself, so it starts this
 // workflow, whose id is stable per order: a repeated delivery of the same order meets the same workflow, never a second activity.
-// `StopExecution` of a `stop_run` order and `CleanupWorkspace` of a `cleanup` order are the two it carries.
+// `StopExecution` of a `stop_run` order, `CleanupWorkspace` of a `cleanup` order and `SweepExecutionFolders` of a retention order are
+// the three it carries.
 //
 // Workflow code: imports only `@temporalio/workflow` and types; no clock, randomness, network or env.
 import { ApplicationFailure, proxyActivities, type ActivityOptions } from "@temporalio/workflow";
 import { CONTRACT_VERSION } from "./task-state.ts";
 
-export type MachineOrderActivity = "StopExecution" | "CleanupWorkspace";
+export type MachineOrderActivity = "StopExecution" | "CleanupWorkspace" | "SweepExecutionFolders";
 
 export interface MachineOrderInput {
 	readonly activity: MachineOrderActivity;

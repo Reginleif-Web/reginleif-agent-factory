@@ -97,6 +97,8 @@ export interface StartControlOptions {
 	readonly engineer?: AskChiefEngineerWiring;
 	/** The executions folder of this machine (`<factory root>/executions`, worker/settings.ts): where a `stop_run` order that the worker did not answer is bypassed. */
 	readonly executionsRoot?: string;
+	/** How the Control Worker sends an order to a machine (stop, cleanup, retention); tests pass their own. Default: Temporal through `client`. */
+	readonly orders?: MachineOrders;
 	/** Replaces the production effects of the outbox orders (controlEffects); tests pass their own. */
 	readonly effects?: RelayEffects;
 	/** Names the relay in `lease_owner`; unique per process. */
@@ -167,10 +169,11 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 		...(options.workflowsPath !== undefined ? { workflowsPath: options.workflowsPath } : {}),
 		...(options.workflowBundle !== undefined ? { workflowBundle: options.workflowBundle } : {}),
 	});
+	const orders = options.orders ?? createMachineOrders(options.client, options.repo.settings);
 	const relay = createOutboxRelay({
 		repo: options.repo as unknown as RelayRepo,
 		workflows: createWorkflowClient(options.client),
-		effects: options.effects ?? controlEffects(options.repo, options.executionsRoot, createMachineOrders(options.client, options.repo.settings), log),
+		effects: options.effects ?? controlEffects(options.repo, options.executionsRoot, orders, log),
 		owner: options.owner,
 		...(options.timers !== undefined ? { timers: options.timers } : {}),
 		log,
@@ -188,7 +191,7 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 	if (!("seconds" in sweepEvery)) log(`retention sweep is not scheduled: ${sweepEvery.reason}`, null);
 	const retentionLoop = "seconds" in sweepEvery
 		? createRetentionLoop({
-			deps: { repo: options.repo, ...(options.executionsRoot !== undefined ? { executionsRoot: options.executionsRoot } : {}) },
+			deps: { repo: options.repo, orders },
 			intervalSeconds: sweepEvery.seconds,
 			...(options.timers !== undefined ? { timers: options.timers } : {}),
 			log,

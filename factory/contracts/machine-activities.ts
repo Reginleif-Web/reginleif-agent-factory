@@ -58,10 +58,22 @@ export const MACHINE_ACTIVITY_LIST = [
 	"RunAutomatedChecks",
 	"PublishArtifacts",
 	"CleanupWorkspace",
+	"SweepExecutionFolders",
 	"RunGpuJob",
 	"ReconcileMachine",
 ] as const;
 export type MachineActivityName = (typeof MACHINE_ACTIVITY_LIST)[number];
+
+/**
+ * Most folders one SweepExecutionFolders order names. Source: the order's input is a Temporal payload (limit 2 MiB per payload) and a
+ * uuid is 36 characters, so 200 ids are about 8 KiB; the cap keeps one order's activity (one folder read and removal after the other)
+ * inside its start-to-close timeout without a value tuned to one machine. The Control Worker asks in chunks until none is left.
+ */
+export const SWEEP_FOLDERS_PER_ORDER = 200;
+
+/** The two reasons SweepExecutionFolders keeps a folder because the rule says so (not a fault): the Control Worker does not report them. */
+export const KEPT_STILL_RUNNING = "no exit record: the execution may still be running";
+export const KEPT_NOT_OLD_ENOUGH = "not old enough";
 
 const ref = z.string().min(1);
 const nonNegInt = z.number().int().nonnegative();
@@ -223,6 +235,17 @@ export const MACHINE_CONTRACTS = {
 		key: (i) => i.worktreePath,
 		remember: () => true,
 	}),
+	// The retention order of one machine (database.md "Retention"): the server names the executions whose runs are ended in a task in a
+	// final state; the machine removes a folder only when its own exit record is older than `endedBefore`. Not remembered: a repeat
+	// reads the folders again, and an answered folder is already gone.
+	SweepExecutionFolders: contract({
+		input: z.strictObject({ contractVersion: version, executionIds: z.array(ref).min(1).max(SWEEP_FOLDERS_PER_ORDER), endedBefore: z.iso.datetime() }),
+		output: z.strictObject({ folders: z.array(z.strictObject({ executionId: ref, status: z.enum(["removed", "absent", "kept"]), reason: z.string().optional() })) }),
+		heartbeat: null,
+		errors: ["HeartbeatTimeout"],
+		key: () => undefined,
+		remember: null,
+	}),
 	RunGpuJob: contract({
 		input: z.strictObject({ contractVersion: version, jobKey: ref, executionId: ref }),
 		output: z.strictObject({ status: z.enum(["succeeded", "failed"]), outputRef: ref }),
@@ -258,6 +281,7 @@ export const SAMPLE_INPUTS: { readonly [K in MachineActivityName]: ActivityInput
 	RunAutomatedChecks: { contractVersion: CONTRACT_VERSION, executionId: "exec-1", checkId: "unit" },
 	PublishArtifacts: { contractVersion: CONTRACT_VERSION, branch: "task/1", target: "origin" },
 	CleanupWorkspace: { contractVersion: CONTRACT_VERSION, worktreePath: "/work/exec-1" },
+	SweepExecutionFolders: { contractVersion: CONTRACT_VERSION, executionIds: ["exec-1"], endedBefore: "2026-01-01T00:00:00.000Z" },
 	RunGpuJob: { contractVersion: CONTRACT_VERSION, jobKey: "gpu-1", executionId: "exec-1" },
 	ReconcileMachine: { contractVersion: CONTRACT_VERSION },
 };
@@ -277,6 +301,7 @@ export const SAMPLE_OUTPUTS: { readonly [K in MachineActivityName]: ActivityOutp
 	RunAutomatedChecks: { checkId: "unit", status: "passed", exitCode: 0, logRef: "log-1" },
 	PublishArtifacts: { url: "https://example.invalid/pr/1", created: true },
 	CleanupWorkspace: { status: "removed" },
+	SweepExecutionFolders: { folders: [{ executionId: "exec-1", status: "removed" }] },
 	RunGpuJob: { status: "succeeded", outputRef: "out-1" },
 	ReconcileMachine: { registered: true },
 };

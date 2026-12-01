@@ -55,6 +55,8 @@ export const ACTIVITIES = {
 	RunAutomatedChecks: machine(["S", "Q", "H"]),
 	PublishArtifacts: machine(["S", "Q", "C"]),
 	CleanupWorkspace: machine(["S", "Q"]),
+	// The retention order of one machine (database.md "Retention"): S and Q as CleanupWorkspace, which also removes on a machine.
+	SweepExecutionFolders: machine(["S", "Q"]),
 	RunGpuJob: { place: "gpu", kinds: ["S", "Q", "H"] },
 	ReconcileMachine: machine(["S"]),
 	// Package 57: one pass of MachineLivenessWorkflow over the `workers` rows (local, S only, as LoadSettings).

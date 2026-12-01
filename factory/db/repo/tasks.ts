@@ -115,10 +115,16 @@ export const taskRepo = (db: PostgresJsDatabase<any>) => ({
 		return rows.map((row) => ({ id: row.id, kind: LOG_ARTIFACT_TYPES.includes(row.type as never) ? "log" as const : "artifact" as const, storageKey: row.storageKey!, confirmedAt: row.at }));
 	},
 	// The ended runs of tasks in a final state whose execution folder may have expired: the folder itself says when the execution ended.
-	retentionExecutions: async (before: Date): Promise<{ runId: string; executionId: string }[]> =>
-		(await db.select({ runId: taskRuns.id, executionId: taskRuns.executionId }).from(taskRuns).innerJoin(tasks, eq(tasks.id, taskRuns.taskId))
-			.where(and(isNotNull(taskRuns.executionId), inArray(taskRuns.status, [...ENDED_RUN_STATUSES]), inArray(tasks.status, [...FINAL_TASK_STATUSES]), noLiveRun(tasks.id), or(isNull(taskRuns.finishedAt), lt(taskRuns.finishedAt, before))))
-			.orderBy(asc(taskRuns.createdAt), asc(taskRuns.id))).map((row) => ({ runId: row.runId, executionId: row.executionId! })),
+	// The machine of the run (`worker_id`) holds the folder; a run with no machine on record never had one. A run whose folder a machine
+	// already reported gone (`execution_folder_gone_at`) is not asked again.
+	retentionExecutions: async (before: Date): Promise<{ runId: string; executionId: string; workerId: string }[]> =>
+		(await db.select({ runId: taskRuns.id, executionId: taskRuns.executionId, workerId: taskRuns.workerId }).from(taskRuns).innerJoin(tasks, eq(tasks.id, taskRuns.taskId))
+			.where(and(isNotNull(taskRuns.executionId), isNotNull(taskRuns.workerId), isNull(taskRuns.executionFolderGoneAt), inArray(taskRuns.status, [...ENDED_RUN_STATUSES]), inArray(tasks.status, [...FINAL_TASK_STATUSES]), noLiveRun(tasks.id), or(isNull(taskRuns.finishedAt), lt(taskRuns.finishedAt, before))))
+			.orderBy(asc(taskRuns.createdAt), asc(taskRuns.id))).map((row) => ({ runId: row.runId, executionId: row.executionId!, workerId: row.workerId! })),
+	// The machine answered `removed` or `absent` for the folder of this run: it is not asked again.
+	markExecutionFolderGone: async (runId: string, at: Date = new Date()): Promise<void> => {
+		await db.update(taskRuns).set({ executionFolderGoneAt: at, updatedAt: at, rowVersion: sql`${taskRuns.rowVersion} + 1` }).where(and(eq(taskRuns.id, runId), isNull(taskRuns.executionFolderGoneAt)));
+	},
 	// The removal mark of an artifact whose file the sweep removed: the row stays with its key and checksum (database.md "Retention").
 	markArtifactRemoved: async (id: string, at: Date = new Date()): Promise<boolean> =>
 		(await db.update(taskArtifacts).set({ uploadState: "removed", removedAt: at, updatedAt: at, rowVersion: sql`${taskArtifacts.rowVersion} + 1` })

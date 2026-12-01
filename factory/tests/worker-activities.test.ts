@@ -62,7 +62,7 @@ describe("the activities in order, with the keys of the contract", () => {
 			assert.ok(key !== undefined && contract.remember !== null, `${name} has a key`);
 			assert.notEqual(await machine.deps.results.get(name, key), undefined, `${name} is stored under ${key}`);
 		}
-		assert.equal(MACHINE_ACTIVITY_NAMES.length, 12);
+		assert.equal(MACHINE_ACTIVITY_NAMES.length, 13);
 		for (const name of MACHINE_ACTIVITY_NAMES) assert.equal(typeof acts[name], "function", `${name} is implemented`);
 	});
 

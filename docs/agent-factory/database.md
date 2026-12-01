@@ -465,9 +465,19 @@ are skipped and the key is named). The sweep touches only: an artifact `confirme
 awaiting approval, and an execution folder whose `exit.json` exists and whose run is ended in PostgreSQL; the folder of a
 running, died, unclear or not started execution is never touched. The artifact row stays with its key and checksum,
 `upload_state = removed`. Every file and folder goes through `deploy/owned.ts` (identity re-read before each removal). The
-sweep and its dry run are one function (`control/retention.ts`), so what the dry run lists is what the sweep removes. The
-sweep of the Control Worker reaches the execution folders of its own machine only; a machine without a Control Worker needs
-its own sweep (open, with the multi-machine phase). There are no `retain_until` columns.
+sweep and its dry run are one function (`control/retention.ts`): the dry run lists what the sweep considers.
+Execution folders lie on the machine that ran the run (`task_runs.worker_id`), so the Control Worker sends each machine
+one retention order (the machine activity `SweepExecutionFolders`, through `MachineOrderWorkflow` on the queue
+`machine-<id>`, the transport of the stop and cleanup orders, temporal.md "Orders of the outbox"). The order names that
+machine's candidate executions, from PostgreSQL alone: the run is ended, its task is in a final state, the task has no live
+run, and the run has not been reported gone. The machine decides each folder by its own `exit.json`: it removes the folder
+only when the record exists and is older than the period, read again just before the removal, through `deploy/owned.ts`;
+it answers `removed`, `absent` (no folder) or `kept` with the reason. The Control Worker marks the run
+`task_runs.execution_folder_gone_at` on `removed` and `absent`, so it is not asked again; a `kept` folder is asked again at the
+next sweep. A machine that does not answer fails alone (a problem naming the machine); the others are still swept. The dry
+run lists the candidates and sends no order, so the machine's own exit record is the last word, as with the cleanup order.
+The Control Worker needs the settings `act.SweepExecutionFolders.S` and `.Q` like every machine activity. There are no
+`retain_until` columns.
 
 ## Dependency cycles
 
