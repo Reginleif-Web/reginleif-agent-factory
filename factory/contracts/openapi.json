@@ -14099,13 +14099,6 @@
             }
           },
           {
-            "name": "force",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "name": "X-Request-Id",
             "in": "header",
             "schema": {
@@ -14122,13 +14115,6 @@
               "minLength": 8,
               "maxLength": 128,
               "pattern": "^[A-Za-z0-9_-]+$"
-            }
-          },
-          {
-            "name": "X-Confirm",
-            "in": "header",
-            "schema": {
-              "type": "string"
             }
           }
         ],
@@ -14152,12 +14138,7 @@
                         "properties": {
                           "kind": {
                             "type": "string",
-                            "enum": [
-                              "log",
-                              "artifact",
-                              "execution_folder",
-                              "worktree"
-                            ]
+                            "const": "worktree"
                           },
                           "ref": {
                             "type": "string"
@@ -14284,21 +14265,12 @@
             "x-error-codes": [
               "task_active",
               "idempotency_conflict",
-              "idempotency_in_progress",
-              "confirmation_required",
-              "confirmation_invalid"
+              "idempotency_in_progress"
             ],
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/ProblemDetails"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ConfirmationRequired"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ProblemDetails"
                 }
               }
             }

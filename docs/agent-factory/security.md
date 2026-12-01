@@ -238,7 +238,6 @@ the other to be reachable).
 | Change directory, repository or machine allowlists | scope |
 | Turn on automatic acceptance | removes the owner |
 | Restore a backup or run a migration | state loss |
-| Delete a worktree with unpublished changes (cleanup `force`) | work loss |
 | Allow network or push in a profile | reach |
 | Activate or revoke a regulation version | changes what agents must do |
 | REJECT, CANCEL and force-close of a task | closes a task for good (D7, D21, D23) |

@@ -86,7 +86,6 @@ async function fixture(route: Route): Promise<Fixture> {
     assert.equal(first.status, 201, JSON.stringify(first.body));
     return { path, body: { ...policy, allowed_commands: ['fixture-command'] }, headers: { 'if-match': '"1"' } };
   }
-  if (routeKey === 'POST /tasks/{id}/cleanup') return { path: `/tasks/${await task('ACCEPTED')}/cleanup?dry_run=false&force=true` };
   if (routeKey === 'POST /devices') return { path: '/devices', body: { name: 'Bench device', platform: 'android' } };
   if (routeKey === 'POST /system/stop-all') return { path: '/system/stop-all' };
   if (routeKey === 'POST /history/erase') {

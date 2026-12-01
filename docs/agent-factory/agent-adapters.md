@@ -153,7 +153,7 @@ answers with `allow_agent` or fixes the cause; a review with no other provider w
   valuable is kept in `.tmp/`; results are copied into the execution folder, not left in `.tmp/`; the baseline records
   whether the two paths existed before the run.
 - Never `reset --hard`, never delete a branch, never force-push. `CleanupWorkspace` refuses if the worktree has unpublished
-  commits or uncommitted changes and says which; removal of such a worktree is an owner command.
+  commits or uncommitted changes and says which; such a worktree is never removed, by no command (owner decision, 1 Dec).
 - Push and pull request creation run on the machine by the owner's decision, after the remote branch and request are
   looked up by key (spec 5.5, `external`). The push goes through the hardened Git, which reads no repository config for a
   remote call (security.md T18); the pull request of a GitHub remote is opened by the GitHub command line (`ghPath` in the
@@ -178,8 +178,9 @@ answers with `allow_agent` or fixes the cause; a review with no other provider w
 
 ## Retention of execution folders (D24)
 
-Nothing is deleted by itself. Execution folders stay on the machine after upload until the owner's cleanup command
-(api.md) removes them; the command lists what it would remove and its size first. There is no `executions.keepDays`.
+An execution folder stays on the machine after upload until its retention period (`retention.executionSeconds`, no default,
+counted from the end of the execution) has passed; then the retention sweep removes it (database.md "Retention"). The folder of
+an execution that has not ended is never removed. The cleanup command (api.md) does not remove execution folders.
 
 ## Open, decided in its phase
 

@@ -443,14 +443,31 @@ exists since 0001 to 0004. It refers to nothing in 0016.
 
 ## Cleanup on command (D24)
 
-Nothing is deleted by itself, and the history of decisions and events stays for good. The owner's cleanup command for a
-task in a final state (a standing task is never in one, so it is never cleaned), and the chief engineer's grant for its
-part (G15: nothing unsaved), remove only files: the stored logs and artifacts (the `task_artifacts` row stays with its key and
-checksum, `upload_state = removed`), the execution folders on the machine and the worktree. It refuses a task that is
-not final, an artifact of a task awaiting approval, and a worktree with unpublished changes; the owner may force the
-last one (a dangerous operation, two presses). The API records the command as a `task_events` row and an outbox row of
-kind `cleanup`. There are no `retain_until` columns. Idempotency keys, done outbox rows, notices and the audit log stay
-too (they are small); the backup grows with the history.
+The history of decisions and events stays for good. The owner's cleanup command for a task in a final state (a standing
+task is never in one, so it is never cleaned), and the chief engineer's grant for its part (G15: nothing unsaved), remove
+worktrees only. A worktree with unpublished changes (uncommitted changes, or commits the remote branch lacks) is never
+removed, by no command, flag or second press (owner decision, 1 Dec): `CleanupWorkspace` keeps it, the row becomes `kept`,
+and a later command asks again. The command refuses a task that is not final (`409 task_active`) and a request that names
+`force` (`422 validation_failed`: there is no such flag). The dry run lists the worktrees the order will ask the worker to
+remove, read by the same function as the order itself; the worker's refusal of unpublished work is the last word and is
+known only on the machine. The API records the command as a `task_events` row and an outbox row of kind `cleanup`.
+Idempotency keys, done outbox rows, notices and the audit log stay too (they are small); the backup grows with the history.
+
+### Retention of logs, artifacts and execution folders (D24)
+
+Logs, artifacts and execution folders are removed once they pass their retention period; no command is needed. The periods
+are settings, and none has a default: `retention.logSeconds` (artifact types `log`, `check_log`), `retention.artifactSeconds`
+(every other artifact type) and `retention.executionSeconds` (the execution folder of a run), each a positive number of
+seconds, counted from the artifact's `confirmed_at` or from the end of the execution (`exit.json`). A kind whose key is unset
+or invalid is skipped, and the sweep names the key. `retention.sweepSeconds` is the time between sweeps; unset, the Control
+Worker starts no sweep and says so once. Artifact files lie under `artifacts.root` (a setting, no default; unset, artifacts
+are skipped and the key is named). The sweep touches only: an artifact `confirmed` of a task in a final state that is not
+awaiting approval, and an execution folder whose `exit.json` exists and whose run is ended in PostgreSQL; the folder of a
+running, died, unclear or not started execution is never touched. The artifact row stays with its key and checksum,
+`upload_state = removed`. Every file and folder goes through `deploy/owned.ts` (identity re-read before each removal). The
+sweep and its dry run are one function (`control/retention.ts`), so what the dry run lists is what the sweep removes. The
+sweep of the Control Worker reaches the execution folders of its own machine only; a machine without a Control Worker needs
+its own sweep (open, with the multi-machine phase). There are no `retain_until` columns.
 
 ## Dependency cycles
 

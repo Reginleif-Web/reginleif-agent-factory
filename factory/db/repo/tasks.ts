@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { canTransition, type BlockKind, type TaskState } from "../../contracts/states.ts";
 import { refusing, versionedUpdate } from "./errors.ts";
@@ -46,6 +46,23 @@ export const TransitionGuard = {
 	allows: (from: TaskState, to: TaskState, blockKind?: BlockKind): boolean => canTransition(from, to, blockKind),
 };
 
+// Artifact types that count as logs for the retention period (`retention.logSeconds`); every other type uses `retention.artifactSeconds`.
+const LOG_ARTIFACT_TYPES = ["log", "check_log"] as const;
+const FINAL_TASK_STATUSES = ["ACCEPTED", "REJECTED", "CANCELLED", "FAILED"] as const;
+// The statuses of `task_runs` after which nothing runs any more; any other status (or none) is a run that may still be live.
+const ENDED_RUN_STATUSES = ["finished", "failed", "died", "cancelled"] as const;
+/** True only for a task with no run that may still be live: a retention removal never meets a running execution. */
+const noLiveRun = (taskId: SQL.Aliased | SQL | typeof tasks.id): SQL =>
+	sql`NOT EXISTS (SELECT 1 FROM task_runs live WHERE live.task_id = ${taskId} AND (live.status IS NULL OR live.status NOT IN ('finished','failed','died','cancelled')))`;
+
+// The worktrees of a task a cleanup order still has to remove (database.md "Cleanup on command"): the workspace rows that are not
+// cleaned yet, each with the machine of the worker that holds it. A row with no path or no machine has nothing the worker could remove.
+const worktreesToClean = async (db: PostgresJsDatabase<any>, taskId: string): Promise<{ id: string; worktreePath: string; machineId: string }[]> => {
+	const rows = await db.select({ id: workspaces.id, worktreePath: workspaces.worktreePath, state: workspaces.state, machineId: workers.machineId })
+		.from(workspaces).innerJoin(workers, eq(workers.id, workspaces.workerId)).where(eq(workspaces.taskId, taskId)).orderBy(asc(workspaces.createdAt), asc(workspaces.id));
+	return rows.filter((row) => row.state !== "cleaned" && row.worktreePath !== null && row.machineId !== null).map((row) => ({ id: row.id, worktreePath: row.worktreePath!, machineId: row.machineId! }));
+};
+
 export const taskRepo = (db: PostgresJsDatabase<any>) => ({
 	create: async (input: TaskCreateInput, initialRevision: InitialRevision): Promise<Task> => db.transaction(async (tx) => {
 		const task = (await tx.insert(tasks).values({
@@ -74,23 +91,35 @@ export const taskRepo = (db: PostgresJsDatabase<any>) => ({
 		db.select({ id: tasks.id }).from(tasks)
 			.where(and(eq(tasks.status, "BLOCKED"), eq(tasks.blockHandler, "chief_engineer"), isNull(tasks.deletedAt), ...(after === null ? [] : [gt(tasks.id, after)])))
 			.orderBy(asc(tasks.id)).limit(limit),
-	cleanupItems: async (taskId: string): Promise<{ kind: "log" | "artifact" | "execution_folder" | "worktree"; ref: string; size: number | null }[]> => {
-		const artifacts = await db.select({ id: taskArtifacts.id, type: taskArtifacts.artifactType, size: taskArtifacts.size }).from(taskArtifacts).where(and(eq(taskArtifacts.taskId, taskId), isNull(taskArtifacts.removedAt)));
-		const runs = await db.select({ id: taskRuns.id, executionId: taskRuns.executionId }).from(taskRuns).where(eq(taskRuns.taskId, taskId));
-		const trees = await db.select({ id: workspaces.id, state: workspaces.state }).from(workspaces).where(eq(workspaces.taskId, taskId));
-		return [
-			...artifacts.map(row => ({ kind: row.type === "log" || row.type === "check_log" ? "log" as const : "artifact" as const, ref: row.id, size: row.size === null ? null : Number(row.size) })),
-			...runs.map(row => ({ kind: "execution_folder" as const, ref: row.executionId ?? row.id, size: null })),
-			...trees.filter(row => row.state !== "cleaned" && row.state !== "kept").map(row => ({ kind: "worktree" as const, ref: row.id, size: null })),
-		];
+	// The order and its dry run both read this one function, so the dry run lists what the order will ask the worker to remove.
+	cleanupWorktrees: (taskId: string) => worktreesToClean(db, taskId),
+	// The dry run of a cleanup: those worktrees as plan items (only worktrees: logs, artifacts and execution folders go by retention).
+	cleanupItems: async (taskId: string): Promise<{ kind: "worktree"; ref: string; size: number | null }[]> =>
+		(await worktreesToClean(db, taskId)).map((tree) => ({ kind: "worktree" as const, ref: tree.id, size: null })),
+	// What the retention sweep may remove (database.md "Retention"): artifacts confirmed before the cut of their kind, of a task in a final
+	// state with no run that is not ended. A `null` cut leaves that kind out (its period is unset).
+	retentionArtifacts: async (cuts: { readonly logBefore: Date | null; readonly artifactBefore: Date | null }): Promise<{ id: string; kind: "log" | "artifact"; storageKey: string; confirmedAt: Date }[]> => {
+		const isLog = inArray(taskArtifacts.artifactType, [...LOG_ARTIFACT_TYPES]);
+		const age = sql`coalesce(${taskArtifacts.confirmedAt}, ${taskArtifacts.createdAt})`;
+		const expired: SQL[] = [];
+		if (cuts.logBefore !== null) expired.push(and(isLog, sql`${age} < ${cuts.logBefore.toISOString()}::timestamptz`)!);
+		if (cuts.artifactBefore !== null) expired.push(and(sql`NOT coalesce(${isLog}, false)`, sql`${age} < ${cuts.artifactBefore.toISOString()}::timestamptz`)!);
+		if (expired.length === 0) return [];
+		const rows = await db.select({ id: taskArtifacts.id, type: taskArtifacts.artifactType, storageKey: taskArtifacts.storageKey, at: age.mapWith((value: unknown) => new Date(value as string)) })
+			.from(taskArtifacts).innerJoin(tasks, eq(tasks.id, taskArtifacts.taskId))
+			.where(and(eq(taskArtifacts.uploadState, "confirmed"), isNull(taskArtifacts.removedAt), isNotNull(taskArtifacts.storageKey), inArray(tasks.status, [...FINAL_TASK_STATUSES]), noLiveRun(tasks.id), or(...expired)))
+			.orderBy(asc(taskArtifacts.createdAt), asc(taskArtifacts.id));
+		return rows.map((row) => ({ id: row.id, kind: LOG_ARTIFACT_TYPES.includes(row.type as never) ? "log" as const : "artifact" as const, storageKey: row.storageKey!, confirmedAt: row.at }));
 	},
-	// The worktrees of a task a cleanup order still has to remove (database.md "Cleanup on command"): the workspace rows that are not
-	// cleaned yet, each with the machine of the worker that holds it. A row with no path or no machine has nothing the worker could remove.
-	cleanupWorktrees: async (taskId: string): Promise<{ id: string; worktreePath: string; machineId: string }[]> => {
-		const rows = await db.select({ id: workspaces.id, worktreePath: workspaces.worktreePath, state: workspaces.state, machineId: workers.machineId })
-			.from(workspaces).innerJoin(workers, eq(workers.id, workspaces.workerId)).where(eq(workspaces.taskId, taskId)).orderBy(asc(workspaces.createdAt), asc(workspaces.id));
-		return rows.filter((row) => row.state !== "cleaned" && row.worktreePath !== null && row.machineId !== null).map((row) => ({ id: row.id, worktreePath: row.worktreePath!, machineId: row.machineId! }));
-	},
+	// The ended runs of tasks in a final state whose execution folder may have expired: the folder itself says when the execution ended.
+	retentionExecutions: async (before: Date): Promise<{ runId: string; executionId: string }[]> =>
+		(await db.select({ runId: taskRuns.id, executionId: taskRuns.executionId }).from(taskRuns).innerJoin(tasks, eq(tasks.id, taskRuns.taskId))
+			.where(and(isNotNull(taskRuns.executionId), inArray(taskRuns.status, [...ENDED_RUN_STATUSES]), inArray(tasks.status, [...FINAL_TASK_STATUSES]), noLiveRun(tasks.id), or(isNull(taskRuns.finishedAt), lt(taskRuns.finishedAt, before))))
+			.orderBy(asc(taskRuns.createdAt), asc(taskRuns.id))).map((row) => ({ runId: row.runId, executionId: row.executionId! })),
+	// The removal mark of an artifact whose file the sweep removed: the row stays with its key and checksum (database.md "Retention").
+	markArtifactRemoved: async (id: string, at: Date = new Date()): Promise<boolean> =>
+		(await db.update(taskArtifacts).set({ uploadState: "removed", removedAt: at, updatedAt: at, rowVersion: sql`${taskArtifacts.rowVersion} + 1` })
+			.where(and(eq(taskArtifacts.id, id), eq(taskArtifacts.uploadState, "confirmed"))).returning({ id: taskArtifacts.id })).length === 1,
 	// What the worker answered for the worktree: `cleaned` (removed) or `kept` (it holds unpublished work). Only a worktree not cleaned yet moves.
 	markWorktree: async (id: string, state: "cleaned" | "kept", at: Date = new Date()): Promise<void> => {
 		await db.update(workspaces).set({ state, ...(state === "cleaned" ? { cleanedAt: at } : {}), updatedAt: at, rowVersion: sql`${workspaces.rowVersion} + 1` }).where(and(eq(workspaces.id, id), sql`${workspaces.state} IS DISTINCT FROM 'cleaned'`));

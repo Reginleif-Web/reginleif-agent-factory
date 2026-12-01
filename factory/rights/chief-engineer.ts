@@ -48,7 +48,6 @@ export const DANGEROUS_OPERATIONS: readonly DangerousEntry[] = [
   { id: 'allowlists', doc: 'Change directory, repository or machine allowlists', dangerous: true, actions: ['change_allowlist', 'change_directory_allowlist', 'change_repository_allowlist', 'change_machine_allowlist'] },
   { id: 'automatic_acceptance', doc: 'Turn on automatic acceptance', dangerous: true, actions: ['enable_automatic_acceptance'] },
   { id: 'restore_migrate', doc: 'Restore a backup or run a migration', dangerous: true, actions: ['restore_backup', 'run_migration'] },
-  { id: 'force_cleanup', doc: 'Delete a worktree with unpublished changes', dangerous: true, actions: ['delete_unpublished_worktree', 'force_cleanup'] },
   { id: 'profile_reach', doc: 'Allow network or push in a profile', dangerous: true, actions: ['allow_network', 'allow_push'] },
   { id: 'regulation', doc: 'Activate or revoke a regulation version', dangerous: true, actions: ['activate_regulation', 'revoke_regulation', 'POST /regulation/versions/{id}/activate', 'POST /regulation/versions/{id}/revoke'] },
   { id: 'close_task', doc: 'REJECT, CANCEL and force-close of a task', dangerous: true, actions: ['reject', 'cancel', 'force_close'] },

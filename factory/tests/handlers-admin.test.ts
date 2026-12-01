@@ -21,6 +21,7 @@ type Json = Record<string, any>;
 type Credential = { header: string; prefix: string; secret: string };
 const ownerId = randomUUID();
 const workerId = randomUUID();
+const treeWorkerId = randomUUID();
 const projectId = randomUUID();
 const acceptedTask = randomUUID();
 const runningTask = randomUUID();
@@ -65,13 +66,15 @@ before(async () => {
   repo = createRepo(drizzle(client));
   await client`INSERT INTO owners (id, name) VALUES (${ownerId}, 'owner')`;
   await client`INSERT INTO workers (id, name, platform, status, concurrency_limit) VALUES (${workerId}, 'bootstrap', 'linux', 'online', 1)`;
+  // The worker that holds the task's worktree: the cleanup plan names a worktree only with the machine that would remove it.
+  await client`INSERT INTO workers (id, name, platform, status, concurrency_limit, machine_id) VALUES (${treeWorkerId}, 'tree-holder', 'linux', 'offline', 1, 'admin-machine')`;
   await client`INSERT INTO projects (id, name, repository_url, default_branch, workspace_policy) VALUES (${projectId}, 'handlers-admin', 'https://example.test/repo.git', 'main', 'worktree')`;
   await client`INSERT INTO tasks (id, project_id, status, depth, workflow_id, origin_type) VALUES (${acceptedTask}, ${projectId}, 'ACCEPTED', 0, ${'task-' + acceptedTask}, 'owner')`;
   await client`INSERT INTO tasks (id, project_id, status, depth, workflow_id, origin_type) VALUES (${runningTask}, ${projectId}, 'RUNNING', 0, ${'task-' + runningTask}, 'owner')`;
   await client`INSERT INTO task_runs (id, task_id, attempt_number, role, status, execution_id) VALUES (${runId}, ${acceptedTask}, 1, 'implementer', 'finished', ${executionId})`;
   await client`INSERT INTO task_artifacts (id, task_id, run_id, artifact_type, storage_backend, storage_key, size, upload_state) VALUES (${artifactLog}, ${acceptedTask}, ${runId}, 'log', 'fs', ${'k-' + artifactLog}, 1234, 'confirmed')`;
   await client`INSERT INTO task_artifacts (id, task_id, run_id, artifact_type, storage_backend, storage_key, size, upload_state) VALUES (${artifactPending}, ${acceptedTask}, ${runId}, 'result', 'fs', ${'k-' + artifactPending}, NULL, 'pending')`;
-  await client`INSERT INTO workspaces (id, task_id, worker_id, repository, state) VALUES (${workspaceId}, ${acceptedTask}, ${workerId}, 'repo', 'done')`;
+  await client`INSERT INTO workspaces (id, task_id, worker_id, repository, worktree_path, state) VALUES (${workspaceId}, ${acceptedTask}, ${treeWorkerId}, 'repo', '/worktrees/admin', 'done')`;
   for (const n of [1, 2, 3]) {
     await client`INSERT INTO task_events (id, task_id, event_type, actor_type, dedupe_key) VALUES (${randomUUID()}, ${acceptedTask}, 'seed_event', 'system', ${'seed-' + n})`;
   }
@@ -313,16 +316,15 @@ test('workers list, read and patch', async () => {
   assert.equal(lost.json.current_row_version, Number((await repo.workers.get(workerId))?.rowVersion));
 });
 
-test('cleanup dry run reports unknown sizes as null, not zero', async () => {
+test('cleanup dry run lists only the worktrees the order will ask about, sizes unknown as null', async () => {
   const plan = await call(off, 'POST', `/tasks/${acceptedTask}/cleanup`, owner);
   assert.equal(plan.status, 200);
   assert.equal(plan.json.dry_run, true);
-  const items = plan.json.items as Json[];
-  assert.deepEqual(items.find(item => item.ref === artifactLog), { kind: 'log', ref: artifactLog, size: 1234 });
-  assert.deepEqual(items.find(item => item.ref === artifactPending), { kind: 'artifact', ref: artifactPending, size: null });
-  assert.deepEqual(items.find(item => item.kind === 'execution_folder'), { kind: 'execution_folder', ref: executionId, size: null });
-  assert.deepEqual(items.find(item => item.kind === 'worktree'), { kind: 'worktree', ref: workspaceId, size: null });
-  assert.equal(plan.json.total_size, 1234);
+  // Logs, artifacts and execution folders go by retention, so the plan never promises them.
+  assert.deepEqual(plan.json.items, [{ kind: 'worktree', ref: workspaceId, size: null }]);
+  assert.equal(plan.json.total_size, 0);
+  const order = (await repo.tasks.cleanupWorktrees(acceptedTask)).map(tree => tree.id);
+  assert.deepEqual((plan.json.items as Json[]).map(item => item.ref), order, 'the dry run is the list the order reads');
   assert.equal((await call(off, 'POST', `/tasks/${runningTask}/cleanup`, owner)).json.code, 'task_active');
   assert.equal((await call(off, 'POST', `/tasks/${randomUUID()}/cleanup`, owner)).status, 404);
 });
@@ -339,7 +341,7 @@ test('standing-task: the standing task of a project is not cleanable and looks l
   assert.equal(refused.json.code, 'not_found');
 });
 
-test('cleanup runs once per key and force needs a second press within the confirmation window', async () => {
+test('cleanup runs once per key and has no force: a force parameter is refused, whatever its value or press', async () => {
   const path = `/tasks/${acceptedTask}/cleanup?dry_run=false`;
   assert.equal((await call(off, 'POST', path, owner)).status, 422);
   const key = { 'idempotency-key': 'cleanup-plain-0001' };
@@ -352,24 +354,16 @@ test('cleanup runs once per key and force needs a second press within the confir
   assert.equal(replay.json.id, first.json.id);
   assert.equal((await client`SELECT count(*)::int AS n FROM outbox_events WHERE kind = 'cleanup' AND task_id = ${acceptedTask}`)[0]!.n, 1);
 
-  const forced = `/tasks/${acceptedTask}/cleanup?dry_run=false&force=true`;
-  const forceKey = { 'idempotency-key': 'cleanup-force-0001' };
-  const asked = await call(off, 'POST', forced, owner, { headers: forceKey });
-  assert.equal(asked.status, 409);
-  assert.equal(asked.json.code, 'confirmation_required');
-  assert.equal(asked.json.expires_at, new Date(clockNow.getTime() + 60_000).toISOString());
-  assert.equal((await call(off, 'POST', forced, owner, { headers: { ...forceKey, 'x-confirm': `${asked.json.confirmation_id}.wrong-nonce` } })).json.code, 'confirmation_invalid');
-  const confirm = `${asked.json.confirmation_id}.${asked.json.nonce}`;
-  const done = await call(off, 'POST', forced, owner, { headers: { ...forceKey, 'x-confirm': confirm } });
-  assert.equal(done.status, 202);
-  // A confirmation is single use.
-  assert.equal((await call(off, 'POST', forced, owner, { headers: { 'idempotency-key': 'cleanup-force-0002', 'x-confirm': confirm } })).json.code, 'confirmation_invalid');
-
-  await repo.settings.set('confirm.windowSeconds', 120, null);
-  try {
-    const wider = await call(off, 'POST', forced, owner, { headers: { 'idempotency-key': 'cleanup-force-0003' } });
-    assert.equal(wider.json.expires_at, new Date(clockNow.getTime() + 120_000).toISOString());
-  } finally { await repo.settings.set('confirm.windowSeconds', 60, null); }
+  // A worktree with unpublished changes is never removed (owner decision, 1 Dec): no value of `force`, dry run or not, is accepted,
+  // and nothing is recorded for the refused request.
+  const before = (await client`SELECT count(*)::int AS n FROM outbox_events WHERE kind = 'cleanup' AND task_id = ${acceptedTask}`)[0]!.n;
+  for (const value of ['true', 'false', '1', '']) {
+    const forced = await call(off, 'POST', `/tasks/${acceptedTask}/cleanup?dry_run=false&force=${value}`, owner, { headers: { 'idempotency-key': `cleanup-force-${value || 'empty'}-0001` } });
+    assert.equal(forced.status, 422, `force=${value}`);
+    assert.equal(forced.json.code, 'validation_failed');
+  }
+  assert.equal((await call(off, 'POST', `/tasks/${acceptedTask}/cleanup?force=true`, owner)).status, 422, 'the dry run refuses it too');
+  assert.equal((await client`SELECT count(*)::int AS n FROM outbox_events WHERE kind = 'cleanup' AND task_id = ${acceptedTask}`)[0]!.n, before, 'no order was recorded');
 });
 
 test('task events page by cursor and honour the page-limit settings', async () => {

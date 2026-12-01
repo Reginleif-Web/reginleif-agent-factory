@@ -20,6 +20,7 @@ import { stopFileOf, watchStopFile } from "../deploy/process-contract.ts";
 import type { Repo } from "../db/repo/index.ts";
 import type { SettingsReader } from "../db/repo/settings.ts";
 import { layoutOf } from "../worker/settings.ts";
+import { createRetentionLoop, loadSweepSeconds } from "./retention.ts";
 import { createLogger } from "../lib/log.ts";
 import type { AskChiefEngineerWiring } from "./activities/engineer-run.ts";
 import { createControlActivities } from "./activities/index.ts";
@@ -181,6 +182,19 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 		log,
 	});
 
+	// Logs, artifacts and execution folders are removed by their retention periods (database.md "Retention"). The interval has no default:
+	// unset, no sweep runs and the Control Worker says which key is missing.
+	const sweepEvery = await loadSweepSeconds(options.repo.settings);
+	if (!("seconds" in sweepEvery)) log(`retention sweep is not scheduled: ${sweepEvery.reason}`, null);
+	const retentionLoop = "seconds" in sweepEvery
+		? createRetentionLoop({
+			deps: { repo: options.repo, ...(options.executionsRoot !== undefined ? { executionsRoot: options.executionsRoot } : {}) },
+			intervalSeconds: sweepEvery.seconds,
+			...(options.timers !== undefined ? { timers: options.timers } : {}),
+			log,
+		})
+		: undefined;
+
 	const abort = new AbortController();
 	let failure: Error | undefined;
 	const halt = (): void => {
@@ -198,6 +212,7 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 		part("the Temporal worker", () => worker.run()),
 		part("the outbox relay", () => relay.run(abort.signal, options.relayIdleMs)),
 		part("the block answer loop", () => blockLoop.run(abort.signal, options.blockIdleMs)),
+		...(retentionLoop === undefined ? [] : [part("the retention sweep", () => retentionLoop.run(abort.signal))]),
 	]).then(() => { if (failure) throw failure; });
 	// The caller learns of a failure through `done`; this keeps one that comes before it is awaited from being an unhandled rejection.
 	done.catch(() => undefined);

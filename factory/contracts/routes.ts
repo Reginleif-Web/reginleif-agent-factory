@@ -27,7 +27,7 @@ export interface Route {
   responses: Readonly<Record<string, Body>>;
   errors: Readonly<Record<number, readonly string[]>>;
   idempotent: boolean;
-  secondPress?: 'always' | 'policy-loosening' | 'forced-cleanup' | 'decision-kind' | 'zone-change' | 'robot-release' | 'sensitive-draft' | 'right-grant';
+  secondPress?: 'always' | 'policy-loosening' |'decision-kind' | 'zone-change' | 'robot-release' | 'sensitive-draft' | 'right-grant';
   parameters: readonly { name: string; in: 'query' | 'header'; required?: boolean; repeatable?: boolean; schema?: z.ZodType }[];
 }
 
@@ -294,7 +294,7 @@ const queryParameters: Readonly<Record<string, readonly string[]>> = {
 };
 const cursorStreams = new Set(['/tasks/{id}/events', '/events/stream', '/conversations/{id}/messages', '/system/audit', '/notifications', '/history/events', '/history/chronicle']);
 const secondPress = new Set([
-  'PUT /projects/{id}/policy', 'POST /tasks/{id}/publish', 'POST /tasks/{id}/cleanup',
+  'PUT /projects/{id}/policy', 'POST /tasks/{id}/publish',
   'POST /devices', 'POST /system/stop-all', 'POST /conversations/{id}/polls/{poll_id}/answer', 'POST /regulation/versions/{id}/activate',
   'POST /regulation/versions/{id}/revoke', 'POST /personnel/chief-engineer',
   'DELETE /personnel/chief-engineer', 'PUT /personnel/replacement-procedure', 'PUT /personnel/mode',
@@ -305,7 +305,6 @@ const secondPress = new Set([
 ]);
 const secondPressCases: Record<string, NonNullable<Route['secondPress']>> = {
   'PUT /projects/{id}/policy': 'policy-loosening',
-  'POST /tasks/{id}/cleanup': 'forced-cleanup',
   'POST /conversations/{id}/polls/{poll_id}/answer': 'decision-kind',
   'POST /registry/drafts/{id}/confirm': 'sensitive-draft',
   'POST /rights/requests/{id}/answer': 'right-grant',
@@ -388,7 +387,7 @@ function toRoute(entry: Input): Route {
     for (const name of names) parameters.push({ name, in: 'query', ...((entry.path === '/tasks' && name === 'status') || (entry.path === '/events/stream' && name === 'cursor') ? { repeatable: true } : {}) });
     if (entry.path === '/events/stream') parameters.push({ name: 'Last-Event-ID', in: 'header' });
   }
-  if (entry.method === 'POST' && entry.path === '/tasks/{id}/cleanup') parameters.push({name:'dry_run',in:'query'}, {name:'force',in:'query'});
+  if (entry.method === 'POST' && entry.path === '/tasks/{id}/cleanup') parameters.push({name:'dry_run',in:'query'});
   parameters.push({ name: 'X-Request-Id', in: 'header' });
   if (entry.roles.some((role) => role === 'worker' || role.startsWith('worker:'))) parameters.push({ name: 'X-Factory-Contract', in: 'header', required: true });
   if (entry.method === 'PATCH' && (entry.path === '/projects/{id}' || entry.path === '/agents/{id}')) parameters.push({ name: 'If-Match', in: 'header', required: true });

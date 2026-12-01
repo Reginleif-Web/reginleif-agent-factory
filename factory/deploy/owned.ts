@@ -253,6 +253,26 @@ export class OwnedDir {
 		return tree.remove();
 	}
 
+	/**
+	 * The directory `path` names right now, with everything in it, handed over for removal by an owner's policy (the retention
+	 * sweep of the factory's own execution folders, database.md "Retention"): its identity and that of each entry are read now,
+	 * and the removal goes by those. Undefined when nothing is there, or the path names a link or a file and not a directory. Only
+	 * for a directory of the factory's own store whose writer has ended; never for a path a run or a person chose.
+	 */
+	static async adoptExisting(path: string): Promise<OwnedDir | undefined> {
+		let stats;
+		try {
+			stats = await lstat(path, { bigint: true });
+		} catch (error) {
+			if (codeOf(error) === "ENOENT") return undefined;
+			throw error;
+		}
+		if (!stats.isDirectory()) return undefined;
+		const dir = new OwnedDir(path, requireKnown(path, idOfStats(stats)));
+		await dir.adoptChildren();
+		return dir;
+	}
+
 	/** The token of a directory this process made with `make`, or undefined for any other path. */
 	static tokenOf(path: string): string | undefined {
 		return OwnedDir.madeHere.get(path);

@@ -594,12 +594,13 @@ one activity run. A `StopExecution` that returns "not confirmed" fails the workf
   commits first, the effect only starts the workflow without waiting for it, and a Temporal failure (down, no queue, no answer)
   is logged and leaves the heartbeat way. A worker that has answered nothing within `stop.orderSeconds` of the order is
   bypassed through the runner's stop-request file, as before.
-- `cleanup` carries the task id (and the owner's `force`). The effect reads the worktrees of the task from `workspaces` (rows not
+- `cleanup` carries the task id. The effect reads the worktrees of the task from `workspaces` (rows not
   yet `cleaned`, with the machine of their worker), runs `CleanupWorkspace` for each, and marks the row `cleaned` or, when the
   worker keeps a worktree with unpublished changes, `kept`. A machine that does not answer fails the order, which the relay
   tries again with its backoff and ends with the one notice at `relay.maxAttempts`. The contract of the activity has no force
-  flag, so a forced cleanup does not remove a worktree with unpublished changes. Logs, artifacts and execution folders are not
-  removed by this order.
+  flag and refuses an unknown field, so nothing can make it remove a worktree with unpublished changes (owner decision, 1 Dec).
+  Logs, artifacts and execution folders are not removed by this order; the retention sweep of the Control Worker removes them
+  (database.md "Retention").
 
 ## Continue-As-New
 

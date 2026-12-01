@@ -13,7 +13,7 @@ import postgres from "postgres";
 import { createCleanupEffect } from "../control/cleanup-effect.ts";
 import { createMachineOrders } from "../control/machine-orders.ts";
 import { createOutboxRelay, type RelayRepo, type RelayTimers } from "../control/outbox-relay.ts";
-import { CONTRACT_VERSION } from "../contracts/machine-activities.ts";
+import { CONTRACT_VERSION, MACHINE_CONTRACTS } from "../contracts/machine-activities.ts";
 import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { asTemporalFailure, createMachineActivities } from "../worker/activities/index.ts";
@@ -134,5 +134,47 @@ describe("a cleanup order reaches CleanupWorkspace", () => {
 		});
 		assert.deepEqual((await relay.pressOnce()).rows.map((row) => row.outcome), ["released"]);
 		assert.equal((await admin`SELECT state FROM workspaces WHERE id = ${workspaceId}`)[0]!.state, "done", "the worktree is not marked");
+	});
+
+	it("the dry run lists exactly the worktrees the order asks about, a kept one included, and the kept one stays", { timeout: 60_000 }, async () => {
+		const taskId = randomUUID();
+		const orderId = randomUUID();
+		const rows = [
+			{ id: randomUUID(), path: "/trees/plain", state: "done" },
+			{ id: randomUUID(), path: "/trees/unpublished", state: "kept" }, // kept by an earlier order: it is asked again, never forced
+			{ id: randomUUID(), path: "/trees/already", state: "cleaned" },
+			{ id: randomUUID(), path: null, state: "done" },
+		];
+		await admin`INSERT INTO tasks (id, depth, status) VALUES (${taskId}, 0, 'ACCEPTED')`;
+		for (const [index, row] of rows.entries()) {
+			await admin`INSERT INTO workspaces (id, task_id, worker_id, worktree_path, state, created_at) VALUES (${row.id}, ${taskId}, ${workerId}, ${row.path}, ${row.state}, now() + ${index} * interval '1 second')`;
+		}
+		await admin`INSERT INTO outbox_events (id, kind, task_id, state, attempts, payload) VALUES (${orderId}, 'cleanup', ${taskId}, 'pending', 0, ${jsonb({ task_id: taskId })}::text::jsonb)`;
+
+		const planned = (await control.tasks.cleanupItems(taskId)).map((item) => item.ref);
+		const asked: string[] = [];
+		const relay = createOutboxRelay({
+			repo: control as unknown as RelayRepo, workflows: fakeTemporal().client, owner: "relay-cleanup-dry", timers: noTimers,
+			effects: {
+				stopRun: async () => undefined,
+				cleanup: createCleanupEffect({ tasks: control.tasks, orders: { cleanupWorkspace: async (_machine, _order, key, path) => { asked.push(key); return { status: path === "/trees/unpublished" ? "kept" as const : "removed" as const }; } } }),
+			},
+		});
+		assert.deepEqual((await relay.pressOnce()).rows.map((row) => row.outcome), ["done"]);
+		assert.deepEqual(planned, [rows[0]!.id, rows[1]!.id], "the plan names the worktrees with a path that are not cleaned");
+		assert.deepEqual(asked, planned, "the order asked the worker about exactly the planned worktrees, in the same order");
+		const stateOf = async (id: string): Promise<string> => (await admin`SELECT state FROM workspaces WHERE id = ${id}`)[0]!.state as string;
+		assert.equal(await stateOf(rows[0]!.id), "cleaned");
+		assert.equal(await stateOf(rows[1]!.id), "kept", "a worktree the worker keeps stays on record, never forced");
+		assert.deepEqual((await control.tasks.cleanupItems(taskId)).map((item) => item.ref), [rows[1]!.id], "a kept one is still on the plan: a later order asks again");
+	});
+
+	it("the contract of CleanupWorkspace has no force: a force field is refused, the plan has no other word", () => {
+		const input = MACHINE_CONTRACTS.CleanupWorkspace.input;
+		assert.equal(input.safeParse({ contractVersion: V, worktreePath: "/work/exec-1" }).success, true);
+		for (const extra of [{ force: true }, { force: false }, { forced: true }, { discardUnpublished: true }]) {
+			assert.equal(input.safeParse({ contractVersion: V, worktreePath: "/work/exec-1", ...extra }).success, false, JSON.stringify(extra));
+		}
+		assert.equal(MACHINE_CONTRACTS.CleanupWorkspace.output.safeParse({ status: "removed", reason: "unpublishedChanges" }).success, true, "the worker's answer for kept work is unchanged");
 	});
 });

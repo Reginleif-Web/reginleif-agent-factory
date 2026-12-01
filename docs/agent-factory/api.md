@@ -125,7 +125,7 @@ deleted. A refused decision stays as history.
 
 #### Second press (D23)
 
-A dangerous operation (`cancel`, `reject`, `force-close`, the owner's part of publications and deletions (G15), loosening a policy, forcing a cleanup, activating
+A dangerous operation (`cancel`, `reject`, `force-close`, the owner's part of publications and deletions (G15), loosening a policy, activating
 a regulation version, changing the chief engineer or the replacement procedure, switching `personnel.mode`, the start of a robot task with people possibly in the zone or with nobody attending
 (`robot_start`, one row with its `reasons`)) takes two
 presses in the same channel and by the same actor. The first request records a `confirmations` row (actor, channel,
@@ -144,7 +144,7 @@ queue (call: the confirmation is the server's, so no channel can skip it).
 
 | Method and path | Role | Body and answer |
 |---|---|---|
-| `POST /tasks/{id}/cleanup` | O | `dry_run` (default true) lists the logs, artifacts, execution folders and worktree it would remove and their size. With `dry_run=false` it records a `task_events` row and a `cleanup` outbox row (202). Refused: a task not final (`409 task_active`), an artifact of a task awaiting approval, a worktree with unpublished changes unless `force=true` with a second press. |
+| `POST /tasks/{id}/cleanup` | O | `dry_run` (default true) lists the worktrees the cleanup order will ask the worker to remove. With `dry_run=false` it records a `task_events` row and a `cleanup` outbox row (202). Refused: a task not final (`409 task_active`) and any `force` parameter (`422 validation_failed`). A worktree with unpublished changes is never removed (owner decision, 1 Dec): the worker keeps it and the row becomes `kept`. Logs, artifacts and execution folders are removed by retention, not by this command (database.md). |
 
 ### Agents, workers, tokens, notifications
 
@@ -479,10 +479,11 @@ Hidden columns are named in each entry; `commit_xid` is hidden on every stream r
   idempotency_key`.
 - **TaskProposal** (`task_proposals`): `id, task_id, run_id, kind: E(decomposition|agent_proposal), title, requirements,
   covers: json, state, child_task_id|null, decided_by|null, created_at, decided_at|null`.
-- **CleanupPlan** (`POST /tasks/{id}/cleanup`, `dry_run=true`, 200): `{dry_run: true, items: [{kind: E(log|artifact|execution_folder|worktree),
-  ref: string, size: int|null}], total_size: int}`. `size` is `null` when the server cannot know it: execution folders and
-  worktrees live on a worker machine and the server stores no size for them (only logs and artifacts have one);
-  `total_size` sums the known sizes only. With `dry_run=false` the answer is Recorded decision-style `202
+- **CleanupPlan** (`POST /tasks/{id}/cleanup`, `dry_run=true`, 200): `{dry_run: true, items: [{kind: E(worktree),
+  ref: string, size: int|null}], total_size: int}`. The items are the worktrees the order will ask the worker to remove,
+  read by the function the order itself reads. `size` is `null`: worktrees live on a worker machine and the server stores
+  no size for them; `total_size` sums the known sizes only. Logs, artifacts and execution folders are not in the plan: they
+  go by retention (database.md). With `dry_run=false` the answer is Recorded decision-style `202
   {id, delivery_state}` of the cleanup request, with `Location`.
 - **Agent** (`agents`): `id, name, provider, adapter_type, capabilities: json, enabled: bool, concurrency_limit: int,
   configuration: json (credential references only), created_at, updated_at, deleted_at|null, row_version`.
@@ -664,7 +665,7 @@ Every route of the table `openapi-questions` lists (request and response). `L` i
 | `GET /tasks/{id}/runs`, `/events`, `/artifacts`, `/reviews`, `/decisions` | filters | Page of TaskRun, StreamPage of TaskEvent, Page of TaskArtifact, Page of TaskReview, Page of TaskDecision |
 | `GET /decisions/{id}` | none | 200 TaskDecision |
 | Decision routes (twelve), `POST /tasks/{id}/publish`, `.../physical-decisions` | Decision kinds | 202 Recorded decision |
-| `POST /tasks/{id}/cleanup` | `dry_run?`, `force?` (query) | 200 CleanupPlan; 202 as there |
+| `POST /tasks/{id}/cleanup` | `dry_run?` (query) | 200 CleanupPlan; 202 as there |
 | Agents: `GET` L, `GET /{id}`, `POST`, `PATCH`, `DELETE` | AgentCreate, AgentPatch | Page of Agent; 200, 201, 200, delete 200 Agent (with `deleted_at`) |
 | Workers: `GET` L, `GET /{id}`, `PATCH`, `POST /register`, `POST /{id}/heartbeat` | WorkerPatch, WorkerRegister, Heartbeat | Page of Worker; 200 Worker; register and heartbeat as there |
 | Tokens: `GET` L, `POST`, `POST /{id}/rotate`, `DELETE /{id}` | TokenCreate | Page of Token; 201 Token plus secret; delete 200 Token with `revoked_at` |
