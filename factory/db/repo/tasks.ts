@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNull, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lte, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { canTransition, type BlockKind, type TaskState } from "../../contracts/states.ts";
 import { refusing, versionedUpdate } from "./errors.ts";
@@ -65,6 +65,14 @@ export const taskRepo = (db: PostgresJsDatabase<any>) => ({
 		const query = db.select().from(tasks).where(and(eq(tasks.id, id), ...(includeDeleted ? [] : [isNull(tasks.deletedAt)]))).limit(1);
 		return (await (lock ? query.for("no key update") : query))[0];
 	},
+	/**
+	 * The tasks whose block waits for the chief engineer (BLOCKED, handler `chief_engineer`), in id order after `after`: what the
+	 * Control Worker's block loop asks `AnswerBlock` about (temporal.md, the `AnswerBlock` row). A deleted task is not asked.
+	 */
+	blockedForEngineer: async (after: string | null, limit: number): Promise<{ id: string }[]> =>
+		db.select({ id: tasks.id }).from(tasks)
+			.where(and(eq(tasks.status, "BLOCKED"), eq(tasks.blockHandler, "chief_engineer"), isNull(tasks.deletedAt), ...(after === null ? [] : [gt(tasks.id, after)])))
+			.orderBy(asc(tasks.id)).limit(limit),
 	cleanupItems: async (taskId: string): Promise<{ kind: "log" | "artifact" | "execution_folder" | "worktree"; ref: string; size: number | null }[]> => {
 		const artifacts = await db.select({ id: taskArtifacts.id, type: taskArtifacts.artifactType, size: taskArtifacts.size }).from(taskArtifacts).where(and(eq(taskArtifacts.taskId, taskId), isNull(taskArtifacts.removedAt)));
 		const runs = await db.select({ id: taskRuns.id, executionId: taskRuns.executionId }).from(taskRuns).where(eq(taskRuns.taskId, taskId));

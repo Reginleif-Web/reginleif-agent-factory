@@ -34,6 +34,7 @@ import { collected, reviewPass } from "./fakes/outcomes.ts";
 import { scriptPlannerRun } from "./fakes/planner.ts";
 import { Cleanups, newBenchStackInfo, type SharedStackInfo } from "./helpers.ts";
 import { controlBundle } from "./temporal/task-stub.ts";
+import { MACHINE_WORKER_ID, insertMachineWorker } from "./fakes/machine-worker.ts";
 
 const NAMESPACE = "af-failure-scenarios-test";
 // 1 day: the shortest retention the server accepts for a namespace (same as tests/machine-liveness-schedule.test.ts).
@@ -75,7 +76,7 @@ const project = ids(2);
 const agent = ids(3);
 // The reviewer is another agent of another provider: the database refuses a review by the implementer's own provider (D20).
 const reviewerAgent = ids(4);
-const MACHINE = "m1";
+const MACHINE = MACHINE_WORKER_ID;
 let counter = 100;
 const nextId = (): string => ids(counter++);
 
@@ -330,6 +331,7 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 
 		await migrate({ url: await urlFor("af_migrator") });
 		migratorClient = connectBench(await urlFor("af_migrator"));
+		await insertMachineWorker(migratorClient);
 		migratorRepo = createRepo(drizzle(migratorClient));
 		controlClient = connectBench(await urlFor("af_control"));
 		controlRepo = createRepo(drizzle(controlClient));
