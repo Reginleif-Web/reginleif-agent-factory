@@ -1,6 +1,6 @@
 // The Control Worker (temporal.md "Workers", D28): queue `control`, workflows and local activities only. It never takes an
 // activity task, so a machine activity scheduled there by mistake would hang visibly instead of running on the wrong host.
-import { Worker, type NativeConnection } from "@temporalio/worker";
+import { Worker, type NativeConnection, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
 import type { Client } from "@temporalio/client";
 import { fileURLToPath } from "node:url";
 import type { SettingsReader } from "../db/repo/settings.ts";
@@ -21,6 +21,8 @@ export interface ControlWorkerOptions {
 	readonly settings: SettingsReader;
 	readonly activities: ControlActivities;
 	readonly workflowsPath?: string;
+	/** A bundle made beforehand (tests share one: bundling takes seconds); when given, `workflowsPath` is not used. */
+	readonly workflowBundle?: WorkflowBundleWithSourceMap;
 	readonly namespace?: string;
 }
 
@@ -37,18 +39,29 @@ export const controlSettingsProblems = (snapshot: Readonly<Record<string, unknow
 	return [...localTimeoutViolations(createActivityCatalog(snapshot), bound), ...liveness];
 };
 
+/** The start check failed: the settings the process needs are unset or invalid. A configuration problem, not a crash (the process exits 2). */
+export class ControlSettingsError extends Error {
+	override readonly name = "ControlSettingsError";
+}
+
+/** Reads the settings the Control Worker needs and throws a ControlSettingsError naming every problem; otherwise returns the snapshot. */
+export const readControlSettings = async (settings: SettingsReader): Promise<Record<string, unknown>> => {
+	const snapshot = await settings.snapshot([...allTimeoutKeys(), ...LIVENESS_SETTING_KEYS, ...REQUIRED_LIFECYCLE_KEYS]);
+	const problems = controlSettingsProblems(snapshot);
+	if (problems.length > 0) throw new ControlSettingsError(`Control Worker does not start: ${problems.join("; ")}`);
+	return snapshot;
+};
+
 /** Reads the settings, refuses to start on any problem, otherwise creates the Worker (not yet running). */
 export const createControlWorker = async (options: ControlWorkerOptions): Promise<Worker> => {
-	const snapshot = await options.settings.snapshot([...allTimeoutKeys(), ...LIVENESS_SETTING_KEYS, ...REQUIRED_LIFECYCLE_KEYS]);
-	const problems = controlSettingsProblems(snapshot);
-	if (problems.length > 0) throw new Error(`Control Worker does not start: ${problems.join("; ")}`);
+	const snapshot = await readControlSettings(options.settings);
 	// The machine-liveness Schedule is created, or updated in place, before the Worker is built (idempotent: one Schedule per id).
 	await ensureMachineLivenessSchedule(options.client, snapshot);
 	return Worker.create({
 		connection: options.connection,
 		...(options.namespace !== undefined ? { namespace: options.namespace } : {}),
 		taskQueue: CONTROL_QUEUE,
-		workflowsPath: options.workflowsPath ?? CONTROL_WORKFLOWS_PATH,
+		...(options.workflowBundle !== undefined ? { workflowBundle: options.workflowBundle } : { workflowsPath: options.workflowsPath ?? CONTROL_WORKFLOWS_PATH }),
 		activities: options.activities,
 		enableNonLocalActivities: false,
 	});

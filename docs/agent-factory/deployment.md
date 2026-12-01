@@ -183,6 +183,40 @@ Stop: Ctrl+C (SIGINT) or SIGTERM. The server stops taking requests, finishes the
 loop and closes the database pool, then exits 0. Windows cannot deliver SIGTERM to a process, so a supervisor that
 starts it with an IPC channel sends the message `af-api-stop` instead, with the same effect.
 
+## Starting the Control Worker
+
+The Control Worker is the second server process, `factory/control/main.ts`, on the host like the API (neither is a compose
+service, so no container holds the passwords of `af_api` or `af_control`; `factory/tests/control-main-deploy.test.ts`).
+It needs the stack healthy, the migrations applied, the Temporal server up and the namespace registered. From the repository
+root: `$env:AF_SECRETS_DIR = $secrets; node factory/control/main.ts`. It connects as `af_control` with the password from the file
+`af_control` in `AF_SECRETS_DIR` (never from an environment variable), and to Temporal on `127.0.0.1` in plaintext (`security.md`
+D6).
+
+One process runs four things: the Temporal Worker of queue `control` (workflows and local activities), the outbox relay, the loop
+over the BLOCKED tasks of the chief engineer, and the Schedule `machine-liveness` (created or updated at the start). They are one
+unit: when any of them ends or fails, the others are stopped and the process exits 1, so a supervisor restarts it whole. It prints
+`af-control ready` when all run.
+
+It refuses to start, exit 2, naming every problem at once, when a setting of the database is unset or invalid: the `act.*`
+timeouts (measured in package 11, no defaults), the liveness and lifecycle loop bounds, the `relay.*` values that are set, and
+`stop.orderSeconds` (the wait for the worker's confirmation of a `stop_run` order before the control component ends the run itself).
+Nothing is started in that case.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `AF_SECRETS_DIR` | none, required | directory of the password files |
+| `AF_PG_PORT`, `AF_PG_DATABASE` | 55432, `agent_factory` | as for the API |
+| `AF_TEMPORAL_HOST` | `127.0.0.1` | only `127.0.0.1` or `localhost` is accepted |
+| `AF_TEMPORAL_PORT` | 7233 | the published port of the Temporal frontend, as for compose |
+| `AF_TEMPORAL_NAMESPACE` | `default` | the namespace the application registered |
+| `AF_FACTORY_ROOT` | unset | the factory root of this machine (an absolute path); its `executions` folder is where a `stop_run` order that the worker did not answer is carried out through the runner's stop-request file. Unset: such an order fails and is tried again |
+| `AF_CONTROL_STOP_TIMEOUT_MS` | 10000 | longest time a stop may take; after it the process ends with exit 1 |
+
+Stop: Ctrl+C (SIGINT), SIGTERM, or on Windows the IPC message `af-control-stop`: the Worker finishes its running tasks, the loops
+end, the connections close, exit 0. Not wired in this process yet: the chief engineer's adapter (its blocks and rights requests
+wait, and the process says so at the start) and the `cleanup` order (such a row fails and the owner is told after
+`relay.maxAttempts`).
+
 ## Embedder container
 
 The Decision Registry searches by meaning with a local embedding model, `BAAI/bge-m3` in its ONNX form, on the CPU. It
