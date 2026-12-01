@@ -15,6 +15,18 @@ def main():
     last = args[args.index("-o") + 1]
     prompt = sys.stdin.read()
     emit(type="thread.started", thread_id="thread-fake")
+    # FAKE_CODEX_ROLLOUT: JSON {"file", "record"} - what real Codex does on every call: appends a token_count record
+    # with the usage to its session log. FAKE_CODEX_ARGS_FILE: how the program was called.
+    rollout = os.environ.get("FAKE_CODEX_ROLLOUT")
+    if rollout:
+        spec = json.loads(rollout)
+        os.makedirs(os.path.dirname(spec["file"]), exist_ok=True)
+        with open(spec["file"], "a", encoding="utf-8") as f:
+            f.write(json.dumps(spec["record"]) + "\n")
+    args_file = os.environ.get("FAKE_CODEX_ARGS_FILE")
+    if args_file:
+        with open(args_file, "w", encoding="utf-8") as f:
+            json.dump({"args": args, "cwd": os.getcwd(), "prompt": prompt}, f)
     env_file = os.environ.get("FAKE_CODEX_ENV_FILE")
     if env_file:
         with open(env_file, "w", encoding="utf-8") as f:

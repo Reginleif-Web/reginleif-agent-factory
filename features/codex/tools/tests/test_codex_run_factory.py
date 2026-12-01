@@ -43,6 +43,10 @@ class FactoryCase(unittest.TestCase):
                                       POLL_SECONDS=0.01)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # the usage budget has its own tests (test_codex_budget.py); here the job machinery is under test
+        budget_off = mock.patch.object(cr, "enforce_budget")
+        budget_off.start()
+        self.addCleanup(budget_off.stop)
         (self.tmp / "models_cache.json").write_text(json.dumps(LUNA_CACHE), encoding="utf-8")
         self.children = []
         self.addCleanup(self.stop_children)
@@ -493,7 +497,11 @@ class EndToEndTest(unittest.TestCase):
         prompt.write_text("do the task", encoding="utf-8")
         program = codex_program(tmp)
         env = {**os.environ, "CODEX_RUN_JOBS_DIR": str(tmp / "jobs"), "CODEX_RUN_MODELS_CACHE": str(tmp / "models_cache.json"),
-               "USERPROFILE": str(tmp / "home"), "HOME": str(tmp / "home")}
+               "USERPROFILE": str(tmp / "home"), "HOME": str(tmp / "home"), "CODEX_RUN_SESSIONS_DIR": str(tmp / "sessions")}
+        log = tmp / "sessions" / "2026" / "01" / "01" / "rollout-test.jsonl"  # usage far under both caps
+        log.parent.mkdir(parents=True)
+        log.write_text(json.dumps({"timestamp": "2026-01-01T00:00:00.000Z", "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
+            "limit_id": "codex", "secondary": {"used_percent": 1.0, "window_minutes": 10080, "resets_at": time.time() + 86400}}}}) + "\n", encoding="utf-8")
 
         def run(*argv):
             done = subprocess.run([sys.executable, "-I", str(SCRIPT), *argv], capture_output=True, text=True, env=env, timeout=120)

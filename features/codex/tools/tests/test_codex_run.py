@@ -298,6 +298,7 @@ class TerraLineTest(unittest.TestCase):
     def test_default_model_is_terra(self):
         args_seen = []
         with mock.patch.object(sys, "argv", ["codex-run.py", "start", "--prompt-file", "prompt.md"]), \
+                mock.patch.object(cr, "enforce_budget"), \
                 mock.patch.object(cr, "cmd_start", side_effect=lambda args: args_seen.append(args)):
             cr.main()
         self.assertEqual(args_seen[0].model, "terra")

@@ -13,6 +13,13 @@ Commands:
 
 start and reply refuse on a cswap account outside "codex" in ~/.raf/account-allowlist.json.
 
+Usage budget (owner rule): start and reply read the weekly usage from Codex's session logs (~/.codex/sessions) and refuse,
+with exit code 3 and no job, when the weekly window is at 70% or today's usage (against the baseline of the first check of
+the local day, kept in codex-budget.json beside the jobs folder) is 10 points; with --json the error code is
+`budget_refused` (reason weekly_cap, daily_cap or unreadable, plus the budget numbers). Unreadable usage refuses too unless
+--budget-unknown-ok. Running jobs are never stopped. `budget [--json]` prints the numbers (added to the JSON interface:
+the `budget` command, error code `budget_refused`, exit code 3; version unchanged, nothing was removed).
+
 
 Model names resolve to the newest visible model of the line in ~/.codex/models_cache.json, never
 below the floor: luna 6, terra 6.1, sol 6.1, and astra 6. Efforts above high on costly lines need
@@ -405,6 +412,19 @@ def short(text, n=DIGEST_TEXT_CHARS):
 
 # ---------- supervisor ----------
 
+def exec_args(codex_path, slug, effort, read_only, last_path):
+    """(program and subcommand, options) of every `codex exec` this launcher starts: jobs and the budget refresh."""
+    args = [codex_path or shutil.which("codex") or "codex", "exec"]
+    common = ["--json", "--skip-git-repo-check", "-m", slug,
+              "-c", f"model_reasoning_effort={effort}",
+              "-c", "model_reasoning_summary=auto",
+              "-c", f"sandbox_mode={'read-only' if read_only else 'workspace-write'}",
+              "-o", str(last_path)]
+    if os.name == "nt":
+        common += ["-c", UTF8_ENV_OVERRIDE]
+    return args, common
+
+
 class Supervisor:
     def __init__(self, job_dir):
         self.dir = Path(job_dir)
@@ -446,14 +466,7 @@ class Supervisor:
 
     def command(self, resume_text=None):
         s = self.state
-        args = [s.get("codex_path") or shutil.which("codex") or "codex", "exec"]
-        common = ["--json", "--skip-git-repo-check", "-m", s["slug"],
-                  "-c", f"model_reasoning_effort={s['effort']}",
-                  "-c", "model_reasoning_summary=auto",
-                  "-c", f"sandbox_mode={'read-only' if s['read_only'] else 'workspace-write'}",
-                  "-o", str(self.dir / "last.md")]
-        if os.name == "nt":
-            common += ["-c", UTF8_ENV_OVERRIDE]
+        args, common = exec_args(s.get("codex_path"), s["slug"], s["effort"], s["read_only"], self.dir / "last.md")
         if resume_text is None:
             return args + common + ["-"], (self.dir / "prompt.md").read_text(encoding="utf-8")
         return args + ["resume", s["session_id"]] + common + [resume_text], None
@@ -612,6 +625,205 @@ def spawn_supervisor(d):
             subprocess.Popen(cmd, creationflags=base, **kw)
     else:
         subprocess.Popen(cmd, start_new_session=True, **kw)
+
+
+# ---------- Codex usage budget (owner rule: at most 10 points of the weekly limit a day, 70% per weekly window) ----------
+#
+# Codex writes `rate_limits` into the token_count events of its session logs; `secondary` is the weekly window. Before
+# `start` and `reply` the guard reads the newest record and refuses (exit code BUDGET_EXIT_CODE, no job created) when the
+# window is at the weekly cap or today's usage reached the daily cap. Usage that cannot be read refuses too, unless
+# --budget-unknown-ok. Running jobs are never stopped by it.
+WEEKLY_CAP_PERCENT = 70.0
+DAILY_CAP_PERCENT = 10.0
+BUDGET_EXIT_CODE = 3
+# Session logs examined for the newest record: a log's modification time is not older than its last record, so the newest
+# record is in one of the most recently written logs; 20 covers many sessions running at once.
+BUDGET_LOGS_SCANNED = 20
+BUDGET_LOG_TAIL_BYTES = 2_000_000
+# The weekly reset time of one window varies by less than this between records; a larger change is a new window.
+BUDGET_RESET_TOLERANCE_SECONDS = 600
+BUDGET_REFRESH_MIN_SECONDS = 600  # the owner's rule: a refresh costs real usage, so it cannot be looped
+BUDGET_REFRESH_TIMEOUT_SECONDS = 180
+BUDGET_REFRESH_PROMPT = "Reply with the single word: ok"
+RECHECK_HINT = "; after a limit reset outside Codex (stale reading) run `codex-run.py budget --refresh` to re-check"
+
+
+def sessions_dir():
+    return Path(os.environ.get("CODEX_RUN_SESSIONS_DIR") or HOME / ".codex" / "sessions")
+
+
+def budget_file():
+    """Baseline of the day: next to the jobs folder, not inside it (the job listings read every entry of that folder)."""
+    return JOBS_DIR.parent / "codex-budget.json"
+
+
+def newest_rate_limits(path):
+    """(timestamp text, weekly dict) of the last token_count record of one session log with a weekly window, or None."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - BUDGET_LOG_TAIL_BYTES))
+            data = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in reversed(data.splitlines()):
+        if '"rate_limits"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+            limits = rec["payload"]["rate_limits"]
+            weekly = limits["secondary"]
+            if limits.get("limit_id") not in (None, "codex"):
+                continue
+            used, resets = float(weekly["used_percent"]), float(weekly["resets_at"])
+            window = float(weekly.get("window_minutes") or 10080)
+            stamp = datetime.fromisoformat(str(rec["timestamp"]).replace("Z", "+00:00")).timestamp()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        return stamp, {"used_percent": used, "resets_at": resets, "window_minutes": window}
+    return None
+
+
+def read_weekly_usage():
+    """The weekly window of the newest record across the session logs, rolled forward when that window has ended since
+    (then nothing was used in the current one). None when no log has a record."""
+    root = sessions_dir()
+    try:
+        logs = sorted((p for p in root.rglob("rollout-*.jsonl") if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return None
+    best = None
+    for path in logs[:BUDGET_LOGS_SCANNED]:
+        found = newest_rate_limits(path)
+        if found and (best is None or found[0] > best[0]):
+            best = found
+    if best is None:
+        return None
+    usage = dict(best[1])
+    usage["record_time"] = best[0]
+    step = usage["window_minutes"] * 60
+    if usage["resets_at"] <= now() and step > 0:
+        usage["resets_at"] += step * (int((now() - usage["resets_at"]) // step) + 1)
+        usage["used_percent"] = 0.0
+    return usage
+
+
+def budget_status():
+    """Reads usage, updates the day's baseline and returns the budget numbers; None when usage cannot be read."""
+    usage = read_weekly_usage()
+    if usage is None:
+        return None
+    used, resets = usage["used_percent"], usage["resets_at"]
+    today = datetime.fromtimestamp(now()).strftime("%Y-%m-%d")
+    saved = read_json(budget_file())
+    if not isinstance(saved, dict):
+        saved = {}
+    try:
+        same_window = abs(float(saved["resets_at"]) - resets) <= BUDGET_RESET_TOLERANCE_SECONDS and used >= float(saved["last_used"])
+        baseline = float(saved["baseline"]) if same_window and saved.get("day") == today else used
+    except (KeyError, TypeError, ValueError):
+        baseline = used
+    write_json(budget_file(), {"day": today, "baseline": baseline, "last_used": used, "resets_at": resets})
+    today_used = max(0.0, used - baseline)
+    return {
+        "window_used_percent": used, "today_used_percent": today_used,
+        "window_cap_percent": WEEKLY_CAP_PERCENT, "daily_cap_percent": DAILY_CAP_PERCENT,
+        "window_remaining_percent": max(0.0, WEEKLY_CAP_PERCENT - used),
+        "today_remaining_percent": max(0.0, DAILY_CAP_PERCENT - today_used),
+        "window_resets_at": resets, "window_resets_at_local": datetime.fromtimestamp(resets).strftime("%Y-%m-%d %H:%M"),
+        "day": today, "day_baseline_percent": baseline,
+    }
+
+
+def budget_refusal(a):
+    """The reason `start`/`reply` must not run now, or None. Raises nothing."""
+    try:
+        status = budget_status()
+    except OSError as e:
+        status, error = None, f"{e.__class__.__name__}: {e}"
+    else:
+        error = f"no weekly rate_limits record in {sessions_dir()}"
+    if status is None:
+        if flag(a, "budget_unknown_ok"):
+            return None
+        return ("unreadable", f"REFUSED: Codex usage cannot be read ({error}); pass --budget-unknown-ok to run anyway", None)
+    if status["window_used_percent"] >= WEEKLY_CAP_PERCENT:
+        return ("weekly_cap", f"REFUSED: weekly Codex usage {status['window_used_percent']:g}% is at the cap of "
+                f"{WEEKLY_CAP_PERCENT:g}%; the window resets {status['window_resets_at_local']}{RECHECK_HINT}", status)
+    if status["today_used_percent"] >= DAILY_CAP_PERCENT:
+        return ("daily_cap", f"REFUSED: Codex usage today is {status['today_used_percent']:g} points, the daily cap is "
+                f"{DAILY_CAP_PERCENT:g}; it counts again tomorrow{RECHECK_HINT}", status)
+    return None
+
+
+def enforce_budget(a):
+    account_allowlist.refuse_if_blocked(ALLOWLIST_CATEGORY, home=HOME)  # the account check keeps its own message and comes first
+    refusal = budget_refusal(a)
+    if refusal is None:
+        return
+    kind, message, status = refusal
+    if flag(a, "json"):
+        print(json.dumps({"version": JSON_INTERFACE_VERSION, "ok": False, "command": a.cmd,
+                          "error": {"code": "budget_refused", "message": message[len("REFUSED: "):], "reason": kind,
+                                    "budget": status}}, ensure_ascii=True))
+    else:
+        print(message, file=sys.stderr)
+    sys.exit(BUDGET_EXIT_CODE)
+
+
+def refresh_stamp_file():
+    return JOBS_DIR.parent / "codex-budget-refresh.json"
+
+
+def refresh_usage(a):
+    """The cheapest real Codex call (smallest line, lowest effort, trivial prompt, read-only, empty folder, no repository):
+    Codex writes a fresh rate_limits record into its session log. Only `budget --refresh` calls it, never automatically, and
+    never twice within BUDGET_REFRESH_MIN_SECONDS (the time is recorded before the call, so a failed call counts too)."""
+    saved = read_json(refresh_stamp_file())
+    last = saved.get("at") if isinstance(saved, dict) else None
+    if isinstance(last, (int, float)) and now() - last < BUDGET_REFRESH_MIN_SECONDS:
+        wait = int(BUDGET_REFRESH_MIN_SECONDS - (now() - last)) + 1
+        return f"REFUSED: the last budget refresh was less than {BUDGET_REFRESH_MIN_SECONDS // 60} minutes ago; try again in {wait} s"
+    slug, efforts = resolve_model("luna")
+    effort = next((e for e in FREE_EFFORTS if e in efforts), efforts[0])
+    write_json(refresh_stamp_file(), {"at": now()})
+    with tempfile.TemporaryDirectory(prefix="codex-budget-refresh-") as tmp:
+        args, common = exec_args(text_option(a, "codex_path"), slug, effort, True, Path(tmp) / "last.md")
+        try:
+            subprocess.run(args + common + ["-"], input=BUDGET_REFRESH_PROMPT.encode("utf-8"), cwd=tmp, env=codex_environment(),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=BUDGET_REFRESH_TIMEOUT_SECONDS)
+        except (OSError, subprocess.SubprocessError) as e:
+            return f"ERROR: the refresh call failed ({e.__class__.__name__}: {e})"
+    return None
+
+
+def cmd_budget(a):
+    if flag(a, "refresh"):
+        problem = refresh_usage(a)
+        if problem:
+            if flag(a, "json"):
+                emit_error("budget", problem)
+            else:
+                print(problem, file=sys.stderr)
+            sys.exit(BUDGET_EXIT_CODE)
+    try:
+        status = budget_status()
+    except OSError as e:
+        status = None
+    if status is None:
+        if flag(a, "json"):
+            print(json.dumps({"version": JSON_INTERFACE_VERSION, "ok": False, "command": "budget",
+                              "error": {"code": "budget_unreadable", "message": "Codex usage cannot be read"}}))
+        else:
+            print(f"Codex usage cannot be read: no weekly rate_limits record in {sessions_dir()}", file=sys.stderr)
+        sys.exit(BUDGET_EXIT_CODE)
+    if flag(a, "json"):
+        return emit("budget", budget=status)
+    print(f"window: {status['window_used_percent']:g}% used of the {status['window_cap_percent']:g}% cap, "
+          f"{status['window_remaining_percent']:g} left; resets {status['window_resets_at_local']}")
+    print(f"today ({status['day']}): {status['today_used_percent']:g} of {status['daily_cap_percent']:g} points used, "
+          f"{status['today_remaining_percent']:g} left")
 
 
 def cmd_session_hint(a):
@@ -1085,7 +1297,7 @@ def json_check(a):
 
 JSON_HANDLERS = {"start": json_start, "wait": json_wait, "attach": json_wait, "reply": json_reply,
                  "cancel": json_cancel, "list": json_list, "status": json_status, "cleanup": json_cleanup,
-                 "check": json_check}
+                 "check": json_check, "budget": cmd_budget}
 ALWAYS_JSON = ("status", "cleanup", "check")
 
 
@@ -1127,6 +1339,7 @@ def main():
     s.add_argument("--run-seconds", type=int, help="run time limit of a factory job")
     s.add_argument("--tag", help="a label the factory finds the job by (its execution id)")
     s.add_argument("--codex-path", help="absolute path of the codex program to run")
+    s.add_argument("--budget-unknown-ok", action="store_true", help="run even when Codex usage cannot be read")
     add_json_switch(s)
     for name in ("wait", "attach"):
         w = sub.add_parser(name)
@@ -1138,6 +1351,7 @@ def main():
     r.add_argument("--prompt-file", required=True)
     r.add_argument("--interval", type=int, default=DEFAULT_INTERVAL)
     r.add_argument("--run-seconds", type=int, help="run time limit of the resumed turn of a factory job")
+    r.add_argument("--budget-unknown-ok", action="store_true", help="run even when Codex usage cannot be read")
     add_json_switch(r)
     c = sub.add_parser("cancel")
     c.add_argument("job")
@@ -1156,12 +1370,20 @@ def main():
     pp = sub.add_parser("prompt-path")
     pp.add_argument("--cwd", required=True)
     sub.add_parser("session-hint")
+    bd = sub.add_parser("budget", help="Codex usage: weekly window and today against the owner's caps")
+    bd.add_argument("--refresh", action="store_true",
+                    help="make one minimal real Codex call so Codex writes a fresh usage record, then print the budget "
+                         "(refused within 10 minutes of the previous refresh)")
+    bd.add_argument("--codex-path", help="absolute path of the codex program to run")
+    add_json_switch(bd)
     a = p.parse_args()
+    if a.cmd in ("start", "reply"):
+        enforce_budget(a)
     if a.cmd in ALWAYS_JSON or flag(a, "json"):
         return run_json(a)
     handlers = {"start": cmd_start, "wait": cmd_wait, "attach": cmd_wait, "reply": cmd_reply,
                 "cancel": cmd_cancel, "list": cmd_list, "prompt-path": cmd_prompt_path,
-                "session-hint": cmd_session_hint}
+                "session-hint": cmd_session_hint, "budget": cmd_budget}
     handlers[a.cmd](a)
 
 
