@@ -14,9 +14,7 @@ const later = (pkg: string, entries: string[]): Record<string, string> => Object
 const laterPackages: Record<string, string> = {
   ...later('decisions publish route (api/handlers decisions, phase 2)', ['POST /tasks/{id}/publish']),
   ...later('notifications handlers (api/handlers notifications, phase 2)', ['GET /notifications', 'POST /notifications/{id}/ack']),
-  ...later('run artifacts and proposals handlers (api/handlers artifacts, proposals; phase 2 routes, phase 4 upload activities)', [
-    'POST /runs/{run_id}/artifacts', 'PUT /artifacts/{id}/content', 'HEAD /artifacts/{id}/content', 'GET /artifacts/{id}/content', 'POST /runs/{run_id}/proposals',
-  ]),
+  ...later('run proposals handler (api/handlers proposals; phase 2 route)', ['POST /runs/{run_id}/proposals']),
   ...later('personnel handlers (api/handlers/personnel.ts, phase 5 reads, phase 8 the rest)', [
     'GET /personnel/positions', 'GET /personnel/positions/{id}', 'GET /personnel/profiles', 'GET /personnel/profiles/{agent_id}',
     'GET /personnel/assessments', 'GET /personnel/assessments/{id}', 'GET /personnel/incidents', 'GET /personnel/incidents/{id}',

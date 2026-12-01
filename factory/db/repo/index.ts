@@ -1,5 +1,6 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agentRepo } from "./agents.ts";
+import { artifactRepo } from "./artifacts.ts";
 import { auditRepo } from "./audit.ts";
 import { blockAnswerRepo } from "./block-answers.ts";
 import { confirmationRepo, decisionRepo, idempotencyKeyRepo, outboxRepo, taskEventRepo } from "./decisions.ts";
@@ -29,6 +30,7 @@ type RepoParts = {
 	owners: ReturnType<typeof ownerRepo>;
 	tasks: ReturnType<typeof taskRepo>;
 	taskReads: ReturnType<typeof taskReadRepo>;
+	artifacts: ReturnType<typeof artifactRepo>;
 	decisions: ReturnType<typeof decisionRepo>;
 	taskEvents: ReturnType<typeof taskEventRepo>;
 	outbox: ReturnType<typeof outboxRepo>;
@@ -66,6 +68,7 @@ export const createRepo = (db: PostgresJsDatabase<any>): Repo => ({
 	owners: ownerRepo(db),
 	tasks: taskRepo(db),
 	taskReads: taskReadRepo(db),
+	artifacts: artifactRepo(db),
 	decisions: decisionRepo(db),
 	taskEvents: taskEventRepo(db),
 	outbox: outboxRepo(db),

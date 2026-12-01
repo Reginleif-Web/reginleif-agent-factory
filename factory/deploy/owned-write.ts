@@ -16,16 +16,16 @@ const errorCode = (error: unknown): string | undefined => (error as NodeJS.Errno
 
 /**
  * Writes `content` to `path` through a temp file next to it, then renames the temp file over `path`; a reader sees all or
- * nothing. `content` may be a function of the token of this very file (a ledger that names itself). Returns that token.
+ * nothing. `content` is text or bytes, or a function of the token of this very file (a ledger that names itself). Returns that token.
  */
-export async function writeFileAtomic(path: string, content: string | ((ownToken: string) => string)): Promise<string> {
+export async function writeFileAtomic(path: string, content: string | Uint8Array | ((ownToken: string) => string)): Promise<string> {
 	const files = new OwnedFiles();
 	const temp = `${path}.${randomUUID()}.tmp`;
 	const handle = await files.create(temp);
 	const token = files.tokenOf(temp) as string;
 	try {
 		try {
-			await handle.writeFile(typeof content === "string" ? content : content(token));
+			await handle.writeFile(typeof content === "function" ? content(token) : content);
 		} finally {
 			await handle.close();
 		}

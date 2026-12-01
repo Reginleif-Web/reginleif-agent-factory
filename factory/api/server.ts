@@ -24,7 +24,7 @@ type FailedAuthenticationLimit = { limit: number; windowSeconds: number };
 // Every route template that has a path parameter names it `{id}`; the router fills it before the handler runs.
 export type PathParams = Record<string, string> & { id: string };
 export type HandlerContext = { request: IncomingMessage; route: Route; params: PathParams; body: unknown; identity: Identity | null; requestId: string; logger: Logger; now: Date };
-export type Handler = (context: HandlerContext) => Promise<{ status: number; body?: unknown; headers?: Record<string, string>; stream?: (signal: AbortSignal) => AsyncIterable<string> }>;
+export type Handler = (context: HandlerContext) => Promise<{ status: number; body?: unknown; headers?: Record<string, string>; stream?: (signal: AbortSignal) => AsyncIterable<string | Uint8Array> }>;
 type Registration = { authorizeScope?: AuthorizeScope; onProblem?: (context: HandlerContext, status: number, code: string) => Promise<void> };
 
 const uuid = z.string().uuid();

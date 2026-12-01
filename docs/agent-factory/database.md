@@ -461,7 +461,8 @@ are settings, and none has a default: `retention.logSeconds` (artifact types `lo
 seconds, counted from the artifact's `confirmed_at` or from the end of the execution (`exit.json`). A kind whose key is unset
 or invalid is skipped, and the sweep names the key. `retention.sweepSeconds` is the time between sweeps; unset, the Control
 Worker starts no sweep and says so once. Artifact files lie under `artifacts.root` (a setting, no default; unset, artifacts
-are skipped and the key is named). The sweep touches only: an artifact `confirmed` of a task in a final state that is not
+are skipped and the key is named) at the `storage_key` the upload route derived: the id of the artifact row, a plain name,
+never a client path (`lib/artifact-storage.ts`, which the sweep and the route share). The sweep touches only: an artifact `confirmed` of a task in a final state that is not
 awaiting approval, and an execution folder whose `exit.json` exists and whose run is ended in PostgreSQL; the folder of a
 running, died, unclear or not started execution is never touched. The artifact row stays with its key and checksum,
 `upload_state = removed`. Every file and folder goes through `deploy/owned.ts` (identity re-read before each removal). The
@@ -583,6 +584,7 @@ Names in the other documents map to one place:
 | Budgets (tokens, cost) | Policy columns `max_tokens`, `max_cost` |
 | `retry.*`, `act.*`, `liveness.intervalSeconds`, `liveness.silenceSeconds`, `limit.maxWait`, `gpu.maxSeconds`, `history.maxEvents`, `disk.minFreeGb`, `clock.maxSkew`, `confirm.windowSeconds`, `stop.orderSeconds`, `token.overlapSeconds`, `rate.*`, `page.*`, `notice.repeatHours` | Table `settings`, global |
 | `history.maxEntryBytes` (history.md rule (c); not the Temporal `history.maxEvents` above) | Table `settings`, global; the size cap of one history row or chronicle entry in bytes, default 8192 in code while unset |
+| `artifacts.root`, `artifacts.maxBytes` | Table `settings`, global; the folder of the artifact files (an absolute path) and the size limit of one artifact in bytes (a positive whole number). Neither has a default: while either is unset or invalid the upload routes answer `503 unavailable` and store nothing (api.md "Worker and artifact endpoints") |
 | `chiefEngineer.model`, `chiefEngineer.maxSeconds` | Table `settings`, global; the model of the chief engineer's runs (a string the machine's `claude.allowedModels` lists) and the time limit of one run in seconds. No defaults: the Control Worker refuses to start while either is unset or invalid (deployment.md "Starting the Control Worker"). `chiefEngineer.agentId` is the position's own setting |
 | `registry.*`: `enabled` (default off, G1), `gateTimeoutMs`, `clauseMaxBytes`, `embeddingModel`, `searchLimit`, the text and vector thresholds, `draftNoticeHours` | Table `settings`, global; thresholds are set in phase 2 by the measurement of `registry-search` |
 | `personnel.*`: `mode` (`observe` or `enforce`, default `observe`; the owner's switch), `minFacts`, `weights`, `terms.*` | Table `settings`, global; starting values calibrated on real data in phase 8 |

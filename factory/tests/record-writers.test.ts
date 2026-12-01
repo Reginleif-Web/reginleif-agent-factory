@@ -26,9 +26,7 @@ const FACTORY = join(dirname(fileURLToPath(import.meta.url)), "..");
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 /** Tables that production code reads and nothing in the tree writes yet. Each is a finding with a reason; none may hide a new gap. */
-const KNOWN_GAPS: Readonly<Record<string, string>> = {
-	task_artifacts: "its writers are the artifact upload routes, which answer 501 (tests/handler-coverage.test.ts); the worker's upload fails loudly",
-};
+const KNOWN_GAPS: Readonly<Record<string, string>> = {};
 
 const walk = (directory: string, extensions: readonly string[], found: string[] = []): string[] => {
 	for (const name of readdirSync(directory)) {

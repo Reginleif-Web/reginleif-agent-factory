@@ -11,16 +11,16 @@
 // read again at the moment of the removal, and so never a running execution's. The row of a removed artifact stays with its key and
 // checksum, marked `removed`; the run of a removed folder is marked `execution_folder_gone_at` and not asked again.
 import { lstat } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
 import { KEPT_NOT_OLD_ENOUGH, KEPT_STILL_RUNNING, SWEEP_FOLDERS_PER_ORDER } from "../contracts/machine-activities.ts";
 import type { SettingsReader } from "../db/repo/settings.ts";
 import type { TaskRepository } from "../db/repo/tasks.ts";
 import { OwnedFiles } from "../deploy/owned.ts";
+import { ARTIFACTS_ROOT_KEY, below, rootOf } from "../lib/artifact-storage.ts";
 import type { MachineOrders } from "./machine-orders.ts";
 import { realTimers, type RelayTimers } from "./outbox-relay.ts";
 
 export const RETENTION_KEYS = { log: "retention.logSeconds", artifact: "retention.artifactSeconds", execution: "retention.executionSeconds" } as const;
-export const ARTIFACTS_ROOT_KEY = "artifacts.root";
+export { ARTIFACTS_ROOT_KEY };
 export const SWEEP_INTERVAL_KEY = "retention.sweepSeconds";
 const SETTING_KEYS = [...Object.values(RETENTION_KEYS), ARTIFACTS_ROOT_KEY] as const;
 
@@ -56,14 +56,6 @@ export interface RetentionResult {
 
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
 
-/** The path of `key` below `root`, or undefined when the key is absolute or leads out of the root. */
-const below = (root: string, key: string): string | undefined => {
-	if (key === "" || isAbsolute(key)) return undefined;
-	const path = resolve(root, key);
-	const rel = relative(root, path);
-	return rel === "" || rel.startsWith("..") || isAbsolute(rel) ? undefined : path;
-};
-
 export const planRetention = async (deps: RetentionDeps): Promise<RetentionPlan> => {
 	const now = (deps.now ?? (() => new Date()))().getTime();
 	const snapshot = await deps.repo.settings.snapshot(SETTING_KEYS);
@@ -75,7 +67,7 @@ export const planRetention = async (deps: RetentionDeps): Promise<RetentionPlan>
 		return null;
 	};
 	const rootValue = snapshot[ARTIFACTS_ROOT_KEY];
-	const root = typeof rootValue === "string" && isAbsolute(rootValue) ? rootValue : null;
+	const root = rootOf(rootValue);
 	const logSeconds = period(RETENTION_KEYS.log);
 	const artifactSeconds = period(RETENTION_KEYS.artifact);
 	const executionSeconds = period(RETENTION_KEYS.execution);

@@ -109,7 +109,7 @@ export const executorReportSchema = z.strictObject({
 });
 
 export const artifactUploadRequestSchema = z.strictObject({
-  artifact_type: nonEmptyText,
+  artifact_type: z.enum(['log', 'result', 'report', 'check_log', 'screenshot', 'file']),
   size: z.number().int().nonnegative(),
   checksum: nonEmptyText,
   client_upload_id: uuid,
