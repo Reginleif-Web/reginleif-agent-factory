@@ -11,13 +11,14 @@
 import { freePort, newRunId, removeOwned, runChecked, stackArgs, stackEnv } from "../deploy/lib.ts";
 import { sweepStale } from "./dead-owners.ts";
 import { TEST_COMPOSE_FILES } from "./compose-files.ts";
+import { upOnFreePort } from "./port-retry.ts";
 import { newPaths, snapshotUntracked, worktreeGuardMessage } from "./worktree-guard.ts";
 import { BENCH_COMPOSE_FILE, BENCH_STACK_ENV, benchStackEnv, Cleanups, newBenchStackInfo, newProject, newSecretsDir, SHARED_STACK_ENV, type SharedStackInfo } from "./helpers.ts";
 
 const cleanups = new Cleanups();
 let untrackedAtStart: string[] | undefined;
 
-// Stacks of earlier runs of this worktree whose process was killed (see dead-owners.ts for why this removes only those).
+// Stacks of earlier runs, of any worktree, whose process is gone (see dead-owners.ts for why this removes only those).
 // A failure here must not block the run that is starting, but it is never silent.
 const sweep = async (): Promise<void> => {
 	const result = await sweepStale();
@@ -35,12 +36,12 @@ export const globalSetup = async (): Promise<void> => {
 		// Registered before the stack exists: removing nothing is a no-op.
 		cleanups.add(() => removeOwned(runId));
 		const info: SharedStackInfo = { project, runId, secretsDir, port, composeFiles: TEST_COMPOSE_FILES };
-		await runChecked("docker", stackArgs(info, "up", "-d", "postgres"), { env: stackEnv(info) });
+		await upOnFreePort(info, () => runChecked("docker", stackArgs(info, "up", "-d", "postgres"), { env: stackEnv(info) }));
 		process.env[SHARED_STACK_ENV] = JSON.stringify(info);
 		// The bench stack (own secrets, run id and port; test pg_hba.conf), up next to the shared one; its health is awaited by
 		// the first bench file, like the shared stack's.
 		const bench = await newBenchStackInfo(cleanups);
-		await runChecked("docker", stackArgs(bench, "-f", BENCH_COMPOSE_FILE, "up", "-d", "postgres"), { env: benchStackEnv(bench) });
+		await upOnFreePort(bench, () => runChecked("docker", stackArgs(bench, "-f", BENCH_COMPOSE_FILE, "up", "-d", "postgres"), { env: benchStackEnv(bench) }));
 		process.env[BENCH_STACK_ENV] = JSON.stringify(bench);
 	} catch (error) {
 		try {

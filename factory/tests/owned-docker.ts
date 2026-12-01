@@ -1,7 +1,7 @@
 // The one place where a test creates a docker object outside a compose stack (a container, a volume, a network). Every
 // object made here carries both ownership labels from the moment it exists, in the very command that creates it:
 //   af.run   = the run id, which removeOwned selects by
-//   af.owner = "<worktree key>:<pid>", which the sweep of dead owners (dead-owners.ts) selects by
+//   af.owner = "<worktree key>:<pid>:<creation time of the process>", which the sweep of dead owners (dead-owners.ts) selects by
 // So a test process killed right after the creation (before it registered anything) leaves objects that the next run of
 // this worktree finds and removes. An object without af.owner would be invisible to that sweep, which is why tests/owned-
 // creation-guard.test.ts fails on a raw `docker create` / `run` / `volume create` / `network create` anywhere else.
@@ -12,8 +12,8 @@ import { currentOwner } from "./dead-owners.ts";
 export const RUN_LABEL_NAME = "af.run";
 export const OWNER_LABEL_NAME = "af.owner";
 
-/** The label flags of an object that belongs to `runId` and to this process. */
-export const ownerFlags = (runId: string): string[] => ["--label", `${RUN_LABEL_NAME}=${runId}`, "--label", `${OWNER_LABEL_NAME}=${currentOwner()}`];
+/** The label flags of an object that belongs to `runId` and to this process (or to `owner`: a test of the sweep makes objects of a made-up owner). */
+export const ownerFlags = (runId: string, owner: string = currentOwner()): string[] => ["--label", `${RUN_LABEL_NAME}=${runId}`, "--label", `${OWNER_LABEL_NAME}=${owner}`];
 
 const created = async (args: string[]): Promise<string> => (await runChecked("docker", args)).trim();
 
@@ -37,4 +37,4 @@ export const composeUpFrom = (project: string, composeFile: string, labelFile: s
 	runChecked("docker", ["compose", "-p", project, "-f", composeFile, "-f", labelFile, "up", "-d", ...services], { env });
 
 /** `docker network create`. */
-export const createNetwork = (runId: string, name: string): Promise<string> => created(["network", "create", ...ownerFlags(runId), name]);
+export const createNetwork = (runId: string, name: string, owner?: string): Promise<string> => created(["network", "create", ...ownerFlags(runId, owner), name]);

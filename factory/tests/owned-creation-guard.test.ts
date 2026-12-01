@@ -30,7 +30,7 @@ const RUNNER_MODULES: Record<string, string[]> = {
 	"owned-docker.ts": ["createContainer", "runContainer", "runContainerResult", "createVolume", "composeUpFrom", "createNetwork"],
 	"helpers.ts": ["createTestStack", "sharedStack", "startBenchStack", "benchStack", "compose"],
 	"database-bench.ts": ["createDatabaseBench", "databaseBench"],
-	"dead-owners.ts": ["sweepDeadOwners", "sweepStale"],
+	"dead-owners.ts": ["sweepDeadOwners", "sweepStale", "reapDeadOwnersOnce"],
 	// doc-lib also holds the parser that TEXT_ONLY files import, so its process starters are listed here too.
 	"doc-lib.ts": ["runPs", "restrictDir", "psq"],
 };

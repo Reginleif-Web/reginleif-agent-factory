@@ -6,22 +6,29 @@
 // even halfway through creating a resource, still removes everything that may exist. Removal is idempotent: removing a
 // project that was never created is a no-op, so registering early is safe.
 //
-// Two more guards close the paths on which a plain after hook is not enough:
+// More guards close the paths on which a plain after hook is not enough:
 //  - Every Cleanups that has work is also disposed by a root-level after hook of the test file (disposeAllLive), so a
 //    stack whose creator was still running when its own after hook ran (a timed-out before hook, which does not stop its
 //    body) is removed once the creator has finished: runAll waits for the creators registered with track().
-//  - A process that ends without running any hook (killed, crashed, process.exit) leaves its stack, which carries the
-//    owner label set below; the next run of this worktree removes it (tests/dead-owners.ts, called from global-setup.ts).
+//  - A process that is told to end (SIGINT, SIGTERM, SIGBREAK, process.exit, an uncaught error) while a stack of its own
+//    still exists starts a detached reaper (tests/reap-after-exit.ts) that waits for it to be gone and then sweeps; the
+//    sweep removes the stack by its dead owner label. Nothing can run in a process that is killed outright (SIGKILL,
+//    TaskStop), so this is not enough alone:
+//  - Every run, in any worktree, starts by sweeping the stacks of dead owners (reapDeadOwnersOnce here and in
+//    global-setup.ts, tests/dead-owners.ts), so a stack that outlived its process is removed at the next start anywhere,
+//    not only at the next start in the same worktree.
 import { randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after } from "node:test";
 import type { OwnedDir } from "../deploy/owned.ts";
 import { createSecrets } from "../deploy/setup-secrets.ts";
-import { currentOwner } from "./dead-owners.ts";
+import { currentOwner, reapDeadOwnersOnce } from "./dead-owners.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
 import { TEST_COMPOSE_FILES } from "./compose-files.ts";
+import { upOnFreePort } from "./port-retry.ts";
 import { findContainer, freePort, newRunId, ownedResources, removeOwned, run, runChecked, stackArgs, stackEnv, startStack, waitHealthy, type RunResult } from "../deploy/lib.ts";
 
 // Every stack this process creates is labelled with this owner (compose.run.yml, read from the environment by compose).
@@ -64,6 +71,11 @@ export class Cleanups {
 		if (errors.length > 0) throw new AggregateError(errors, "cleanup failed");
 	}
 
+	/** Whether this process still has a stack (or anything else) registered that no cleanup has removed. */
+	static hasLive(): boolean {
+		return Cleanups.live.size > 0;
+	}
+
 	/** Runs every Cleanups of this process that still has work (all of them are tried; failures are reported together). */
 	static async disposeAllLive(): Promise<void> {
 		const errors: unknown[] = [];
@@ -81,11 +93,34 @@ export class Cleanups {
 // Under the test runner only (not in a script that merely imports the helpers): the last word of every test file.
 if (process.env.NODE_TEST_CONTEXT) after(() => Cleanups.disposeAllLive());
 
+const REAPER = fileURLToPath(new URL("./reap-after-exit.ts", import.meta.url));
+
+/**
+ * A process that ends with stacks of its own still registered starts the reaper (reap-after-exit.ts): detached, so it
+ * outlives this process, waits for this pid to be gone, then sweeps. Starting a process is all that is possible in an `exit`
+ * handler (no await), and it is also how the signal handlers below end the process.
+ */
+let reaperStarted = false;
+const leaveReaperBehind = (): void => {
+	if (reaperStarted || !Cleanups.hasLive()) return;
+	reaperStarted = true;
+	const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
+	spawn(process.execPath, [REAPER, String(process.pid)], { detached: true, stdio: "ignore", windowsHide: true, env }).unref();
+};
+process.once("exit", leaveReaperBehind);
+// A handler replaces the default end of the process on these signals, so each one ends it itself (the conventional 128 + n).
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGBREAK", 149]] as const) {
+	process.once(signal, () => {
+		leaveReaperBehind();
+		process.exit(code);
+	});
+}
+
 export interface TestStack {
 	readonly project: string;
 	readonly runId: string;
 	readonly secretsDir: string;
-	readonly port: number;
+	port: number; // changes only while the stack is being started (upOnFreePort)
 	readonly composeFiles: readonly string[];
 	container: string;
 	dispose(): Promise<void>;
@@ -122,6 +157,8 @@ export const leftovers = async (runId: string): Promise<string[]> => {
 export const createTestStack = async (): Promise<TestStack> => {
 	const cleanups = new Cleanups();
 	const build = async (): Promise<TestStack> => {
+		// Inside the tracked creation: a disposal that starts while the sweep runs waits for this stack and removes it.
+		await reapDeadOwnersOnce();
 		const secretsDir = await newSecretsDir(cleanups);
 		const port = await freePort();
 		const { project, runId } = trackedProject(cleanups);
@@ -135,7 +172,7 @@ export const createTestStack = async (): Promise<TestStack> => {
 			dispose: () => cleanups.runAll(),
 			secret: (name) => readFile(join(secretsDir, name), "utf8"),
 		};
-		stack.container = await startStack({ project, secretsDir, port, runId, composeFiles: TEST_COMPOSE_FILES });
+		stack.container = await upOnFreePort(stack, () => startStack({ project, secretsDir, port: stack.port, runId, composeFiles: TEST_COMPOSE_FILES }));
 		return stack;
 	};
 	try {
@@ -157,7 +194,7 @@ export interface SharedStackInfo {
 	readonly project: string;
 	readonly runId: string;
 	readonly secretsDir: string;
-	readonly port: number;
+	port: number; // changes only while the stack is being started (upOnFreePort)
 	readonly composeFiles: readonly string[];
 }
 
@@ -199,7 +236,7 @@ export const newBenchStackInfo = async (cleanups: Cleanups): Promise<SharedStack
 
 /** Starts the bench stack and waits until it is healthy. */
 export const startBenchStack = async (info: SharedStackInfo): Promise<string> => {
-	await runChecked("docker", stackArgs(info, "-f", BENCH_COMPOSE_FILE, "up", "-d", "postgres"), { env: benchStackEnv(info) });
+	await upOnFreePort(info, () => runChecked("docker", stackArgs(info, "-f", BENCH_COMPOSE_FILE, "up", "-d", "postgres"), { env: benchStackEnv(info) }));
 	const container = await findContainer(info.project);
 	await waitHealthy(container);
 	return container;
@@ -218,6 +255,7 @@ export const benchStack = async (): Promise<TestStack> => {
 	const cleanups = new Cleanups();
 	try {
 		return await cleanups.track((async () => {
+			await reapDeadOwnersOnce(); // inside the tracked creation, see createTestStack
 			const info = await newBenchStackInfo(cleanups);
 			const container = await startBenchStack(info);
 			return { ...info, container, dispose: () => cleanups.runAll(), secret: (name: string) => readFile(join(info.secretsDir, name), "utf8") };
