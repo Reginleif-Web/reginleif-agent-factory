@@ -282,7 +282,8 @@ export const joinServer = async (runtime: RuntimePorts, layout: FactoryLayout, c
 
 /**
  * `owner token`: on the server only (the server mark; the script then proves it by the server's own database account, as `machine add`).
- * It revokes the owner's live tokens and issues a new one, shown once in the answer's `token`, like the install's. No secret is put in an
+ * It first shows which tokens it will revoke (count and creation dates) and asks for the owner's name, typed (a wrong name or no terminal
+ * changes nothing; no flag skips this). It then revokes the owner's live tokens and issues a new one, shown once in the answer's `token`, like the install's. No secret is put in an
  * argument or an environment, and the answer is the only place the secret goes; what the script says on standard error is scrubbed.
  */
 export const reissueOwnerToken = async (runtime: RuntimePorts, layout: FactoryLayout): Promise<ApiResult<Record<string, JsonValue>>> => {
@@ -290,7 +291,23 @@ export const reissueOwnerToken = async (runtime: RuntimePorts, layout: FactoryLa
 	const ready = await releaseOf(runtime, layout);
 	if (!ready.ok) return ready;
 	if (ready.value.config === null) return apiFail(FACTORY_OWNER, messages.machineNotServer());
-	const ran = await runtime.process.run("node", [joinPath(ready.value.dir, "factory", "deploy", "provision.ts"), "owner-token"], { environment: serverEnvironment(ready.value.config), timeoutMs: SCRIPT_TIMEOUT_MS });
+	// The second press (owner's decision of 1 Dec): the owner's name, typed on the server. No terminal: refused before any script runs.
+	// No flag skips it. The script checks the name again in the transaction that revokes.
+	if (!runtime.terminal.interactive()) return apiFail(FACTORY_OWNER, messages.ownerTokenNoTerminal());
+	const script = joinPath(ready.value.dir, "factory", "deploy", "provision.ts");
+	const environment = serverEnvironment(ready.value.config);
+	const previewRun = await runtime.process.run("node", [script, "owner-token-preview"], { environment, timeoutMs: SCRIPT_TIMEOUT_MS });
+	if (!previewRun.ok) return apiFail(FACTORY_OWNER, messages.ownerTokenFailed(scrub(previewRun.error)));
+	const preview = previewRun.value.exitCode === 0 ? lastObject(previewRun.value.stdout) : null;
+	const owner = preview?.owner;
+	const ownerName = typeof owner === "object" && owner !== null && !Array.isArray(owner) && typeof owner.name === "string" ? owner.name : null;
+	if (preview === null || ownerName === null || typeof preview.count !== "number" || !Array.isArray(preview.created)) {
+		return apiFail(FACTORY_OWNER, messages.ownerTokenFailed(scrub(previewRun.value.stderr) || String(previewRun.value.exitCode)));
+	}
+	const typed = await runtime.terminal.ask(`${messages.ownerTokenWillRevoke(ownerName, preview.count, preview.created.map(String))}\n${messages.ownerTokenConfirmPrompt()}`);
+	if (typed === null) return apiFail(FACTORY_OWNER, messages.ownerTokenCancelled());
+	if (typed.trim() !== ownerName) return apiFail(FACTORY_OWNER, messages.ownerTokenNameMismatch());
+	const ran = await runtime.process.run("node", [script, "owner-token", "--confirm-owner-name", ownerName], { environment, timeoutMs: SCRIPT_TIMEOUT_MS });
 	if (!ran.ok) return apiFail(FACTORY_OWNER, messages.ownerTokenFailed(scrub(ran.error)));
 	const { exitCode, stdout, stderr } = ran.value;
 	const parsed = exitCode === 0 ? lastObject(stdout) : null;

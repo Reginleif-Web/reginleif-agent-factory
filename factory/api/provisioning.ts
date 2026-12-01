@@ -26,7 +26,7 @@ export const newJoinCode = (): string => `${JOIN_CODE_PREFIX}${randomBytes(JOIN_
 export const hashJoinCode = (code: string): string => createHash('sha256').update(code).digest('hex');
 export const isMachineName = (name: string): boolean => NAME.test(name);
 
-export type ProvisioningRefusal = 'no_owner' | 'machine_exists' | 'worker_name_taken' | 'owner_telegram_conflict' | 'certificate_conflict' | 'invalid_name';
+export type ProvisioningRefusal = 'no_owner' | 'machine_exists' | 'worker_name_taken' | 'owner_telegram_conflict' | 'certificate_conflict' | 'invalid_name' | 'confirmation_mismatch';
 export class ProvisioningRefused extends Error {
 	readonly code: ProvisioningRefusal;
 	constructor(code: ProvisioningRefusal) { super(code); this.name = 'ProvisioningRefused'; this.code = code; }
@@ -139,18 +139,29 @@ export const addMachine = (repo: Repo, input: { readonly name: string; readonly 
 
 export interface OwnerTokenReissued { readonly ownerId: string; readonly ownerName: string; readonly token: IssuedToken; readonly revokedTokenIds: readonly string[] }
 
+export interface OwnerTokenPreview { readonly ownerName: string; readonly liveTokens: readonly Date[] }
+
+/** What the reissue would revoke: the owner's name and the creation time of each live owner token (no secret, no change). */
+export const previewOwnerTokenReissue = async (repo: Repo): Promise<OwnerTokenPreview> => {
+	const owner = await repo.owners.firstActive();
+	if (owner === undefined) throw new ProvisioningRefused('no_owner');
+	return { ownerName: owner.name ?? 'owner', liveTokens: await repo.tokens.liveCreatedForOwner(owner.id) };
+};
+
 /**
  * A new owner token for the first active owner, when the one-time token of the install is lost (security.md "Secrets and rotation": the
- * old token is revoked, the plain value shown once; "Create, rotate or revoke an API token" is a dangerous operation, but with no token
- * left there is no API call to confirm it, so the proof is the server mark and the API's own database account, as for `machine add`).
+ * old token is revoked, the plain value shown once). The operation is dangerous, and with no token left there is no API call to confirm
+ * it, so its second press is the owner's decision of 1 Dec: typing the owner's name on the server. `confirmedName` is what was typed;
+ * anything but the owner's exact name is refused (`confirmation_mismatch`) before a token is touched, and there is no way around it.
  * All the owner's live tokens are revoked first, in the same transaction that issues the new one, so a failure leaves the old tokens
  * valid. One audit row `owner.token_reissue` and one `notify` outbox row (the relay raises the owner's notice `owner_token_issued`);
  * the secret is in neither.
  */
-export const reissueOwnerToken = (repo: Repo): Promise<OwnerTokenReissued> => repo.transaction(async (tx) => {
+export const reissueOwnerToken = (repo: Repo, confirmedName: string): Promise<OwnerTokenReissued> => repo.transaction(async (tx) => {
 	const owner = await tx.owners.firstActive();
 	if (owner === undefined) throw new ProvisioningRefused('no_owner');
 	const ownerName = owner.name ?? 'owner';
+	if (confirmedName !== ownerName) throw new ProvisioningRefused('confirmation_mismatch');
 	const revokedTokenIds = await tx.tokens.revokeForOwner(owner.id);
 	const token = await issueToken(tx, { name: `owner:${ownerName}`, role: 'owner', ownerId: owner.id, workerId: null, createdBy: owner.id });
 	const auditId = randomUUID();

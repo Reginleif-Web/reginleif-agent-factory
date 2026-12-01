@@ -214,27 +214,88 @@ describe("machine add", () => {
 
 describe("owner token", () => {
 	const NEW_OWNER_TOKEN = "afk_aaaaaaaaaaaa_NEWOWNERSECRETNEWOWNERSECRETNEWOWNER01";
-	const reissued = (args: readonly string[]): Script => (args[1] === "owner-token"
-		? { exitCode: 0, stdout: `${JSON.stringify({ owner: { id: "o1", name: "Ada" }, token: NEW_OWNER_TOKEN, revoked: 1 })}\n` }
-		: serverAnswer());
+	// What the real script does (factory/deploy/provision.ts): the preview changes nothing; the reissue checks the typed name itself (exit 4,
+	// `confirmation_mismatch`) and revokes nothing on a wrong one.
+	const PREVIEW = { owner: { name: "Ada" }, count: 2, created: ["2031-01-02T03:04:05.000Z", "2031-02-03T04:05:06.000Z"] };
+	const reissued = (args: readonly string[]): Script => {
+		if (args[1] === "owner-token-preview") return { exitCode: 0, stdout: `${JSON.stringify(PREVIEW)}\n` };
+		if (args[1] === "owner-token") {
+			return args[2] === "--confirm-owner-name" && args[3] === "Ada"
+				? { exitCode: 0, stdout: `${JSON.stringify({ owner: { id: "o1", name: "Ada" }, token: NEW_OWNER_TOKEN, revoked: 2 })}\n` }
+				: { exitCode: 4, stderr: "refused: confirmation_mismatch\n" };
+		}
+		return serverAnswer();
+	};
+	const revokes = (calls: Call[]): Call[] => calls.filter((call) => call.args[1] === "owner-token");
 
-	test("on the server it starts the script with the server's settings and shows the new token once, in no argument, environment or file", async () => {
+	test("on the server it shows what it revokes, asks for the owner's name, then starts the script and shows the new token once, in no argument but the name, environment or file", async () => {
 		const world = createFactoryWorld();
 		const { runtime, calls } = scripted(world, { provision: reissued });
 		await run(runtime, ["install", "--server", "--secrets-dir", SECRETS_DIR, "--env", "AF_PG_PORT=55433", "--owner-name", "Ada"]);
+		world.harness.terminal.interactive = true;
+		world.harness.terminal.answers.push("Ada");
 		const outcome = await run(runtime, ["owner", "token"]);
 		expect(outcome.code).toBe(0);
-		expect(calls[1]!.args).toEqual([`${provisionDir}/provision.ts`, "owner-token"]);
-		expect(calls[1]!.options?.environment).toEqual({ AF_PG_PORT: "55433", AF_SECRETS_DIR: SECRETS_DIR });
-		expect(outcome.value).toMatchObject({ token: NEW_OWNER_TOKEN, revoked: 1 });
+		expect(calls[1]!.args).toEqual([`${provisionDir}/provision.ts`, "owner-token-preview"]);
+		expect(calls[2]!.args).toEqual([`${provisionDir}/provision.ts`, "owner-token", "--confirm-owner-name", "Ada"]);
+		expect(calls[2]!.options?.environment).toEqual({ AF_PG_PORT: "55433", AF_SECRETS_DIR: SECRETS_DIR });
+		const shown = world.harness.terminal.asked[0]!.question;
+		expect(shown).toContain("Ada");
+		expect(shown).toContain("2031-01-02T03:04:05.000Z");
+		expect(shown).toContain("2031-02-03T04:05:06.000Z");
+		expect(outcome.value).toMatchObject({ token: NEW_OWNER_TOKEN, revoked: 2 });
 		expect(outcome.lines.join("\n").split(NEW_OWNER_TOKEN)).toHaveLength(2);
 		expect(secretsOutsideOutput(world, calls, [NEW_OWNER_TOKEN])).toEqual([]);
+	});
+
+	test("a wrong name, an empty line or a given-up prompt changes nothing: the revoking script is never started", async () => {
+		const world = createFactoryWorld();
+		const { runtime, calls } = scripted(world, { provision: reissued });
+		await run(runtime, ["install", "--server", "--secrets-dir", SECRETS_DIR, "--owner-name", "Ada"]);
+		world.harness.terminal.interactive = true;
+		for (const typed of ["Bob", "", "ada"]) {
+			world.harness.terminal.answers.push(typed);
+			const outcome = await run(runtime, ["owner", "token"]);
+			expect(outcome.code).not.toBe(0);
+			expect(outcome.value).toMatchObject({ error: { code: "factory-owner" } });
+		}
+		expect(revokes(calls)).toHaveLength(0);
+		expect(world.harness.terminal.asked).toHaveLength(3);
+	});
+
+	test("with no terminal it is refused and no script runs", async () => {
+		const world = createFactoryWorld();
+		const { runtime, calls } = scripted(world, { provision: reissued });
+		await run(runtime, ["install", "--server", "--secrets-dir", SECRETS_DIR, "--owner-name", "Ada"]);
+		const before = calls.length;
+		world.harness.terminal.stdinText = "Ada\n";
+		const outcome = await run(runtime, ["owner", "token"]);
+		expect(outcome.code).not.toBe(0);
+		expect(outcome.value).toMatchObject({ error: { code: "factory-owner" } });
+		expect(calls).toHaveLength(before);
+		expect(world.harness.terminal.asked).toHaveLength(0);
+	});
+
+	test("no flag skips the confirmation: every flag spelling is a usage error, the script's own usage has none, and the source names none", async () => {
+		const world = createFactoryWorld();
+		const { runtime, calls } = scripted(world, { provision: reissued });
+		world.harness.terminal.interactive = true;
+		for (const flag of ["--yes", "-y", "--force", "--no-confirm", "--confirm", "--skip-confirmation", "--assume-yes", "--confirm-owner-name"]) {
+			expect((await run(runtime, ["owner", "token", flag])).value).toMatchObject({ error: { code: "usage" } });
+		}
+		expect(calls).toHaveLength(0);
+		const { readFileSync } = await import("node:fs");
+		const sources = ["../src/factory-provision.ts", "../factory/deploy/provision.ts", "../src/commands/factory.ts"].map((path) => readFileSync(new URL(path, import.meta.url), "utf8")).join("\n");
+		expect(sources).not.toMatch(/"--(yes|force|no-confirm|assume-yes|skip-confirm\w*|non-interactive)"|"-y"/u);
+		// The only flag of the reissue is the typed name.
+		expect(readFileSync(new URL("../factory/deploy/provision.ts", import.meta.url), "utf8")).toMatch(/owner-token --confirm-owner-name <owner name>/u);
 	});
 
 	test("a machine that is not the server is refused and no script runs; so is a machine with no release", async () => {
 		const worker = createFactoryWorld();
 		const { runtime, calls } = scripted(worker, { provision: reissued });
 		await run(runtime, ["install"]);
+		worker.harness.terminal.interactive = true;
 		expect((await run(runtime, ["owner", "token"])).value).toMatchObject({ error: { code: "factory-owner" } });
 		const bare = createFactoryWorld("linux", { state: true });
 		const scriptedBare = scripted(bare, { provision: reissued });
@@ -248,6 +309,7 @@ describe("owner token", () => {
 		let answer: Script = serverAnswer();
 		const { runtime } = scripted(world, { provision: () => answer });
 		await run(runtime, ["install", "--server", "--secrets-dir", SECRETS_DIR, "--owner-name", "Ada"]);
+		world.harness.terminal.interactive = true;
 		answer = { exitCode: 4, stderr: `refused: no_owner ${NEW_OWNER_TOKEN}\n` };
 		const refused = await run(runtime, ["owner", "token"]);
 		expect(refused.code).not.toBe(0);

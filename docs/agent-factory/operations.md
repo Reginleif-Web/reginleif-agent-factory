@@ -35,6 +35,10 @@ and this machine as the first worker.
 
 `raf factory owner token`
 
+It first shows which owner tokens it will revoke (how many, and when each was created; never a secret) and asks you to type
+the owner's name on the server. This is the second press of this operation (the owner's decision of 1 Dec): a wrong name
+changes nothing, with no terminal it refuses and changes nothing, and no flag skips the question.
+
 The answer has `token`, shown once, and `revoked`, the number of owner tokens it switched off (all of the owner's live tokens
 are revoked first, so anything that used one has to be given the new token). It writes one audit row and raises one owner
 notice (`owner_token_issued`) each time it runs. Another machine, a machine with no installed release, and a database that

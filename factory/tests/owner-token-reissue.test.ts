@@ -62,7 +62,7 @@ describe('owner token reissue', () => {
 	let reissued: string;
 
 	it('without an owner it is refused (no_owner) and writes nothing', async () => {
-		const result = await provision(['owner-token']);
+		const result = await provision(['owner-token', '--confirm-owner-name', 'Ada']);
 		assert.equal(result.code, 4);
 		assert.match(output.err.join(''), /no_owner/u);
 		assert.equal(await count(admin`SELECT count(*)::int AS n FROM api_tokens`), 0);
@@ -81,7 +81,7 @@ describe('owner token reissue', () => {
 		assert.equal(await status(secondToken), 200);
 		const workerTokens = await count(admin`SELECT count(*)::int AS n FROM api_tokens WHERE role = 'worker' AND revoked_at IS NULL`);
 
-		const result = await provision(['owner-token']);
+		const result = await provision(['owner-token', '--confirm-owner-name', 'Ada']);
 		assert.equal(result.code, 0, output.err.join(''));
 		reissued = result.value.token;
 		assert.match(reissued, /^afk_[0-9a-f]{12}_/u);
@@ -91,6 +91,37 @@ describe('owner token reissue', () => {
 		assert.equal(await status(reissued), 200, 'the new token works as the owner');
 		assert.equal(await count(admin`SELECT count(*)::int AS n FROM api_tokens WHERE role = 'owner' AND revoked_at IS NULL`), 1, 'one live owner token');
 		assert.equal(await count(admin`SELECT count(*)::int AS n FROM api_tokens WHERE role = 'worker' AND revoked_at IS NULL`), workerTokens, 'worker tokens are untouched');
+	});
+
+	it('the preview lists the live owner tokens (count and creation times) and changes nothing', async () => {
+		const auditsBefore = await count(admin`SELECT count(*)::int AS n FROM audit_log`);
+		const preview = await provision(['owner-token-preview']);
+		assert.equal(preview.code, 0, output.err.join(''));
+		assert.equal(preview.value.owner.name, 'Ada');
+		assert.equal(preview.value.count, 1);
+		assert.equal(preview.value.created.length, 1);
+		assert.ok(!Number.isNaN(Date.parse(preview.value.created[0])));
+		assert.ok(!output.out.join('').includes(reissued), 'no secret in the preview');
+		assert.equal(await status(reissued), 200);
+		assert.equal(await count(admin`SELECT count(*)::int AS n FROM audit_log`), auditsBefore);
+	});
+
+	it('a missing or wrong owner name is refused and no token is revoked, issued, audited or announced', async () => {
+		const tokens = await count(admin`SELECT count(*)::int AS n FROM api_tokens`);
+		const audits = await count(admin`SELECT count(*)::int AS n FROM audit_log`);
+		const orders = await count(admin`SELECT count(*)::int AS n FROM outbox_events`);
+		const missing = await provision(['owner-token']);
+		assert.equal(missing.code, 2);
+		assert.equal((await provision(['owner-token', '--confirm-owner-name', ''])).code, 2, 'an empty name is not a value');
+		for (const typed of ['Bob', 'ada', 'Ada ', ' Ada', 'Ada Ada']) {
+			const wrong = await provision(['owner-token', '--confirm-owner-name', typed]);
+			assert.equal(wrong.code, 4, `"${typed}" must be refused`);
+			assert.match(output.err.join(''), /confirmation_mismatch/u);
+		}
+		assert.equal(await status(reissued), 200, 'the live token still works');
+		assert.equal(await count(admin`SELECT count(*)::int AS n FROM api_tokens`), tokens);
+		assert.equal(await count(admin`SELECT count(*)::int AS n FROM audit_log`), audits);
+		assert.equal(await count(admin`SELECT count(*)::int AS n FROM outbox_events`), orders);
 	});
 
 	it('writes one audit row and one owner notice order per reissue, none of them holding a secret', async () => {
@@ -106,7 +137,7 @@ describe('owner token reissue', () => {
 		assert.equal(typeof order, 'object');
 		await admin`INSERT INTO notifications (id, event_type, dedup_key, state, occurrences, first_raised_at, last_raised_at) VALUES (gen_random_uuid(), 'owner_token_issued', ${outbox[0]!.payload.dedup_key}, 'open', 1, now(), now())`;
 
-		const again = await provision(['owner-token']);
+		const again = await provision(['owner-token', '--confirm-owner-name', 'Ada']);
 		assert.equal(again.code, 0);
 		assert.equal(await count(admin`SELECT count(*)::int AS n FROM audit_log WHERE action = 'owner.token_reissue'`), 2);
 		assert.equal(await count(admin`SELECT count(*)::int AS n FROM outbox_events WHERE payload->>'event' = 'owner_token_issued'`), 2);

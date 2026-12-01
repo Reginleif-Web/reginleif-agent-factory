@@ -457,6 +457,9 @@ every case.
 
   `raf factory owner token`
 
+  Before it revokes anything the command shows how many owner tokens it will revoke and when each was created (never a
+  secret) and asks you to type the owner's name: this is the second press of the operation (the owner's decision of 1 Dec).
+  A wrong name changes nothing, with no terminal the command refuses and changes nothing, and no flag skips the question.
   The answer has `token`, the new owner token, **shown once**: copy it into a password manager at once. The command revokes
   every live token of the owner first (a token that was only mislaid stops working too), so a token held by a script or a
   device of the owner has to be replaced with the new one. It writes the audit row `owner.token_reissue` and raises the owner
