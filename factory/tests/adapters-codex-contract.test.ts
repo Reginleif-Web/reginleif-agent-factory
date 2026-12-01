@@ -15,6 +15,7 @@ import { CODEX_RUN_JSON_VERSION, CodexRunError, createCodexRunClient, type Codex
 import { parseCodexSettings, type CodexSettings } from "../adapters/codex/settings.ts";
 import { freeDiskBytes, nodeCommandRunner, questionEnv, systemClock } from "../adapters/node-ports.ts";
 import { CodexStore, FakeVisibility, finalMessage, goodReport, startInput } from "./adapters-codex-helpers.ts";
+import { disposeScratch, makeScratch } from "./scratch.ts";
 
 const REPO = path.resolve(import.meta.dirname, "..", "..");
 const CODEX_RUN = path.join(REPO, "features", "codex", "tools", "codex-run.py");
@@ -54,7 +55,8 @@ async function codexProgram(directory: string): Promise<string> {
 }
 
 async function makeRealWorld(): Promise<RealWorld> {
-	const root = await fs.mkdtemp(path.join(os.tmpdir(), "codex-contract-"));
+	const owned = await makeScratch("codex-contract-");
+	const root = owned.path;
 	const jobsDir = path.join(root, "jobs");
 	const home = path.join(root, "home");
 	const executionsRoot = path.join(root, "executions");
@@ -107,7 +109,7 @@ async function makeRealWorld(): Promise<RealWorld> {
 		agentEnv,
 		visibility,
 		store,
-		dispose: () => fs.rm(root, { recursive: true, force: true }),
+		dispose: () => disposeScratch(owned),
 	};
 }
 

@@ -20,8 +20,8 @@
 // (T8 in docs/agent-factory/security.md: the tools defend against mistakes, crashes, stale state and concurrency
 // between our own runs, not against an active adversary racing them). An unlink only ever removes the one name, an
 // rmdir only an empty directory, never a tree.
-import { link, lstat, mkdir, mkdtemp, open, readdir, rmdir, unlink, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import { link, lstat, mkdir, mkdtemp, open, readdir, rename, rmdir, unlink, type FileHandle } from "node:fs/promises";
+import { join, sep } from "node:path";
 import { idOfStats, isKnownId, sameId, type FileId } from "./identity.ts";
 
 export type { FileId };
@@ -62,8 +62,48 @@ const requireKnown = (path: string, id: FileId | undefined): FileId => {
 	return id;
 };
 
+/** An identity as text (device:index:creation time), to be stored where another process can read it later. */
+export const idToken = (id: FileId): string => `${id.dev}:${id.ino}:${id.birthtimeNs}`;
+
+/** The identity a token names, or undefined when the text is no token. */
+export const parseIdToken = (token: string): FileId | undefined => {
+	const match = /^(\d+):(\d+):(-?\d+)$/.exec(token);
+	if (match === null) return undefined;
+	return { dev: BigInt(match[1] as string), ino: BigInt(match[2] as string), birthtimeNs: BigInt(match[3] as string) };
+};
+
 export class OwnedFiles {
 	private readonly entries = new Map<string, FileId>();
+
+	/** The token of the identity recorded for `path`, or undefined when `path` is not recorded. */
+	tokenOf(path: string): string | undefined {
+		const id = this.entries.get(path);
+		return id === undefined ? undefined : idToken(id);
+	}
+
+	/** True when `path` is recorded. */
+	has(path: string): boolean {
+		return this.entries.has(path);
+	}
+
+	/**
+	 * Records a file made by an earlier call or process (possibly a dead one) from the token its maker stored; whether
+	 * the path still names that file is decided when the file is taken away, which re-reads the identity. A token that is no token is refused.
+	 */
+	adoptToken(path: string, token: string): void {
+		const id = parseIdToken(token);
+		if (id === undefined) throw new Error(`${path}: not an identity token`);
+		this.entries.set(path, requireKnown(path, id));
+	}
+
+	/** Renames the recorded file `from` to `to` (replacing a file there, as rename does); the record moves with it, the identity is the file's own. */
+	async rename(from: string, to: string): Promise<void> {
+		const id = this.entries.get(from);
+		if (id === undefined) throw new Error(`${from} was not created by this run`);
+		await rename(from, to);
+		this.entries.delete(from);
+		this.entries.set(to, id);
+	}
 
 	/**
 	 * Creates `path` exclusively and records its identity. An existing file is refused (EEXIST) and not recorded, so a
@@ -181,7 +221,36 @@ export class OwnedDir {
 
 	/** The identity of this directory as text (device:index:creation time), to be stored where another process can read it. */
 	get token(): string {
-		return `${this.id.dev}:${this.id.ino}:${this.id.birthtimeNs}`;
+		return idToken(this.id);
+	}
+
+	/** Makes the directory `path` itself (its parent must exist; an existing one is refused, EEXIST) and records its identity. */
+	static async create(path: string): Promise<OwnedDir> {
+		await mkdir(path);
+		const id = await identityAt(path);
+		if (id === undefined) throw new Error(`${path} vanished right after it was created`);
+		return new OwnedDir(path, requireKnown(path, id));
+	}
+
+	/**
+	 * Removes one thing below this directory that is there now, for a test that takes a part of its own scratch tree away on
+	 * purpose: a file by the identity read just before, a subdirectory with everything in it by the identities read just
+	 * before (as `adoptChildren`, for a tree this run made and wrote itself). It records nothing in this directory, so the
+	 * final cleanup of the directory is not tied to this moment's identities. A path outside this directory is refused.
+	 * Returns what could not be removed.
+	 */
+	async removeBelow(target: string): Promise<string[]> {
+		if (!target.startsWith(this.path + sep)) throw new Error(`${target} is not below ${this.path}`);
+		const stats = await lstat(target, { bigint: true });
+		const id = requireKnown(target, idOfStats(stats));
+		if (!stats.isDirectory()) {
+			const one = new OwnedFiles();
+			await one.adopt(target, id);
+			return (await one.remove(target)) === "left" ? [`${target} now holds something this run did not create; kept`] : [];
+		}
+		const tree = new OwnedDir(target, id);
+		await tree.adoptChildren();
+		return tree.remove();
 	}
 
 	/** The token of a directory this process made with `make`, or undefined for any other path. */
@@ -195,9 +264,8 @@ export class OwnedDir {
 	 * directory to a later run for removal, by the same identity rule as the run that made it: a path alone never does.
 	 */
 	static async reclaim(path: string, token: string): Promise<OwnedDir | undefined> {
-		const match = /^(\d+):(\d+):(-?\d+)$/.exec(token);
-		if (match === null) return undefined;
-		const recorded: FileId = { dev: BigInt(match[1] as string), ino: BigInt(match[2] as string), birthtimeNs: BigInt(match[3] as string) };
+		const recorded = parseIdToken(token);
+		if (recorded === undefined) return undefined;
 		const now = await identityAt(path);
 		if (now === undefined || !sameId(now, recorded)) return undefined;
 		return new OwnedDir(path, requireKnown(path, now));

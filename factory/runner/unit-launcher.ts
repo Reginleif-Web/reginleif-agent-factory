@@ -5,12 +5,14 @@
 // Why a program of its own and not PowerShell: the unit leader is started detached (no console, no dependence on the
 // runner's own job), and Windows PowerShell exits at once without running anything when it has no console.
 import { execFile } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, rm } from 'node:fs/promises';
+import { mkdir, readFile, rename } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { OwnedDir } from '../deploy/owned.ts';
 
 const SOURCE = fileURLToPath(new URL('./unit-launcher.cs', import.meta.url));
 
@@ -54,8 +56,11 @@ async function build(): Promise<string> {
   const target = join(dir, `unit-launcher-${hash}.exe`);
   if (existsSync(target)) return target;
   await mkdir(dir, { recursive: true });
-  // Built under a name of its own and moved into place whole: a runner that starts meanwhile never sees half a file.
-  const partial = join(dir, `unit-launcher-${hash}.${randomUUID()}.tmp.exe`);
+  // Built in a private folder of its own and moved into place whole: a runner that starts meanwhile never sees half a file.
+  // The compiler is this run's own child, so what it leaves in the folder is this run's; the folder and what stays in it
+  // (a failed build) are removed by the identity recorded when it was made.
+  const work = await OwnedDir.make(dir, `build-${hash}-`);
+  const partial = join(work.path, 'unit-launcher.exe');
   try {
     await compile(cscPath(), partial);
     try {
@@ -65,7 +70,7 @@ async function build(): Promise<string> {
       if (!existsSync(target)) throw err;
     }
   } finally {
-    await rm(partial, { force: true }).catch(() => undefined);
+    await work.adoptChildren().then(() => work.remove()).catch(() => undefined);
   }
   return target;
 }

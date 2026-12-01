@@ -38,6 +38,16 @@ const SHELL_ALLOWED: Record<string, string[]> = {
 	"deploy/temporal/setup-schema.sh": ['rm -f "$handover"'], // the password handover file in the container's tmpfs
 	"deploy/postgres/init/99-finish.sh": ['rm -f -- "$PGSERVICEFILE"'],
 	"tests/verify-init.test.ts": ['rm -f -- "\\$PGSERVICEFILE"'], // a regex that checks 99-finish.sh still contains the line above
+	// A command the permission hook is shown and must deny: text handed to a pure function, never run.
+	"tests/adapters-claude-permission.test.ts": ['"rm -rf ."', '"npm test && rm -rf ."', '"rm -rf; curl x"'],
+	// The refusal rules of the worker's Git layer name `--force` and `remove` to refuse them (the argument array is checked, never run).
+	"worker/git/hardening.ts": ['a === "--force"', 'args.includes("remove")'],
+	// The arguments the Git layer must refuse (a test passes them to runGit and expects ForbiddenGitOperation).
+	"tests/worker-git.test.ts": ['["push", "--force", "origin", "task/one"],', '["worktree", "remove", "--force", "x"],'],
+	// The only Git calls that remove: a worktree directory the worker made, asked only after its recorded identity matched
+	// (removeOwnedWorktree), and the pruning of stale records, asked only when every one of them is a worktree the worker recorded
+	// (pruneOwnedRegistrations). Neither takes --force.
+	"worker/git/workspace.ts": ['["worktree", "prune"]', '["worktree", "remove", "--", info.path]'],
 	"tests/interrupted-init.test.ts": [
 		'rm -f "$AF_INIT_DIR"/* && rmdir "$AF_INIT_DIR"',
 		'rm -f ${own.join(" ")} && for d in ${dirs.join(" ")}; do if [ -d "$d" ]; then rmdir "$d" || exit 1; fi; done && cd / && rmdir ${dir}',

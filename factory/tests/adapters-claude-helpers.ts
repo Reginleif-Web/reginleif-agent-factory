@@ -1,12 +1,13 @@
 // Shared test world of the Claude adapter tests: a disposable folder (mkdtemp, removed by `dispose`), an in-memory stand-in
 // for the runner's execution folder, and test programs standing in for `claude`, `rig` and `git`. No real provider
 // program is ever started, and nothing outside the disposable folder is touched.
+import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import type { AgentAdapter, Clock, CommandRunner, StartInput } from "../adapters/api.ts";
 import { createClaudeAdapter, type ClaudeAdapterDeps } from "../adapters/claude/adapter.ts";
+import { disposeScratch, makeScratch } from "./scratch.ts";
 import { parseClaudeSettings, type ClaudeSettings } from "../adapters/claude/settings.ts";
 import type { ExecutionState, ExecutionStore, ExitRecord, LaunchSpec, OutputRead, ProcessIdentity, Read, RunnerLauncher, RunnerMarker, StreamName } from "../adapters/runner-boundary.ts";
 
@@ -173,12 +174,15 @@ export interface World {
 	readonly adapter: AgentAdapter;
 	store(executionId: string): MemoryStore;
 	dispose(): Promise<void>;
+	/** Takes a file or folder of the world's own tree away on purpose (a scenario), by the identity recorded just now; never by a path alone. */
+	take(target: string): Promise<void>;
 }
 
 const GIB = 1024 ** 3;
 
 export async function makeWorld(overrides: Partial<Record<keyof ClaudeSettings, unknown>> = {}): Promise<World> {
-	const root = await fs.mkdtemp(path.join(os.tmpdir(), "claude-adapter-"));
+	const owned = await makeScratch("claude-adapter-");
+	const root = owned.path;
 	const executionsRoot = path.join(root, "executions");
 	const worktree = path.join(root, "worktrees", "task-1");
 	await fs.mkdir(executionsRoot, { recursive: true });
@@ -231,8 +235,9 @@ export async function makeWorld(overrides: Partial<Record<keyof ClaudeSettings, 
 			}
 			return existing;
 		},
-		dispose: async () => {
-			await fs.rm(root, { recursive: true, force: true });
+		dispose: () => disposeScratch(owned),
+		take: async (target) => {
+			assert.deepEqual(await owned.removeBelow(target), []);
 		},
 	};
 	const deps: ClaudeAdapterDeps = {

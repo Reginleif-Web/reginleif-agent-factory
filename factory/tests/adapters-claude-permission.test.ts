@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -13,6 +12,7 @@ import type { Right, RunRole } from "../adapters/api.ts";
 import { decide, isInside, parseCommand } from "../adapters/claude/permission.ts";
 import { parseProfile, runHook } from "../adapters/claude/permission-hook.ts";
 import { buildProfile, type ClaudeProfile } from "../adapters/claude/profile.ts";
+import { disposeScratch, makeScratch } from "./scratch.ts";
 
 interface Place {
 	readonly root: string;
@@ -23,13 +23,14 @@ interface Place {
 }
 
 const withPlace = async (run: (place: Place) => Promise<void>): Promise<void> => {
-	const root = await fs.mkdtemp(path.join(os.tmpdir(), "claude-hook-"));
+	const owned = await makeScratch("claude-hook-");
+	const root = owned.path;
 	try {
 		const place: Place = { root, worktree: path.join(root, "wt"), taskDir: path.join(root, "executions", "exec-1", "claude"), executions: path.join(root, "executions"), outside: path.join(root, "outside") };
 		await Promise.all([fs.mkdir(place.worktree, { recursive: true }), fs.mkdir(place.taskDir, { recursive: true }), fs.mkdir(place.outside, { recursive: true })]);
 		await run(place);
 	} finally {
-		await fs.rm(root, { recursive: true, force: true });
+		await disposeScratch(owned);
 	}
 };
 

@@ -31,7 +31,7 @@ test("claude.executable: the program must be at the configured path and answer -
 		world.commands.answers.set("claude --version", { code: 1 });
 		assert.equal((await status("claude.executable")).status, "fail");
 		healthyVersion(world);
-		await fs.rm(world.settings.claudePath);
+		await world.take(world.settings.claudePath);
 		assert.equal((await status("claude.executable")).status, "fail", "a path with no file is a failure");
 		await fs.mkdir(world.settings.claudePath);
 		assert.equal((await status("claude.executable")).status, "fail", "a folder is not a program");
@@ -63,7 +63,7 @@ test("claude.rig-exec: `rig exec list` must answer with a runs list", async () =
 		world.commands.answers.set("rig exec list", { code: 0, stdout: JSON.stringify({ error: { code: "exec-unavailable" } }) });
 		assert.equal((await status("claude.rig-exec")).status, "fail");
 		world.commands.answers.set("rig exec list", { code: 0, stdout: JSON.stringify({ runs: [] }) });
-		await fs.rm(world.settings.rigPath);
+		await world.take(world.settings.rigPath);
 		assert.equal((await status("claude.rig-exec")).status, "fail", "rig missing");
 	});
 });
@@ -136,7 +136,7 @@ test("common.disk: free space must reach disk.minFreeGb; an unreadable volume is
 
 test("common.disk: an executions root that does not exist yet is measured on its nearest existing folder", async () => {
 	await run({}, async (world, status) => {
-		await fs.rm(world.settings.executionsRoot, { recursive: true });
+		await world.take(world.settings.executionsRoot);
 		assert.equal((await status("common.disk")).status, "pass");
 	});
 });
