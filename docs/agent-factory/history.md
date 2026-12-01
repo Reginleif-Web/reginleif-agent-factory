@@ -1,6 +1,6 @@
 # Agent Factory: history and the chronicle
 
-Design, nothing is built. Binding: [architecture.md](architecture.md). Tables: [database.md](database.md). Registry and
+Design, built in phase 4 (calls of the build below). Binding: [architecture.md](architecture.md). Tables: [database.md](database.md). Registry and
 rights: [governance.md](governance.md). Audit: [audit.md](audit.md). Recovery: [recovery.md](recovery.md). "Owner" marks
 the owner's decision, "call" a choice made here, open to veto.
 
@@ -121,7 +121,63 @@ Not a goal of the build, kept as a purpose: institutional memory, stable practic
 model changes, the evolution of the regulation, initiatives, and the gap between the objective history and the
 chronicle. Nothing in the factory is shaped to produce such results.
 
+## How it is built
+
+Calls made in the build, open to veto. The tables and grants are in [database.md](database.md), "History tables".
+
+- **Migration.** `0012_history.sql`: `history_events`, `chronicle_entries` and `history_erase_list`. The kinds, initiator
+  kinds, source tables and erase reasons are check constraints that `F/history/kinds.ts` mirrors; a test fails when the two
+  differ.
+- **References (H2, H5).** A trigger on each source table writes the reference in the transaction of the source row, as the
+  table owner, so a rolled-back source leaves no row and no role that writes a source needs a right on the history. What
+  counts as "of note" is fixed in the triggers and recorded as the first history row (`selection_rule`): a registry
+  decision becoming active or superseded, a regulation version becoming active, superseded or revoked, an audit row with
+  outcome `ok` and action `policy.loosen` or `task.cleanup`, a task event `decision_recorded`, a right grant, its
+  revocation, and a rights suspension. No other audit action is a reference: registry status changes, grants and
+  suspensions already come from their own source tables, the rest is routine. A new action of note is a new migration. A
+  reference holds no text (a check constraint).
+- **Own kinds.** Written through `F/history/service.ts` only (`tests/history-guard.test.ts` fails on any other insert).
+  `consequence` and `correction` must link an existing event; a link never names the row itself.
+- **Immutability (H4).** A trigger refuses `UPDATE`, `DELETE` and `TRUNCATE` on the three tables for every role, the schema
+  owner included. The one exception is the erase function, which sets a transaction-local setting naming the row; the
+  trigger then allows a change that blanks the text and sets the tombstone, and nothing else.
+- **Secret scan and size cap (b, c).** `F/lib/secret-scan.ts` is the one list of patterns; the registry and the audit take
+  it when their own write paths are next touched (they have no scan today). A refusal names the pattern, never the text,
+  and leaves one audit row (`history.write`, `chronicle.write`, outcome `denied`). The cap is the setting
+  `history.maxEntryBytes`, counted in bytes, default 8192 while the owner has not set it (the documents give no
+  number); once set, a trigger holds it for every writer of the two tables, as `registry.clauseMaxBytes` does.
+- **Read and write route.** `GET /history/events`, `GET /history/chronicle` (owner, reader, registry), `POST
+  /history/events`, `POST /history/chronicle` (owner, registry); [api.md](api.md), "History and chronicle". The initiator or
+  author is the authenticated principal: `human` for the owner, `agent` for the `registry` token (its run, else the
+  token). The selection rule may be written by the owner only. The relay and device sessions do not read it.
+- **Erase.** `POST /history/erase`, owner token only, second press (D23). It calls `af_history_erase`, which is granted
+  to `af_api` alone: not to `af_control`, `af_reader` or any role of an agent, and no right of the rights tables names it.
+  It refuses a source reference (nothing to blank), a reason other than `secret` or `personal_data`, and writes the
+  tombstone, the erase event (`human`, the owner, linked to the erased row; no text) and the erase-list row in one
+  transaction with an audit row `history.erase`.
+- **Restore.** `F/history/erase-list.ts` reads the list and applies it with `af_history_blank` (the schema owner only),
+  idempotently, keeping an entry whose row the loaded backup does not hold. The list to apply is the newest one, not the
+  one inside an old backup: wiring that choice into the restore command is part of the restore tooling
+  ([recovery.md](recovery.md)).
+
+## Proving checks
+
+Each is a test that fails on the old code. Names are the files in `F/tests/`.
+
+| Check | What it proves |
+|---|---|
+| `history-immutable` (`m0012-history`) | UPDATE, DELETE, TRUNCATE and a forged tombstone are refused for `af_api`, `af_control`, `af_backup` and the schema owner, on both spaces; `af_reader` holds no right |
+| `history-same-transaction` (`m0012-history`) | each of the eight source kinds gets its reference in the source transaction, a rolled-back source leaves none, an ordinary row of the same table leaves none, and a reference carries no text |
+| `history-secret-scan` (`secret-scan-unit`, `history-service-unit`, `history-api`) | every pattern finds its sample, ordinary text passes, a secret is refused with 422 on both write routes, leaves no row and no spent idempotency key, one audit row without the text |
+| `history-size-cap` (`history-service-unit`, `history-api`, `m0012-history`) | a text above the cap is refused whole, counted in bytes, at the default, at the owner's setting, and in the database for every writer |
+| `history-erase` (`history-api`, `m0012-history`) | only `secret` and `personal_data`; the second press; text blanked and nothing of it readable; tombstone, erase event, erase-list row and audit row; a source reference and an unknown row refused; the function is granted to `af_api` alone; the list re-applies on a restore |
+| `history-read-route` (`history-api`) | the roles of each route, the initiator taken from the token, every chronicle entry marked as opinion, one cursor per space |
+| `history-isolation` (`history-guard`, `m0012-history`) | no registry search table holds history text; the registry, rights, control, relay and workflow code never import the history |
+
+Not built here: the counter of rows and bytes per space is the repository's `counters()` and has no route yet; the shared
+scan is not yet called by the registry and audit writers; the restore command does not yet call the erase list.
+
 ## Phase
 
 Phase 4, before the first agent works without a task of the owner (see [modules.md](modules.md), Phase 4). Migration
-numbers are assigned there.
+0012; the migrations planned after it in [modules.md](modules.md) take the next free numbers when built.

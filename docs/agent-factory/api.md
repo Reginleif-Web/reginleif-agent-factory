@@ -232,7 +232,23 @@ also shows its number (`DEC-00042`), accepted in `GET /registry/records/{id}` as
 
 Role `registry`: search, open an inquiry, give a verdict, ask the gate, propose a draft or a draft version; nothing else.
 It never activates, revokes or supersedes. A press is recorded only through the relay role. Orchestrator writes
-(precedents, drafts) come from the Control Worker's service account and carry the run id.
+(precedents, drafts) come from the Control Worker's service account and carry the run id. The history below is the one
+other thing the `registry` token reaches: the agents of the factory are its readers and writers (H9), and the token is the
+only one an agent holds.
+
+### History and chronicle
+
+Design: [history.md](history.md); tables: [database.md](database.md), History tables. A separate read route: nothing here
+is part of the registry search, and nothing is put into an agent's rules, profile or session start (rule (a)). Paths are a
+call, open to veto. Both spaces are streams with their own cursor (Pagination); the relay and device sessions do not read them.
+
+| Method and path | Role | Answer |
+|---|---|---|
+| `GET /history/events` | O R G | Rows of the history; filters `kind`, `initiator_kind`, `initiator_id`, `related_to` (an event id whose links include it), `limit`, `cursor`. A source reference carries `source_type` and `source_id`, never text. An erased row has `rationale` null and the tombstone. |
+| `GET /history/chronicle` | O R G | Entries of the chronicle; filters `author_kind`, `author_id`, `linked_to`, `limit`, `cursor`. Every entry has `marking: "opinion"`. |
+| `POST /history/events` | O G | One row of an own kind, a `consequence`, a `correction` (these two link an existing event) or the `selection_rule` (the owner only). 201. The initiator is the token: `human` for the owner, `agent` for the registry token. A source kind and `erase` are never written here. Refused `422 secret_detected` (the secret scan, rule (b)) and `422 history_too_large` (the size cap `history.maxEntryBytes`, rule (c)): nothing is written, and one audit row `history.write` with outcome `denied` names the pattern, not the text. |
+| `POST /history/chronicle` | O G | One entry, optionally linked to history events. 201. The same scan, cap and audit (`chronicle.write`). |
+| `POST /history/erase` | O | The emergency erase, a dangerous operation (D23): two presses, `409 confirmation_required` first. Body `table`, `id`, `reason` (`secret` or `personal_data`; anything else is `422`). Blanks the text of one row or entry and leaves the tombstone; writes the erase event and the erase-list row; audited as `history.erase`. A source reference holds no text and is `422`; an erased row answers with its tombstone. Never an agent's: no other role is on the route and no right can be granted. |
 
 ### Roles and rights
 
@@ -541,6 +557,12 @@ Hidden columns are named in each entry; `commit_xid` is hidden on every stream r
   target_id|null, outcome, details: json, created_at, device_session_id|null`. Hidden: `request_hash`.
 - **Readiness** (`GET /system/ready`): `{postgres, temporal, outbox_lag_seconds: number, oldest_pending_outbox_at: ts|null,
   artifact_volume: {used: int, free: int}}`, each of the first two `{ok: bool, detail: string}`.
+- **HistoryEvent** (`history_events`, stream): `id, seq, occurred_at, initiator_kind: E(agent, role, human, system),
+  initiator_id, kind, rationale|null, related_event_ids: uuid[], source_type|null, source_id|null, erased_at|null,
+  erased_by|null, erase_reason|null`. `rationale` is null for a source reference and for an erased row. Hidden: `commit_xid`.
+- **ChronicleEntry** (`chronicle_entries`, stream): `id, seq, author_kind, author_id, created_at, text|null,
+  linked_event_ids: uuid[], marking: "opinion", erased_at|null, erased_by|null, erase_reason|null`. `marking` is on every
+  entry, so no reader takes one for a rule (history.md rule (a)). Hidden: `commit_xid`.
 
 ### Requests
 
@@ -599,6 +621,11 @@ the writable columns and `If-Match`. Required fields are the table's `not null` 
   `409 press_replayed` otherwise.
 - **RegulationCreate**: `{clauses: json, basis_version_id?: uuid}`; answers 201 RegulationVersion with `conflict_report`.
   **Activate** and **Revoke** take no body (second press) and answer 200 RegulationVersion.
+- **HistoryEventCreate**: `{kind: E(own kinds, consequence, correction, selection_rule), rationale: string, related_event_ids?:
+  uuid[]}`; answers 201 HistoryEvent. **ChronicleCreate**: `{text: string, linked_event_ids?: uuid[]}`; answers 201
+  ChronicleEntry. The initiator and the author come from the token, never from the body. **HistoryErase**: `{table:
+  E(history_events, chronicle_entries), id: uuid, reason: E(secret, personal_data)}`; answers 200 `{table, id, reason,
+  erased_by, erased_at}` after the second press.
 - **RightCheck**: `{action, target, run_id?, session_id?, task_id?}` (one of `run_id`, `session_id`); answers 200 `{allowed:
   bool, source: "role"|"record"|"grant"|"refused"|"none", ref?: string (record number or grant id), reason?: string}`.
   **RightRequestCreate**: `{run_id?, session_id?, action, target, reason, tried}`; answers 200 as RightCheck, or 202 `{id,
@@ -646,6 +673,7 @@ Every route of the table `openapi-questions` lists (request and response). `L` i
 | Roles: `GET /roles` L, `/{id}`, `GET /tasks/{id}/participants` | filters | Page of Role; 200 Role; Page of Participant |
 | Rights: check, requests (`POST`, `GET` L, `GET /{id}`, `/answer`), grants L and `/revoke`, suspensions L, `/{id}`, `/restore` | RightCheck, RightRequestCreate, RightAnswerCreate, GrantRevoke, SuspensionRestore | as under Requests; Page of RightRequest, RightGrant, RightsSuspension |
 | Personnel: positions, profiles, assessments, incidents, measures (all `GET` L and one), `POST` incidents, measures, restore, chief-engineer, `DELETE` chief-engineer, `PUT /personnel/mode` | IncidentCreate, MeasureCreate, ChiefEngineer, Mode | Page of Position, Profile, Assessment, Incident, Measure; 200 or 201 as under Requests |
+| History: `GET /history/events` L, `GET /history/chronicle` L, `POST /history/events`, `POST /history/chronicle`, `POST /history/erase` | HistoryEventCreate, ChronicleCreate, HistoryErase | StreamPage of HistoryEvent, StreamPage of ChronicleEntry; 201 HistoryEvent, 201 ChronicleEntry; 200 `{table, id, reason, erased_by, erased_at}` or `409 confirmation_required` |
 | System: `GET /system/ready`, `GET /system/audit` | filters | 200 Readiness; StreamPage of Audit entry |
 
 ## Idempotency
@@ -685,6 +713,7 @@ Every error is `application/problem+json` with `type`, `title`, `status`, `code`
 | `machine_mismatch`, `machine_conflict` | 409 | A worker registers a `machine_id` other than the one it is bound to; or registers one that another worker already holds. |
 | `checksum_mismatch`, `payload_too_large` | 422, 413 | Upload checks. |
 | `guard_conflict` | 409 | A draft record, regulation version or `permission` record conflicts with the list of guards in "Order of authority" ([governance.md](governance.md)); refused also for the owner. |
+| `secret_detected`, `history_too_large` | 422 | A write to the history or the chronicle whose text holds a secret by the shared scan (the body names no text), or is above `history.maxEntryBytes`; nothing is written or cut. |
 | `right_invalid` | 422 | A right (in a role or a `permission` record) that is not a valid structure: action, target and conditions against the schema, or free text. |
 | `grant_refused` | 409 | A grant answer the code check refuses (no covering clause, on the owner's list, wider than the request, for the chief engineer's own run); the code records `refuse` with the failed check, and the owner is not called (only a request on the owner's list is `call_owner` by the code). The owner's own grant is not checked for a clause. |
 | `request_closed` | 409 | An answer to a request already answered, a restore of a suspension already restored, a result for a poll answer request already decided differently, or a request for a task or session that has ended. |
@@ -760,7 +789,8 @@ Every error is `application/problem+json` with `type`, `title`, `status`, `code`
 An agent process receives no API token of the roles owner, worker, relay or reader: only the worker and the owner's
 clients hold those, and the worker never passes them into the agent's environment. The one token an agent may hold is
 `registry`, bound to its session or run (search, inquiry, verdict, gate, draft, the rights check and a right request for
-its own run; security.md T5); it can never activate, revoke or supersede a record, change a regulation version or a
+its own run, and the reading and writing of the history and the chronicle; security.md T5); it can never erase a row or
+an entry (`POST /history/erase` is the owner's alone), write the selection rule, activate, revoke or supersede a record, change a regulation version or a
 role, answer a request, grant or revoke, write or restore a suspension, post a poll result or a result of a poll answer
 request (those are the `hub` token's alone), record a press, or write or read a fact, profile draft, assessment, incident or
 measure ([personnel.md](personnel.md)), and it reaches no robot route (Robotics): no stop, lease, assignment, command,

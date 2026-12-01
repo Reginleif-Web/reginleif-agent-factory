@@ -3,6 +3,7 @@ import { agentRepo } from "./agents.ts";
 import { auditRepo } from "./audit.ts";
 import { confirmationRepo, decisionRepo, idempotencyKeyRepo, outboxRepo, taskEventRepo } from "./decisions.ts";
 import { conversationRepo, deviceRepo, deviceSessionRepo, messageRepo, notificationRepo, pollAnswerRequestRepo, pollRepo } from "./client.ts";
+import { historyRepo } from "./history.ts";
 import { ownerRepo } from "./owners.ts";
 import { policyRepo } from "./policies.ts";
 import { projectRepo } from "./projects.ts";
@@ -46,6 +47,7 @@ type RepoParts = {
 	rightAnswers: ReturnType<typeof rightAnswerRepo>;
 	rightGrants: ReturnType<typeof rightGrantRepo>;
 	rightsSuspensions: ReturnType<typeof rightsSuspensionRepo>;
+	history: ReturnType<typeof historyRepo>;
 };
 
 export type Repo = RepoParts & { transaction<T>(operation: (transactionRepo: RepoParts) => Promise<T>): Promise<T> };
@@ -81,6 +83,7 @@ export const createRepo = (db: PostgresJsDatabase<any>): Repo => ({
 	rightAnswers: rightAnswerRepo(db),
 	rightGrants: rightGrantRepo(db),
 	rightsSuspensions: rightsSuspensionRepo(db),
+	history: historyRepo(db),
 	transaction: <T>(operation: (transactionRepo: RepoParts) => Promise<T>): Promise<T> =>
 		db.transaction((tx) => operation(createRepo(tx))),
 });

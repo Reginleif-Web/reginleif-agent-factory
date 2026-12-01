@@ -244,6 +244,7 @@ the other to be reachable).
 | REJECT, CANCEL and force-close of a task | closes a task for good (D7, D21, D23) |
 | `personnel.mode` set to `enforce` | measures of levels 3 to 6 then take effect; a second press, and `calibration_missing` refuses it before calibration (D23, D32) |
 | Appointing or removing the chief engineer, changing the replacement procedure | a second press; the procedure approved beforehand is the only way a replacement runs without the owner (D23, D32) |
+| Emergency erase of the text of a history row or chronicle entry (history.md) | the only change to an immutable row and not undoable; the owner's alone, never granted to an agent or role, the chief engineer included; two presses (D23), only for `secret` or `personal_data` |
 | The owner's part of publications and deletions of data, with a record or a grant | the second press stays (G7, D23); the split is in governance.md Rights (G15), what it does not name is the owner's |
 
 REJECT, CANCEL, force-close and the owner's part of publications and deletions always take two presses (D23). PAUSE takes one: it only stops new work and

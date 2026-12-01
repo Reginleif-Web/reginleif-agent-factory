@@ -87,6 +87,8 @@ const owner = ['owner'] as const;
 const readers = ['owner', 'reader', 'relay'] as const;
 const clientReaders = ['owner', 'reader', 'device'] as const;
 const workers = ['worker:own_runs'] as const;
+const historyReaders = ['owner', 'reader', 'registry'] as const;
+const historyWriters = ['owner', 'registry'] as const;
 const entries: Input[] = [
   { method: 'GET', path: '/projects', roles: readers, responses: { 200: pageSchema(projectSchema) } },
   { method: 'POST', path: '/projects', roles: owner, request: projectCreateSchema, responses: { 201: projectSchema } },
@@ -254,6 +256,13 @@ const entries: Input[] = [
   { method: 'POST', path: '/robots/{id}/reports', roles: ['robot:own_id'], errors: { 409: ['command_stale', 'command_replayed'] } },
   { method: 'GET', path: '/robots/{id}/commands', roles: ['robot:own_id'] },
   { method: 'POST', path: '/robots/{id}/challenges', roles: ['robot:own_id'], errors: { 409: ['heartbeat_stale'] } },
+  // history.md: a separate read route, never part of the registry search; relay and device sessions do not read it (H9: the readers are
+  // the agents of the factory, whose one token is `registry`, and the owner). Writes take the initiator from the token.
+  { method: 'GET', path: '/history/events', roles: historyReaders },
+  { method: 'GET', path: '/history/chronicle', roles: historyReaders },
+  { method: 'POST', path: '/history/events', roles: historyWriters, errors: { 422: ['secret_detected', 'history_too_large'] } },
+  { method: 'POST', path: '/history/chronicle', roles: historyWriters, errors: { 422: ['secret_detected', 'history_too_large'] } },
+  { method: 'POST', path: '/history/erase', roles: owner, errors: { 404: ['not_found'] } },
   { method: 'GET', path: '/system/health', roles: ['none'], responses: { 200: z.strictObject({ status: z.string() }) } },
   { method: 'GET', path: '/system/ready', roles: readers },
   { method: 'GET', path: '/system/metrics', roles: readers, responses: { 200: 'text' } },
@@ -276,8 +285,10 @@ const queryParameters: Readonly<Record<string, readonly string[]>> = {
   '/personnel/assessments': ['agent_id', 'position_id', 'after'],
   '/personnel/incidents': ['agent_id', 'class', 'state'], '/personnel/measures': ['agent_id', 'level', 'state'],
   '/system/audit': ['actor_id', 'action', 'target_id'],
+  '/history/events': ['kind', 'initiator_kind', 'initiator_id', 'related_to'],
+  '/history/chronicle': ['author_kind', 'author_id', 'linked_to'],
 };
-const cursorStreams = new Set(['/tasks/{id}/events', '/events/stream', '/conversations/{id}/messages', '/system/audit', '/notifications']);
+const cursorStreams = new Set(['/tasks/{id}/events', '/events/stream', '/conversations/{id}/messages', '/system/audit', '/notifications', '/history/events', '/history/chronicle']);
 const secondPress = new Set([
   'PUT /projects/{id}/policy', 'POST /tasks/{id}/publish', 'POST /tasks/{id}/cleanup',
   'POST /devices', 'POST /system/stop-all', 'POST /conversations/{id}/polls/{poll_id}/answer', 'POST /regulation/versions/{id}/activate',
@@ -286,7 +297,7 @@ const secondPress = new Set([
   'POST /robot-start-confirmations', 'POST /robots/{id}/release',
   'PATCH /robot-zones/{id}',
   'POST /tasks/{id}/reject', 'POST /tasks/{id}/cancel', 'POST /tasks/{id}/force-close',
-  'POST /registry/drafts/{id}/confirm', 'POST /rights/requests/{id}/answer',
+  'POST /registry/drafts/{id}/confirm', 'POST /rights/requests/{id}/answer', 'POST /history/erase',
 ]);
 const secondPressCases: Record<string, NonNullable<Route['secondPress']>> = {
   'PUT /projects/{id}/policy': 'policy-loosening',
@@ -297,7 +308,7 @@ const secondPressCases: Record<string, NonNullable<Route['secondPress']>> = {
   'PATCH /robot-zones/{id}': 'zone-change',
   'POST /robots/{id}/release': 'robot-release',
 };
-const lists = new Set(['/projects', '/tasks', '/tasks/{id}/revisions', '/tasks/{id}/runs', '/tasks/{id}/events', '/tasks/{id}/artifacts', '/tasks/{id}/reviews', '/tasks/{id}/decisions', '/agents', '/workers', '/tokens', '/notifications', '/devices', '/devices/{id}/sessions', '/conversations', '/conversations/{id}/messages', '/hub/poll-answers', '/hub/polls', '/registry/search', '/registry/records', '/registry/drafts', '/regulation/versions', '/roles', '/tasks/{id}/participants', '/rights/requests', '/rights/grants', '/rights/suspensions', '/personnel/positions', '/personnel/profiles', '/personnel/assessments', '/personnel/incidents', '/personnel/measures', '/robots', '/robots/{id}/configurations', '/robots/{id}/leases', '/robot-zones', '/unattended-policies', '/robot-skills', '/robots/{id}/maintenance', '/inventory', '/robot-experiments', '/robot-stages', '/system/audit']);
+const lists = new Set(['/projects', '/tasks', '/tasks/{id}/revisions', '/tasks/{id}/runs', '/tasks/{id}/events', '/tasks/{id}/artifacts', '/tasks/{id}/reviews', '/tasks/{id}/decisions', '/agents', '/workers', '/tokens', '/notifications', '/devices', '/devices/{id}/sessions', '/conversations', '/conversations/{id}/messages', '/hub/poll-answers', '/hub/polls', '/registry/search', '/registry/records', '/registry/drafts', '/regulation/versions', '/roles', '/tasks/{id}/participants', '/rights/requests', '/rights/grants', '/rights/suspensions', '/personnel/positions', '/personnel/profiles', '/personnel/assessments', '/personnel/incidents', '/personnel/measures', '/robots', '/robots/{id}/configurations', '/robots/{id}/leases', '/robot-zones', '/unattended-policies', '/robot-skills', '/robots/{id}/maintenance', '/inventory', '/robot-experiments', '/robot-stages', '/system/audit', '/history/events', '/history/chronicle']);
 
 type Shape = { request?: Body; requestOptional?: boolean; responses: Route['responses'] };
 const shapes: Record<string, Shape> = {};
@@ -351,6 +362,9 @@ for (const [path,body] of [['positions',R.Position],['profiles',R.Profile],['ass
 get('/personnel/positions/{id}',R.Position); get('/personnel/profiles/{agent_id}',R.Profile); get('/personnel/assessments/{id}',R.Assessment); get('/personnel/incidents/{id}',R.Incident); get('/personnel/measures/{id}',R.Measure);
 shape('POST /personnel/incidents',{200:R.Incident,201:R.Incident},Q.IncidentCreate); action('POST','/personnel/measures',201,R.Measure,Q.MeasureCreate); action('POST','/personnel/measures/{id}/restore',200,R.Measure);
 action('POST','/personnel/chief-engineer',201,R.PositionAssignment,Q.ChiefEngineer); action('DELETE','/personnel/chief-engineer',200,R.PositionAssignment); action('PUT','/personnel/mode',200,Q.Mode,Q.Mode);
+stream('/history/events',R.HistoryEvent); stream('/history/chronicle',R.ChronicleEntry);
+action('POST','/history/events',201,R.HistoryEvent,Q.HistoryEventCreate); action('POST','/history/chronicle',201,R.ChronicleEntry,Q.ChronicleCreate);
+action('POST','/history/erase',200,Q.HistoryErased,Q.HistoryErase);
 get('/system/ready',R.Readiness); stream('/system/audit',R.AuditEntry); get('/openapi.json',z.json());
 
 function toRoute(entry: Input): Route {

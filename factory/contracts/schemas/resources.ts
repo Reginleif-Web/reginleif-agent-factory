@@ -54,3 +54,9 @@ export const Profile = row({agent_id:u, versions:z.array(AgentVersion), position
 export const Assessment = row({id:u, agent_id:u, agent_version_id:u, position_id:nu, period_start:t, period_end:t, weights:j, criteria:j, total:z.number(), category:s, evaluator_provider:s, mode:s, created_at:t});
 export const Incident = row({id:u, agent_id:u, agent_version_id:u, task_id:nu, run_id:nu, event_key:s, class:s, clause_id:nu, evidence:j, classified_by:s, agent_explanation_id:nu, reaction:ns, suspension_id:nu, status:s, created_at:t, status_changed_at:t});
 export const Measure = row({id:u, incident_id:u, agent_id:u, level:i, clause_id:u, evidence:j, circumstances:s, consequences:s, corrective_action_id:nu, qualification_review_id:nu, effect:j, term_until:nt, restore_condition:ns, decided_by:s, state:z.enum(['proposed','applied','ended']), created_at:t, applied_at:nt, ended_at:nt});
+// history.md: a row of the history; `rationale` is null for a source reference (H2) and for an erased row (tombstone fields set).
+const initiatorKind = z.enum(['agent','role','human','system']);
+export const HistoryEvent = row({id:u, seq:i, occurred_at:t, initiator_kind:initiatorKind, initiator_id:s, kind:s, rationale:ns, related_event_ids:z.array(u), source_type:ns, source_id:nu, erased_at:nt, erased_by:ns, erase_reason:ns});
+// Rule (a): every chronicle entry comes back marked as opinion, never as a rule.
+export const ChronicleEntry = row({id:u, seq:i, author_kind:initiatorKind, author_id:s, created_at:t, text:ns, linked_event_ids:z.array(u), marking:z.literal('opinion'), erased_at:nt, erased_by:ns, erase_reason:ns});
+

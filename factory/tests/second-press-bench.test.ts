@@ -84,6 +84,12 @@ async function fixture(route: Route): Promise<Fixture> {
   if (routeKey === 'POST /tasks/{id}/cleanup') return { path: `/tasks/${await task('ACCEPTED')}/cleanup?dry_run=false&force=true` };
   if (routeKey === 'POST /devices') return { path: '/devices', body: { name: 'Bench device', platform: 'android' } };
   if (routeKey === 'POST /system/stop-all') return { path: '/system/stop-all' };
+  if (routeKey === 'POST /history/erase') {
+    // A row with text that leaked: the emergency erasure blanks it behind the second press (history.md).
+    const row = randomUUID();
+    await sql`INSERT INTO history_events (id, initiator_kind, initiator_id, kind, rationale) VALUES (${row}, 'agent', 'fixture', 'own_initiative', 'text that must go')`;
+    return { path: '/history/erase', body: { table: 'history_events', id: row, reason: 'secret' } };
+  }
   if (routeKey === 'POST /rights/requests/{id}/answer') {
     // A request waiting for the owner: the code step has already called the owner.
     const taskId = await task(), agent = randomUUID(), run = randomUUID(), request = randomUUID();
