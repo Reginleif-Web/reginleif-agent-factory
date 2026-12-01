@@ -17,12 +17,27 @@
  * (`GitPolicy.remotes`), never the repository's `remote.*.url`. Attributes cannot run a program without a config key
  * naming one, so with the allowlist enforced and the user/system config off they are inert; system and global attributes
  * files are switched off as well. The hardening flags below stay as a second layer.
- * Residual limit: the check runs at invocation; an agent still running while the worker runs Git could race it. The
- * worker runs its Git only after the agent run has ended.
+ *
+ * The check runs at invocation, and the repository's shared config, hooks folder and attributes belong to every worktree of
+ * it: an agent that is alive in task A's worktree can rewrite them after the check and before the call of task B, however
+ * the gate (worker/git-gate.ts) treats B's own worktree. So the check is not what keeps the call safe; the invocation is:
+ *   - every call carries the command-line settings of every key that runs a program (`INERT_GIT_CONFIG`, last scope Git
+ *     reads), the attributes that would select a driver are pinned to an empty tree (`attributesPin`), and every `diff`
+ *     the worker makes passes `--no-ext-diff --no-textconv`; aliases never shadow a built-in command;
+ *   - a call that touches the network or carries a secret (`push`, `ls-remote`) goes through `runRemoteGit`, which reads NO
+ *     repository config at all: it runs in a shell repository only the worker writes (`sealedShell`), with the objects of
+ *     the repository as alternates, so a redirected URL, proxy, helper, hook or SSH command of the repository never applies,
+ *     and `runGit` refuses those subcommands outright;
+ *   - the secret exists only in the environment of that one child.
+ * What no command-line setting can cover is a driver named in `$GIT_DIR/info/attributes` (shared, in the repository's own
+ * `.git`, outside every agent's writable roots) together with a `filter.*` key: it would run with the worker's rights but
+ * with no secret in its environment (security.md T18 names it).
  */
 import { spawn } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+
+import { attributesPin, inertGitArgs, type ObjectFormat } from "../../lib/git-inert.ts";
 
 /**
  * Error codes of the Git layer. `retry` is the class of temporal.md "Retry classes" the activity layer maps to:
@@ -116,22 +131,9 @@ export function hardenedEnv(credential: GitCredential | null = null, base: NodeJ
 	return env;
 }
 
-/** `-c` overrides that no repository config can undo. */
+/** `-c` overrides that no repository config can undo (lib/git-inert.ts holds the one list). */
 function hardeningFlags(safeDirectories: readonly string[]): string[] {
-	const flags = [
-		"--no-pager",
-		"--literal-pathspecs",
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-		"-c", "core.pager=cat",
-		"-c", "core.askPass=",
-		"-c", "core.sshCommand=ssh -o BatchMode=yes",
-		"-c", "protocol.ext.allow=never",
-		"-c", "core.attributesFile=/dev/null",
-		"-c", "gc.auto=0",
-		"-c", "maintenance.auto=false",
-		"-c", "receive.denyCurrentBranch=refuse",
-	];
+	const flags = ["--literal-pathspecs", ...inertGitArgs()];
 	for (const dir of safeDirectories) flags.push("-c", `safe.directory=${dir.replaceAll("\\", "/")}`);
 	return flags;
 }
@@ -165,6 +167,8 @@ export interface GitPolicy {
 	readonly repoRoot: string;
 	/** Remote name -> URL, from the worker's own configuration. The repository's `remote.*.url` is never trusted. */
 	readonly remotes: Readonly<Record<string, string>>;
+	/** A folder only the worker writes (under its own factory root): where the shell repository of `runRemoteGit` lives. */
+	readonly sealRoot: string;
 }
 
 export interface RunGitOptions {
@@ -173,9 +177,19 @@ export interface RunGitOptions {
 	readonly policy: GitPolicy;
 	/** Exit codes besides 0 that are not errors (for example 1 of `show-ref --verify --quiet`). */
 	readonly okCodes?: readonly number[];
-	readonly credential?: GitCredential | null;
 	readonly timeoutMs?: number;
 }
+
+/** Points of a call a test can act at. Production passes none. */
+export interface GitSeams {
+	/** Runs after the config guard passed and before Git starts: where an agent that is still alive rewrites the shared config. */
+	readonly afterCheck?: () => void | Promise<void>;
+}
+
+/** Subcommands that reach a remote. They never run through `runGit` (see `runRemoteGit`). */
+const NETWORK_SUBCOMMANDS = new Set(["push", "ls-remote", "fetch", "pull", "clone", "send-pack", "fetch-pack", "submodule"]);
+
+export const subcommandOf = (args: readonly string[]): string | undefined => args.find((a) => !a.startsWith("-"));
 
 export interface GitResult {
 	readonly code: number;
@@ -186,13 +200,18 @@ export interface GitResult {
 const MAX_OUTPUT = 64 * 1024 * 1024;
 
 /** Runs Git with hardening: `git <flags> <args>`, no shell. Throws GitLayerError(GitFailed) on a not-ok exit code. */
-export async function runGit(args: readonly string[], opts: RunGitOptions): Promise<GitResult> {
+export async function runGit(args: readonly string[], opts: RunGitOptions, seams: GitSeams = {}): Promise<GitResult> {
 	assertAllowedGit(args);
 	for (const a of args) if (a.includes("\0")) throw new GitLayerError("BadInput", "NUL in a Git argument");
+	const sub = subcommandOf(args);
+	if (sub !== undefined && NETWORK_SUBCOMMANDS.has(sub)) {
+		throw new GitLayerError("ForbiddenGitOperation", `git ${sub} reaches a remote: it runs through runRemoteGit, never under the repository's config`, { args: [...args] });
+	}
 	const cwd = path.resolve(opts.cwd);
 	const safe = [cwd, opts.policy.repoRoot];
-	await assertConfigSafe(cwd, opts.policy, safe);
-	const result = await spawnGit(args, cwd, safe, opts.credential ?? null, opts.timeoutMs);
+	const format = await assertConfigSafe(cwd, opts.policy, safe);
+	await seams.afterCheck?.();
+	const result = await spawnGit(args, cwd, safe, { env: attributesPin(format), timeoutMs: opts.timeoutMs });
 	if (result.code !== 0 && !(opts.okCodes ?? []).includes(result.code)) {
 		throw new GitLayerError("GitFailed", `git ${args.slice(0, 2).join(" ")} failed (${result.code}): ${result.stderr.trim().slice(0, 500)}`, { code: result.code });
 	}
@@ -257,10 +276,11 @@ function parseConfigList(stdout: string): { origin: string; key: string; value: 
 /**
  * Refuses to run Git when the repository in use is not the registered one, or its effective repository-local /
  * worktree config holds any key the factory did not write. The two guard commands run with the hardening flags and
- * read config only; neither runs a program a config key names.
+ * read config only; neither runs a program a config key names. Returns the object format of the repository (it names the
+ * empty tree that `attributesPin` needs).
  */
-async function assertConfigSafe(cwd: string, policy: GitPolicy, safe: readonly string[]): Promise<void> {
-	const common = await spawnGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd, safe, null, 30_000);
+async function assertConfigSafe(cwd: string, policy: GitPolicy, safe: readonly string[]): Promise<ObjectFormat> {
+	const common = await spawnGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd, safe, { timeoutMs: 30_000 });
 	if (common.code !== 0) throw new GitLayerError("RepoMissing", `not a Git repository: ${cwd}`);
 	const dotGit = path.join(policy.repoRoot, ".git");
 	const isDir = await fs.lstat(dotGit).then((s) => s.isDirectory(), () => false);
@@ -269,20 +289,32 @@ async function assertConfigSafe(cwd: string, policy: GitPolicy, safe: readonly s
 	if (path.relative(registered, inUse) !== "") {
 		throw new GitLayerError("UnsafeGitConfig", `git directory ${fwd(inUse)} is not the registered repository's (.git redirected)`, { key: ".git", origin: cwd });
 	}
-	const list = await spawnGit(["config", "--list", "--show-origin", "--no-includes", "-z"], cwd, safe, null, 30_000);
+	const list = await spawnGit(["config", "--list", "--show-origin", "--no-includes", "-z"], cwd, safe, { timeoutMs: 30_000 });
 	if (list.code !== 0) throw new GitLayerError("GitFailed", `git config failed (${list.code}): ${list.stderr.trim().slice(0, 500)}`, { code: list.code });
+	let format: ObjectFormat = "sha1";
 	for (const { origin, key, value } of parseConfigList(list.stdout)) {
 		if (!origin.startsWith("file:")) continue; // command line: the worker's own -c and GIT_CONFIG_* entries
 		if (!configKeyAllowed(key, value, policy)) {
 			throw new GitLayerError("UnsafeGitConfig", `agent-writable git config key "${key}" is not allowed (${origin})`, { key, origin });
 		}
+		if (key === "extensions.objectformat" && value === "sha256") format = "sha256";
 	}
+	return format;
+}
+
+interface SpawnOptions {
+	/** Added to the hardened environment (the attribute pin; for a remote call also the object source and the Git directory). */
+	readonly env?: Readonly<Record<string, string>>;
+	/** The push credential: only `runRemoteGit` passes it, so only that one child ever has it. */
+	readonly credential?: GitCredential | null;
+	readonly timeoutMs?: number;
 }
 
 /** One hardened Git child: flags, allowlisted environment, no shell. No config guard (the guard itself uses it). */
-async function spawnGit(args: readonly string[], cwd: string, safeDirectories: readonly string[], credential: GitCredential | null, timeoutMs?: number): Promise<GitResult> {
+async function spawnGit(args: readonly string[], cwd: string, safeDirectories: readonly string[], options: SpawnOptions = {}): Promise<GitResult> {
+	const { timeoutMs } = options;
 	const full = [...hardeningFlags(safeDirectories), ...args];
-	const env = hardenedEnv(credential);
+	const env = { ...hardenedEnv(options.credential ?? null), ...options.env };
 	return await new Promise<GitResult>((resolve, reject) => {
 		const child = spawn("git", full, { cwd, env, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
 		const out: Buffer[] = [];
@@ -304,6 +336,62 @@ async function spawnGit(args: readonly string[], cwd: string, safeDirectories: r
 			resolve({ code: code ?? -1, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
 		});
 	});
+}
+
+// ---- calls that reach a remote -----------------------------------------------------------------------------------
+
+const SHELL_CONFIG = "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = true\n";
+const SHELL_HEAD = "ref: refs/heads/main\n";
+
+/**
+ * The shell repository of the remote calls: an empty bare repository only the worker writes, under its own folder. Its
+ * config is exactly `SHELL_CONFIG`, it has no hooks folder and no attributes, and it holds no objects (a push reads the
+ * repository's objects as alternates, `GIT_ALTERNATE_OBJECT_DIRECTORIES`). Made on first use; the two files are compared
+ * with what they must hold on every use and written again when they differ.
+ */
+async function sealedShell(sealRoot: string): Promise<string> {
+	const shell = path.resolve(sealRoot, "git-shell.git");
+	for (const sub of ["objects/info", "objects/pack", "refs/heads", "refs/tags"]) await fs.mkdir(path.join(shell, sub), { recursive: true });
+	const ensure = async (name: string, text: string): Promise<void> => {
+		const file = path.join(shell, name);
+		const now = await fs.readFile(file, "utf8").catch(() => null);
+		if (now !== text) await fs.writeFile(file, text);
+	};
+	await ensure("config", SHELL_CONFIG);
+	await ensure("HEAD", SHELL_HEAD);
+	return shell;
+}
+
+export interface RemoteGitOptions {
+	/** The repository and the folder of the shell repository. The repository's own config is never read. */
+	readonly policy: GitPolicy;
+	/** The worker's own credential for this remote; the only place it ever reaches a Git child. */
+	readonly credential?: GitCredential | null;
+	readonly okCodes?: readonly number[];
+	readonly timeoutMs?: number;
+}
+
+/**
+ * `push` and `ls-remote` to a URL the worker was configured with. They run in the shell repository (`sealedShell`), not in
+ * the repository or a worktree: Git reads no config of the repository, so a `url.*.insteadOf`, `http.*` proxy, helper,
+ * `core.sshCommand`, hook or `remote.*` key an agent wrote cannot steer the call, whatever the time of its write, and the
+ * credential in this child's environment cannot reach anything but the URL named in the arguments. A push names the commit
+ * by its id (`<sha>:refs/heads/<branch>`), so no local ref is needed.
+ */
+export async function runRemoteGit(args: readonly string[], opts: RemoteGitOptions): Promise<GitResult> {
+	assertAllowedGit(args);
+	for (const a of args) if (a.includes("\0")) throw new GitLayerError("BadInput", "NUL in a Git argument");
+	const sub = subcommandOf(args);
+	if (sub !== "push" && sub !== "ls-remote") throw new GitLayerError("ForbiddenGitOperation", `git ${String(sub)} is not a remote call of the worker`, { args: [...args] });
+	const dotGit = path.join(opts.policy.repoRoot, ".git");
+	if (!(await fs.lstat(dotGit).then((s) => s.isDirectory(), () => false))) throw new GitLayerError("BadInput", "repoRoot must be the repository top-level directory");
+	const shell = await sealedShell(opts.policy.sealRoot);
+	const env = { GIT_DIR: shell, GIT_NO_REPLACE_OBJECTS: "1", GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(await fs.realpath(dotGit), "objects") };
+	const result = await spawnGit(args, shell, [shell], { env, credential: opts.credential ?? null, timeoutMs: opts.timeoutMs });
+	if (result.code !== 0 && !(opts.okCodes ?? []).includes(result.code)) {
+		throw new GitLayerError("GitFailed", `git ${args.slice(0, 2).join(" ")} failed (${result.code}): ${result.stderr.trim().slice(0, 500)}`, { code: result.code });
+	}
+	return result;
 }
 
 // ---- path validation -------------------------------------------------------------------------------------------

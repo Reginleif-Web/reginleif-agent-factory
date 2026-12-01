@@ -1,9 +1,9 @@
 // The raw Git calls of the activities over worker/git (the hardened layer): the repository is found by the URL the server
 // named, the push credential comes from the credential store of the machine and reaches only the one Git process that pushes
-// (worker/git/hardening.ts: `hardenedEnv`), never an agent. Only git-gate.ts holds a `GitOps`.
+// (worker/git/hardening.ts: `runRemoteGit`, which reads no repository config), never an agent. Only git-gate.ts holds a `GitOps`.
 import { join } from "node:path";
 
-import { gitCredentialName, type CredentialStore } from "./credentials.ts";
+import { readGitCredential, type CredentialStore } from "./credentials.ts";
 import { captureBaseline, cleanupWorktree, computeChanges, createWorktree, GitLayerError, publishBranch, resolveInside, type GitCredential, type GitCredentialProvider, type GitLayerPaths } from "./git/index.ts";
 import type { GitOps } from "./git-gate.ts";
 import type { RepositorySetting } from "./settings.ts";
@@ -11,21 +11,7 @@ import type { RepositorySetting } from "./settings.ts";
 /** Git credentials `git:<host>` hold `{"username": ..., "secret": ...}`. A missing one means the remote needs none. */
 export function credentialProvider(store: CredentialStore): GitCredentialProvider {
 	return {
-		async credentialFor(remoteUrl): Promise<GitCredential | null> {
-			let host: string;
-			try {
-				host = new URL(remoteUrl).host;
-			} catch {
-				return null; // a local path or an scp-style address: no stored credential applies
-			}
-			const stored = await store.read(gitCredentialName(host));
-			if (stored === null) return null;
-			const parsed: unknown = JSON.parse(stored);
-			const username = (parsed as { username?: unknown } | null)?.username;
-			const secret = (parsed as { secret?: unknown } | null)?.secret;
-			if (typeof username !== "string" || typeof secret !== "string") throw new Error(`the Git credential for ${host} is not {username, secret}`);
-			return { username, secret };
-		},
+		credentialFor: (remoteUrl): Promise<GitCredential | null> => readGitCredential(store, remoteUrl),
 	};
 }
 
@@ -35,7 +21,7 @@ export function branchUrl(remoteUrl: string, branch: string): string {
 	return /^https?:\/\//u.test(trimmed) ? `${trimmed}/tree/${branch}` : `${trimmed}#refs/heads/${branch}`;
 }
 
-export function createGitOps(options: { readonly repositories: readonly RepositorySetting[]; readonly worktreesRoot: string; readonly credentials: CredentialStore }): GitOps & { branchUrlOf(repoUrl: string, target: string, branch: string): string } {
+export function createGitOps(options: { readonly repositories: readonly RepositorySetting[]; readonly worktreesRoot: string; readonly sealRoot: string; readonly credentials: CredentialStore }): GitOps & { branchUrlOf(repoUrl: string, target: string, branch: string): string } {
 	const provider = credentialProvider(options.credentials);
 	const repo = (repoUrl: string): RepositorySetting => {
 		const found = options.repositories.find((item) => item.url === repoUrl);
@@ -44,7 +30,7 @@ export function createGitOps(options: { readonly repositories: readonly Reposito
 	};
 	const pathsOf = (repoUrl: string): GitLayerPaths => {
 		const item = repo(repoUrl);
-		return { repoRoot: item.path, remotes: item.remotes, worktreesRoot: options.worktreesRoot };
+		return { repoRoot: item.path, remotes: item.remotes, worktreesRoot: options.worktreesRoot, sealRoot: options.sealRoot };
 	};
 	return {
 		worktreePathFor: (key) => join(options.worktreesRoot, key),

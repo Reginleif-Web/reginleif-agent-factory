@@ -8,7 +8,7 @@ import { test } from "node:test";
 import type { CommandRunner } from "../adapters/api.ts";
 import { parseModel } from "../adapters/codex/launch.ts";
 import { buildCodexProfile } from "../adapters/codex/profile.ts";
-import { createGitHubVisibility, githubRepository, remoteAddresses } from "../adapters/codex/repository.ts";
+import { createGitHubVisibility, githubRepository, remoteAddresses, REMOTES_ARGS } from "../adapters/codex/repository.ts";
 import { makeWorld, startInput, WRITE_RIGHT } from "./adapters-codex-helpers.ts";
 
 type Answer = { code: number; stdout?: string; stderr?: string };
@@ -27,6 +27,8 @@ const scripted = (answers: Record<string, Answer>): CommandRunner & { calls: str
 	};
 };
 
+/** The key `scripted` makes of the call that reads the remotes: the inert settings are part of it. */
+const REMOTE_KEY = `git ${REMOTES_ARGS.join(" ")}`;
 const REMOTES = (url: string): string => `origin\t${url} (fetch)\norigin\t${url} (push)\n`;
 
 test("githubRepository reads owner and name from every form of a GitHub address, and from nothing else", () => {
@@ -44,7 +46,7 @@ test("githubRepository reads owner and name from every form of a GitHub address,
 
 test("visibility: private only when every remote is a GitHub repository that GitHub says is private", async () => {
 	const url = "https://github.com/owner/repo.git";
-	const base = { "git remote -v": { code: 0, stdout: REMOTES(url) } };
+	const base = { [REMOTE_KEY]: { code: 0, stdout: REMOTES(url) } };
 	const check = async (answers: Record<string, Answer>, ghPath: string | null = "/bin/gh") => createGitHubVisibility({ commands: scripted(answers), gitPath: "/bin/git", ghPath }).check("/work");
 	const api = "gh api repos/owner/repo --jq .private";
 	assert.equal((await check({ ...base, [api]: { code: 0, stdout: "true\n" } })).visibility, "private");
@@ -53,14 +55,14 @@ test("visibility: private only when every remote is a GitHub repository that Git
 		assert.equal((await check({ ...base, [api]: answer })).visibility, "unknown", JSON.stringify(answer));
 	}
 	assert.equal((await check({ ...base, [api]: { code: 0, stdout: "true" } }, null)).visibility, "unknown", "no gh in the settings");
-	assert.equal((await check({ "git remote -v": { code: 128, stderr: "not a repository" } })).visibility, "unknown");
-	assert.equal((await check({ "git remote -v": { code: 0, stdout: REMOTES("https://gitlab.com/o/r.git") } })).visibility, "unknown", "a host that is not GitHub cannot be read");
-	assert.equal((await check({ "git remote -v": { code: 0, stdout: "" } })).visibility, "private", "no remote: nothing of it is published");
+	assert.equal((await check({ [REMOTE_KEY]: { code: 128, stderr: "not a repository" } })).visibility, "unknown");
+	assert.equal((await check({ [REMOTE_KEY]: { code: 0, stdout: REMOTES("https://gitlab.com/o/r.git") } })).visibility, "unknown", "a host that is not GitHub cannot be read");
+	assert.equal((await check({ [REMOTE_KEY]: { code: 0, stdout: "" } })).visibility, "private", "no remote: nothing of it is published");
 });
 
 test("visibility: one public remote among private ones makes the repository public; a remote that cannot be read never makes it private", async () => {
 	const remotes = "origin\thttps://github.com/o/a.git (fetch)\nfork\thttps://github.com/o/b.git (fetch)\n";
-	const answers = (a: Answer, b: Answer): Record<string, Answer> => ({ "git remote -v": { code: 0, stdout: remotes }, "gh api repos/o/a --jq .private": a, "gh api repos/o/b --jq .private": b });
+	const answers = (a: Answer, b: Answer): Record<string, Answer> => ({ [REMOTE_KEY]: { code: 0, stdout: remotes }, "gh api repos/o/a --jq .private": a, "gh api repos/o/b --jq .private": b });
 	const check = (a: Answer, b: Answer) => createGitHubVisibility({ commands: scripted(answers(a, b)), gitPath: "git", ghPath: "/bin/gh" }).check("/work");
 	assert.equal((await check({ code: 0, stdout: "true" }, { code: 0, stdout: "true" })).visibility, "private");
 	assert.equal((await check({ code: 0, stdout: "true" }, { code: 0, stdout: "false" })).visibility, "public");
@@ -70,7 +72,7 @@ test("visibility: one public remote among private ones makes the repository publ
 
 test("visibility: the answer names the repository, never the address of the remote (it may carry a token)", async () => {
 	const url = "https://user:ghp_secrettoken0123456789abcdef@github.com/owner/repo.git";
-	const commands = scripted({ "git remote -v": { code: 0, stdout: REMOTES(url) }, "gh api repos/owner/repo --jq .private": { code: 0, stdout: "true" } });
+	const commands = scripted({ [REMOTE_KEY]: { code: 0, stdout: REMOTES(url) }, "gh api repos/owner/repo --jq .private": { code: 0, stdout: "true" } });
 	const answer = await createGitHubVisibility({ commands, gitPath: "git", ghPath: "gh" }).check("/work");
 	assert.equal(answer.detail, "owner/repo");
 	assert.ok(!JSON.stringify(commands.calls.slice(1)).includes("ghp_"), "the address is not passed on");

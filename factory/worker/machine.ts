@@ -16,6 +16,7 @@ import { createWorkerApi, type WorkerApi } from "./client.ts";
 import { CREDENTIAL_API_TOKEN, type CredentialStore } from "./credentials.ts";
 import { branchUrl, createGitOps } from "./git-ops.ts";
 import { createGatedGit, createGitGate, type GitOps } from "./git-gate.ts";
+import { createGitHubPullRequests, type PullRequests } from "./pull-requests.ts";
 import type { RecoveryPorts } from "./recovery.ts";
 import { createRafLauncher, createProcessKiller, nodeRafCli, openExecutionStore } from "./runner-wiring.ts";
 import { layoutOf, type FactoryLayout, type WorkerSettings } from "./settings.ts";
@@ -30,6 +31,8 @@ export interface MachinePorts {
 	readonly killer?: ProcessKiller;
 	readonly adapters?: Readonly<Partial<Record<"claude" | "codex", AgentAdapter>>>;
 	readonly gitOps?: GitOps;
+	/** The pull request of a published branch; production opens it with the GitHub command line of the settings. */
+	readonly pullRequests?: PullRequests;
 	readonly table?: ProcessTable;
 	readonly control?: ProcessControl;
 	readonly clock?: Clock;
@@ -149,8 +152,9 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 	const results = ports.results ?? createResultStore(layout.results);
 	const recovery: RecoveryPorts = { open, launcher, table, control, adapters };
 	const gate = createGitGate({ ledger, recovery, wait: ports.wait });
-	const ops = ports.gitOps ?? createGitOps({ repositories: settings.repositories, worktreesRoot: settings.worktreesRoot, credentials: ports.credentials });
+	const ops = ports.gitOps ?? createGitOps({ repositories: settings.repositories, worktreesRoot: settings.worktreesRoot, sealRoot: layout.seal, credentials: ports.credentials });
 	const git = createGatedGit(ops, gate, ledger);
+	const pullRequests = ports.pullRequests ?? createGitHubPullRequests({ ghPath: settings.ghPath, repositories: settings.repositories, credentials: ports.credentials, configDir: layout.gh });
 
 	const capabilities = async (): Promise<Record<string, unknown>> => {
 		const out: Record<string, unknown> = {};
@@ -170,6 +174,7 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 		layout,
 		api,
 		git,
+		pullRequests,
 		gate,
 		ledger,
 		results,
