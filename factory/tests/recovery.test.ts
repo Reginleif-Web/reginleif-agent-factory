@@ -8,38 +8,12 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { backup, type BackupResult } from "../deploy/backup/backup.ts";
 import { restore } from "../deploy/backup/restore.ts";
-import { freePort, findContainer, psql, tryPsql } from "../deploy/lib.ts";
+import { freePort, findContainer, psql, PsqlSession, tryPsql } from "../deploy/lib.ts";
 import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { Cleanups, createTestStack, leftovers, trackedProject, type TestStack } from "./helpers.ts";
 import { createNetwork } from "./owned-docker.ts";
+import { behaviour, PROBES, ROLES, statementsOf } from "./role-probes.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
-
-const ROLES = ["af_migrator", "af_api", "af_control", "af_backup", "af_reader"] as const;
-
-// What each account tries; the answer of each statement is "ok:<output>" or "denied", so two servers can be compared.
-const PROBES: Record<(typeof ROLES)[number], string[]> = {
-	af_migrator: ["SELECT count(*) FROM parent;", "CREATE TABLE probe_m (id int); DROP TABLE probe_m;", "SELECT count(*) FROM pg_extension WHERE extname = 'vector';"],
-	af_api: ["SELECT count(*) FROM parent;", "INSERT INTO parent VALUES (900, 'api'); DELETE FROM parent WHERE id = 900;", "SELECT count(*) FROM child;", "CREATE TABLE probe_a (id int);"],
-	af_control: ["SELECT count(*) FROM child;", "SELECT count(*) FROM parent;", "UPDATE child SET parent_id = parent_id WHERE id = 1;"],
-	af_backup: ["SELECT count(*) FROM parent;", "SELECT count(*) FROM items;", "INSERT INTO parent VALUES (901, 'x');"],
-	af_reader: ["SELECT count(*) FROM parent;", "SELECT count(*) FROM child;", "SET default_transaction_read_only = off; INSERT INTO parent VALUES (902, 'x');"],
-};
-
-const behaviour = async (container: string): Promise<Record<string, string[]>> => {
-	// The accounts are probed side by side (each account's statements stay in order): the probes of different accounts touch
-	// different rows (ids 900, 901, 902) or only read, so they do not depend on each other.
-	const perRole = await Promise.all(
-		ROLES.map(async (role) => {
-			const answers: string[] = [];
-			for (const sql of PROBES[role]) {
-				const answer = await tryPsql(container, role, sql);
-				answers.push(answer.code === 0 ? `ok:${answer.stdout.trim()}` : "denied");
-			}
-			return [role, answers] as const;
-		}),
-	);
-	return Object.fromEntries(perRole);
-};
 
 describe("recovery into a new project", () => {
 	let old: TestStack;
@@ -90,6 +64,39 @@ describe("recovery into a new project", () => {
 		assert.deepEqual(before_.af_backup, ["ok:30", "ok:2", "denied"]);
 		assert.deepEqual(before_.af_reader, ["ok:30", "ok:90", "denied"]);
 		assert.equal(before_.af_migrator?.[2], "ok:1");
+	});
+
+	// The probes of different accounts run side by side, so a count another account takes at any moment must be the same:
+	// after EVERY statement of every probe (a held-open session, the observer asks in between) nothing is visible.
+	// This pins the window deterministically; an INSERT committed before its DELETE shows up here as 31 rows.
+	it("no statement of any probe leaves a change visible to another account, whatever the timing", async () => {
+		const observer = new PsqlSession(old.container, "af_reader");
+		try {
+			for (const role of ROLES) {
+				for (const probe of PROBES[role]) {
+					const session = new PsqlSession(old.container, role);
+					try {
+						let done = "";
+						for (const statement of statementsOf(probe)) {
+							// A SELECT only reads; the rest print nothing, so a one-line sync marks that the statement was processed.
+							if (/^SELECT/i.test(statement)) continue;
+							session.execute(statement);
+							try {
+								await session.query("SELECT 'sync';");
+							} catch {
+								break; // refused: ON_ERROR_STOP ended the session, and its open transaction rolled back
+							}
+							done += `${statement} `;
+							assert.equal(await observer.query("SELECT (SELECT count(*) FROM parent) || '/' || (SELECT count(*) FROM child);"), "30/90", `${role} after: ${done}`);
+						}
+					} finally {
+						await session.close();
+					}
+				}
+			}
+		} finally {
+			await observer.close();
+		}
 	});
 
 	it("restores into a new project, verified, and every account behaves as before", async () => {
