@@ -11,6 +11,12 @@ import sys
 import tempfile
 import unittest
 
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[4] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
+
 SCRIPT = Path(__file__).resolve().parents[1] / "subagent_tasks_guard.py"
 SESSION = "11111111-2222-3333-4444-555555555555"
 AGENT = "aaaaaaaaaaaaaaaaa"
@@ -81,7 +87,7 @@ class SubagentTasksGuardTests(unittest.TestCase):
         self.own_transcript.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def run_hook(self, payload, env=None):
-        result = subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(payload).encode("utf-8"),
+        result = process_spawn.run([sys.executable, str(SCRIPT)], input=json.dumps(payload).encode("utf-8"),
                                 capture_output=True, timeout=TIMEOUT_SECONDS, env=env)
         return result.returncode, result.stdout.decode("utf-8"), result.stderr.decode("utf-8")
 
@@ -319,7 +325,7 @@ class SubagentTasksGuardTests(unittest.TestCase):
 
     def test_malformed_payloads_allow(self):
         for raw in (b"", b"not json", b"[]", b'{"agent_id": 5, "hook_event_name": "SubagentStop"}'):
-            result = subprocess.run([sys.executable, str(SCRIPT)], input=raw, capture_output=True, timeout=TIMEOUT_SECONDS)
+            result = process_spawn.run([sys.executable, str(SCRIPT)], input=raw, capture_output=True, timeout=TIMEOUT_SECONDS)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
 
     def test_the_subagent_transcript_is_found_next_to_the_main_one_when_the_stop_input_has_no_path(self):

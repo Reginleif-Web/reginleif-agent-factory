@@ -7,6 +7,13 @@ import sys
 import tempfile
 import time
 import unittest
+import importlib.util
+
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[4] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
 
 SCRIPT = Path(__file__).resolve().parents[1] / "analysis_gate.py"
 FULL = "## Unknowns  \n- the cache policy\n\n## Class \nno defect: analysis gate\n"
@@ -30,7 +37,7 @@ class AnalysisGateTests(unittest.TestCase):
     def run_hook(self, stdin_bytes):
         env = dict(os.environ)
         env.pop("CLAUDE_PROJECT_DIR", None)
-        result = subprocess.run(
+        result = process_spawn.run(
             [sys.executable, str(SCRIPT)],
             input=stdin_bytes,
             capture_output=True,

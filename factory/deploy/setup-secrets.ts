@@ -23,7 +23,7 @@
 // every entry other than the three removed) and READ BACK before the first secret is written; when that verification
 // fails, nothing is written.
 import { randomBytes } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawnSyncHidden as spawnSync } from "../process-hygiene/hidden-process.ts";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeSync, type BigIntStats } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { SID_ADMINISTRATORS, SID_SYSTEM, aclSids, pathsAccessProblems, restrictDirectory } from "./acl.ts";

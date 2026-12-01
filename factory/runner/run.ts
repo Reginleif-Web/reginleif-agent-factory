@@ -1,7 +1,8 @@
 // The runner core: runs one agent from a spec file and records everything in the execution folder.
 // It never talks to the server and holds no credentials. Every effect on the machine goes through a port, so tests
 // drive it with a manual clock and scheduler and a fake process table.
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { open, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

@@ -124,7 +124,7 @@ describe("process time limit", () => {
 		await writeFile(childPath, [
 			"import { spawn } from \"node:child_process\";",
 			"import { writeFileSync } from \"node:fs\";",
-			`const grandchild = spawn(process.execPath, [${JSON.stringify(grandchildPath)}], { stdio: "ignore", detached: ${process.platform === "win32"} });`,
+			`const grandchild = spawn(process.execPath, [${JSON.stringify(grandchildPath)}], { stdio: "ignore", windowsHide: true, detached: ${process.platform === "win32"} });`,
 			`writeFileSync(${JSON.stringify(pidPath)}, String(grandchild.pid));`,
 			"setInterval(() => undefined, 1000);",
 			"",

@@ -15,6 +15,13 @@ HOOKS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HOOKS))
 
 import transcript_file  # noqa: E402
+import importlib.util
+
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[3] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
 
 COMPACT = HOOKS / "compact_history.py"
 SESSION = "11111111-2222-3333-4444-555555555555"
@@ -71,7 +78,7 @@ class ResolveTests(ConfigDirCase):
 
 class CompactHistoryTests(ConfigDirCase):
     def run_hook(self, payload):
-        result = subprocess.run([sys.executable, "-I", str(COMPACT)], input=json.dumps(payload).encode("utf-8"),
+        result = process_spawn.run([sys.executable, "-I", str(COMPACT)], input=json.dumps(payload).encode("utf-8"),
                                 capture_output=True, timeout=TIMEOUT_SECONDS, env=self.env)
         return result.returncode, result.stdout.decode("utf-8"), result.stderr.decode("utf-8")
 

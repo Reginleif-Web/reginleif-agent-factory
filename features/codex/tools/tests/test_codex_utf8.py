@@ -9,6 +9,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[4] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
+
 SCRIPT = Path(__file__).resolve().parent.parent / "codex-run.py"
 spec = importlib.util.spec_from_file_location("codex_run", SCRIPT)
 cr = importlib.util.module_from_spec(spec)
@@ -104,14 +110,14 @@ class ShellRoundTripProbe(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="codex-run-utf8-probe-") as tmp:
             (Path(tmp) / "notes.txt").write_bytes((CYRILLIC_LINE + "\nsecond\n").encode("utf-8"))
             command = self.prescribed_read("notes.txt")
-            done = subprocess.run([POWERSHELL, "-NoProfile", "-Command", command], cwd=tmp, capture_output=True,
+            done = process_spawn.run([POWERSHELL, "-NoProfile", "-Command", command], cwd=tmp, capture_output=True,
                                   creationflags=CREATE_NO_WINDOW, timeout=60)
             self.assertEqual(done.stdout.decode("utf-8", errors="replace").splitlines()[0], CYRILLIC_LINE, command)
 
     def test_python_prints_utf8_with_the_override_environment(self):
         env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         code = "print(chr(0x417) + chr(0x430))"
-        done = subprocess.run([POWERSHELL, "-NoProfile", "-Command", f'python -c "{code}"'], capture_output=True,
+        done = process_spawn.run([POWERSHELL, "-NoProfile", "-Command", f'python -c "{code}"'], capture_output=True,
                               creationflags=CREATE_NO_WINDOW, env=env, timeout=60)
         self.assertEqual(done.stdout.decode("utf-8").strip(), "\u0417\u0430")
 

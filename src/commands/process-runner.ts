@@ -2,7 +2,7 @@ import type { Language, Messages } from "../messages.js";
 import type { Result } from "../result.js";
 import type { ProcessOptions, ProcessOutput } from "../ports.js";
 
-import { spawn } from "node:child_process";
+import { recordProcess, spawnHidden as spawn } from "../hidden-process.js";
 import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
 import { platform as hostPlatform } from "node:os";
 import { win32 } from "node:path";
@@ -28,7 +28,12 @@ const CMD_UNSAFE_ARGUMENT = /["%\r\n]/;
 export const spawnDetached = async (command: readonly string[], graceMs: number, stderrLimit: number, path: string, language: Language, options?: { windowsHide?: boolean; environment?: Readonly<Record<string, string>> }): Promise<Result<{ exited: boolean; exitCode: number | null; stderr: string; pid?: number }>> => {
 	const environment = { ...cleanEnvironment(process.env), ...options?.environment };
 	// Windows: the process must also leave the caller's job object (see windows-spawn.ts), which node's spawn cannot do.
-	if (hostPlatform() === "win32") return await spawnDetachedWindows({ command, graceMs, stderrLimit, stderrPath: path, hide: options?.windowsHide === true, environment, language });
+	if (hostPlatform() === "win32") {
+		const started = await spawnDetachedWindows({ command, graceMs, stderrLimit, stderrPath: path, hide: options?.windowsHide === true, environment, language });
+		// Inside a guarded test run the detached process is closed with the run's others (nothing happens outside one).
+		if (started.ok) recordProcess(started.value.pid, command.join(" ").slice(0, 300));
+		return started;
+	}
 	const [executable, ...args] = command;
 	if (!executable) return err(messagesFor(language).failure.emptyLaunchCommand());
 	try {

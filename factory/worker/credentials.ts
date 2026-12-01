@@ -2,7 +2,7 @@
 // "Secrets and rotation"). They live in the Windows credential store and are read by name when they are needed; they are
 // never put into the environment of any process, never written to a file of the worker, never logged. Everything that needs a
 // secret takes a `CredentialStore`, so a test hands it a memory store with canary values and then looks for them in every sink.
-import { execFile } from "node:child_process";
+import { execFileHidden as execFile } from "../process-hygiene/hidden-process.ts";
 
 import { secretValuesOfEnv } from "../lib/secret-scan.ts";
 

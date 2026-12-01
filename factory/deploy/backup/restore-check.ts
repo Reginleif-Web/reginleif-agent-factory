@@ -13,7 +13,7 @@
 //
 // The pieces that restore.ts (the real recovery command) shares with the check live here, so both do the same thing:
 // verifyBackupFiles, restoreDump, applyDatabaseGrants and compareCatalog.
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../../process-hygiene/hidden-process.ts";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";

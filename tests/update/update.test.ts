@@ -15,7 +15,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, setDefaultTimeout, t
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawnSyncHidden as spawnSync } from "../../src/hidden-process.js";
 import { en } from "../../src/messages";
 import { buildCronEntries, mergeCronEntries } from "../../src/update/cron";
 import { runPending, runUpdate } from "../../src/update/update";

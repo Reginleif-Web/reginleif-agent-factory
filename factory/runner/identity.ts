@@ -1,6 +1,6 @@
 // Process identity is pid plus creation time, compared as an exact string. A pid alone is never enough: the system
 // reuses pids, so a stored pid may belong to an unrelated process by the time someone looks at it (identity-recycle).
-import { execFile } from 'node:child_process';
+import { execFileHidden as execFile } from "../process-hygiene/hidden-process.ts";
 import { readFile } from 'node:fs/promises';
 
 export interface ProcessIdentity {

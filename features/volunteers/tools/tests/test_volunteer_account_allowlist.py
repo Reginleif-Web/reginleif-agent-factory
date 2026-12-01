@@ -12,6 +12,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+import importlib.util
+
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[4] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
 
 DEFAULT_SCRIPT = Path(__file__).resolve().parents[1] / "volunteer-run.py"
 SCRIPT = Path(os.environ.get("RIG_LAUNCHER_UNDER_TEST") or DEFAULT_SCRIPT)
@@ -40,7 +47,7 @@ class VolunteerAccountAllowlistTest(unittest.TestCase):
         env["VOLUNTEER_JOBS_DIR"] = str(self.home / "jobs")
         if profile:
             env["CLAUDE_CONFIG_DIR"] = str(self.home / ".claude-swap-backup" / "sessions" / profile)
-        return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], env=env, capture_output=True, text=True,
+        return process_spawn.run([sys.executable, "-I", str(SCRIPT), *args], env=env, capture_output=True, text=True,
                               timeout=RUN_TIMEOUT_SECONDS, cwd=str(self.home), encoding="utf-8", errors="replace")
 
     def test_start_is_refused_on_an_unlisted_account(self):

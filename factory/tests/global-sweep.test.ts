@@ -2,12 +2,11 @@
 // run left (setup), and one that a test file's process left during this run (teardown). Both are run for real, as a nested
 // `node --test` with the global setup, on a helper test file (global-sweep-fixture.ts).
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFileHiddenAsync as execFile } from "../process-hygiene/hidden-process.ts";
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { OwnedDir } from "../deploy/owned.ts";
 import { removeOwned } from "../deploy/lib.ts";
 import { Cleanups, leftovers } from "./helpers.ts";
@@ -43,7 +42,7 @@ describe("global setup and teardown", () => {
 	it("setup removes the stack an earlier dead process left, and teardown the one a test file's process left", async () => {
 		// The children are not test files of this run: the variable is removed (an empty value still makes `--test` refuse to run).
 		const { NODE_TEST_CONTEXT: _outer, ...noContext } = process.env;
-		const exec = promisify(execFile);
+		const exec = execFile;
 		const out = await makeScratch("af-test-sweep-");
 		cleanups.add(() => disposeScratch(out));
 		const { stdout } = await exec(process.execPath, [here("dead-owner-child.ts")], { env: noContext });

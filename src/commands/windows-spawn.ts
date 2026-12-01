@@ -1,7 +1,7 @@
 import type { Language, Messages } from "../messages.js";
 import type { Result } from "../result.js";
 
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../hidden-process.js";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dlopen, FFIType, ptr } from "bun:ffi";

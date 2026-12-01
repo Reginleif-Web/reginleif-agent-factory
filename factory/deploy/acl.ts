@@ -4,7 +4,7 @@
 // On Windows the access is read BACK by SID (well-known SIDs, so a localized system does not matter) and must hold only
 // the current user, SYSTEM and Administrators, inherited entries included. Elsewhere the check is the mode: nothing for
 // group or others. Nothing here writes a secret byte; callers verify first and write after.
-import { spawnSync } from "node:child_process";
+import { spawnSyncHidden as spawnSync } from "../process-hygiene/hidden-process.ts";
 import { chmodSync, statSync } from "node:fs";
 
 export const SID_SYSTEM = "S-1-5-18";

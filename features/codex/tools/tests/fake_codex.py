@@ -3,6 +3,14 @@ import json
 import os
 import subprocess
 import sys
+import importlib.util
+from pathlib import Path
+
+# Every process a test starts goes through the shared hidden-window, ledgered starter.
+_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[4] / "base" / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
 
 
 def emit(**event):
@@ -34,7 +42,7 @@ def main():
     pid_file = os.environ.get("FAKE_CODEX_CHILD_PID")
     if pid_file:
         flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"],
+        child = process_spawn.popen([sys.executable, "-c", "import time; time.sleep(600)"],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, creationflags=flags,
                                  start_new_session=os.name != "nt")

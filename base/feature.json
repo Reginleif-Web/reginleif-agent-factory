@@ -472,6 +472,8 @@
     "tools/patchlib.py",
     "tools/run-report.py",
     "tools/process-job.py",
+    "tools/process-spawn.py",
+    "tools/run-py-tests.py",
     "tools/account-allowlist.py"
   ],
   "assets": [],

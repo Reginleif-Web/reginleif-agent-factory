@@ -1,3 +1,5 @@
+import type { ChildProcess } from "node:child_process";
+
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -5,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createRealRuntime } from "../src/commands/real-runtime.js";
+import { spawnHidden } from "../src/hidden-process.js";
 import { withIsolatedHome } from "./helpers/isolated-home.js";
 
 // Allow cold Bun and Git Bash starts: the runner and the shell are two process starts in a row.
@@ -41,7 +44,7 @@ test.skipIf(!hasGitBash)("killing a run's runner also ends the Git Bash command 
 		const commandScript = join(directory, "command.sh").replaceAll("\\", "/");
 		const runnerScript = join(directory, "runner.ts");
 		let commandPid = 0;
-		let runner: ReturnType<typeof Bun.spawn> | null = null;
+		let runner: ChildProcess | null = null;
 		try {
 			await writeFile(commandScript, [`sleep ${LONG_SLEEP_SECONDS} &`, `cat /proc/$!/winpid > ${pidFile}`, `wait`, ""].join("\n"));
 			await writeFile(runnerScript, [
@@ -54,7 +57,8 @@ test.skipIf(!hasGitBash)("killing a run's runner also ends the Git Bash command 
 			const created = await createRealRuntime();
 			if (!created.ok) throw new Error(created.error);
 			const runtime = created.value;
-			runner = Bun.spawn([runtime.executablePath, runnerScript], { stdio: ["ignore", "ignore", "ignore"] });
+			runner = spawnHidden(runtime.executablePath, [runnerScript], { stdio: ["ignore", "ignore", "ignore"] });
+				if (runner.pid === undefined) throw new Error("The runner did not start");
 			expect(await waitFor(async () => /^\d+/.test(await readFile(pidFile, "utf8").catch(() => "")))).toBe(true);
 			commandPid = Number((await readFile(pidFile, "utf8")).trim());
 			expect(alive(commandPid)).toBe(true);

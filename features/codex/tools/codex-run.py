@@ -60,6 +60,10 @@ validate_report = report_module.validate_report
 job_spec = importlib.util.spec_from_file_location("process_job", Path(__file__).resolve().parents[3] / "base/tools/process-job.py")
 process_job = importlib.util.module_from_spec(job_spec)
 job_spec.loader.exec_module(process_job)
+# Every process this launcher starts goes through the hidden-window, ledgered starter (RIG_PROCESS_LEDGER).
+spawn_spec = importlib.util.spec_from_file_location("process_spawn", Path(__file__).resolve().parents[3] / "base/tools/process-spawn.py")
+process_spawn = importlib.util.module_from_spec(spawn_spec)
+spawn_spec.loader.exec_module(process_spawn)
 allowlist_spec = importlib.util.spec_from_file_location("account_allowlist", Path(__file__).resolve().parents[3] / "base/tools/account-allowlist.py")
 account_allowlist = importlib.util.module_from_spec(allowlist_spec)
 allowlist_spec.loader.exec_module(account_allowlist)
@@ -287,7 +291,7 @@ def kill_pid(pid):
     if not pid:
         return
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+        process_spawn.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
     else:
         try:
             os.kill(pid, 9)
@@ -328,8 +332,8 @@ def process_created(pid):
             boot = next(int(line.split()[1]) for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines()
                         if line.startswith("btime "))
             return round(boot + ticks / os.sysconf("SC_CLK_TCK"), 3)
-        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
-                             env={**os.environ, "LC_ALL": "C"}).stdout.strip()
+        out = process_spawn.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                                env={**os.environ, "LC_ALL": "C"}).stdout.strip()
         return time.mktime(time.strptime(out, "%a %b %d %H:%M:%S %Y")) if out else None
     except (OSError, ValueError, IndexError, StopIteration, AttributeError):
         return None
@@ -620,11 +624,11 @@ def spawn_supervisor(d):
     if os.name == "nt":
         base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
         try:
-            subprocess.Popen(cmd, creationflags=base | CREATE_BREAKAWAY_FROM_JOB, **kw)
+            process_spawn.popen(cmd, creationflags=base | CREATE_BREAKAWAY_FROM_JOB, **kw)
         except OSError:
-            subprocess.Popen(cmd, creationflags=base, **kw)
+            process_spawn.popen(cmd, creationflags=base, **kw)
     else:
-        subprocess.Popen(cmd, start_new_session=True, **kw)
+        process_spawn.popen(cmd, start_new_session=True, **kw)
 
 
 # ---------- Codex usage budget (owner rule: at most 10 points of the weekly limit a day, 70% per weekly window) ----------
@@ -811,8 +815,8 @@ def refresh_usage(a):
     with tempfile.TemporaryDirectory(prefix="codex-budget-refresh-") as tmp:
         args, common = exec_args(text_option(a, "codex_path"), slug, effort, True, Path(tmp) / "last.md")
         try:
-            subprocess.run(args + common + ["-"], input=BUDGET_REFRESH_PROMPT.encode("utf-8"), cwd=tmp, env=codex_environment(),
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=BUDGET_REFRESH_TIMEOUT_SECONDS)
+            process_spawn.run(args + common + ["-"], input=BUDGET_REFRESH_PROMPT.encode("utf-8"), cwd=tmp, env=codex_environment(),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=BUDGET_REFRESH_TIMEOUT_SECONDS)
         except (OSError, subprocess.SubprocessError) as e:
             return f"ERROR: the refresh call failed ({e.__class__.__name__}: {e})"
     return None

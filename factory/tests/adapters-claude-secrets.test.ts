@@ -3,7 +3,7 @@
 // of its own; what is proven here is what the adapter hands it: constants only, no name copied from the parent, no value on
 // the command line or in a file the agent can read. A test program (a node script) stands in for `claude`.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";

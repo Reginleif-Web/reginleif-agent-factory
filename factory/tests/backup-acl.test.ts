@@ -1,7 +1,7 @@
 // The access of the backup target and of the staging directory: a dump holds the whole database, so no dump byte may be
 // written where the protection was not verified (the same rule as for the secret files, deploy/acl.ts).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSyncHidden as spawnSync } from "../process-hygiene/hidden-process.ts";
 import { chmodSync } from "node:fs";
 import { readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";

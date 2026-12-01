@@ -1,7 +1,7 @@
 // Runs one automated check: a program (no shell) in the worktree, its output appended to a log file of the worker, an
 // environment built from the same allowlist as the agent's (runner/env.ts), so a secret of the worker's own environment never
 // reaches code of the repository. A check that passes its time limit is killed with its whole tree.
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { closeSync, openSync } from "node:fs";
 
 import { buildAgentEnv } from "../runner/env.ts";

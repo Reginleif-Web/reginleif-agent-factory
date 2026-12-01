@@ -11,7 +11,12 @@
 import { newRunId, removeOwned, runChecked, stackArgs, stackEnv } from "../deploy/lib.ts";
 import { sweepStale } from "./dead-owners.ts";
 import { TEST_COMPOSE_FILES } from "./compose-files.ts";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { OwnedDir } from "../deploy/owned.ts";
 import { claimPort, upOnFreePort } from "../deploy/port-retry.ts";
+import { beginGuardedRun, type RunProcessGuard } from "../process-hygiene/hidden-process.ts";
+import { SUITE_LIMITS } from "./suite-limits.ts";
 import { newPaths, snapshotUntracked, worktreeGuardMessage } from "./worktree-guard.ts";
 import { BENCH_COMPOSE_FILE, BENCH_STACK_ENV, benchStackEnv, Cleanups, newBenchStackInfo, newProject, newSecretsDir, SHARED_STACK_ENV, type SharedStackInfo } from "./helpers.ts";
 
@@ -25,7 +30,16 @@ const sweep = async (): Promise<void> => {
 	if (result.swept.length > 0) console.error(`removed stacks left by dead test processes: ${result.swept.join(", ")}`);
 };
 
+// The run guard (see process-hygiene/hidden-process.ts): a ledger of every process the run starts through the helper (the path
+// reaches the test file processes in process.env, like the stack's), and a check every few seconds that aborts the run, after
+// the cleanups below, when console windows or live processes pass SUITE_LIMITS.
+let guardedRun: RunProcessGuard | undefined;
+
 export const globalSetup = async (): Promise<void> => {
+	// The ledger's folder is made and removed here by identity (OwnedDir), like every other folder of the suite.
+	const ledgerDir = await OwnedDir.make(tmpdir(), "rig-ledger-");
+	cleanups.add(async () => { await ledgerDir.adoptChildren(); await ledgerDir.remove(); });
+	guardedRun = beginGuardedRun(join(ledgerDir.path, "processes.jsonl"), SUITE_LIMITS, () => cleanups.runAll());
 	untrackedAtStart = await snapshotUntracked();
 	await sweep().catch((error) => console.error(error instanceof Error ? error.message : error));
 	try {
@@ -57,6 +71,9 @@ export const globalSetup = async (): Promise<void> => {
 // a dead owner: the same sweep removes it. The shared stack of this process is removed first and is never swept (own pid).
 export const globalTeardown = async (): Promise<void> => {
 	const errors: unknown[] = [];
+	// What the run's processes left alive (a test that failed before its own cleanup) is closed by pid, before the cleanups remove
+	// the ledger's folder.
+	guardedRun?.end();
 	await cleanups.runAll().catch((error) => errors.push(error));
 	await sweep().catch((error) => errors.push(error));
 	if (untrackedAtStart) {

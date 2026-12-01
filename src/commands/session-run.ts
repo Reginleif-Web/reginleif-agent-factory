@@ -141,7 +141,8 @@ const spawnLaunch = async (runtime: RuntimePorts, command: string[], ending?: Se
 		}
 	} catch (error) { return apiFail(LAUNCH_FAILED, messagesFor(runtime.language).session.io(errorText(error))); }
 	const deadline = () => launchRegistrationDeadline(runtime.clock.now().getTime());
-	const start = (registrationDeadline: number) => ({ registrationDeadline, process: runtime.process.spawnDetached(command, LAUNCH_EXIT_GRACE_MS, STDERR_LIMIT, path) });
+	// The launched session is the one window the user asked for (a terminal with the session in it): the only detached start left visible.
+	const start = (registrationDeadline: number) => ({ registrationDeadline, process: runtime.process.spawnDetached(command, LAUNCH_EXIT_GRACE_MS, STDERR_LIMIT, path, { windowsHide: false }) });
 	const started = ending === undefined ? apiOk(start(deadline())) : await ending.startLaunch(start, deadline);
 	if (!started.ok) {
 		await runtime.fs.remove(path).catch(() => undefined);

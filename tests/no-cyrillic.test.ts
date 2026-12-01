@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawnSyncHidden as spawnSync } from "../src/hidden-process.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 

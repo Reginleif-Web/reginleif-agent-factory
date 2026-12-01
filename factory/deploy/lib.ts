@@ -5,7 +5,8 @@
 // dump or a child process would all show an environment variable). A command inside the container writes a passfile
 // from the account's secret file into tmpfs (/dev/shm, memory only) with mode 0600, names it by PGPASSFILE (a path, not
 // a secret), and removes it when the command ends, also on a signal.
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
 import { StringDecoder } from "node:string_decoder";

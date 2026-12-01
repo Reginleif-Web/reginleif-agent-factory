@@ -2,9 +2,8 @@
 // teardown records them again and fails the run listing every path that appeared in between. Only paths that appeared
 // during the run count, so files another agent already had or edits concurrently (tracked files, files present at the
 // start) never fire it; ignored paths (factory/.tmp, node_modules) are not listed by git at all.
-import { execFile } from "node:child_process";
+import { execFileHiddenAsync as execFile } from "../process-hygiene/hidden-process.ts";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 const FACTORY_DIR = fileURLToPath(new URL("..", import.meta.url));
 
@@ -21,7 +20,7 @@ export const newPaths = (before: ReadonlySet<string> | readonly string[], after:
 };
 
 export const snapshotUntracked = async (): Promise<string[]> => {
-	const { stdout } = await promisify(execFile)("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", "."], {
+	const { stdout } = await execFile("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", "."], {
 		cwd: FACTORY_DIR,
 		maxBuffer: 64 * 1024 * 1024,
 	});

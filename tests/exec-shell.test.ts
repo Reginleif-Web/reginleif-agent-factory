@@ -1,7 +1,7 @@
 import type { RuntimePorts } from "../src/ports.js";
 
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawnSyncHidden as spawnSync } from "../src/hidden-process.js";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

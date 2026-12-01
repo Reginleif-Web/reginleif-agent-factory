@@ -1,7 +1,7 @@
 // Real implementations of the small ports an adapter takes (api.ts: CommandRunner, Clock; common-checks: disk).
 // The child of `CommandRunner` gets an allowlisted environment, never the worker's own: the worker's secrets (its
 // certificate paths, a Git credential, hub or provider variables) never reach a program an adapter only asks a question.
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import * as fs from "node:fs/promises";
 
 import type { Clock, CommandRunner } from "./api.ts";

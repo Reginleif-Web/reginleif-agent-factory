@@ -2,7 +2,7 @@
 //   ExecutionStore  over ExecutionFolder (runner/execution-folder.ts) plus the launch id and the output's write time;
 //   RunnerLauncher  over `raf exec` (the one form of `raf exec` that runs a program is a shell script on its stdin);
 //   ProcessKiller   over the identity rule of runner/identity.ts (pid plus creation time, a recycled pid is never touched).
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 

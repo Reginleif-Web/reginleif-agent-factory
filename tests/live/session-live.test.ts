@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 
 import { describe, expect, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnHidden as spawn, spawnSyncHidden as spawnSync } from "../../src/hidden-process.js";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";

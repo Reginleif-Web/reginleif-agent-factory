@@ -5,7 +5,7 @@
 //   FAKE_CODEX_TOKENS       "<input>,<output>": the usage of the turn
 //   FAKE_CODEX_CHILD_PID    start a detached child that sleeps and write its pid to this file
 //   FAKE_CODEX_WAIT         do not finish: wait until the supervisor stops this program
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../../process-hygiene/hidden-process.ts";
 import * as fs from "node:fs";
 
 const emit = (event: Record<string, unknown>): void => {

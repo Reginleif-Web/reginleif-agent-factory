@@ -4,7 +4,7 @@
 //
 // Why a program of its own and not PowerShell: the unit leader is started detached (no console, no dependence on the
 // runner's own job), and Windows PowerShell exits at once without running anything when it has no console.
-import { execFile } from 'node:child_process';
+import { execFileHidden as execFile } from "../process-hygiene/hidden-process.ts";
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename } from 'node:fs/promises';

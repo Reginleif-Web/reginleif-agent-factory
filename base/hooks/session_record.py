@@ -9,6 +9,7 @@ The hook prints nothing and always exits 0.
 Process table: PowerShell Get-CimInstance on Windows, /proc on Linux. Other systems get pid null and a pid_error.
 """
 import contextlib
+import importlib.util
 import json
 import os
 import re
@@ -18,6 +19,11 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
+
+# The hook runs from the clone as `python -I`, so the shared hidden-window starter is loaded by path.
+_spawn_spec = importlib.util.spec_from_file_location("process_spawn", Path(__file__).resolve().parents[1] / "tools" / "process-spawn.py")
+process_spawn = importlib.util.module_from_spec(_spawn_spec)
+_spawn_spec.loader.exec_module(process_spawn)
 
 SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 POWERSHELL_TIMEOUT_SECONDS = 10
@@ -108,7 +114,7 @@ def parse_windows_table(text):
     return table
 
 
-def windows_process_table(run=subprocess.run):
+def windows_process_table(run=process_spawn.run):
     try:
         done = run(
             ["powershell", "-NoProfile", "-Command", WINDOWS_TABLE_COMMAND],

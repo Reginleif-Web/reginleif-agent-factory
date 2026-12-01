@@ -50,6 +50,11 @@ process_job_spec = importlib.util.spec_from_file_location(
     "process_job", Path(__file__).resolve().parents[3] / "base/tools/process-job.py")
 process_job = importlib.util.module_from_spec(process_job_spec)
 process_job_spec.loader.exec_module(process_job)
+# Every process this launcher starts goes through the hidden-window, ledgered starter (RIG_PROCESS_LEDGER).
+process_spawn_spec = importlib.util.spec_from_file_location(
+    "process_spawn", Path(__file__).resolve().parents[3] / "base/tools/process-spawn.py")
+process_spawn = importlib.util.module_from_spec(process_spawn_spec)
+process_spawn_spec.loader.exec_module(process_spawn)
 allowlist_spec = importlib.util.spec_from_file_location(
     "account_allowlist", Path(__file__).resolve().parents[3] / "base/tools/account-allowlist.py")
 account_allowlist = importlib.util.module_from_spec(allowlist_spec)
@@ -283,8 +288,8 @@ def kill_pid(pid, created=None):
     if created is not None and not pid_alive(pid, created):
         return
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
-                       creationflags=CREATE_NO_WINDOW)
+        process_spawn.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                          creationflags=CREATE_NO_WINDOW)
     else:
         try:
             os.kill(pid, 9)
@@ -327,12 +332,12 @@ def spawn_detached(cmd, log_path, env=None, cwd=None):
         if os.name == "nt":
             base = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
             try:
-                proc = subprocess.Popen(cmd, creationflags=base | CREATE_BREAKAWAY_FROM_JOB, **kw)
+                proc = process_spawn.popen(cmd, creationflags=base | CREATE_BREAKAWAY_FROM_JOB, **kw)
             except OSError:
                 log.close()
                 proc = spawn_via_wmi(cmd, log_path, env, cwd)
         else:
-            proc = subprocess.Popen(cmd, start_new_session=True, **kw)
+            proc = process_spawn.popen(cmd, start_new_session=True, **kw)
     finally:
         log.close()
     # Fire and forget by design; callers may keep the handle (tests do) but production ignores it.
@@ -406,6 +411,8 @@ def spawn_via_wmi(cmd, log_path, env, cwd):
     source = env if env is not None else os.environ
     keep = {k: v for k, v in source.items() if k.upper() in LAUNCH_ENV_KEYS or k.startswith("VOLUNTEER_")}
     keep.update({k: v for k, v in (env or {}).items() if os.environ.get(k) != v})
+    if os.environ.get(process_spawn.LEDGER_ENV):  # WmiPrvSE has no inherited env: keep the ledger chain unbroken.
+        keep[process_spawn.LEDGER_ENV] = os.environ[process_spawn.LEDGER_ENV]
     fd, spec_path = tempfile.mkstemp(prefix="volunteer-launch-", suffix=".json")
     report_path = spec_path + ".pid"
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -415,9 +422,9 @@ def spawn_via_wmi(cmd, log_path, env, cwd):
     ps1 = TOOLS_DIR / "volunteer-launch.ps1"
     run_env = dict(os.environ, VR_CMDLINE=subprocess.list2cmdline(launch_cmd), VR_CWD=str(cwd or TOOLS_DIR))
     try:
-        res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                              "-File", str(ps1)], capture_output=True, text=True, env=run_env,
-                             creationflags=CREATE_NO_WINDOW, timeout=WMI_LAUNCH_TIMEOUT)
+        res = process_spawn.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                 "-File", str(ps1)], capture_output=True, text=True, env=run_env,
+                                creationflags=CREATE_NO_WINDOW, timeout=WMI_LAUNCH_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as e:
         Path(spec_path).unlink(missing_ok=True)
         raise Fail(f"cannot start a detached process: breakaway from the Job object was refused and WMI failed: {e}")
@@ -427,6 +434,7 @@ def spawn_via_wmi(cmd, log_path, env, cwd):
         raise Fail("cannot start a detached process: breakaway from the Job object was refused and WMI failed: "
                    + short((res.stderr or res.stdout or "").strip(), 200))
     wrapper = int(out[-1].strip())
+    process_spawn.record(wrapper, launch_cmd)  # WMI made it, so Popen did not: record it for the ledger sweep.
     report = Path(report_path)
     deadline = now() + WMI_LAUNCH_TIMEOUT
     while not report.exists():
@@ -458,8 +466,8 @@ def run_launch(spec_path):
     env = dict(os.environ)
     env.update(spec.get("env") or {})
     with open(spec["log"], "ab") as log:
-        proc = subprocess.Popen(spec["cmd"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
-                                cwd=spec.get("cwd"), creationflags=CREATE_NO_WINDOW)
+        proc = process_spawn.popen(spec["cmd"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
+                                   cwd=spec.get("cwd"), creationflags=CREATE_NO_WINDOW)
         if spec.get("report"):
             report = Path(spec["report"])
             part = report.with_name(report.name + ".part")
@@ -472,8 +480,8 @@ def run_proxy_serve():
     """Hidden `proxy-serve`: run the gateway with the token read from its file, so it is never on a command line."""
     env = dict(os.environ, PYTHONUTF8="1", FREELLMPOOL_PROXY_KEY=proxy_token())
     with open(JOBS_DIR / "proxy.log", "ab") as log:
-        proc = subprocess.Popen(PROXY_CMD, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
-                                creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+        proc = process_spawn.popen(PROXY_CMD, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
+                                   creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
         return proc.wait()
 
 
@@ -610,8 +618,8 @@ def ensure_models():
     if cache is None:
         code = None
         try:
-            code = subprocess.run(refresh_cmd(), capture_output=True, timeout=REFRESH_TIMEOUT,
-                                  creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0).returncode
+            code = process_spawn.run(refresh_cmd(), capture_output=True, timeout=REFRESH_TIMEOUT,
+                                     creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0).returncode
         except subprocess.TimeoutExpired:
             pass
         if code == 3:  # another refresh holds the lock: wait for its cache
@@ -757,9 +765,9 @@ def translate(e):
 
 def changed_files(cwd):
     try:
-        r = subprocess.run(["git", "-C", str(cwd), "status", "--porcelain"], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=30,
-                           creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+        r = process_spawn.run(["git", "-C", str(cwd), "status", "--porcelain"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=30,
+                              creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0:

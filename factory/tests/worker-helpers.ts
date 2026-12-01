@@ -2,7 +2,7 @@
 // API that records what the worker sends it, fake Git operations that record their order, a launcher that starts the real
 // runner as a detached process (what `raf exec` does for a run), and an adapter that drives the real runner folder with the
 // stand-in agent. Real processes are the runner and the agent; the provider programs and the server are test programs.
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
