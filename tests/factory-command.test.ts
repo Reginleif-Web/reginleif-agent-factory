@@ -42,7 +42,8 @@ describe("parser and usage", () => {
 		}
 		expect(world.harness.fs.operations).toEqual([]);
 		for (const action of FACTORY_ACTIONS) {
-			const result = await run(world, ["factory", action, ...FACTORY_FLAGS[action].slice(0, 1)]);
+			// `machine` is the one action with a positional argument (`machine add <name>`).
+			const result = await run(world, ["factory", action, ...(action === "machine" ? ["add", "laptop"] : FACTORY_FLAGS[action].slice(0, 1))]);
 			expect(JSON.stringify(result.lines[0])).not.toContain("\"code\":\"usage\"");
 		}
 	});
@@ -62,7 +63,7 @@ describe("parser and usage", () => {
 		expect(russian).toContain("raf factory install");
 	});
 
-	test("help lists all five commands", async () => {
+	test("help lists every command", async () => {
 		const world = createFactoryWorld();
 		const text = JSON.stringify((await run(world, ["help"])).lines);
 		for (const action of FACTORY_ACTIONS) expect(text).toContain(`raf factory ${action}`);

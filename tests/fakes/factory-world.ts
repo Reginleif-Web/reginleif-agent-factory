@@ -81,6 +81,8 @@ export const seedSource = (harness: MemoryRuntimeHarness, files: Record<string, 
 
 export const createFactoryWorld = (platform: RuntimePorts["platform"] = "linux", options: { state?: boolean; source?: boolean } = {}): FactoryWorld => {
 	const harness = createMemoryRuntime(platform);
+	// The account name `install --server` falls back to for the owner's name (tests that need none delete it).
+	harness.environment.set("USERNAME", "tester");
 	if (options.state !== false) seedWorldState(harness);
 	if (options.source !== false) seedSource(harness);
 	const calls: string[] = [];
@@ -101,6 +103,9 @@ export const createFactoryWorld = (platform: RuntimePorts["platform"] = "linux",
 	const run = async (command: string, args: readonly string[], runOptions?: ProcessOptions) => {
 		calls.push(`${command} ${args.join(" ")}`);
 		if (command === "node" && args[0] === "--version") return output(node);
+		// The server's setup script (`install --server`): by default the database is "not up yet" (exit 3, pending), so a test of the server mark
+		// stays about the mark. tests/factory-join.test.ts scripts the real answers.
+		if (command === "node" && String(args[0]).endsWith("/deploy/provision.ts")) return output("", 3, "the database is not reachable or not set up (fake)\n");
 		if (command === "node" && args[0] === "-e") return output(FREE_BYTES);
 		if (command === "git" && args[0] === "--version") return output("git version 2.50.0\n");
 		if (command === "git" && args[2] === "rev-parse" && args[3] === "HEAD") return output(`${head}\n`);

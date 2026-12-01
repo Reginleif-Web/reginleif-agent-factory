@@ -66,7 +66,7 @@ export const en = {
 		refused: (): string => "The registry API refused the request.",
 	},
 	factory: {
-		usage: (): string => "Usage: raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <absolute path> [--env AF_NAME=value ...] | --no-server]; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
+		usage: (): string => "Usage: raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <absolute path> [--env AF_NAME=value ...] [--owner-name <name>] [--telegram-user-id <id>] | --no-server | --join <code>]; machine add <name>; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
 		notInstalled: (): string => "No factory release is installed. Run raf factory install first.",
 		gitFailed: (detail: string): string => `Could not read the Rig repository: ${detail}`,
 		installFailed: (detail: string): string => `Installing the factory release failed: ${detail}`,
@@ -88,6 +88,11 @@ export const en = {
 		io: (detail: string): string => `Factory: ${detail}`,
 		factoryDirty: (): string => "The factory folder of the Rig repository has uncommitted changes. Commit them first: a release is built from a commit.",
 		killFailed: (detail: string): string => `Could not kill the factory agents: ${detail}`,
+			provisionFailed: (detail: string): string => `Setting up the server (owner and this machine's worker) failed: ${detail}`,
+			joinFailed: (detail: string): string => `Joining the server failed: ${detail}`,
+			machineAddFailed: (detail: string): string => `Adding the machine failed: ${detail}`,
+			machineNotServer: (): string => "This machine is not the server: run raf factory install --server first (machines are added on the server).",
+			ownerNameMissing: (): string => "No owner name: give --owner-name <name> (the account name of this user could not be read).",
 	},
 	session: {
 		usage: (): string => "Usage: raf session <subcommand> [arguments]",

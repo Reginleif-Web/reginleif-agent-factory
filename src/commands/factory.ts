@@ -4,21 +4,23 @@ import type { ApiResult, JsonValue, ProgressEvent } from "../output.js";
 import { applyAutostart } from "../factory-autostart.js";
 import { diagnoseFactory, executorStatus, stopExecutor } from "../factory-executor.js";
 import { installRelease, layoutOf, rollbackRelease } from "../factory-release.js";
+import { addMachine, joinServer, provisionServer, readProvisionRequest } from "../factory-provision.js";
 import { commitServerMark, planServerMark, readServerRequest } from "../factory-server-mark.js";
 import { startFactory } from "../factory-supervisor.js";
 import { messagesFor } from "../messages.js";
 import { apiFail, apiOk, ERROR_CODE_USAGE } from "../output.js";
 
 // `supervise` is the supervisor's own entry (`raf factory start` spawns it, src/factory-supervisor.ts); it is not in the usage text.
-export type FactoryAction = "install" | "start" | "stop" | "status" | "diagnose" | "supervise";
+export type FactoryAction = "install" | "machine" | "start" | "stop" | "status" | "diagnose" | "supervise";
 
 // The commands of the usage text; `supervise` is accepted by the parser but is not one of them.
-export const FACTORY_ACTIONS: readonly FactoryAction[] = ["install", "start", "stop", "status", "diagnose"];
+export const FACTORY_ACTIONS: readonly FactoryAction[] = ["install", "machine", "start", "stop", "status", "diagnose"];
 
 // The flags each action accepts; the parser rejects anything else, so the handlers can trust `args`. `FACTORY_VALUE_FLAGS` are the
 // flags of an action that take the next argument as their value (`--env` may repeat; the others at most once).
 export const FACTORY_FLAGS: Record<FactoryAction, readonly string[]> = {
 	install: ["--rollback", "--no-autostart", "--server", "--no-server"],
+	machine: [],
 	start: [],
 	stop: ["--kill-agents"],
 	status: [],
@@ -26,7 +28,8 @@ export const FACTORY_FLAGS: Record<FactoryAction, readonly string[]> = {
 	supervise: [],
 };
 export const FACTORY_VALUE_FLAGS: Record<FactoryAction, readonly string[]> = {
-	install: ["--secrets-dir", "--env"],
+	install: ["--secrets-dir", "--env", "--owner-name", "--telegram-user-id", "--join"],
+	machine: [],
 	start: [],
 	stop: [],
 	status: [],
@@ -40,6 +43,8 @@ export const isFactoryAction = (value: string | undefined): value is FactoryActi
 // Whether the arguments after the action are well formed: only the action's flags, a flag at most once (`--env` any number of times), a
 // value flag followed by a value, and for install the combinations the server mark allows (readServerRequest).
 export const factoryArgumentsValid = (action: FactoryAction, args: string[]): boolean => {
+	// `machine add <name>`: the one action with a positional argument; the name's own rules are the script's (a refusal names them).
+	if (action === "machine") return args.length === 2 && args[0] === "add" && args[1] !== "" && !args[1]!.startsWith("--");
 	const seen = new Set<string>();
 	for (let index = 0; index < args.length; index += 1) {
 		const argument = args[index]!;
@@ -54,7 +59,7 @@ export const factoryArgumentsValid = (action: FactoryAction, args: string[]): bo
 			index += 1;
 		} else return false;
 	}
-	return action !== "install" || readServerRequest(args) !== null;
+	return action !== "install" || (readServerRequest(args) !== null && readProvisionRequest(args) !== null);
 };
 
 // Install: the release first, then the server mark (when `--server` or `--no-server` is given), then the autostart (on unless
@@ -75,7 +80,22 @@ const runInstall = async (runtime: RuntimePorts, args: string[]): Promise<ApiRes
 	if (!marked.ok) return marked;
 	const autostart = await applyAutostart(runtime, !args.includes("--no-autostart"));
 	if (!autostart.ok) return autostart;
-	return apiOk({ ...installed.value, rolledBack: false, autostart: autostart.value, ...marked.value });
+	// The first owner and this machine's worker (`--server`), or the join with a one-time code (`--join`), after the release and the mark are
+	// in place and the autostart is set: a step that cannot finish leaves the install done, and repeating the command does it again without
+	// duplicating anything. A server whose database is not up yet is `pending`, not an error.
+	const layout = layoutOf(runtime);
+	const step = readProvisionRequest(args);
+	let provisioning: Record<string, JsonValue> = {};
+	if (step?.kind === "owner") {
+		const done = await provisionServer(runtime, layout, step);
+		if (!done.ok) return done;
+		provisioning = { provisioning: done.value };
+	} else if (step?.kind === "join") {
+		const done = await joinServer(runtime, layout, step.code);
+		if (!done.ok) return done;
+		provisioning = { join: done.value };
+	}
+	return apiOk({ ...installed.value, rolledBack: false, autostart: autostart.value, ...marked.value, ...provisioning });
 };
 
 export const runFactoryCommand = async (
@@ -85,6 +105,7 @@ export const runFactoryCommand = async (
 ): Promise<ApiResult<JsonValue>> => {
 	switch (action) {
 		case "install": return await runInstall(runtime, args);
+		case "machine": return await addMachine(runtime, layoutOf(runtime), args[1]!);
 		case "start": return await startFactory(runtime);
 		case "stop": return await stopExecutor(runtime, args.includes("--kill-agents"), writeProgress);
 		case "status": return await executorStatus(runtime);

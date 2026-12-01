@@ -128,6 +128,8 @@ const entries: Input[] = [
   { method: 'GET', path: '/workers/{id}', roles: readers },
   { method: 'PATCH', path: '/workers/{id}', roles: owner, errors: { 409: ['version_conflict'] } },
   { method: 'POST', path: '/workers/register', roles: ['worker'], idempotent: true, errors: { 409: ['machine_mismatch', 'machine_conflict', 'queue_isolation_required'] } },
+  // No token yet: the one-time code of `machine add` is the credential (like `/devices/enroll`); a wrong, used or expired code is the one 401.
+  { method: 'POST', path: '/workers/join', roles: ['none'], errors: { 401: ['unauthenticated'], 409: ['machine_mismatch', 'machine_conflict', 'queue_isolation_required', 'certificate_conflict'] } },
   { method: 'POST', path: '/workers/{id}/heartbeat', roles: ['worker:own_id'], responses: { 200: 'unspecified' }, idempotent: true },
   { method: 'GET', path: '/tokens', roles: owner },
   { method: 'POST', path: '/tokens', roles: owner, errors: { 409: ['token_already_issued'] } },
@@ -333,7 +335,7 @@ action('POST','/tasks/{id}/publish',202,taskDecisionResponseSchema);
 shape('POST /tasks/{id}/cleanup',{200:R.CleanupPlan,202:R.CleanupRecorded},'none');
 list('/agents',R.Agent); get('/agents/{id}',R.Agent); action('POST','/agents',201,R.Agent,Q.AgentCreate); action('PATCH','/agents/{id}',200,R.Agent,Q.AgentPatch); action('DELETE','/agents/{id}',200,R.Agent);
 list('/workers',R.Worker); get('/workers/{id}',R.Worker); action('PATCH','/workers/{id}',200,R.Worker,Q.WorkerPatch);
-action('POST','/workers/register',200,Q.WorkerRegistered,Q.WorkerRegister); action('POST','/workers/{id}/heartbeat',200,Q.HeartbeatAnswer,Q.Heartbeat);
+action('POST','/workers/register',200,Q.WorkerRegistered,Q.WorkerRegister); action('POST','/workers/join',201,Q.WorkerJoined,Q.WorkerJoin); action('POST','/workers/{id}/heartbeat',200,Q.HeartbeatAnswer,Q.Heartbeat);
 list('/tokens',R.Token); action('POST','/tokens',201,Q.TokenSecret,Q.TokenCreate); action('POST','/tokens/{id}/rotate',201,Q.TokenSecret); action('DELETE','/tokens/{id}',200,R.Token);
 stream('/notifications',R.Notification); action('POST','/notifications/{id}/ack',200,R.Notification);
 get('/runs/{execution_id}/brief',runBriefSchema);
@@ -377,7 +379,7 @@ function toRoute(entry: Input): Route {
   const isRead = entry.method === 'GET' || entry.method === 'HEAD';
   const earlierOwnerRoute = /^\/(projects|tasks|decisions|agents|workers|notifications)(\/|$)/.test(entry.path) && entry.path !== '/tasks/{id}/participants';
   const roles = earlierOwnerRoute && entry.roles.includes('owner') ? [...entry.roles, 'device'] : entry.roles;
-  const keyedMutation = !isRead && !entry.path.startsWith('/hub/') && entry.path !== '/devices/enroll' &&
+  const keyedMutation = !isRead && !entry.path.startsWith('/hub/') && entry.path !== '/devices/enroll' && entry.path !== '/workers/join' &&
     !(entry.path === '/workers/register' || entry.path === '/workers/{id}/heartbeat' || entry.path === '/runs/{run_id}/artifacts' || (entry.path === '/artifacts/{id}/content' && entry.method === 'PUT'));
   const parameters = [...(entry.parameters ?? [])];
   if (entry.method === 'GET') {

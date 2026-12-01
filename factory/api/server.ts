@@ -97,7 +97,8 @@ export function createApiServer(deps: Dependencies) {
       const refuseAuthentication = async (code = 'unauthenticated') => {
         if (!await failureRate(true)) await problem(401, code, 'Authentication required');
       };
-      const enrolling = route.path === '/devices/enroll';
+      // The two routes a one-time code opens (a device's enrolment, a machine's join) share the failed-attempt limit.
+      const enrolling = route.path === '/devices/enroll' || route.path === '/workers/join';
       if (enrolling && await failureRate(false)) return;
       let identity: Identity | null = null;
       if (!route.roles.includes('none')) {

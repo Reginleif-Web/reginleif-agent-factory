@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { workers } from "../schema/workers.ts";
 import { auditRepo, type AuditInput } from "./audit.ts";
@@ -8,9 +8,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type WorkerInsert = typeof workers.$inferInsert;
 type Worker = typeof workers.$inferSelect;
-type RegisterWorker = Pick<WorkerInsert, "id" | "machineId" | "name" | "platform" | "capabilities" | "version" | "contractVersion" | "status" | "concurrencyLimit"> & { machineId: string };
+type RegisterWorker = Pick<WorkerInsert, "id" | "machineId" | "name" | "platform" | "capabilities" | "version" | "contractVersion" | "status" | "concurrencyLimit" | "certificateId"> & { machineId: string };
+type NewWorker = Pick<WorkerInsert, "id" | "name" | "platform" | "status" | "concurrencyLimit" | "certificateId" | "joinCreatedBy">;
+export type JoinCode = { hash: string; expiresAt: Date; createdBy: string };
 
-export type MachineRefusal = "machine_mismatch" | "machine_conflict" | "queue_isolation_required";
+export type MachineRefusal = "machine_mismatch" | "machine_conflict" | "queue_isolation_required" | "certificate_conflict";
 export class MachineRegistrationRefused extends Error {
 	readonly code: MachineRefusal;
 	constructor(code: MachineRefusal) { super(code); this.name = "MachineRegistrationRefused"; this.code = code; }
@@ -43,8 +45,14 @@ export const workerRepo = (db: PostgresJsDatabase<any>) => ({
 				&& (await tx.select({ id: workers.id }).from(workers).where(and(isNotNull(workers.machineId), ne(workers.id, input.id))).limit(1))[0]) {
 				throw new MachineRegistrationRefused("queue_isolation_required");
 			}
+			// One certificate is one machine: an id another worker row holds is refused (the column is unique too, this names the refusal).
+			if (input.certificateId != null
+				&& (await tx.select({ id: workers.id }).from(workers).where(and(eq(workers.certificateId, input.certificateId), ne(workers.id, input.id))).limit(1))[0]) {
+				throw new MachineRegistrationRefused("certificate_conflict");
+			}
 			const updated = (await tx.update(workers).set({
 				machineId: input.machineId,
+				...(input.certificateId == null ? {} : { certificateId: input.certificateId }),
 				name: input.name, platform: input.platform, capabilities: input.capabilities, version: input.version, contractVersion: input.contractVersion, status: input.status,
 				...(input.concurrencyLimit === undefined ? {} : { concurrencyLimit: input.concurrencyLimit }),
 				lastSeenAt: new Date(), updatedAt: new Date(), rowVersion: sql`${workers.rowVersion} + 1`,
@@ -52,6 +60,21 @@ export const workerRepo = (db: PostgresJsDatabase<any>) => ({
 			if (!updated) throw new MachineRegistrationRefused("machine_mismatch");
 			return updated;
 		}),
+	// The row of a machine that is added before it exists (`raf factory machine add`, and the server's own worker): no machine yet, and the
+	// registration that binds one is the only writer of `machine_id`. Disabled until then unless the caller says otherwise.
+	create: async (input: NewWorker): Promise<Worker> => (await db.insert(workers).values({ ...input, status: input.status ?? "disabled" }).returning())[0]!,
+	byName: async (name: string): Promise<Worker | undefined> => (await db.select().from(workers).where(eq(workers.name, name)).orderBy(workers.createdAt, workers.id).limit(1))[0],
+	byCertificateId: async (certificateId: string): Promise<Worker | undefined> => (await db.select().from(workers).where(eq(workers.certificateId, certificateId)).limit(1))[0],
+	// Gives an unbound worker a new join code, in place of the one it had (a code that was not used is simply replaced; a used one is cleared).
+	// Null for a worker that is bound to a machine: its way in is its token, never a code.
+	issueJoinCode: async (id: string, code: JoinCode): Promise<Worker | null> =>
+		(await db.update(workers).set({ joinCodeHash: code.hash, joinCodeExpiresAt: code.expiresAt, joinCodeUsedAt: null, joinCreatedBy: code.createdBy, updatedAt: new Date(), rowVersion: sql`${workers.rowVersion} + 1` })
+			.where(and(eq(workers.id, id), isNull(workers.machineId))).returning())[0] ?? null,
+	// The one check that makes a code a one-time code: a single UPDATE that takes the code only while it is unused and not expired. Two
+	// callers with the same code cannot both get the row, and a used, expired or unknown code gets none. `now` is the caller's clock.
+	consumeJoinCode: async (codeHash: string, now: Date): Promise<Worker | null> =>
+		(await db.update(workers).set({ joinCodeUsedAt: now, updatedAt: now, rowVersion: sql`${workers.rowVersion} + 1` })
+			.where(and(eq(workers.joinCodeHash, codeHash), isNull(workers.joinCodeUsedAt), isNull(workers.machineId), gt(workers.joinCodeExpiresAt, now))).returning())[0] ?? null,
 	heartbeat: async (id: string, capabilities?: unknown, now = new Date()): Promise<Worker | null> =>
 		(await db.update(workers).set({ ...(capabilities === undefined ? {} : { capabilities }), lastSeenAt: now, updatedAt: now, rowVersion: sql`${workers.rowVersion} + 1` }).where(eq(workers.id, id)).returning())[0] ?? null,
 	// The `stop_run` orders still open for the runs of this worker (database.md "Where a right can live"): an outbox row that is not

@@ -132,6 +132,7 @@ proxy, with the few calls its allowlist gives them.
 | Secret | Where it lives | Rotation |
 |---|---|---|
 | API tokens | hash in PostgreSQL; plain value shown once | owner creates a new token, old one revoked; two valid at once during a short overlap |
+| Join code of a machine (owner's decision of 1 Dec) | sha-256 in `workers`; the code is printed once by `raf factory machine add` and reaches the new machine on standard input, never in an argument, environment, file or log | none: valid for one hour and good once; a new code replaces it. A worker token issued by a join is stored only in the machine's credential store |
 | Worker certificate and key | Windows credential storage on the PC, restricted files on the server | issue a new one for a new id with `--replaces worker-1` naming the old id (the old id leaves the allowlist in the same write) and restart the worker (see Revoking a worker certificate below) |
 | Temporal CA and server certificates | server files, restricted rights | planned reissue before expiry; the expiry date is checked by diagnose |
 | PostgreSQL passwords (two accounts) | server secret files, never in Compose text | change on the server, restart the two consumers |

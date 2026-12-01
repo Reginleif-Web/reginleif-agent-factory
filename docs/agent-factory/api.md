@@ -155,11 +155,33 @@ queue (call: the confirmation is the server's, so no channel can skip it).
 | `GET /workers`, `GET /workers/{id}` | O R | Filters `status`, `platform`. `outdated` shows the contract version. |
 | `PATCH /workers/{id}` | O | `status: disabled\|online`, `concurrency_limit`. |
 | `POST /workers/register` | W | `machine_id`, `name`, `platform`, `capabilities`, `version`, `contract_version`. 200 with the worker id, its `status` (`online`, or `outdated` when its contract version is outside the range, so it must upgrade) and the supported contract range. Repeating it is safe. A machine beyond the first is refused `409 queue_isolation_required` until the deployment declares the queue gateway (D28). |
+| `POST /workers/join` | none | Owner's decision of 1 Dec ("Joining a machine" below). `code` (the one-time join code), then what a registration says of the machine (`machine_id`, `name`, `platform`, `capabilities`, `version`, `contract_version`) and `certificate_id` (optional: the `<id>` of the machine's worker certificate). Spends the code, binds the machine as `POST /workers/register` does, and answers 201 with the registration's answer plus `token_id` and `secret`, the worker token, shown once. A wrong, used or expired code is `401 unauthenticated`, one answer for all three; failed tries use the bucket of failed authentication. The registration's refusals are the same `409` codes (and `certificate_conflict`), and a refused join leaves the code usable. |
 | `POST /workers/{id}/heartbeat` | W | `capabilities` (changed only), run ids alive, and `stop_results` (the confirmed ends of stop orders it carried out). 200 with server time, token expiry and `stop_orders`: the `stop_run` orders still open for the runs of this worker (the outbox row, the run and its execution id). A confirmed result is one audit row `worker.stop_run` of the order, written once; only an order for a run of this worker counts. Own id only. |
 | `GET /tokens` | O | Prefix, role, bound worker, times; never the secret. |
 | `POST /tokens` | O | `name`, `role`, `worker_id`, `expires_at`. 201 with the secret, shown once. |
 | `POST /tokens/{id}/rotate`, `DELETE /tokens/{id}` | O | Rotate: 201 with the new secret, old valid until `valid_until`. Delete revokes at once. |
 | `GET /notifications`, `POST /notifications/{id}/ack` | O R / O | Filters `state`, `event_type`; ack marks seen only. |
+
+**Joining a machine (the owner's decision of 1 Dec).** The documents did not say who creates the first owner and the machine rows, or how
+a new machine proves it belongs: `owners` and `workers` have no row until something writes them, `POST /workers/register` and
+`POST /tokens` need an existing worker row, and the first token needs an owner. The decision, in the existing roles and token model:
+
+- **The first owner and the server's own worker** are made by `raf factory install --server [--owner-name <name>] [--telegram-user-id <id>]`
+  on the server, not through the API (nothing can authenticate before the first owner exists). It writes the owner row, one `owner`
+  token (printed once) and the server machine's worker row with its `worker` token, which goes to the worker's credential store and is
+  never printed. Repeating it creates nothing a second time and prints no second owner token.
+- **Each further machine** is added on the server with `raf factory machine add <name>`: a worker row with no machine (`disabled`) and a
+  join code, printed once, valid for one hour and good once. The row keeps only the code's sha-256, its end, whether it was used and the
+  owner who made it (`workers.join_code_hash`, `join_code_expires_at`, `join_code_used_at`, `join_created_by`; the list of workers shows
+  the end and the use, never the hash). The same name again gives the same row a new code and the old code stops working.
+- **On the new machine** `raf factory install --join <code>` calls `POST /workers/join`. The code is spent in the one write that binds
+  the machine, so a join that is refused (the one-machine rule `queue_isolation_required` included, D28) spends nothing, and two joins
+  with one code bind one machine. The worker token it returns is written to the credential store and nowhere else. The machine's
+  certificate id (the `<id>` of `spiffe://agent-factory/worker/<id>`, [deployment.md](deployment.md) "TLS proxy") is read from its
+  certificate and recorded as `workers.certificate_id` (unique).
+- A worker that is already bound is registered again only by its own machine (`machine_mismatch` for another); the server's setup and
+  `machine add` act as the first active owner and write their audit rows (`owner.create`, `worker.create`, `token.create`,
+  `worker.join_code`), the join writes `worker.join` (denied rows carry no actor). No secret is in any of them.
 
 ### Client: devices, conversations, events
 
@@ -596,7 +618,10 @@ the writable columns and `If-Match`. Required fields are the table's `not null` 
   **AgentPatch** is the same, all optional.
 - **WorkerPatch**: `{status?: E(disabled|online), concurrency_limit?: int}`.
 - **WorkerRegister**: `{machine_id, name, platform, capabilities: json, version, contract_version}`; answers 200 `{worker_id, status: E(online|outdated),
-  contract_range: {min: string, max: string}}`. **Heartbeat**: `{capabilities?: json (only when changed), run_ids: uuid[], stop_results?: [{order_id: uuid, confirmed: bool}]}`;
+  contract_range: {min: string, max: string}}`. **WorkerJoin** (the owner's decision of 1 Dec): `{code, machine_id, name, platform, capabilities: json, version,
+  contract_version, certificate_id?}`; answers 201 the registration's answer plus `{token_id: uuid, secret: string}` (the worker token, shown once).
+  The resource **Worker** also holds `certificate_id: string|null`, `join_code_expires_at` and `join_code_used_at` (ts|null), and `machine_id`,
+  `platform`, `version` and `contract_version` are null until the machine has registered. **Heartbeat**: `{capabilities?: json (only when changed), run_ids: uuid[], stop_results?: [{order_id: uuid, confirmed: bool}]}`;
   answers 200 `{server_time: ts, token_expires_at: ts|null, stop_orders: [{order_id, run_id, execution_id}]}`.
 - **TokenCreate**: `{name, role, worker_id?, expires_at?}` (and `owner_id`, `session_ref`, `run_id` where the role needs
   one); answers 201 Token plus `secret`. **Rotate** takes no body, answers 201 the new Token plus `secret`, the old one
@@ -667,7 +692,7 @@ Every route of the table `openapi-questions` lists (request and response). `L` i
 | Decision routes (twelve), `POST /tasks/{id}/publish`, `.../physical-decisions` | Decision kinds | 202 Recorded decision |
 | `POST /tasks/{id}/cleanup` | `dry_run?` (query) | 200 CleanupPlan; 202 as there |
 | Agents: `GET` L, `GET /{id}`, `POST`, `PATCH`, `DELETE` | AgentCreate, AgentPatch | Page of Agent; 200, 201, 200, delete 200 Agent (with `deleted_at`) |
-| Workers: `GET` L, `GET /{id}`, `PATCH`, `POST /register`, `POST /{id}/heartbeat` | WorkerPatch, WorkerRegister, Heartbeat | Page of Worker; 200 Worker; register and heartbeat as there |
+| Workers: `GET` L, `GET /{id}`, `PATCH`, `POST /register`, `POST /join`, `POST /{id}/heartbeat` | WorkerPatch, WorkerRegister, WorkerJoin, Heartbeat | Page of Worker; 200 Worker; register, join and heartbeat as there |
 | Tokens: `GET` L, `POST`, `POST /{id}/rotate`, `DELETE /{id}` | TokenCreate | Page of Token; 201 Token plus secret; delete 200 Token with `revoked_at` |
 | `GET /notifications`, `POST /notifications/{id}/ack` | filters, none | StreamPage of Notification; 200 Notification |
 | `GET /runs/{execution_id}/brief` | none | 200 RunBrief (`contracts/schemas/run-brief.ts`) |
@@ -719,6 +744,7 @@ Every error is `application/problem+json` with `type`, `title`, `status`, `code`
 | `queue_isolation_required` | 409 | A second machine registers while no gateway binds certificates to queues (D28). |
 | `brief_incomplete` | 409 | The records of a run do not give the machine what it needs to start it (`GET /runs/{execution_id}/brief`). |
 | `machine_mismatch`, `machine_conflict` | 409 | A worker registers a `machine_id` other than the one it is bound to; or registers one that another worker already holds. |
+| `certificate_conflict` | 409 | A join names a `certificate_id` that another worker holds (`POST /workers/join`). |
 | `checksum_mismatch`, `payload_too_large` | 422, 413 | Upload checks. |
 | `guard_conflict` | 409 | A draft record, regulation version or `permission` record conflicts with the list of guards in "Order of authority" ([governance.md](governance.md)); refused also for the owner. |
 | `secret_detected`, `history_too_large` | 422 | A write to the history or the chronicle whose text holds a secret by the shared scan (the body names no text), or is above `history.maxEntryBytes`; nothing is written or cut. `secret_detected` is also the answer to a registry or regulation write (and any write that audits free text) whose text holds a secret: the registry and audit repositories take the same scan (history.md rule (b)). |

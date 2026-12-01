@@ -4,6 +4,7 @@ import { MachineRegistrationRefused } from '../../db/repo/workers.ts';
 import { principalOf } from '../../db/repo/audit.ts';
 import { contractRange, isContractSupported } from '../../contracts/contract-range.ts';
 import { CONTRACT_VERSION } from '../../contracts/contract-version.ts';
+import { joinMachine } from '../provisioning.ts';
 
 export function registerWorkerHandlers(api: HandlerRegistrar, { repo, now = () => new Date(), queueGatewayEnabled = false, contractVersion = CONTRACT_VERSION }: HandlerDeps): void {
   api.register('GET', '/workers', async context => {
@@ -58,6 +59,22 @@ export function registerWorkerHandlers(api: HandlerRegistrar, { repo, now = () =
     // The server's supported range (current and the one before it), and the status it judged: an outdated worker must upgrade.
     const range = contractRange(contractVersion);
     return response(200, { worker_id: worker.id, status, contract_range: { min: String(range.min), max: String(range.max) } });
+  });
+  // The join of a new machine (owner's decision of 1 Dec, api.md "Joining a machine"): the one-time code of `raf factory machine add` is the
+  // credential, so the route has no token. A wrong, used or expired code is one 401 whatever the reason, as for a device's enrolment; the
+  // registration refusals are the same 409 codes as `POST /workers/register`, and a refused join leaves the code usable. The worker token is
+  // in this answer once.
+  api.register('POST', '/workers/join', async context => {
+    const input = context.body as { code: string; machine_id: string; name: string; platform: string; capabilities: unknown; version: string; contract_version: number; certificate_id?: string };
+    const outcome = await joinMachine(repo, {
+      code: input.code, machineId: input.machine_id, name: input.name, platform: input.platform, capabilities: input.capabilities, version: input.version,
+      contractVersion: input.contract_version, certificateId: input.certificate_id,
+    }, { now: now(), queueGatewayEnabled, contractVersion });
+    if (outcome.kind === 'code_refused') return response(401, { code: 'unauthenticated' });
+    if (outcome.kind === 'machine_refused') return response(409, { code: outcome.code });
+    return response(201, {
+      worker_id: outcome.workerId, status: outcome.status, contract_range: outcome.range, token_id: outcome.token.id, secret: outcome.token.secret,
+    }, { 'cache-control': 'no-store' });
   });
   api.register('POST', '/workers/{id}/heartbeat', async context => {
     const { params, body, identity } = context;

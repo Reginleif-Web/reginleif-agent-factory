@@ -279,6 +279,41 @@ that is not valid starts nothing, not even the worker. The passwords stay in the
   also leaves the supervisor running, which is what brings a process back that did not start (the Docker stack was not up yet at
   logon) or ended later.
 
+### Setting up the server and joining machines
+
+The owner's decision of 1 Dec; the API side is in [api.md](api.md) "Joining a machine". Until then nothing created the first owner or
+a worker row, so no token could be issued. Three commands do it, none of them with a secret typed or stored by hand:
+
+- **The server.** `raf factory install --server --secrets-dir <absolute path of $secrets> [--owner-name <name>] [--telegram-user-id <id>]`
+  marks the machine (above) and then runs the release's `factory/deploy/provision.ts` with the settings of `server.json`, as the API's own
+  database account. It creates the owner row and its `owner` token, and this machine as the first worker with its `worker` token, and answers
+  with `provisioning`: `status` (`done`, or `pending` when the database is not up or not migrated yet: start the stack and run the same
+  command again), the owner (`name`, `created`, and `token`, the owner token, **shown once, on this answer only**) and the worker (`id`,
+  `tokenStored`). Without `--owner-name` the account name of whoever runs the command is the default, and a server that already has an
+  owner keeps it; a name is 1 to 64 letters, digits, spaces, `.`, `_` or `-`. The worker token goes to the Windows credential store the
+  worker reads (`worker-token`, from the `credentials` block of `worker.json`; the default prefix when the file is not there yet) and
+  nowhere else. A certificate in that store (`worker-certificate`) has its id recorded on the row. Repeating the command creates no
+  second owner or row and prints no second owner token; a machine whose store lost the worker token gets a new token on the same row.
+  The worker's first registration (`POST /workers/register`) binds its machine id to the row.
+- **Adding a machine.** On the server, `raf factory machine add <name>` creates a worker row with no machine (`disabled`) and prints
+  `code`, a join code, **shown once**, with `expiresAt`: it is valid for one hour and good once, and only its hash is stored. The same
+  name again gives the same row a new code and ends the old one; the name of a machine that has joined is refused (`machine_exists`).
+  It acts as the first active owner and needs the server mark and a reachable database.
+- **The new machine.** First its own `worker.json` (the API address, machine id and name, `credentials`) and, when it has a Temporal
+  certificate setting, its worker certificate in the credential store ([TLS proxy](#tls-proxy), "Certificates"); then
+  `raf factory install --join <code>`. Rig hands the code to the release's `factory/deploy/join.ts` on its standard input, never as an
+  argument of that process. The script sends the code with the machine's registration data and the certificate id to `POST /workers/join`,
+  and writes the worker token it gets to the credential store. The first join binds the machine (the one-machine rule applies:
+  until the queue gateway is declared a second machine is refused `queue_isolation_required` and its code stays good). Repeating the
+  command on a machine that already holds a worker token changes nothing and does not call the server. An expired, used or wrong code is
+  refused with one message; the answer to the owner is `raf factory machine add <name>` again.
+
+A secret is shown only in the answer of the command that made it (the owner token, the join code) and is never in a log, a
+file, an environment or a command line of a child process; the join code reaches the machine on standard input and the worker token
+goes straight to the credential store. If that store cannot keep a token the join is lost with the code (the message says so): add the
+machine again. `factory/tests/machine-join.test.ts` runs the whole flow on a disposable database and the real API, and
+`tests/factory-join.test.ts` the Rig commands over scripted scripts.
+
 ### Supervisor
 
 Autostart at logon used to be one `raf factory start`: a process that failed to start (the database container was not up yet, so

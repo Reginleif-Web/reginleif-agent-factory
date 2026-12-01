@@ -10,6 +10,11 @@ export const AgentPatch=AgentCreate.partial();
 export const WorkerPatch=row({status:z.enum(['disabled','online']).optional(),concurrency_limit:i.optional()});
 export const WorkerRegister=row({machine_id:s,name:s,platform:s,capabilities:j,version:s,contract_version:i});
 export const WorkerRegistered=row({worker_id:u,status:z.enum(['online','outdated']),contract_range:row({min:s,max:s})});
+// The machine joins with the one-time code of `raf factory machine add` (owner's decision of 1 Dec, api.md "Joining a machine"): the code, then
+// what a registration says of the machine, and the id of its mTLS certificate when it has one. The answer is the registration's plus the
+// worker token, shown once.
+export const WorkerJoin=row({code:s.min(8).max(256),machine_id:s,name:s,platform:s,capabilities:j,version:s,contract_version:i,certificate_id:s.min(1).max(63).optional()});
+export const WorkerJoined=WorkerRegistered.extend({token_id:u,secret:s});
 export const Heartbeat=row({capabilities:j.optional(),run_ids:z.array(u),stop_results:z.array(row({order_id:u,confirmed:b})).optional()});
 export const HeartbeatAnswer=row({server_time:t,token_expires_at:t.nullable(),stop_orders:z.array(row({order_id:u,run_id:u,execution_id:u}))});
 export const TokenCreate=row({name:s,role:z.enum(['owner','worker','relay','reader','registry','hub']),worker_id:u.optional(),expires_at:t.optional(),owner_id:u.optional(),session_ref:s.optional(),run_id:u.optional()});

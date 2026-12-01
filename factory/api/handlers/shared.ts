@@ -13,7 +13,8 @@ export type Row = Record<string, any>;
 
 export const response = (status: number, body?: unknown, headers?: Record<string, string>) => ({ status, body, headers });
 export const apiRow = (row: Row): Row => Object.fromEntries(Object.entries(row).filter(([key]) => {
-  if (key === 'tokenHash' || key === 'commitXid' || key === 'requestHash') return false;
+  // The join code's hash and its maker are not part of a worker as the API shows it.
+  if (key === 'tokenHash' || key === 'commitXid' || key === 'requestHash' || key === 'joinCodeHash' || key === 'joinCreatedBy') return false;
   if (key === 'updatedAt' && 'prefix' in row && 'role' in row) return false;
   return true;
 }).map(([key, value]) => {

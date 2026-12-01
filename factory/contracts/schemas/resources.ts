@@ -20,7 +20,9 @@ export const TaskProposal = row({id:u, task_id:u, run_id:u, kind:z.enum(['decomp
 export const CleanupPlan = row({dry_run:z.literal(true), items:z.array(row({kind:z.literal('worktree'), ref:s, size:ni})), total_size:i});
 export const CleanupRecorded = row({id:u, delivery_state:deliveryStateSchema});
 export const Agent = row({id:u, name:s, provider:s, adapter_type:s, capabilities:j, enabled:b, concurrency_limit:i, configuration:j, created_at:t, updated_at:t, deleted_at:nt, row_version:i});
-export const Worker = row({id:u, machine_id:s, name:s, platform:s, capabilities:j, version:s, contract_version:i, last_seen_at:nt, status:z.enum(['online','offline','outdated','disabled']), concurrency_limit:i, created_at:t, updated_at:t, row_version:i});
+// A row made by `machine add` has no machine, platform, version or contract yet (null) until the machine joins; the join code itself is
+// never in the resource (only when it ends and whether it was used), and nor is the owner who made it.
+export const Worker = row({id:u, machine_id:ns, name:s, platform:ns, capabilities:j, version:ns, contract_version:ni, certificate_id:ns, join_code_expires_at:nt, join_code_used_at:nt, last_seen_at:nt, status:z.enum(['online','offline','outdated','disabled']), concurrency_limit:i, created_at:t, updated_at:t, row_version:i});
 export const Token = row({id:u, name:s, role:z.enum(['owner','worker','relay','reader','registry','hub']), owner_id:nu, worker_id:nu, session_ref:ns, run_id:nu, prefix:s, created_by:u, created_at:t, expires_at:nt, last_used_at:nt, revoked_at:nt, replaces_token_id:nu, valid_until:nt, row_version:i});
 export const Notification = row({id:u, seq:i, event_type:s, dedup_key:s, task_id:nu, worker_id:nu, state:z.enum(['open','resolved']), occurrences:i, first_raised_at:t, last_raised_at:t, delivered_at:nt, resolved_at:nt});
 export const Device = row({id:u, owner_id:u, name:s, platform:z.enum(['android','windows']), code_expires_at:t, code_used_at:nt, created_at:t, revoked_at:nt});

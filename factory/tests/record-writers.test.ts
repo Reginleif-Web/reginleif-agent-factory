@@ -27,8 +27,6 @@ const FACTORY = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Tables that production code reads and nothing in the tree writes yet. Each is a finding with a reason; none may hide a new gap. */
 const KNOWN_GAPS: Readonly<Record<string, string>> = {
-	owners: "no code creates the first owner row (the actor of every decision, read by ReadDecision): provisioning is not built",
-	workers: "no code creates a `workers` row: registration only updates the row a token was issued for, and `POST /tokens` needs it to exist",
 	task_artifacts: "its writers are the artifact upload routes, which answer 501 (tests/handler-coverage.test.ts); the worker's upload fails loudly",
 };
 
