@@ -113,6 +113,8 @@ export const DATA_CONFLICT_TYPES = ["StaleProjection", "DedupeKeyConflict"];
 
 /** Patch id of the backoff and of the data-conflict notice (patch-gate.ts): a history recorded before waited a fixed pace and sent no notice. */
 export const INFRA_BACKOFF_PATCH = "infra-backoff";
+/** The `workspaces` row recorded from the PrepareWorkspace result (an added step on a live path: histories recorded before it replay without it). */
+export const RECORD_WORKSPACE_PATCH = "record-workspace";
 /**
  * The wait doubles from one pace up to this many paces. Source: a measured failed PersistTaskEvent round writes 6 history events (workflow
  * task, timer start and fire, local activity markers; tests/task-infra-outage-unbounded.test.ts), on a baseline of 41, so a fixed pace spends
@@ -740,6 +742,13 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				return false;
 			}
 			const workspace = await call("PrepareWorkspace", machineId, { executionId, repo: task.repositoryUrl, baseRef: task.defaultBranch ?? "main" });
+			// The worktree exists from here: the record a cleanup order reads is written before the agent starts, never after.
+			if (patchGate.isNew(RECORD_WORKSPACE_PATCH)) {
+				await control.RecordRun({
+					taskId, executionId, role: "implementer", agentId: s.agentId, workerId: machineId, attemptNumber: s.attempt, status: "starting",
+					workspace: { repository: task.repositoryUrl, baseCommit: workspace.baseCommit, worktreePath: workspace.worktreePath },
+				});
+			}
 			await call("StartAgentExecution", machineId, { executionId, worktreePath: workspace.worktreePath, role: "implement", agentId: s.agentId as string });
 			await host.commit(
 				(cur) => cur.status === "ASSIGNED" && cur.executionId === executionId,
@@ -817,6 +826,9 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		try {
 			await control.RecordRun({ ...row, status: "starting" });
 			const prepared = await raceStop(planning, () => call("PrepareWorkspace", machineId, { executionId, repo, baseRef: task.defaultBranch ?? "main" }));
+			if (!prepared.stopped && patchGate.isNew(RECORD_WORKSPACE_PATCH)) {
+				await control.RecordRun({ ...row, status: "starting", workspace: { repository: repo, baseCommit: prepared.value.baseCommit, worktreePath: prepared.value.worktreePath } });
+			}
 			raced = prepared.stopped
 				? { stopped: true as const, confirmed: await stopOnMachine(machineId, executionId) }
 				: await runOnMachine(machineId, executionId, prepared.value.worktreePath, "plan", agentId, planning);

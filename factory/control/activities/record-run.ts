@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agents } from "../../db/schema/agents.ts";
-import { taskRuns } from "../../db/schema/runs.ts";
+import { planBranch, taskBranch } from "../../contracts/branches.ts";
+import { taskRuns, workspaces } from "../../db/schema/runs.ts";
 
 // RecordRun (temporal.md "Run rows"): the one production write of a task_runs row. The reviewer pick (RequestReview, D20)
 // reads the implementers from these rows, so a run the workflow starts is recorded when its execution id is committed, and a
@@ -14,6 +15,12 @@ import { taskRuns } from "../../db/schema/runs.ts";
 // the row, not the events). The assignment is written once: a later call for the same execution fills it only while it is still
 // null and never moves a run to another machine. A reviewer run has no attempt number (the column is nullable and the unique key
 // over (task, attempt) lets several NULLs through).
+//
+// It is also the one production write of a `workspaces` row. PrepareWorkspace makes the worktree on the machine and returns its path; the
+// workflow names that result in a RecordRun call (`workspace`) before the agent starts, and the row is the record a cleanup order reads
+// (control/cleanup-effect.ts: path, task and the machine of the run's worker). The row is `prepared` when written, `done` when its run
+// ends, then `cleaned` or `kept` by the cleanup order (`in_use` is not written: no record says the agent is running, the run stays
+// `starting` until it ends). A run holds one worktree: a repeat finds `task_runs.workspace_id` set and writes nothing.
 
 export interface RecordRunInput {
 	readonly taskId: string;
@@ -33,7 +40,18 @@ export interface RecordRunInput {
 	readonly errorMessage?: string;
 	/** Present only when the run ended `limit`: seconds to the reset (the output's, or `limit.maxWait` when the output carried none). */
 	readonly limitWaitSeconds?: number;
+	/**
+	 * The worktree PrepareWorkspace made for this run (its activity result), named by the workflow right after the activity returned:
+	 * the `workspaces` row that a cleanup order reads. Needs the machine (`workerId`): the row says which machine holds the worktree.
+	 */
+	readonly workspace?: { readonly repository: string; readonly baseCommit: string; readonly worktreePath: string };
 }
+
+/** The statuses after which the run does not run again (`unclear` is not one: the inspection of D16 settles it by a later call). */
+const ENDED: ReadonlySet<string> = new Set(["finished", "failed", "died", "cancelled"]);
+
+/** The branch the run's worktree is on: the brief names the same one (api/run-brief.ts), so the record and the worker agree. */
+const branchOf = (role: RecordRunInput["role"], taskId: string): string => (role === "planner" ? planBranch(taskId) : taskBranch(taskId));
 
 // A `limit` outcome records the agent's limit state (agent-adapters.md): `agents.configuration` gets `gateBlocked` with `gateResetAt`
 // (now + the wait; the workflow passes `limit.maxWait` when the output had no reset time, so every gate clears by itself). Routing
@@ -51,8 +69,31 @@ const recordLimitGate = async (db: PostgresJsDatabase<any>, agentId: string, wai
 	}).where(eq(agents.id, agentId));
 };
 
+// `started_at` is the first call that records the run as going (every status but `created`), `finished_at` the first call that records it
+// ended (ENDED): the readers that ask "is this run still live" (rights stop targets, the revocation of a grant, the engineer's run
+// lookup) test `finished_at IS NULL`, so a run that ended and was never stamped would look live for good.
+const recordWorkspace = async (db: PostgresJsDatabase<any>, input: RecordRunInput, workspace: NonNullable<RecordRunInput["workspace"]>, now: Date): Promise<void> => {
+	await db.transaction(async (tx) => {
+		const run = (await tx.select({ id: taskRuns.id, workerId: taskRuns.workerId, workspaceId: taskRuns.workspaceId }).from(taskRuns)
+			.where(eq(taskRuns.executionId, input.executionId)).limit(1).for("update"))[0];
+		if (run === undefined) throw new Error(`RecordRun: no run row for execution ${input.executionId} to attach the worktree to`);
+		if (run.workspaceId !== null) return;
+		// The row says which machine holds the worktree: a cleanup order reads it (control/cleanup-effect.ts), so a run with no machine has none to name.
+		if (run.workerId === null) throw new Error(`RecordRun: the run of execution ${input.executionId} has no machine, so its worktree has no holder`);
+		const id = randomUUID();
+		await tx.insert(workspaces).values({
+			id, taskId: input.taskId, workerId: run.workerId, repository: workspace.repository, baseCommit: workspace.baseCommit,
+			branch: branchOf(input.role, input.taskId), worktreePath: workspace.worktreePath, state: "prepared",
+			createdAt: now, updatedAt: now,
+		});
+		await tx.update(taskRuns).set({ workspaceId: id, updatedAt: sql`now()`, rowVersion: sql`${taskRuns.rowVersion} + 1` }).where(eq(taskRuns.id, run.id));
+	});
+};
+
 export const RecordRun = async (db: PostgresJsDatabase<any>, input: RecordRunInput, now: Date): Promise<{ readonly recorded: boolean }> => {
 	if (input.limitWaitSeconds !== undefined && input.agentId !== null) await recordLimitGate(db, input.agentId, input.limitWaitSeconds, now);
+	const started = input.status === "created" ? null : now;
+	const ended = ENDED.has(input.status) ? now : null;
 	const rows = await db.insert(taskRuns).values({
 		id: randomUUID(),
 		taskId: input.taskId,
@@ -63,6 +104,8 @@ export const RecordRun = async (db: PostgresJsDatabase<any>, input: RecordRunInp
 		workerId: input.workerId ?? null,
 		attemptNumber: input.attemptNumber,
 		status: input.status,
+		startedAt: started,
+		finishedAt: ended,
 		errorCode: input.errorCode ?? null,
 		errorMessage: input.errorMessage ?? null,
 	}).onConflictDoNothing({ target: taskRuns.executionId }).returning({ id: taskRuns.id });
@@ -70,8 +113,16 @@ export const RecordRun = async (db: PostgresJsDatabase<any>, input: RecordRunInp
 		await db.update(taskRuns).set({
 			status: input.status, errorCode: input.errorCode ?? null, errorMessage: input.errorMessage ?? null,
 			workerId: sql`coalesce(${taskRuns.workerId}, ${input.workerId ?? null}::uuid)`,
+			...(started === null ? {} : { startedAt: sql`coalesce(${taskRuns.startedAt}, ${started.toISOString()}::timestamptz)` }),
+			...(ended === null ? {} : { finishedAt: sql`coalesce(${taskRuns.finishedAt}, ${ended.toISOString()}::timestamptz)` }),
 			updatedAt: sql`now()`, rowVersion: sql`${taskRuns.rowVersion} + 1`,
 		}).where(eq(taskRuns.executionId, input.executionId));
+	}
+	if (input.workspace !== undefined) await recordWorkspace(db, input, input.workspace, now);
+	// The agent no longer writes in the worktree once its run ended; the worktree stays until a cleanup order (database.md "Cleanup on command").
+	if (ended !== null) {
+		await db.update(workspaces).set({ state: "done", updatedAt: now, rowVersion: sql`${workspaces.rowVersion} + 1` })
+			.where(and(inArray(workspaces.state, ["prepared", "in_use"]), inArray(workspaces.id, db.select({ id: taskRuns.workspaceId }).from(taskRuns).where(eq(taskRuns.executionId, input.executionId)))));
 	}
 	return { recorded: rows.length > 0 };
 };
