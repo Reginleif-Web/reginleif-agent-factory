@@ -31,7 +31,7 @@ of this phase: the registry is built before it (G5, [governance.md](governance.m
 | `F/deploy/setup-secrets.ts` | Creates one random password file per account, never overwrites | none |
 | `F/deploy/backup/` | Dump with af_backup, checksum, restore into a scratch database, row-count and FK check | postgres |
 | `F/package.json`, `F/tsconfig.json` | Own package; root `bunfig.toml` and `tsconfig.json` in R/ exclude `factory/` | none |
-| `docs/agent-factory/deployment.md`, `recovery.md` | Spec 23 documents with the real commands of this phase (install, start, backup, restore); recovery is extended in phases 3, 4 and 7 | deploy, backup |
+| `docs/agent-factory/deployment.md`, `recovery.md`, [operations.md](operations.md) | Spec 23 documents with the real commands of this phase (install, start, backup, restore); recovery is extended in phases 3, 4 and 7 (phase 4: the cases of processes, machines, stop orders and the chief engineer's adapter); operations.md is the owner's and operators' handbook (install, start and stop, status, settings, retention, emergency stop, the Codex budget guard) | deploy, backup |
 
 PostgreSQL 16.6 is the newest tested major; compose files are dev-only. Interfaces: none yet. Migrations: none. Rig
 files: none that ship in phase 1. `bunfig.toml` and `tsconfig.json` in R/

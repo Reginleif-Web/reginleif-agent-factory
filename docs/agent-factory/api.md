@@ -309,9 +309,8 @@ attempt and a fresh profile. Role `registry` may call
 restore, or give a role. A restore is by the chief engineer's own run with its own token role `worker` (a run of
 `role = chief_engineer`), or by the owner for the chief engineer's suspension; the route checks both the run's role and
 that it is not the suspended agent. Chief engineer answers, grants and role assignments are written by the Control Worker's service account
-after the code check. While the chief engineer is unavailable, requests wait and the unavailability is not reported to the owner; the one
-exception is a critical security or data-loss event from the list in code ([personnel.md](personnel.md) Hierarchy), which
-notifies the owner whatever the hierarchy says.
+after the code check. While the chief engineer is unavailable (a usage limit, an outage, suspended), requests wait and the unavailability is not reported to the owner; the exceptions are a critical security or data-loss event from the list in code ([personnel.md](personnel.md) Hierarchy), which
+notifies the owner whatever the hierarchy says (that notice is how the owner learns of a suspension, the chief engineer's own included), and a chief engineer whose adapter cannot run at all, which is broken and not away: one `infrastructure_unavailable` notice (governance.md G19).
 
 **The critical reaction is not a route.** It is written by the control component from phase 4 in one transaction: the
 suspension row (`rights_suspensions`), the end of the agent's open grants (`ended_by = critical`), the revocation of the

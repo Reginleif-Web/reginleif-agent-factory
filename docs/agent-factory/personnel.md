@@ -104,7 +104,8 @@ suspension), every open grant of the agent ended with the end reason `critical`,
 same `agents` row, one order per run) and a notice to the owner. An order is not a stop by itself: an unreachable worker is bypassed on its own machine (database.md), outward actions (push, pull request, publication)
 are steps of the worker or the control component, never of the run, and are refused at once, and if the machine itself is unreachable the run lives until its time limit, with no new right and no outward action. While the suspension is open no new run of the agent
 starts, and the rights check refuses every action of the agent at its first step with the reason `suspended`; it holds also when the agent
-is the chief engineer (a suspended chief engineer answers no request; requests wait, G13, and the owner is told).
+is the chief engineer (a suspended chief engineer answers no request; requests wait and the waiting itself is not reported, G13; the owner
+was told once, by the notice of the event that caused the suspension, `critical_reaction` or `stop_all`).
 
 **A right can live in six places** (database.md, Where a right can live), and each closes by its own mechanism: a role
 (the suspension gate stands above it, so the assignment is not edited), a grant (ended `critical`), a `permission` record

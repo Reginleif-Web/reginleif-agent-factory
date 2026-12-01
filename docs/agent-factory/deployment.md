@@ -309,7 +309,7 @@ a worker row, so no token could be issued. Three commands do it, none of them wi
   `raf factory install --join`. **The code is a secret and is not an argument:** `--join` with no value asks for it with hidden input
   (nothing is echoed, not even stars) on a terminal, and reads the first line of standard input when there is no terminal
   (`raf factory install --join < code.txt`); it is asked before anything is installed, so a missing or abandoned code changes nothing.
-  `--join <code>` still works for scripts, with a one-line warning (the progress event `secret-in-arguments`) that the code is now in
+  `--join` followed by the code still works for scripts, with a one-line warning (the progress event `secret-in-arguments`) that the code is now in
   the shell history and the process list. Rig hands the code to the release's `factory/deploy/join.ts` on its standard input, never as an
   argument of that process. The script sends the code with the machine's registration data and the certificate id to `POST /workers/join`,
   and writes the worker token it gets to the credential store. The first join binds the machine (the one-machine rule applies:
