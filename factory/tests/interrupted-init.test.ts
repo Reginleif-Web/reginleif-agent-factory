@@ -17,7 +17,8 @@ import { randomBytes } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { freePort, ownedComposeArgs, ownedResources, run, runChecked, stackEnv } from "../deploy/lib.ts";
+import { ANY_PORT } from "../deploy/port-retry.ts";
+import { ownedComposeArgs, ownedResources, run, runChecked, stackEnv } from "../deploy/lib.ts";
 import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { Cleanups, newSecretsDir, sharedStack, trackedProject, type TestStack } from "./helpers.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
@@ -259,7 +260,7 @@ describe("interrupted initialisation: a scratch project whose init script fails"
 		const secretsDir = await newSecretsDir(cleanups);
 		// 10-roles.sh accepts only A-Z a-z 0-9 _ - in a password: this makes it fail after initdb and the roles' first steps.
 		await writeFile(join(secretsDir, "af_migrator"), "bad!value");
-		const port = await freePort();
+		const port = ANY_PORT; // docker binds a free port at each start; the test never connects to it
 		const { project, runId } = trackedProject(cleanups);
 		const env = stackEnv({ project, secretsDir, port, runId });
 		await runChecked("docker", ownedComposeArgs(project, runId, TEST_COMPOSE_FILES, "create", "postgres"), { env });

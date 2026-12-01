@@ -20,7 +20,8 @@ import { Client, Connection } from "@temporalio/client";
 import { bundleWorkflowCode, NativeConnection, Worker, type WorkflowBundle } from "@temporalio/worker";
 import { createApiServer } from "../api/server.ts";
 import { declareQueueGateway, issueWorker, readCa, revokeWorker, writeCa, writeServer, writeWorker } from "../deploy/proxy/certs.ts";
-import { freePort, realClock, run, runChecked, stackArgs, stackEnv, waitHealthy } from "../deploy/lib.ts";
+import { claimPort, upOnFreePort } from "../deploy/port-retry.ts";
+import { realClock, run, runChecked, stackArgs, stackEnv, waitHealthy } from "../deploy/lib.ts";
 import { Cleanups, newBenchStackInfo } from "./helpers.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
 import { workflowsPathOf } from "./temporal/bench.ts";
@@ -154,12 +155,18 @@ describe("tls proxy", { concurrency: false }, () => {
 
 	before(async () => {
 		info = await newBenchStackInfo(cleanups);
-		const temporalPort = await freePort();
-		proxyTemporalPort = await freePort();
-		proxyApiPort = await freePort();
-		apiPort = await freePort();
-		directAddress = `127.0.0.1:${temporalPort}`;
-		env = { ...stackEnv(info), AF_TEMPORAL_PORT: String(temporalPort), AF_PROXY_TEMPORAL_PORT: String(proxyTemporalPort), AF_PROXY_API_PORT: String(proxyApiPort), AF_API_PORT: String(apiPort) };
+		// The API of the host on the loopback, started before the proxy is used (the container resolves the host when it connects).
+		// It binds port 0 and the bound port is read back: no port is chosen first and bound later.
+		const api = createApiServer({ tokens: { byHash: async () => undefined } });
+		cleanups.add(() => api.close());
+		apiPort = (await api.listen(0)).port;
+		// The three ports docker publishes: picked now, picked again by upOnFreePort when one is taken before docker binds it.
+		const published = { temporal: { port: await claimPort(), runId: info.runId }, proxyTemporal: { port: await claimPort(), runId: info.runId }, proxyApi: { port: await claimPort(), runId: info.runId } };
+		const holders = [info, published.temporal, published.proxyTemporal, published.proxyApi];
+		const setEnv = (): void => {
+			env = { ...stackEnv(info), AF_TEMPORAL_PORT: String(published.temporal.port), AF_PROXY_TEMPORAL_PORT: String(published.proxyTemporal.port), AF_PROXY_API_PORT: String(published.proxyApi.port), AF_API_PORT: String(apiPort) };
+		};
+		setEnv();
 
 		// Certificates: the proxy's CA, server and one worker in the secrets directory (removed with it); a worker of a second,
 		// unrelated CA in a scratch directory of its own.
@@ -190,13 +197,14 @@ describe("tls proxy", { concurrency: false }, () => {
 		echoBundle = await bundleWorkflowCode({ workflowsPath: workflowsPathOf(new URL("./temporal/echo-workflow.ts", import.meta.url).href) });
 		remoteBundle = await bundleWorkflowCode({ workflowsPath: workflowsPathOf(new URL("./temporal/remote-echo-workflow.ts", import.meta.url).href) });
 
-		// The API of the host on the loopback, started before the proxy is used (the container resolves the host when it connects).
-		const api = createApiServer({ tokens: { byHash: async () => undefined } });
-		cleanups.add(() => api.close());
-		await api.listen(apiPort);
-
 		try {
-			await cleanups.track(composeChecked("up", "-d", "proxy"));
+			await upOnFreePort(holders, () => {
+				setEnv();
+				return cleanups.track(composeChecked("up", "-d", "proxy"));
+			});
+			proxyTemporalPort = published.proxyTemporal.port;
+			proxyApiPort = published.proxyApi.port;
+			directAddress = `127.0.0.1:${published.temporal.port}`;
 		} catch (error) {
 			const log = await run("docker", stackArgs(info, "logs", "--no-color"), { env });
 			throw new Error(`${(error as Error).message}\n--- compose logs ---\n${log.stdout}${log.stderr}`);

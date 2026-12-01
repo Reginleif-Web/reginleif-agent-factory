@@ -30,7 +30,8 @@ import { resolve } from "node:path";
 import { integerValue, parseCliArgs, reportCliFailure } from "../cli-args.ts";
 import { secretsReadiness } from "../setup-secrets.ts";
 import { collectErasures, completeRestore, verifyBackupFiles } from "./restore-check.ts";
-import { freePort, newRunId, projectResourcesExist, removeOwned, startStack, type StackOptions } from "../lib.ts";
+import { claimPort, upOnFreePort, type PortHolder } from "../port-retry.ts";
+import { newRunId, projectResourcesExist, removeOwned, startStack, type StackOptions } from "../lib.ts";
 
 export interface RestoreOptions {
 	readonly manifestPath: string;
@@ -66,8 +67,9 @@ export const restoredProjectName = (runId: string): string => `agent-factory-res
 export const restore = async (options: RestoreOptions): Promise<RestoreResult> => {
 	const runId = options.runId ?? newRunId();
 	const project = restoredProjectName(runId);
-	const port = options.port ?? (await freePort());
-	const fail = (problems: string[]): RestoreResult => ({ ok: false, problems, project, port, runId, notes: [] });
+	// A port the caller named is used as it is; one chosen here is picked again by upOnFreePort when it is taken before docker binds it.
+	const holder: PortHolder = { port: options.port ?? (await claimPort()), runId };
+	const fail = (problems: string[]): RestoreResult => ({ ok: false, problems, project, port: holder.port, runId, notes: [] });
 	// The secrets must be ready (all seven files, valid, protected, outside a git checkout unless git ignores the place)
 	// before anything else happens and long before any resource exists: a stack started with a missing or exposed secret
 	// would fail late and leave a half-made project to clean up.
@@ -103,14 +105,14 @@ export const restore = async (options: RestoreOptions): Promise<RestoreResult> =
 	}
 	if (erasures.problems.length > 0) return fail([...erasures.problems]);
 
-	const stack: StackOptions = { project, secretsDir: resolve(options.secretsDir), port, runId, composeFiles: options.composeFiles };
+	const stackOf = (): StackOptions => ({ project, secretsDir: resolve(options.secretsDir), port: holder.port, runId, composeFiles: options.composeFiles });
 	let keep = false;
 	try {
-		const container = await startStack(stack);
+		const container = options.port === undefined ? await upOnFreePort(holder, () => startStack(stackOf())) : await startStack(stackOf());
 		const { problems } = await completeRestore(container, verified, erasures);
 		if (problems.length > 0) throw new Error(problems.join("; "));
 		keep = true;
-		return { ok: true, problems: [], project, port, runId, notes: [...erasures.notes] };
+		return { ok: true, problems: [], project, port: holder.port, runId, notes: [...erasures.notes] };
 	} catch (error) {
 		return fail([error instanceof Error ? error.message : String(error)]);
 	} finally {

@@ -8,10 +8,10 @@
 // The stack is described to the test files by one environment variable: node passes what globalSetup sets in
 // process.env on to every test file process (measured with a probe on Node 24.16: the value was visible in the
 // test file, and globalTeardown ran after a failing test).
-import { freePort, newRunId, removeOwned, runChecked, stackArgs, stackEnv } from "../deploy/lib.ts";
+import { newRunId, removeOwned, runChecked, stackArgs, stackEnv } from "../deploy/lib.ts";
 import { sweepStale } from "./dead-owners.ts";
 import { TEST_COMPOSE_FILES } from "./compose-files.ts";
-import { upOnFreePort } from "./port-retry.ts";
+import { claimPort, upOnFreePort } from "../deploy/port-retry.ts";
 import { newPaths, snapshotUntracked, worktreeGuardMessage } from "./worktree-guard.ts";
 import { BENCH_COMPOSE_FILE, BENCH_STACK_ENV, benchStackEnv, Cleanups, newBenchStackInfo, newProject, newSecretsDir, SHARED_STACK_ENV, type SharedStackInfo } from "./helpers.ts";
 
@@ -30,7 +30,7 @@ export const globalSetup = async (): Promise<void> => {
 	await sweep().catch((error) => console.error(error instanceof Error ? error.message : error));
 	try {
 		const secretsDir = await newSecretsDir(cleanups);
-		const port = await freePort();
+		const port = await claimPort();
 		const project = newProject();
 		const runId = newRunId();
 		// Registered before the stack exists: removing nothing is a no-op.

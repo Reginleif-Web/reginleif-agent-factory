@@ -9,7 +9,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { Client, Connection, ScheduleOverlapPolicy } from "@temporalio/client";
 import { NativeConnection } from "@temporalio/worker";
-import { freePort, realClock, runChecked, stackArgs, stackEnv, waitHealthy } from "../deploy/lib.ts";
+import { claimPort, upOnFreePort, type PortHolder } from "../deploy/port-retry.ts";
+import { realClock, runChecked, stackArgs, stackEnv, waitHealthy } from "../deploy/lib.ts";
 import type { SettingsReader } from "../db/repo/settings.ts";
 import { MACHINE_LIVENESS_SCHEDULE_ID } from "../control/machine-liveness-schedule.ts";
 import { LIVENESS_INTERVAL_KEY, LIVENESS_SILENCE_KEY } from "../control/liveness-settings.ts";
@@ -73,14 +74,13 @@ describe("machine-liveness Schedule on the real Temporal server, created by the 
 
 	before(async () => {
 		const info = await newBenchStackInfo(cleanups);
-		const port = await freePort();
-		address = `127.0.0.1:${port}`;
-		const env = { ...stackEnv(info), AF_TEMPORAL_PORT: String(port) };
+		const temporal: PortHolder = { port: await claimPort(), runId: info.runId };
 		try {
-			await cleanups.track(runChecked("docker", stackArgs(info, "up", "-d", "temporal"), { env }));
+			await upOnFreePort([info, temporal], () => cleanups.track(runChecked("docker", stackArgs(info, "up", "-d", "temporal"), { env: { ...stackEnv(info), AF_TEMPORAL_PORT: String(temporal.port) } })));
 		} catch (error) {
 			throw new Error(`the Temporal stack did not start: ${(error as Error).message}`);
 		}
+		address = `127.0.0.1:${temporal.port}`;
 		const server = (await runChecked("docker", ["ps", "-q", "--filter", `label=com.docker.compose.project=${info.project}`, "--filter", "label=com.docker.compose.service=temporal"])).split(/\s+/).filter(Boolean);
 		assert.equal(server.length, 1, "one temporal container expected");
 		await waitHealthy(server[0] as string, START_MS);

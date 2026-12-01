@@ -32,9 +32,28 @@ export async function eventuallyGone(table: ProcessTable, identity: ProcessIdent
   return (await identityState(table, identity)) !== 'alive';
 }
 
-/** Resolves once `file` holds the text `ready` accepts; driven by file-system events of its folder. */
-export async function untilFile(file: string, ready: (text: string) => boolean): Promise<string> {
+/**
+ * How long a file written by a process the test has just started may take to appear. The scripted agents write their first line at
+ * once (a whole runner test, start to end, takes about 2 s on this machine), so 30 s is a failure bound, not a wait: a process that
+ * never writes fails the test with the file's name instead of leaving it to hang. It is a deadline of the test, not a delay.
+ */
+export const FILE_BOUND_MS = 30_000;
+
+/** Resolves with `work`'s result, or fails with `what` when it has not finished within `ms` (a failure deadline; the timer is always cleared). */
+export async function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Resolves once `file` holds the text `ready` accepts; driven by file-system events of its folder. Fails after `boundMs`. */
+export async function untilFile(file: string, ready: (text: string) => boolean, boundMs = FILE_BOUND_MS): Promise<string> {
   const ac = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ac.abort(); }, boundMs);
   const iterator = watch(dirname(file), { signal: ac.signal })[Symbol.asyncIterator]();
   const tryRead = async (): Promise<string | null> => {
     const text = await readFile(file, 'utf8').catch(() => '');
@@ -53,8 +72,13 @@ export async function untilFile(file: string, ready: (text: string) => boolean):
       if (text !== null) return text;
       pending = iterator.next();
     }
+  } catch (error) {
+    // The abort of the bound ends the pending wait with an AbortError: say which file and how long, not "aborted".
+    if (ac.signal.aborted && timedOut) throw new Error(`${file} never became ready within ${boundMs} ms`);
+    throw error;
   } finally {
     // The wait that is still pending ends with the abort; that ending is expected, not a failure.
+    clearTimeout(timer);
     pending?.catch(() => undefined);
     ac.abort();
   }

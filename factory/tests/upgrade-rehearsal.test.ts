@@ -9,7 +9,8 @@ import assert from "node:assert/strict";
 import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { freePort, run, runChecked, stackEnv, waitHealthy } from "../deploy/lib.ts";
+import { run, runChecked, stackEnv, waitHealthy } from "../deploy/lib.ts";
+import { ANY_PORT } from "../deploy/port-retry.ts";
 import { REPO_ROOT, RUN_LABEL_FILE, adaptCommand, commandsOf, docText, importClosure, proofDefinition, psq, restrictDir, runPs, scriptsOfDocs } from "./doc-lib.ts";
 import { Cleanups, newSecretsDir, trackedProject } from "./helpers.ts";
 import { composeUpFrom } from "./owned-docker.ts";
@@ -79,7 +80,7 @@ const inspect = async (fixture: Fixture, format: string): Promise<string> => (aw
 const legacyStack = async (cleanups: Cleanups): Promise<Fixture> => {
 	const { project, runId } = trackedProject(cleanups);
 	const secretsDir = await newSecretsDir(cleanups);
-	const port = await freePort();
+	const port = ANY_PORT; // docker binds a free port; the test reaches the database through docker exec
 	const root = await makeScratch("af-upgrade-");
 	cleanups.add(() => disposeScratch(root));
 	const repo = join(root.path, "repo");

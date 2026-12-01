@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, describe, it } from "node:test";
 import { Client, Connection } from "@temporalio/client";
-import { freePort, realClock, runChecked, stackArgs, stackEnv, waitHealthy } from "../deploy/lib.ts";
+import { claimPort, upOnFreePort, type PortHolder } from "../deploy/port-retry.ts";
+import { realClock, runChecked, stackArgs, stackEnv, waitHealthy } from "../deploy/lib.ts";
 import { MACHINE_LIVENESS_SCHEDULE_ID } from "../control/machine-liveness-schedule.ts";
 import { READY_LINE } from "../control/main.ts";
 import type { OwnedDir } from "../deploy/owned.ts";
@@ -56,13 +57,13 @@ describe("the Control Worker process on the real stack", { concurrency: false },
 
 	before(async () => {
 		info = await newBenchStackInfo(cleanups);
-		port = await freePort();
-		const env = { ...stackEnv(info), AF_TEMPORAL_PORT: String(port) };
+		const temporal: PortHolder = { port: await claimPort(), runId: info.runId };
 		try {
-			await cleanups.track(runChecked("docker", stackArgs(info, "up", "-d", "temporal"), { env }));
+			await upOnFreePort([info, temporal], () => cleanups.track(runChecked("docker", stackArgs(info, "up", "-d", "temporal"), { env: { ...stackEnv(info), AF_TEMPORAL_PORT: String(temporal.port) } })));
 		} catch (error) {
 			throw new Error(`the Temporal stack did not start: ${(error as Error).message}`);
 		}
+		port = temporal.port;
 		const server = (await runChecked("docker", ["ps", "-q", "--filter", `label=com.docker.compose.project=${info.project}`, "--filter", "label=com.docker.compose.service=temporal"])).split(/\s+/).filter(Boolean);
 		assert.equal(server.length, 1, "one temporal container expected");
 		await waitHealthy(server[0] as string, START_MS);

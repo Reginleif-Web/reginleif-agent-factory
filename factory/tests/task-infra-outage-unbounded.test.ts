@@ -29,6 +29,7 @@ import type { CollectOutcomeValue } from "../contracts/machine-activities.ts";
 import { planned } from "./fakes/outcomes.ts";
 import { scriptPlannerRun } from "./fakes/planner.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
+import { settleWithin } from "./temporal/settle.ts";
 import { controlBundle, sendUpdate } from "./temporal/task-stub.ts";
 import { MACHINE_WORKER_ID, insertMachineWorker } from "./fakes/machine-worker.ts";
 
@@ -128,14 +129,13 @@ const controlActivities = (outage: Outage) => {
 
 /** Awaits `work` while the fake clock moves; the longest history seen on the way (events of the live run) comes back with the result. */
 const settled = async <T>(handle: WorkflowHandle, work: Promise<T>, stepMs = STEP_MS): Promise<{ result: { ok: true; value: T } | { ok: false; error: unknown }; peak: number }> => {
-	let done = false;
-	const watched = work.then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, error })).finally(() => { done = true; });
 	let peak = 0;
-	while (!done) {
-		peak = Math.max(peak, (await handle.describe()).historyLength);
-		await env.sleep(stepMs);
-	}
-	return { result: await watched, peak };
+	// The longest outage in this file is OUTAGE_MS of virtual time; twice that bounds the wait, as untilState's 2_000 rounds of STEP_MS do.
+	const result = await settleWithin(env, work, {
+		budgetMs: 2 * OUTAGE_MS, stepMs, label: "the update",
+		onRound: async () => { peak = Math.max(peak, (await handle.describe()).historyLength); },
+	});
+	return { result, peak };
 };
 
 /** Polls until `done(state)`; fails at once when the execution ended (the defect under test); returns the longest history seen. */

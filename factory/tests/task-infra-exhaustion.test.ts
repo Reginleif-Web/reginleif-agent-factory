@@ -24,6 +24,7 @@ import { collected, reviewPass } from "./fakes/outcomes.ts";
 import { createMachineFakes } from "./fakes/machine-activities.ts";
 import { scriptPlannerRun } from "./fakes/planner.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
+import { settleWithin } from "./temporal/settle.ts";
 import { controlBundle, sendUpdate } from "./temporal/task-stub.ts";
 import { MACHINE_WORKER_ID, insertMachineWorker } from "./fakes/machine-worker.ts";
 
@@ -177,7 +178,10 @@ describe("a control activity out of retries ends in BLOCKED execution, never in 
 			// failed outbox row of this task that would hold back a later delivery, temporal.md "Delivery order").
 			const closed = await sendUpdate(handle as never, "cancel", await decide("cancel", review.revision, {}));
 			assert.deepEqual({ outcome: closed.outcome, status: closed.status }, { outcome: "applied", status: "CANCELLED" });
-			await handle.result();
+			// The close ends the workflow; the longest timer of this file is the outage (OUTAGE_MS), so a result that does not come within it
+			// of virtual time is a failure, not a hang.
+			const ended = await settleWithin(env, handle.result(), { budgetMs: OUTAGE_MS, stepMs: PACE_MS, label: "the workflow after the owner's close" });
+			assert.ok(ended.ok, `the workflow ended after the close: ${ended.ok ? "" : String((ended.error as Error).message)}`);
 		})()));
 	});
 });

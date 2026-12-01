@@ -28,8 +28,8 @@ import { createSecrets } from "../deploy/setup-secrets.ts";
 import { currentOwner, reapDeadOwnersOnce } from "./dead-owners.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
 import { TEST_COMPOSE_FILES } from "./compose-files.ts";
-import { upOnFreePort } from "./port-retry.ts";
-import { findContainer, freePort, newRunId, ownedResources, removeOwned, run, runChecked, stackArgs, stackEnv, startStack, waitHealthy, type RunResult } from "../deploy/lib.ts";
+import { claimPort, upOnFreePort } from "../deploy/port-retry.ts";
+import { findContainer, newRunId, ownedResources, removeOwned, run, runChecked, stackArgs, stackEnv, startStack, waitHealthy, type RunResult } from "../deploy/lib.ts";
 
 // Every stack this process creates is labelled with this owner (compose.run.yml, read from the environment by compose).
 process.env.AF_OWNER = currentOwner();
@@ -160,7 +160,7 @@ export const createTestStack = async (): Promise<TestStack> => {
 		// Inside the tracked creation: a disposal that starts while the sweep runs waits for this stack and removes it.
 		await reapDeadOwnersOnce();
 		const secretsDir = await newSecretsDir(cleanups);
-		const port = await freePort();
+		const port = await claimPort();
 		const { project, runId } = trackedProject(cleanups);
 		const stack: TestStack = {
 			runId,
@@ -229,7 +229,7 @@ export const benchStackEnv = (options: SharedStackInfo): Record<string, string> 
 /** Registers the cleanups of a bench stack and returns its info (nothing exists yet); the caller runs startBenchStack. */
 export const newBenchStackInfo = async (cleanups: Cleanups): Promise<SharedStackInfo> => {
 	const secretsDir = await newSecretsDir(cleanups);
-	const port = await freePort();
+	const port = await claimPort();
 	const { project, runId } = trackedProject(cleanups);
 	return { project, runId, secretsDir, port, composeFiles: TEST_COMPOSE_FILES };
 };

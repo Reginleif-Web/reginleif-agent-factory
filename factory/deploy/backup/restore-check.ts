@@ -26,8 +26,9 @@ import { applyTemporalSql } from "../bootstrap-temporal.ts";
 import { TEMPORAL_DATABASES, TEMPORAL_ROLE } from "../init-postconditions.ts";
 import { migrate } from "../../db/migrate.ts";
 import { MANIFEST_FORMAT, streamDump, type DumpFile, type Manifest } from "./backup.ts";
-import { DATABASE, FOREIGN_KEYS_SQL, ROW_COUNTS_SQL, execArgs, findContainer, freePort, newRunId, psql, removeOwned, runChecked, startStack, type ForeignKey } from "../lib.ts";
+import { DATABASE, FOREIGN_KEYS_SQL, ROW_COUNTS_SQL, execArgs, findContainer, newRunId, psql, removeOwned, runChecked, startStack, type ForeignKey } from "../lib.ts";
 import { OwnedDir } from "../owned.ts";
+import { claimPort, upOnFreePort, type PortHolder } from "../port-retry.ts";
 import { erasureFileIn, readErasureFile } from "../../history/erasure-file.ts";
 import { ERASE_LIST_JSON_SQL, ERASE_LIST_PRESENT_SQL, HISTORY_PRESENT_SQL, blankErasuresSql, mergeErasures, parseListedErasures, unblankedErasuresSql, type ListedErasure } from "../../history/erase-list.ts";
 
@@ -609,13 +610,13 @@ export const startScratch = async (prefix: string, composeFiles: readonly string
 		createSecrets(secretsDir);
 		await secrets.adoptChildren();
 		recorded = true;
-		const port = await freePort();
-		const container = await startStack({ project, secretsDir, port, runId, composeFiles });
+		const holder: PortHolder = { port: await claimPort(), runId };
+		const container = await upOnFreePort(holder, () => startStack({ project, secretsDir, port: holder.port, runId, composeFiles }));
 		return {
 			container,
 			project,
 			runId,
-			port,
+			port: holder.port,
 			secretsDir,
 			close,
 			prepare: async () => {
