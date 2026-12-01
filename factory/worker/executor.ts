@@ -12,6 +12,7 @@ import { CREDENTIAL_CERTIFICATE, CREDENTIAL_KEY } from "./credentials.ts";
 import { createMachine, type Machine, type MachinePorts } from "./machine.ts";
 import { decide, endUnit } from "./recovery.ts";
 import type { WorkerSettings } from "./settings.ts";
+import { createStopOrderService } from "./stop-orders.ts";
 
 export type LogFields = Readonly<Record<string, unknown>>;
 
@@ -128,6 +129,21 @@ export async function runExecutor(options: ExecutorOptions, ports: ExecutorPorts
 	const workerId = registered.workerId;
 	log("registered", { workerId, status: registered.status });
 
+	// The stop orders of the server come with the heartbeat. Those already open are carried out before anything is served, so a run
+	// whose rights ended while this worker was down is killed before it can be attached to or continued (database.md, Where a right can live).
+	const stopOrders = createStopOrderService({
+		api: machine.api,
+		ports: { recovery: machine.recovery, providerOf: async (executionId) => (await machine.deps.ledger.get(executionId))?.provider ?? null, wait: (ms) => machine.deps.clock.sleep(ms) },
+		aliveRuns: () => aliveRuns(machine),
+		onServerTime: (serverTime) => machine.noteServerTime(serverTime),
+		log,
+	});
+	try {
+		await stopOrders.drain(workerId);
+	} catch (error) {
+		log("stop-orders-failed", { error: error instanceof Error ? error.message : String(error) });
+	}
+
 	const connected = registered.status === "online" ? await (ports.connect ?? (() => connectToProxy(settings, ports)))() : null;
 	const activities = createMachineActivities(machine.deps);
 	const wrapped = Object.fromEntries(
@@ -159,8 +175,9 @@ export async function runExecutor(options: ExecutorOptions, ports: ExecutorPorts
 	let stopping = false;
 	const beat = async (): Promise<void> => {
 		try {
-			const answer = await machine.api.heartbeat(workerId, await aliveRuns(machine));
-			machine.noteServerTime(answer.serverTime);
+			// The heartbeat also carries the stop orders in and their results out; orders of the answer are carried out here, and the
+			// next beat reports them (or the drain below, when an order was carried out).
+			if ((await stopOrders.serve(workerId)) > 0) await stopOrders.drain(workerId);
 		} catch (error) {
 			log("heartbeat-failed", { error: error instanceof Error ? error.message : String(error) });
 		}

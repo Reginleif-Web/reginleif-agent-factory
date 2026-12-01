@@ -155,7 +155,7 @@ queue (call: the confirmation is the server's, so no channel can skip it).
 | `GET /workers`, `GET /workers/{id}` | O R | Filters `status`, `platform`. `outdated` shows the contract version. |
 | `PATCH /workers/{id}` | O | `status: disabled\|online`, `concurrency_limit`. |
 | `POST /workers/register` | W | `machine_id`, `name`, `platform`, `capabilities`, `version`, `contract_version`. 200 with the worker id, its `status` (`online`, or `outdated` when its contract version is outside the range, so it must upgrade) and the supported contract range. Repeating it is safe. A machine beyond the first is refused `409 queue_isolation_required` until the deployment declares the queue gateway (D28). |
-| `POST /workers/{id}/heartbeat` | W | `capabilities` (changed only), run ids alive. 200 with server time and token expiry. Own id only. |
+| `POST /workers/{id}/heartbeat` | W | `capabilities` (changed only), run ids alive, and `stop_results` (the confirmed ends of stop orders it carried out). 200 with server time, token expiry and `stop_orders`: the `stop_run` orders still open for the runs of this worker (the outbox row, the run and its execution id). A confirmed result is one audit row `worker.stop_run` of the order, written once; only an order for a run of this worker counts. Own id only. |
 | `GET /tokens` | O | Prefix, role, bound worker, times; never the secret. |
 | `POST /tokens` | O | `name`, `role`, `worker_id`, `expires_at`. 201 with the secret, shown once. |
 | `POST /tokens/{id}/rotate`, `DELETE /tokens/{id}` | O | Rotate: 201 with the new secret, old valid until `valid_until`. Delete revokes at once. |
@@ -595,8 +595,8 @@ the writable columns and `If-Match`. Required fields are the table's `not null` 
   **AgentPatch** is the same, all optional.
 - **WorkerPatch**: `{status?: E(disabled|online), concurrency_limit?: int}`.
 - **WorkerRegister**: `{machine_id, name, platform, capabilities: json, version, contract_version}`; answers 200 `{worker_id, status: E(online|outdated),
-  contract_range: {min: string, max: string}}`. **Heartbeat**: `{capabilities?: json (only when changed), run_ids: uuid[]}`;
-  answers 200 `{server_time: ts, token_expires_at: ts|null}`.
+  contract_range: {min: string, max: string}}`. **Heartbeat**: `{capabilities?: json (only when changed), run_ids: uuid[], stop_results?: [{order_id: uuid, confirmed: bool}]}`;
+  answers 200 `{server_time: ts, token_expires_at: ts|null, stop_orders: [{order_id, run_id, execution_id}]}`.
 - **TokenCreate**: `{name, role, worker_id?, expires_at?}` (and `owner_id`, `session_ref`, `run_id` where the role needs
   one); answers 201 Token plus `secret`. **Rotate** takes no body, answers 201 the new Token plus `secret`, the old one
   carrying `valid_until`.

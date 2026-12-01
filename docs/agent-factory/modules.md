@@ -203,6 +203,8 @@ Criterion (spec): a real task starts an agent, gets the result, survives a worke
 | `F/worker/activities/` | PrepareWorkspace, InspectWorkspace, StartAgentExecution, MonitorExecution, StopExecution, CollectResults, UploadResults, RunAutomatedChecks, PublishArtifacts, CleanupWorkspace, ReconcileMachine | adapters, runner |
 | `F/worker/git/` | Worktree, baseline, diff, hardened Git calls (`git-hardening`); never reset --hard, delete or force-push | none |
 | `F/worker/recovery.ts` | Execution folder lookup table: collect, attach, died, start, unclear | runner |
+| `F/worker/stop-run.ts`, `F/worker/stop-orders.ts` | A `stop_run` order: the stop request is written, the unit's leader is killed by its identity and verified gone (the kill and verification of `recovery.ts`, the only ones), the run's folder must show it over; confirmed or not, idempotent. The orders come in the heartbeat answer and their confirmed results go out with the next heartbeat; the open ones are carried out before anything is served | recovery, client |
+| `F/control/stop-run-effect.ts` | The relay's effect for `stop_run`: closes the order when the worker's confirmation is on record; after `stop.orderSeconds` from the order writes the runner's stop-request file on the machine itself (the bypass) | outbox-relay, runner |
 | `F/runner/` | Outlives the worker: marker first, output, exit, time limit, stop file | none (no server, no credentials) |
 | `F/adapters/api.ts` | AgentAdapter interface (nine operations) and the common checks | contracts |
 | `F/adapters/claude/` | `claude -p` inside `raf exec`; command built here, not in the runner; the profile comes from the role, the records and the grants of the participant | api, runner |
@@ -271,6 +273,7 @@ Criterion (spec): several agents work without conflicts, authority is separated 
 | `F/control/proposals.ts` | Child tasks and suggestions (D19) | repo |
 | `F/api/handlers/cleanup.ts` | Cleanup command that lists what it would remove first (`cleanup-command`, D24) | repo |
 | `F/personnel/versions.ts` | Configuration versions of an agent ([personnel.md](personnel.md), D32): a change of the model, the instructions or the tools inserts a version row; a run names the version it used | repo |
+| `F/personnel/critical.ts` | The critical reaction (phase 4, in every mode): one `af_control` transaction writes the suspension (event key unique), and through its trigger the ended grants and one `stop_run` per live run of the agent; revokes the run and session tokens; writes the audit row `personnel.critical_reaction` and the `notify` outbox row. The events are a list in code; no caller text enters a row; any failure rolls everything back (`personnel-safety`) | repo, rights |
 | `F/personnel/facts.ts` | Fact collection: one fact per source row (check, review outcome, run, request, inquiry), difficulty class from the task, the rights in force; a server component writes it, never a route, and an agent's text is never a source (`personnel-facts`) | repo, versions |
 | `F/personnel/profile.ts` | The profile as a read view over positions, assignments, facts and later assessments, incidents and measures | facts |
 | `F/api/handlers/personnel.ts` | The read routes of api.md for profiles and positions (the rest lands in phase 8) | profile |
