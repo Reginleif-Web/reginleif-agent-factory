@@ -93,6 +93,14 @@ describe("local calls: the planted config of an agent that is alive is inert", (
 		readonly args: string[];
 		/** Plain Git runs the program with the same input (false: Git itself never would, for example an alias over a built-in). */
 		readonly control: boolean;
+		/**
+		 * Run before the control, after the inert call. Needed where the inert call leaves state that lets plain Git skip the
+		 * program: `git add` of a file whose stat data matches its index entry does not run the clean filter at all, and
+		 * whether it matches or the entry counts as racily clean depends on how long the machine took between writing the
+		 * file and the index (a loaded machine skips the filter, an idle one does not). A file of another size is modified
+		 * whatever the timing.
+		 */
+		readonly controlPrepare?: (wt: string) => void;
 	}
 	const cases: Case[] = [
 		{ name: "core.hooksPath (commit hooks)", config: "[core]\n\thooksPath = $HOOKS\n", prepare: (wt) => g(wt, "add", "n.txt"), args: ["commit", "-q", "-m", "c"], control: true },
@@ -105,7 +113,7 @@ describe("local calls: the planted config of an agent that is alive is inert", (
 			args: ["status", "--porcelain"],
 			control: true,
 		},
-		{ name: "filter.clean selected by the worktree's .gitattributes", config: '[filter "x"]\n\tclean = $S\n', extra: (wt) => fs.writeFileSync(path.join(wt, ".gitattributes"), "* filter=x\n"), args: ["add", "n.txt"], control: true },
+		{ name: "filter.clean selected by the worktree's .gitattributes", config: '[filter "x"]\n\tclean = $S\n', extra: (wt) => fs.writeFileSync(path.join(wt, ".gitattributes"), "* filter=x\n"), args: ["add", "n.txt"], control: true, controlPrepare: (wt) => fs.writeFileSync(path.join(wt, "n.txt"), "n, changed in size\n") },
 		{ name: "filter.process selected by the worktree's .gitattributes", config: '[filter "x"]\n\tprocess = $S\n', extra: (wt) => fs.writeFileSync(path.join(wt, ".gitattributes"), "* filter=x\n"), args: ["add", "n.txt"], control: false },
 		{ name: "diff textconv selected by the worktree's .gitattributes", config: '[diff "x"]\n\ttextconv = $S\n', extra: (wt) => fs.writeFileSync(path.join(wt, ".gitattributes"), "*.txt diff=x\n"), prepare: (wt) => fs.writeFileSync(path.join(wt, "a.txt"), "changed\n"), args: ["diff", "HEAD"], control: true },
 		{ name: "commit.gpgsign with a gpg.program that is a program of the agent", config: "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = $GPG\n", prepare: (wt) => g(wt, "add", "n.txt"), args: ["commit", "-q", "-m", "c"], control: false /* Git for Windows does not start a script as gpg.program, so no control exists here */ },
@@ -127,6 +135,7 @@ describe("local calls: the planted config of an agent that is alive is inert", (
 			assert.ok(!(rejected instanceof GitLayerError && rejected.code === "UnsafeGitConfig"), "the guard had nothing to refuse: the config was written after it looked");
 			assert.ok(!fs.existsSync(marker), "the program named by the planted config ran");
 			if (c.control) {
+				c.controlPrepare?.(wt);
 				try {
 					execFileSync("git", c.args, { cwd: wt, env: ENV, stdio: "ignore" });
 				} catch {
