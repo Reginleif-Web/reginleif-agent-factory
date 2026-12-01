@@ -120,6 +120,13 @@
       "when": 1796124432517,
       "tag": "0017_owner_token_notice",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796124947200,
+      "tag": "0018_settings_source",
+      "breakpoints": true
     }
   ]
 }
