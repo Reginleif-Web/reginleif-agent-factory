@@ -123,7 +123,7 @@ Table-driven where the rule is data; each can fail (a cell removed, a check drop
 | `review-same-subject` | A decision that relies on a `task_reviews` row (the rule "One rule for every review a decision relies on" of [database.md](database.md)) with a review of another task, a verdict other than `pass`, and one written by the subject's own run or agent or the decider's | the database trigger refuses it; with the same task, verdict `pass` and another author it passes; the decision's row holds the review's id, not a copy of the verdict | any of the three accepted, or a verdict copied into the decision's row |
 | `review-same-incident` | A measure that relies on an independent check or a classifier review (`qualification_reviews`), with one tied to another incident, a verdict other than `confirmed`, the author of the measure or of the classification | the trigger refuses it; `incidents.classified_by` is set once; with the same incident, `confirmed` and another author it passes | any of them accepted, or `classified_by` changed |
 
-Phases of the seven checks above (as in [modules.md](modules.md)): `block-owner-load` 2 and 3 (the rule and the
+Phases of the seven checks above (as in [modules.md](modules.md)): `block-owner-load` 2 and 3, with the engineer's answer to every non-dangerous block and agent question and the owner's override from phase 4 (the rule and the
 refusals in 2, the workflow side in 3, the engineer's side in 4), `poll-arbiter`, `event-cursor` and `standing-task` 2, `right-steps` 4, `review-same-subject` 5 and
 `review-same-incident` 8. Each runs on the disposable database and the injected clock.
 

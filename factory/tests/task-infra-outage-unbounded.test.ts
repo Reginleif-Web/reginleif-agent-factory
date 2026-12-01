@@ -118,7 +118,11 @@ const controlActivities = (outage: Outage) => {
 		}
 		return real.NotifyUser(input);
 	};
-	return { ...real, SelectAgent, PersistTaskEvent, RecordDecisionOutcome, NotifyUser };
+	// The subject of the notice outage is a block that entered as `owner`. Since the owner's decision of 1 Dec a `scope` block is the chief engineer's first,
+	// so the block is made one that needs the owner (a cost, the owner's own credential: the workflow's fact `needsOwner`).
+	const ChooseBlockHandler: ControlActivities["ChooseBlockHandler"] = async (input) =>
+		real.ChooseBlockHandler(outage.notifyMs === undefined ? input : { ...input, cause: { ...input.cause, needsOwner: true } });
+	return { ...real, SelectAgent, PersistTaskEvent, RecordDecisionOutcome, NotifyUser, ChooseBlockHandler };
 };
 
 /** Awaits `work` while the fake clock moves; the longest history seen on the way (events of the live run) comes back with the result. */

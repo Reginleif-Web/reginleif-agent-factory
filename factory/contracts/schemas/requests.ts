@@ -45,6 +45,7 @@ export const RightRequestCreate=z.union([row({...rightFields,run_id:u,reason:s,t
 export const RightRequestRecorded=row({id:u,state:z.enum(['open','call_owner','granted','refused'])});
 export const RightAnswerCreate=z.union([row({answer:z.literal('grant'),reason:s.optional()}),row({answer:z.literal('refuse'),owner_act_ref:u.optional(),reason:s.optional()})]);
 export const RightAnswerCreated=z.union([R.RightAnswer.extend({answer:z.literal('refuse')}),R.RightAnswer.extend({answer:z.literal('grant'),grant:R.RightGrant})]);
+export const BlockAnswerOverride=row({choice:s.optional(),answer:s.optional(),reason:s});
 export const SuspensionRestore=row({restore_reason:s});
 export const IncidentCreate=row({agent_id:u,agent_version_id:u,task_id:u.optional(),run_id:u.optional(),event_key:s,class:s,clause_id:u.optional(),evidence:j,suspension_id:u.optional()});
 export const MeasureCreate=row({incident_id:u,level:i,clause_id:u,evidence:j,circumstances:s,consequences:s,corrective_action_id:u.optional(),qualification_review_id:u.optional(),effect:j,term_until:t.optional(),restore_condition:s.optional()});

@@ -115,6 +115,8 @@ const entries: Input[] = [
   { method: 'GET', path: '/tasks/{id}/reviews', roles: readers },
   { method: 'GET', path: '/tasks/{id}/decisions', roles: readers },
   { method: 'GET', path: '/decisions/{id}', roles: readers },
+  { method: 'GET', path: '/tasks/{id}/block-answers', roles: readers },
+  { method: 'POST', path: '/tasks/{id}/block-answers/{answer_id}/override', roles: owner, errors: { 409: ['task_closed', 'answer_not_overridable', 'already_overridden'], 422: ['invalid_override'] } },
   { method: 'POST', path: '/tasks/{id}/publish', roles: owner },
   { method: 'POST', path: '/tasks/{id}/cleanup', roles: owner, errors: { 409: ['task_active'] } },
   { method: 'GET', path: '/agents', roles: readers },
@@ -310,7 +312,7 @@ const secondPressCases: Record<string, NonNullable<Route['secondPress']>> = {
   'PATCH /robot-zones/{id}': 'zone-change',
   'POST /robots/{id}/release': 'robot-release',
 };
-const lists = new Set(['/projects', '/tasks', '/tasks/{id}/revisions', '/tasks/{id}/runs', '/tasks/{id}/events', '/tasks/{id}/artifacts', '/tasks/{id}/reviews', '/tasks/{id}/decisions', '/agents', '/workers', '/tokens', '/notifications', '/devices', '/devices/{id}/sessions', '/conversations', '/conversations/{id}/messages', '/hub/poll-answers', '/hub/polls', '/registry/search', '/registry/records', '/registry/drafts', '/regulation/versions', '/roles', '/tasks/{id}/participants', '/rights/requests', '/rights/grants', '/rights/suspensions', '/personnel/positions', '/personnel/profiles', '/personnel/assessments', '/personnel/incidents', '/personnel/measures', '/robots', '/robots/{id}/configurations', '/robots/{id}/leases', '/robot-zones', '/unattended-policies', '/robot-skills', '/robots/{id}/maintenance', '/inventory', '/robot-experiments', '/robot-stages', '/system/audit', '/history/events', '/history/chronicle']);
+const lists = new Set(['/projects', '/tasks', '/tasks/{id}/revisions', '/tasks/{id}/runs', '/tasks/{id}/events', '/tasks/{id}/artifacts', '/tasks/{id}/reviews', '/tasks/{id}/decisions', '/tasks/{id}/block-answers', '/agents', '/workers', '/tokens', '/notifications', '/devices', '/devices/{id}/sessions', '/conversations', '/conversations/{id}/messages', '/hub/poll-answers', '/hub/polls', '/registry/search', '/registry/records', '/registry/drafts', '/regulation/versions', '/roles', '/tasks/{id}/participants', '/rights/requests', '/rights/grants', '/rights/suspensions', '/personnel/positions', '/personnel/profiles', '/personnel/assessments', '/personnel/incidents', '/personnel/measures', '/robots', '/robots/{id}/configurations', '/robots/{id}/leases', '/robot-zones', '/unattended-policies', '/robot-skills', '/robots/{id}/maintenance', '/inventory', '/robot-experiments', '/robot-stages', '/system/audit', '/history/events', '/history/chronicle']);
 
 type Shape = { request?: Body; requestOptional?: boolean; responses: Route['responses'] };
 const shapes: Record<string, Shape> = {};
@@ -327,6 +329,7 @@ action('POST','/tasks/{id}/dependencies',201,R.TaskDependency,Q.DependencyCreate
 action('DELETE','/tasks/{id}/dependencies/{dep}',200,R.TaskDependency);
 list('/tasks/{id}/runs',R.TaskRun); stream('/tasks/{id}/events',R.TaskEvent); list('/tasks/{id}/artifacts',R.TaskArtifact);
 list('/tasks/{id}/reviews',R.TaskReview); list('/tasks/{id}/decisions',R.TaskDecision); get('/decisions/{id}',R.TaskDecision);
+list('/tasks/{id}/block-answers',R.BlockAnswer); action('POST','/tasks/{id}/block-answers/{answer_id}/override',201,R.BlockAnswer,Q.BlockAnswerOverride);
 action('POST','/tasks/{id}/publish',202,taskDecisionResponseSchema);
 shape('POST /tasks/{id}/cleanup',{200:R.CleanupPlan,202:R.CleanupRecorded},'none');
 list('/agents',R.Agent); get('/agents/{id}',R.Agent); action('POST','/agents',201,R.Agent,Q.AgentCreate); action('PATCH','/agents/{id}',200,R.Agent,Q.AgentPatch); action('DELETE','/agents/{id}',200,R.Agent);

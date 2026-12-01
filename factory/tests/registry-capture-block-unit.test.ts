@@ -105,7 +105,9 @@ describe("block-owner-load: ChooseBlockHandler", () => {
 			assert.equal(answer.notifyOwner, answer.handler === "owner", kind);
 			assert.equal(answer.waiting, false, kind);
 		}
-		assert.deepEqual(ChooseBlockHandler({ kind: "scope", engineerAvailable: true }), { handler: "owner", notifyOwner: true, waiting: false, viaGate: false });
+		// The owner's decision of 1 Dec (G18): scope and agent_question are the engineer's first; the owner is told after the engineer's answer, not by this block rule.
+		assert.deepEqual(ChooseBlockHandler({ kind: "scope", engineerAvailable: true }), { handler: "chief_engineer", notifyOwner: false, waiting: false, viaGate: false });
+		assert.deepEqual(ChooseBlockHandler({ kind: "scope", cause: { needsOwner: true }, engineerAvailable: true }), { handler: "owner", notifyOwner: true, waiting: false, viaGate: false });
 		assert.equal(ChooseBlockHandler({ kind: "agent_question", engineerAvailable: false }).viaGate, true);
 		assert.equal(ChooseBlockHandler({ kind: "scope", raisedByQuestion: true, engineerAvailable: true }).viaGate, true);
 	});

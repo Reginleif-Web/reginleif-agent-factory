@@ -14,6 +14,7 @@ import type { Repo } from '../../db/repo/index.ts';
 import { DependencyRefusedError, TaskDeleteRefusedError } from '../../db/repo/tasks.ts';
 import { DecisionProblem, recordDecision, requestFingerprint, type DecisionKind } from '../decisions.ts';
 import { confirmationHeader } from '../second-press.ts';
+import { engineerNeedsOwner } from '../../rights/blocks.ts';
 import type { createApiServer, Handler, HandlerContext } from '../server.ts';
 
 type Api = ReturnType<typeof createApiServer>;
@@ -428,24 +429,3 @@ function mappedOwner(repo: Repo, press: unknown, telegramId: unknown) {
     ? repo.owners.byTelegramUserId(BigInt(telegramId)) : undefined;
 }
 
-function engineerNeedsOwner(answer: unknown, blockKind: unknown) {
-  // Resolve-block accepts JSON. Disallow limit increases and dangerous choices inside that answer as well as bare choices.
-  const reserved = /^(?:raise_(?:cost|budget|tokens|time)|(?:max_)?(?:cost|budget|tokens|time|run_seconds)|dangerous(?:_operation)?|publish|merge|release|rewrite_history|delete)$/;
-  const ownerChoice = (choice: string) => {
-    const name = choice.trim().replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().replace(/[. -]+/g, '_');
-    return reserved.test(name) || (name === 'raise_limit' && blockKind !== 'rework_limit');
-  };
-  const values = [answer];
-  while (values.length) {
-    const value = values.pop();
-    if (typeof value === 'string' && ownerChoice(value)) return true;
-    if (Array.isArray(value)) values.push(...value);
-    else if (value && typeof value === 'object') {
-      for (const [key, field] of Object.entries(value)) {
-        if (ownerChoice(key)) return true;
-        values.push(field);
-      }
-    }
-  }
-  return false;
-}

@@ -1,6 +1,7 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { Repo } from "../../db/repo/index.ts";
 import { routingReadRepo } from "../../db/repo/routing-reads.ts";
+import { AnswerBlock, type AnswerBlockInput } from "./answer-block.ts";
 import { AskChiefEngineer, type AskChiefEngineerInput, type AskChiefEngineerWiring } from "./chief-engineer.ts";
 import { MachineLiveness, type MachineLivenessInput } from "./machine-liveness.ts";
 import { LoadSettings } from "./load-settings.ts";
@@ -55,6 +56,8 @@ export const createControlActivities = (repo: Repo, db: PostgresJsDatabase<any>,
 	// The chief engineer's answer to a right request, one bounded step per call (D28). Without the wiring (no adapter in this process)
 	// the engineer is unavailable: the request waits and nobody is told.
 	AskChiefEngineer: (input: AskChiefEngineerInput) => AskChiefEngineer(repo, db, chiefEngineer, input, new Date()),
+	// The chief engineer's answer to a BLOCKED task or an agent's question, one bounded step per call (the same wiring and the same waiting rule).
+	AnswerBlock: (input: AnswerBlockInput) => AnswerBlock(repo, db, chiefEngineer, input, new Date()),
 });
 
 export type ControlActivities = ReturnType<typeof createControlActivities>;

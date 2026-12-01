@@ -247,6 +247,11 @@ the other to be reachable).
 | Emergency erase of the text of a history row or chronicle entry (history.md) | the only change to an immutable row and not undoable; the owner's alone, never granted to an agent or role, the chief engineer included; two presses (D23), only for `secret` or `personal_data` |
 | The owner's part of publications and deletions of data, with a record or a grant | the second press stays (G7, D23); the split is in governance.md Rights (G15), what it does not name is the owner's |
 
+The chief engineer never decides a row of this table, in a block, in an agent's question, in a right request or in a physical
+decision (governance.md G15, G18): what asks for one goes to the owner with the two presses, in code (`rights/blocks.ts`,
+`rights/chief-engineer.ts` read the same list), whatever an agent or the model says; a routine qualified physical action is
+the one row that is not an operation of the owner's.
+
 REJECT, CANCEL, force-close and the owner's part of publications and deletions always take two presses (D23). PAUSE takes one: it only stops new work and
 RESUME undoes it (call).
 

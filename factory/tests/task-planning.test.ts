@@ -380,7 +380,7 @@ describe("the planner run and its proposals", () => {
 	});
 
 	for (const [label, covers, reason] of [["an unknown criterion", ["nope"], "covers_unknown"], ["no criterion at all", [], "covers_empty"]] as const) {
-		test(`a proposal covering ${label}: BLOCKED scope for the owner, one task_blocked notice, no child`, async () => {
+		test(`a proposal covering ${label}: BLOCKED scope for the chief engineer, no task_blocked notice, no child`, async () => {
 			const h = await harness({ planner: [planned([proposal([...covers])])] });
 			await withWorkers(h, async () => {
 				const handle = await startLifecycle(h);
@@ -389,9 +389,9 @@ describe("the planner run and its proposals", () => {
 			const row = await dbRow(h.taskId);
 			assert.equal(row.status, "BLOCKED");
 			assert.equal(row.block_kind, "scope");
-			assert.equal(row.block_handler, "owner");
+			assert.equal(row.block_handler, "chief_engineer");
 			assert.ok(row.block_reason!.includes(reason), row.block_reason!);
-			assert.deepEqual((await notices(h.taskId)).map((n) => n.event_type), ["task_blocked"]);
+			assert.deepEqual((await notices(h.taskId)).map((n) => n.event_type), []);
 			assertInOrder(await events(h.taskId), ["side_run_ended", "plan_out_of_scope"]);
 			assert.deepEqual((await proposalRows(h.taskId)).map((r) => [r.state, r.child_task_id]), [["open", null]]);
 			assert.deepEqual(await plannerRuns(h.taskId), ["finished"]);

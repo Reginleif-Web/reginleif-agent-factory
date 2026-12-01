@@ -1,0 +1,116 @@
+import { eq } from "drizzle-orm";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { randomUUID } from "node:crypto";
+import { AdapterError, type AgentAdapter } from "../../adapters/api.ts";
+import type { Repo } from "../../db/repo/index.ts";
+import { taskRuns } from "../../db/schema/runs.ts";
+import { RecordRun } from "./record-run.ts";
+import { CHIEF_ENGINEER_AGENT_KEY, engineerAvailable, rowId } from "./run-outcomes.ts";
+
+// One bounded step of an engineer run, shared by the two things the chief engineer answers (D28): a right request (chief-engineer.ts)
+// and a block or an agent's question (answer-block.ts). A local activity is short, but an engineer run is not, so the step never waits
+// for the model: each call does one bounded piece and is repeated by its caller with the same key until the run has an answer. Every
+// step is idempotent by the key: the run has an execution id derived from the key and the attempt, so a repeat never starts a second
+// run; an engineer that cannot answer (unassigned, over its limit, suspended, run lost, unusable output) leaves the work open and
+// tells nobody (G13, G14).
+
+export type WaitReason = "engineer_unavailable" | "engineer_not_configured" | "run_lost" | "engineer_limit" | "run_failed" | "unusable_answer" | "adapter_error";
+
+/** What the activities need from the worker side: the one adapter the engineer runs on, and where a run with no worktree works. */
+export interface AskChiefEngineerWiring {
+	/** Any model call goes through the AgentAdapter interface (adapters/api.ts); tests pass a fake that implements it. */
+	readonly adapter: AgentAdapter;
+	/** The model of the engineer's agent. */
+	readonly model: string;
+	/** `run.maxSeconds` of the settings snapshot: the runner stops the run when it passes (the time limit of the engineer too). */
+	readonly maxSeconds: number;
+	/** The engineer has no tools and no worktree; the adapter still needs a folder, so the caller gives an empty one per execution. */
+	readonly scratchDir: (executionId: string) => string;
+}
+
+export interface EngineerRunSpec {
+	/** What the run is for, stable across calls: `ask-chief-engineer|<request>` or `answer-block|<task>|<step>`. */
+	readonly key: string;
+	/** The task the run belongs to (database.md: the handling task of a request, or the BLOCKED task). */
+	readonly taskId: string | null;
+	readonly missingTask: string;
+	readonly prompt: () => Promise<string>;
+}
+
+export type EngineerRunResult =
+	| { readonly kind: "waiting"; readonly reason: WaitReason }
+	| { readonly kind: "pending"; readonly executionId: string }
+	| {
+		readonly kind: "collected";
+		readonly runId: string;
+		readonly agentId: string;
+		readonly actions: readonly string[];
+		/** Ends the run row once the caller has used (or refused) the report. */
+		readonly finish: (status: "finished" | "failed", errorCode?: string) => Promise<void>;
+	};
+
+type Row = typeof taskRuns.$inferSelect;
+const LIVE = new Set(["created", "starting", "running", "finished"]);
+const executionIdOf = (key: string, attempt: number): string => rowId(`${key}|${attempt}`);
+
+export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wiring: AskChiefEngineerWiring | undefined, spec: EngineerRunSpec, now: Date): Promise<EngineerRunResult> => {
+	// The engineer: unassigned, over its limit, suspended or not routable means the work waits and nobody is told.
+	if (!wiring) return { kind: "waiting", reason: "engineer_not_configured" };
+	if (!await engineerAvailable(repo)) return { kind: "waiting", reason: "engineer_unavailable" };
+	if (!spec.taskId) throw new Error(spec.missingTask);
+	const taskId = spec.taskId;
+	const agentId = (await repo.settings.snapshot([CHIEF_ENGINEER_AGENT_KEY]))[CHIEF_ENGINEER_AGENT_KEY] as string;
+
+	// The last attempt is continued while it lives; after a dead one the next call makes a new attempt.
+	let attempt = 1;
+	let last: Row | undefined;
+	for (;;) {
+		const row = (await db.select().from(taskRuns).where(eq(taskRuns.executionId, executionIdOf(spec.key, attempt))).limit(1))[0];
+		if (!row) break;
+		last = row;
+		attempt += 1;
+	}
+	const executionId = last && LIVE.has(last.status ?? "") ? last.executionId! : executionIdOf(spec.key, attempt);
+	let run = last && last.executionId === executionId ? last : undefined;
+	if (!run) {
+		// The database refuses an engineer run on a task that no request names and that is not BLOCKED with this handler (migration 0007).
+		await db.insert(taskRuns).values({ id: randomUUID(), taskId, executionId, role: "chief_engineer", participant: "chief_engineer", agentId, status: "starting" }).onConflictDoNothing({ target: taskRuns.executionId });
+		run = (await db.select().from(taskRuns).where(eq(taskRuns.executionId, executionId)).limit(1))[0]!;
+	}
+	const runRow = run;
+	const record = (status: "running" | "finished" | "failed" | "died" | "unclear", extra: { errorCode?: string; limitWaitSeconds?: number } = {}) =>
+		RecordRun(db, { taskId: runRow.taskId, executionId, role: "chief_engineer", participant: "chief_engineer", agentId, attemptNumber: null, status, ...extra }, now);
+
+	const adapter = wiring.adapter;
+	try {
+		await adapter.start({ executionId, role: "plan", agentId, worktreePath: wiring.scratchDir(executionId), prompt: await spec.prompt(), model: wiring.model, rights: [], maxSeconds: wiring.maxSeconds });
+		const status = await adapter.getStatus(executionId);
+		if (status.state === "starting" || status.state === "running") {
+			await record("running");
+			return { kind: "pending", executionId };
+		}
+		if (status.state === "lost") {
+			await record("died", { errorCode: "run_lost" });
+			return { kind: "waiting", reason: "run_lost" };
+		}
+		const outcome = (await adapter.collectResult(executionId)).outcome;
+		// The run has ended: the provider's leftovers go (never a worktree); a repeat is harmless.
+		await adapter.cleanup(executionId).catch(() => undefined);
+		if (outcome.status === "limit") {
+			await record("failed", { errorCode: "limit", ...(outcome.waitSeconds === null ? {} : { limitWaitSeconds: outcome.waitSeconds }) });
+			return { kind: "waiting", reason: "engineer_limit" };
+		}
+		if (outcome.status !== "collected") {
+			await record(outcome.status === "unclear" ? "unclear" : "died", { errorCode: outcome.status });
+			return { kind: "waiting", reason: "run_failed" };
+		}
+		return {
+			kind: "collected", runId: runRow.id, agentId, actions: outcome.report.actions,
+			finish: async (status, errorCode) => { await record(status, errorCode === undefined ? {} : { errorCode }); },
+		};
+	} catch (error) {
+		if (!(error instanceof AdapterError)) throw error;
+		await record("failed", { errorCode: error.code });
+		return { kind: "waiting", reason: "adapter_error" };
+	}
+};
