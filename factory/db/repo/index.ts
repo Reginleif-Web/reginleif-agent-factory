@@ -1,6 +1,7 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agentRepo } from "./agents.ts";
 import { auditRepo } from "./audit.ts";
+import { blockAnswerRepo } from "./block-answers.ts";
 import { confirmationRepo, decisionRepo, idempotencyKeyRepo, outboxRepo, taskEventRepo } from "./decisions.ts";
 import { conversationRepo, deviceRepo, deviceSessionRepo, messageRepo, notificationRepo, pollAnswerRequestRepo, pollRepo } from "./client.ts";
 import { historyRepo } from "./history.ts";
@@ -46,6 +47,7 @@ type RepoParts = {
 	rightRequests: ReturnType<typeof rightRequestRepo>;
 	rightAnswers: ReturnType<typeof rightAnswerRepo>;
 	rightGrants: ReturnType<typeof rightGrantRepo>;
+	blockAnswers: ReturnType<typeof blockAnswerRepo>;
 	rightsSuspensions: ReturnType<typeof rightsSuspensionRepo>;
 	history: ReturnType<typeof historyRepo>;
 };
@@ -82,6 +84,7 @@ export const createRepo = (db: PostgresJsDatabase<any>): Repo => ({
 	rightRequests: rightRequestRepo(db),
 	rightAnswers: rightAnswerRepo(db),
 	rightGrants: rightGrantRepo(db),
+	blockAnswers: blockAnswerRepo(db),
 	rightsSuspensions: rightsSuspensionRepo(db),
 	history: historyRepo(db),
 	transaction: <T>(operation: (transactionRepo: RepoParts) => Promise<T>): Promise<T> =>
@@ -89,3 +92,7 @@ export const createRepo = (db: PostgresJsDatabase<any>): Repo => ({
 });
 
 export type SettingsReader = Repo["settings"];
+
+/** A repo whose own transaction calls run inside the one transaction `tx` belongs to: a step that must be atomic with a function that opens its own transaction (recordDecision) passes this instead of the outer repo. */
+export type TransactionRepo = Parameters<Parameters<Repo["transaction"]>[0]>[0];
+export const joinTransaction = (tx: TransactionRepo): Repo => ({ ...tx, transaction: (operation) => operation(tx) });

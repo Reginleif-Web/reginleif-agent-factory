@@ -2,8 +2,11 @@ import type { BlockKind } from "../../contracts/states.ts";
 import { blockHandler, type BlockCause, type BlockHandler } from "../../rights/blocks.ts";
 
 // temporal.md block rule: the handler is chosen on entering BLOCKED by rights/blocks.ts from facts the workflow supplies.
-// The owner is told only about a block that entered as `owner`. A block whose engineer is unavailable waits and tells
-// nobody (block-owner-load); an agent never chooses the handler.
+// Every non-dangerous block, `scope` and `agent_question` included, enters as `chief_engineer` and is answered at once by
+// AnswerBlock (answer-block.ts); the owner is told only about a block that entered as `owner` (a dangerous operation, the
+// owner's own credential, quarantine, a usage limit that stops everything) and, after the fact, about each engineer decision
+// (`engineer_decision`). A block whose engineer is unavailable waits and tells nobody (block-owner-load); an agent never
+// chooses the handler.
 export interface ChooseBlockHandlerInput {
 	readonly kind: BlockKind;
 	readonly cause?: BlockCause;

@@ -1,5 +1,6 @@
 import type { Repo } from '../../db/repo/index.ts';
 import type { createApiServer } from '../server.ts';
+import { registerBlockAnswerHandlers } from './block-answers.ts';
 import { registerClientHandlers } from './client.ts';
 import { registerAdminHandlers } from './index.ts';
 import { registerTasks } from './tasks.ts';
@@ -26,6 +27,7 @@ export function registerAllHandlers(api: ReturnType<typeof createApiServer>, rep
   registerClientHandlers(api, repo, client);
   registerRegistryHandlers(api, repo, { now, embed });
   registerRightsHandlers(api, { repo, now });
+  registerBlockAnswerHandlers(api, { repo, now });
   registerHistoryHandlers(api, { repo, now, erasureFile });
   registerRelayHandlers(api, repo);
 }

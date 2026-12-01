@@ -42,6 +42,8 @@ export const ACTIVITIES = {
 	CaptureRegulationVersion: local(),
 	// Package 7 (phase 4): one bounded step of the chief engineer's answer to a right request (governance.md "The chief engineer").
 	AskChiefEngineer: local(),
+	// The chief engineer's answer to a BLOCKED task or an agent's question, one bounded step per call (governance.md "Blocks and questions").
+	AnswerBlock: local(),
 	PrepareWorkspace: machine(["S", "Q", "C"]),
 	InspectWorkspace: machine(["S", "Q"]),
 	StartAgentExecution: machine(["S", "Q", "C"]),

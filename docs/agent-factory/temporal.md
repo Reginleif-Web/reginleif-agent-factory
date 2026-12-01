@@ -245,8 +245,9 @@ a choice; a choice that does not belong to the kind is refused `block_kind_misma
 settle a technical cause (D18).
 
 **Who handles a block first.** The task also carries `blockHandler` (`chief_engineer` or `owner`, `tasks.block_handler`),
-set with the kind by a rule in code when the task enters BLOCKED. `scope` and `agent_question` enter with `owner`. The
-other five kinds (`dependency`, `execution`, `usage_limit`, `check_environment`, `rework_limit`) and the physical kinds
+set with the kind by a rule in code when the task enters BLOCKED. Every kind enters with `chief_engineer`, `scope` and
+`agent_question` too (the owner's decision of 1 Dec, governance.md G18), unless the kind or the cause is on the owner's list.
+The five kinds (`dependency`, `execution`, `usage_limit`, `check_environment`, `rework_limit`) and the physical kinds
 `safe_stop`, `physical_unknown` and `maintenance` enter with `chief_engineer`, and `quarantine` with `owner`, unless the
 cause needs the owner: a requirement, the scope, a cost, a dangerous operation, or an
 owner's own credential such as a login; then they enter with `owner`. A routine qualified physical action is not a
@@ -277,11 +278,11 @@ registry never holds a task. The owner's answer to the poll is recorded as a reg
 
 | Kind | Entered when | Handled first by | Choices | Exit |
 |---|---|---|---|---|
-| `scope` | plan or finding outside the approved scope; a dispute about requirements, scope or cost | owner | `answer` | PLANNING |
+| `scope` | plan or finding outside the approved scope; a dispute about requirements, scope or cost | chief engineer (G18; the owner when it is a cost) | `answer` | PLANNING |
 | `dependency` | a dependency ended without ACCEPTED (D15) | chief engineer | `remove_dependency`, `replace_dependency` (a new dependency inside the project) | READY |
 | `execution` | infra or worker faults exhausted; attempts or budget exhausted; unclear state the inspection settled nothing (D16); a failed publication | chief engineer | `retry`, `raise_limit` (when the cause is a limit; the owner's if it raises a cost) | ASSIGNED |
 | `usage_limit` | agent limit with no known reset time, or beyond `limit.maxWait` | chief engineer; the owner only if no enabled agent of any provider can run | `retry` | ASSIGNED |
-| `agent_question` | the agent asked the owner | owner | `answer` | ASSIGNED |
+| `agent_question` | the agent asked (after the question gate) | chief engineer (G18; the owner when it asks for an operation of the owner's list) | `answer` | ASSIGNED |
 | `check_environment` | a mandatory check could not run after repair (D26); no reviewer of another provider (D20) | chief engineer; the owner when the fix is an owner's credential or a cost | `retry` (after the cause is fixed, for example an agent enabled) | VERIFYING |
 | `rework_limit` | `rework.maxRounds` reached | chief engineer | `raise_limit` (the owner's if it raises a cost) | REWORK_REQUIRED |
 | `safe_stop` (D34) | a safe stop of the platform: a request, a safety event or a lost link | chief engineer | `release_after_check` (a new hardware check, then a new permission), `call_owner` | ASSIGNED, never a retry; the platform is `stopped` until checked |
@@ -362,6 +363,7 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
 | `RecordReview` | local | review id (step `review`, `answers` or `settled`) | S C | infra | the review-independence trigger refuses a same-agent or same-provider review | BLOCKED `check_environment` |
 | `AskQuestionGate` | local | task + inquiry id | S C | infra | registry search unavailable: the gate fails open | none; the result picks BLOCKED `agent_question` or a return to the agent |
 | `ChooseBlockHandler` | local, pure | block kind + cause | S | infra | none | none; decides the owner notice |
+| `AnswerBlock` | local | task id | S C | infra | engineer unavailable, run lost or unusable answer: the block waits and nobody is told (G13) | none; one bounded step per call, repeated by a Control Worker loop over the BLOCKED tasks of the chief engineer: the `block_answers` row, the engineer's `resolve_block` decision and the notice `engineer_decision` are one transaction |
 | `PrepareWorkspace` | `machine-<id>` | execution id | S Q C | workerLost | repo missing, dirty base | BLOCKED `execution` |
 | `InspectWorkspace` | machine | read only | S Q | workerLost | none | BLOCKED `execution` |
 | `StartAgentExecution` | machine | execution id (intent file first), `role` and `agentId` in the input | S Q C | workerLost | `invalid` | BLOCKED `execution` |

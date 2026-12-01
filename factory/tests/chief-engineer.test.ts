@@ -3,8 +3,6 @@ import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import type { AgentAdapter, StartInput } from "../adapters/api.ts";
-import type { CollectOutcomeValue } from "../contracts/machine-activities.ts";
 import { AskChiefEngineer, type AskChiefEngineerResult, type AskChiefEngineerWiring } from "../control/activities/chief-engineer.ts";
 import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
@@ -13,6 +11,7 @@ import { canonicalJson, requestHash } from "../api/second-press.ts";
 import { DANGEROUS_OPERATIONS } from "../rights/chief-engineer.ts";
 import { answerOwnerRequest, createRightRequest, recordEngineerAnswer } from "../rights/requests.ts";
 import { connectBench, databaseBench, jsonb } from "./database-bench.ts";
+import { FakeEngineerAdapter } from "./fake-engineer-adapter.ts";
 
 // chief-engineer, right-steps and permission-by-record, integration: the real database (its triggers and constraints) and the
 // real activity, with a fake that implements the AgentAdapter interface in place of the model. The fake decides nothing: the
@@ -26,36 +25,6 @@ const [project, task, requesterAgent, engineerAgent, worker, requesterRun, owner
 const clauseRead = randomUUID(), clauseWrite = randomUUID();
 
 type Said = { answer: "grant" | "refuse" | "call_owner"; reason: string; clause_id?: string; right?: unknown };
-class FakeEngineerAdapter implements AgentAdapter {
-	readonly starts: StartInput[] = [];
-	readonly cleaned: string[] = [];
-	private readonly state = new Map<string, "running" | "exited" | "lost">();
-	/** What the engineer's run ends with; null keeps it running. */
-	ends: CollectOutcomeValue | null = null;
-	say(said: Said | string): void {
-		this.ends = { status: "collected", report: { actions: [typeof said === "string" ? said : JSON.stringify(said)], changedFiles: [], commits: [], testResults: [], artifacts: [], problems: [], uncheckedScenarios: [], requirementDeviations: [], finalStatus: "done" } };
-	}
-	async start(input: StartInput) {
-		if (!this.state.has(input.executionId)) { this.starts.push(input); this.state.set(input.executionId, "running"); }
-		return { launchId: `launch-${this.starts.length}`, profileRights: [], droppedRights: [] };
-	}
-	async getStatus(executionId: string) {
-		if (this.ends) this.state.set(executionId, this.state.get(executionId) === "lost" ? "lost" : "exited");
-		return { state: this.state.get(executionId) ?? "lost", outputBytes: 0, usage: { provider: "fake", model: null, source: "estimated" as const, startedAt: null, endedAt: null, wallSeconds: null }, lastOutputAt: null };
-	}
-	lose(executionId: string): void { this.state.set(executionId, "lost"); }
-	async collectResult(executionId: string) {
-		if (!this.ends) throw new Error(`no result scripted for ${executionId}`);
-		return { outcome: this.ends, usage: { provider: "fake", model: null, source: "estimated" as const, startedAt: null, endedAt: null, wallSeconds: null } };
-	}
-	async cleanup(executionId: string) { this.cleaned.push(executionId); }
-	async getCapabilities(): Promise<never> { throw new Error("not used"); }
-	async validateEnvironment(): Promise<never> { throw new Error("not used"); }
-	async attach(): Promise<never> { throw new Error("not used"); }
-	async streamOutput(): Promise<never> { throw new Error("not used"); }
-	async cancel(): Promise<never> { throw new Error("not used"); }
-}
-
 let adapter = new FakeEngineerAdapter();
 const wiring = (): AskChiefEngineerWiring => ({ adapter, model: "fake-model", maxSeconds: 60, scratchDir: (id) => `scratch/${id}` });
 const ask = (requestId: string, withWiring = true): Promise<AskChiefEngineerResult> => AskChiefEngineer(control, db, withWiring ? wiring() : undefined, { requestId }, new Date());

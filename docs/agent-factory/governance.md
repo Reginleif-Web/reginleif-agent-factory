@@ -35,6 +35,7 @@ switches off a security guard; a registry that stops ordinary work when it is do
 | G15 | The chief engineer gives participants their roles. Only the owner decides: the regulation, switching off a guard, and a part of the publications and deletions (the list in Rights). | Owner |
 | G16 | A right granted by the chief engineer is not written into the registry. | Owner |
 | G17 | Such a right belongs to one participant of one task, passes to its next attempt, ends with the task, by revocation or by a critical suspension, and is kept in the grant log, which is an audit trail and never a precedent. | Call, from "rights the task needs" and the audit duty of spec 12 |
+| G18 | The chief engineer answers every non-dangerous agent question and every non-dangerous BLOCKED task at once; the task does not wait for the owner. The owner sees each such decision and can override any of them. A dangerous operation (security.md, Dangerous operations) is always the owner's, with two presses, and never the engineer's. (Decided 1 Dec.) | Owner |
 
 G8 because a typed answer is often a counter-question, and a terminal answer has no checked Telegram user behind it.
 
@@ -112,10 +113,11 @@ difference, changed circumstances or conflict is always open to the agent.
 - **Codex**: a job started by a Claude session that ends as `question` reaches the owner only through that session's
   question tool, so it passes the same gate, from phase 2. An interactive Codex session has no question tool a hook
   could refuse: there the rule and the `raf factory registry` command act. This is a limit.
-- **Factory agents**: `agent_question` and BLOCKED `scope` go through it on the server. The other kinds of BLOCKED come
-  from the system (a fault, a limit, a missing check), not from an agent's question, and go to the chief engineer first,
-  not through the gate and not to the owner; the owner hears only what the chief engineer calls, or what needs the owner
-  (requirements, scope, cost, a dangerous operation, an owner's own credential such as a login; temporal.md, BLOCKED).
+- **Factory agents**: `agent_question` and BLOCKED `scope` raised by a question go through it on the server. The other kinds of
+  BLOCKED come from the system (a fault, a limit, a missing check), not from an agent's question, and do not pass the gate.
+  Since G18 every one of them, `agent_question` and `scope` included, goes to the chief engineer next, not to the owner: the
+  question the gate lets through is answered by the engineer at once (Blocks and questions below). The owner is asked first
+  only for what needs the owner: a dangerous operation, a cost, an owner's own credential such as a login (temporal.md, BLOCKED).
 - **A question in plain text at the end of a turn** cannot be refused before it is sent. There only the rule and the
   existing reflection check act. This is a limit.
 - **Registry down or slow**: after `registry.gateTimeoutMs` the question passes. The gate fails open by design (G1).
@@ -248,6 +250,41 @@ record is revoked, a regulation version is replaced, a role assignment ends, or 
 component stops by process identity every live run whose stored profile contains that right, in the same transaction as
 the ending (the outbox `stop_run`); the task goes on with a new attempt and a fresh profile. A run whose profile does not
 contain the right goes on.
+
+## Blocks and questions
+
+**The rule (G18, decided 1 Dec).** A Factory task that is BLOCKED, and an agent's question (BLOCKED `agent_question`), are
+answered by the chief engineer immediately, so the task never waits for the owner. The owner is shown every such decision
+and can override any of them. What is dangerous is the owner's alone: an operation of security.md "Dangerous operations"
+(merge into main, a release, a token, a safety limit, people in the working zone of a robot, a budget raise, and the rest of
+that list) always goes to the owner with two presses and never to the engineer, whatever the engineer or the model says.
+The physical decisions follow the same list: a routine one (assign, release, admit, qualify, bookkeeping, re-enrol) is the
+engineer's, people in the zone, a release from quarantine, a safety limit and an unattended start are the owner's.
+
+**How.** The routing is code, never a prompt (rights/blocks.ts): a block enters BLOCKED with the engineer as its handler
+unless the kind or the cause is on the owner's list (quarantine, a dangerous operation the workflow names, a cost, an owner's
+own credential, a usage limit that stops every agent). The engineer's step is the Control Worker's activity `AnswerBlock`:
+the code checks the routing, the model (through the AgentAdapter, as for a right request) answers with a choice of the
+kind or, for `scope` and `agent_question`, with text, and the code checks the answer again: an answer that does a dangerous
+operation, raises a budget, or carries a secret is replaced by a `code` call to the owner, and an answer outside the kind's
+choices counts as no answer. The effect is the engineer's `resolve_block` decision, applied by the workflow like the
+owner's. With the engineer unavailable (limit, outage, suspended) the block waits and nobody is told (G13), as before.
+
+**The record.** Each answer is one immutable row of the ledger `block_answers` (database.md "Block answers"): the kind,
+the choice or the answer text, the reason, the basis (the regulation clauses it cites that exist, the code rule that decided,
+the block's reason and the revision), who answered (the engineer's run, or the code) and the run. Like a grant (G16) it is
+not written into the registry and is never a precedent; the owner's old answer to a poll stays what it was. One notice
+`engineer_decision` goes to the owner per decision (`notifications`, the same outbox as the other notices).
+
+**The override.** The owner supersedes any answer of the engineer with `POST /tasks/{id}/block-answers/{answer_id}/override`
+(owner only; api.md): a new immutable row of `step_kind` `owner` that names the row it supersedes; the old row stays and is
+shown as superseded. An answer is superseded once, and only an answer of the engineer is (a `call_owner` is already the
+owner's). The override also reaches the task as the owner's `add_feedback` (a note in every live state, temporal.md matrix), so
+the next run and the next review see it. Work already done on the old answer follows the spec's rework model and is not
+stopped or undone by the override itself: where the task waits for approval the owner decides with `request_changes`, and a
+run that must stop and start again is the owner's `revise_requirements` (stop, then ASSIGNED). Whether an override should stop
+a running agent by itself is not in the spec; this document does not decide it and the override does not stop a run (modules.md,
+conflict 35).
 
 ## Finishing a stage
 

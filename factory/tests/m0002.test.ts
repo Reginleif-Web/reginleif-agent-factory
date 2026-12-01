@@ -29,7 +29,9 @@ it("enforces task transitions, hierarchy, dependencies and account rights", asyn
 		await assert.rejects(sql`INSERT INTO task_dependencies (task_id, depends_on_task_id) VALUES (${third}, ${root})`, /dependency_cycle/i);
 		await assert.rejects(sql`INSERT INTO task_dependencies (task_id, depends_on_task_id) VALUES (${root}, ${outsider})`, /project/i);
 		await sql`UPDATE tasks SET status = 'PLANNING' WHERE id = ${root}`;
-		await assert.rejects(sql`UPDATE tasks SET status = 'BLOCKED', block_kind = 'scope', block_handler = 'chief_engineer' WHERE id = ${root}`, /owner/i);
+		// The owner's decision of 1 Dec: scope and agent_question may be the chief engineer's (the list of security.md decides in code, rights/blocks.ts).
+		await sql`UPDATE tasks SET status = 'BLOCKED', block_kind = 'scope', block_handler = 'chief_engineer' WHERE id = ${root}`;
+		await sql`UPDATE tasks SET status = 'PLANNING', block_kind = NULL, block_handler = NULL WHERE id = ${root}`;
 		await sql`UPDATE tasks SET status = 'BLOCKED', block_kind = 'dependency', block_handler = 'chief_engineer' WHERE id = ${root}`;
 		await sql`UPDATE tasks SET block_handler = 'owner' WHERE id = ${root}`;
 		await assert.rejects(sql`UPDATE tasks SET block_handler = 'chief_engineer' WHERE id = ${root}`, /handler/i);

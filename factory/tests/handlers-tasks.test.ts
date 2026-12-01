@@ -444,7 +444,7 @@ test('ops-matrix API and database side: every state and decision plus the chief-
     }
   }
   const expected = [...routes.filter(route => /^\/(projects|tasks|decisions)(\/|$)/.test(route.path) &&
-    !/(\/policy|\/events|\/publish|\/cleanup|\/participants|\/proposals)$/.test(route.path)).map(route => `${route.method} ${route.path}`)];
+    !/(\/policy|\/events|\/publish|\/cleanup|\/participants|\/proposals|\/block-answers|\/block-answers\/\{answer_id\}\/override)$/.test(route.path)).map(route => `${route.method} ${route.path}`)];
   assert.deepEqual([...seen].sort(), expected.sort());
 });
 
@@ -485,11 +485,6 @@ test('state-exit API and database side: recorded exits, guarded successors, and 
     await recorded(task.id, 'resolve_block', await decide(task.id, 'resolve_block', body));
     assert.equal((await transition(task.id, next)).blockHandler, null);
     const chief = await makeTask(project.id);
-    if (blockKind === 'scope' || blockKind === 'agent_question') {
-      await assert.rejects(drive(chief.id, 'BLOCKED', blockKind), TransitionRefusedError);
-      refused(await decide(chief.id, 'resolve_block', body, 'worker'), 403, 'forbidden');
-      continue;
-    }
     await drive(chief.id, 'BLOCKED', blockKind);
     const run = await newRun(chief.id, worker, 'chief_engineer');
     assert.equal((await recorded(chief.id, 'resolve_block', await decide(chief.id, 'resolve_block', body, 'worker'))).engineerRunId, run);

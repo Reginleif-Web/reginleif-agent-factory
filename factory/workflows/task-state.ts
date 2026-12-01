@@ -29,11 +29,11 @@ export type BlockHandler = "owner" | "chief_engineer";
 
 /** BLOCKED kinds (temporal.md table "Kind / Handled first by / Exit"): where `resolve_block` leads and who handles first. */
 export const BLOCK_KINDS = {
-	scope: { exit: "PLANNING", handler: "owner" },
+	scope: { exit: "PLANNING", handler: "chief_engineer" },
 	dependency: { exit: "READY", handler: "chief_engineer" },
 	execution: { exit: "ASSIGNED", handler: "chief_engineer" },
 	usage_limit: { exit: "ASSIGNED", handler: "chief_engineer" },
-	agent_question: { exit: "ASSIGNED", handler: "owner" },
+	agent_question: { exit: "ASSIGNED", handler: "chief_engineer" },
 	check_environment: { exit: "VERIFYING", handler: "chief_engineer" },
 	rework_limit: { exit: "REWORK_REQUIRED", handler: "chief_engineer" },
 	safe_stop: { exit: "ASSIGNED", handler: "chief_engineer" },

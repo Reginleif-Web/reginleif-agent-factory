@@ -181,9 +181,9 @@ describe("state-exit: BLOCKED kinds", () => {
 			assert.equal(blocked.status, "BLOCKED", kind);
 			assert.equal(blocked.blockKind, kind);
 			assert.equal(blocked.blockHandler, BLOCK_KINDS[kind].handler, kind);
-			// scope and agent_question are the owner's from the start, every other phase-3 kind the chief engineer's.
-			assert.equal(blocked.blockHandler, kind === "scope" || kind === "agent_question" ? "owner" : "chief_engineer", kind);
-			const actor = blocked.blockHandler === "owner" ? "o" : null;
+			// The owner's decision of 1 Dec: every phase-3 kind, scope and agent_question included, is the chief engineer's first.
+			assert.equal(blocked.blockHandler, "chief_engineer", kind);
+			const actor = null;
 			assert.equal(memoryRefusal(blocked, "resolve_block", { actorId: actor, payload: { block_kind: kind }, revisionNumber: 1 }), null, kind);
 			const left = applyCell(blocked, "resolve_block", resolveCell(blocked, "resolve_block"), { block_kind: kind });
 			assert.equal(left.state.status, BLOCK_KINDS[kind].exit, kind);

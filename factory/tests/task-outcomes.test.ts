@@ -297,7 +297,7 @@ describe("typed run outcomes reach their handlers", () => {
 		});
 	}
 
-	test("question: through the question gate to BLOCKED agent_question for the owner, one task_blocked notice", async () => {
+	test("question: through the question gate to BLOCKED agent_question for the chief engineer, no task_blocked notice (the owner decision of 1 Dec)", async () => {
 		const h = await harness();
 		monitorExits(h, 1);
 		collects(h, questioned());
@@ -307,10 +307,9 @@ describe("typed run outcomes reach their handlers", () => {
 		});
 		const row = await dbRow(h.taskId);
 		assert.equal(row.block_kind, "agent_question");
-		assert.equal(row.block_handler, "owner");
+		assert.equal(row.block_handler, "chief_engineer");
 		const blocked = (await notices(h.taskId)).filter((n) => n.event_type === "task_blocked");
-		assert.equal(blocked.length, 1);
-		assert.equal(blocked[0]!.state, "open");
+		assert.equal(blocked.length, 0, "the owner is told of the engineer's answer later (engineer_decision), not of the question");
 		assert.deepEqual(await runs(h.taskId), ["implementer:finished"]);
 		assertInOrder(await events(h.taskId), ["agent_question"]);
 	});
@@ -472,7 +471,7 @@ describe("review findings and the settling reviewer", () => {
 		assertInOrder(await events(h.taskId), ["rework_required", "rework_required", "rework_limit"]);
 	});
 
-	test("a dispute about the requirements goes to BLOCKED scope for the owner, no settling run", async () => {
+	test("a dispute about the requirements goes to BLOCKED scope for the chief engineer, no settling run", async () => {
 		const h = await harness();
 		monitorExits(h, 3);
 		collects(h,
@@ -486,9 +485,9 @@ describe("review findings and the settling reviewer", () => {
 		});
 		const row = await dbRow(h.taskId);
 		assert.equal(row.block_kind, "scope");
-		assert.equal(row.block_handler, "owner");
+		assert.equal(row.block_handler, "chief_engineer");
 		assert.ok((await outcomeRows(h.taskId)).includes("d1:owner"));
-		assert.equal((await notices(h.taskId)).filter((n) => n.event_type === "task_blocked").length, 1);
+		assert.equal((await notices(h.taskId)).filter((n) => n.event_type === "task_blocked").length, 0);
 		assert.deepEqual((await runs(h.taskId)).filter((r) => r.startsWith("reviewer:")), ["reviewer:finished"], "only the first review ran");
 		assertInOrder(await events(h.taskId), ["rework_required", "finding_disputed"]);
 	});
