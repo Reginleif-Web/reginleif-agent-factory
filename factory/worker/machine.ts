@@ -2,11 +2,10 @@
 // result store, into the `MachineDeps` the activities stand on. Production passes nothing but settings and credentials; a test
 // passes ports (a launcher over a detached runner process, scripted adapters, a fake API) and gets the same activities.
 import { Context } from "@temporalio/activity";
-import { join } from "node:path";
 
 import { systemClock, nodeCommandRunner, freeDiskBytes } from "../adapters/node-ports.ts";
 import type { AgentAdapter, Clock, CommandRunner } from "../adapters/api.ts";
-import { createClaudeAdapter, parseClaudeSettings } from "../adapters/claude/index.ts";
+import { createClaudeAdapter } from "../adapters/claude/index.ts";
 import { createCodexAdapter, createCodexRunClient, createGitHubVisibility, parseCodexSettings } from "../adapters/codex/index.ts";
 import type { ProcessKiller, RunnerLauncher } from "../adapters/runner-boundary.ts";
 import { systemProcessControl, systemProcessTable, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
@@ -18,7 +17,8 @@ import { branchUrl, createGitOps } from "./git-ops.ts";
 import { createGatedGit, createGitGate, type GitOps } from "./git-gate.ts";
 import { createGitHubPullRequests, type PullRequests } from "./pull-requests.ts";
 import type { RecoveryPorts } from "./recovery.ts";
-import { createRafLauncher, createProcessKiller, nodeRafCli, openExecutionStore } from "./runner-wiring.ts";
+import { claudeSettingsFor, launcherFor } from "./claude-wiring.ts";
+import { createProcessKiller, openExecutionStore } from "./runner-wiring.ts";
 import { layoutOf, type FactoryLayout, type WorkerSettings } from "./settings.ts";
 import { createLedger, createResultStore, type ResultStore } from "./state.ts";
 
@@ -100,37 +100,13 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 		return new Date(known.server.getTime() + (Date.now() - known.seenAt));
 	};
 
-	const raf = (): ReturnType<typeof nodeRafCli> => {
-		const rigPath = (settings.claude as { rigPath?: unknown } | null)?.rigPath;
-		if (typeof rigPath !== "string") throw new Error("the settings name no raf program (claude.rigPath), so runs cannot be launched");
-		return nodeRafCli(rigPath);
-	};
-	const unavailable = async (): Promise<never> => {
-		throw new Error("no raf program is set up (claude.rigPath), so no runner can be launched on this machine");
-	};
-	const launcher: RunnerLauncher =
-		ports.launcher ??
-		(settings.claude === null
-			? { launch: unavailable, probe: unavailable, stop: unavailable }
-			: createRafLauncher({
-					raf: raf(),
-					nodePath: settings.nodePath,
-					runnerMain: join(options.releaseDir, "factory", "runner", "main.ts"),
-					executionsRoot: layout.executions,
-					cwd: layout.root,
-					execDirs: settings.rafHomes.map((home) => join(home, "exec")),
-				}));
+	const launcher: RunnerLauncher = ports.launcher ?? launcherFor(settings, layout, options.releaseDir);
 	const killer = ports.killer ?? createProcessKiller(table, control);
 
 	const adapters: Partial<Record<"claude" | "codex", AgentAdapter>> = { ...ports.adapters };
 	if (ports.adapters === undefined) {
-		if (settings.claude !== null) {
-			const claude = parseClaudeSettings({
-				hookScriptPath: join(options.releaseDir, "factory", "adapters", "claude", "permission-hook.ts"),
-				nodePath: settings.nodePath,
-				...settings.claude,
-				executionsRoot: layout.executions,
-			});
+		const claude = claudeSettingsFor(settings, layout, options.releaseDir);
+		if (claude !== null) {
 			adapters.claude = createClaudeAdapter({ settings: claude, openFolder: open, launcher, killer, commands, clock, serverTime: serverNow, freeDiskBytes });
 		}
 		if (settings.codex !== null) {

@@ -163,6 +163,21 @@ describe("real process ports", () => {
 		expect(seen.filter((name) => /^(CLAUDE|TELEGRAM_HUB_|ANTHROPIC_)/i.test(name))).toEqual([]);
 	}, TEST_BOUND_MS);
 
+	test("spawnDetached gives the command the environment it is asked for, on top of the caller's own", async () => {
+		const root = makeDirectory();
+		const scriptPath = join(root, "env-values.js");
+		const outPath = join(root, "env-values.json");
+		writeFileSync(scriptPath, `require("node:fs").writeFileSync(process.argv[2], JSON.stringify({ given: process.env.AF_TEST_GIVEN, own: process.env.RIG_OWN_VARIABLE }));\n`);
+		process.env.RIG_OWN_VARIABLE = "own";
+		try {
+			const result = await ports.spawnDetached([process.execPath, scriptPath, outPath], FAIL_GRACE_MS, STDERR_LIMIT, join(root, "stderr.log"), { environment: { AF_TEST_GIVEN: "given" } });
+			expect(result.ok && result.value.exitCode).toBe(0);
+		} finally {
+			delete process.env.RIG_OWN_VARIABLE;
+		}
+		expect(JSON.parse(readFileSync(outPath, "utf8"))).toEqual({ given: "given", own: "own" });
+	}, TEST_BOUND_MS);
+
 	test("spawnDetached reports a surviving command as started", async () => {
 		const root = makeDirectory();
 		const scriptPath = join(root, "sleep.js");

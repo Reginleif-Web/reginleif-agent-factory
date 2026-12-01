@@ -13,6 +13,12 @@ export const COMMIT_A = "a".repeat(40);
 export const COMMIT_B = "b".repeat(40);
 export const WORKER_PID = 4242;
 export const WORKER_CREATED = "worker-created-1";
+// The server's two processes: the fake spawn tells them from the entry file it is asked to start.
+export const API_PID = 4343;
+export const API_CREATED = "api-created-1";
+export const CONTROL_PID = 4444;
+export const CONTROL_CREATED = "control-created-1";
+export const SECRETS_DIR = "/home/test/secrets";
 export const AGENT_PID = 5151;
 export const AGENT_CREATED = "agent-created-1";
 const NODE_VERSION = "v24.1.0\n";
@@ -25,6 +31,8 @@ export const SOURCE_FILES: Record<string, string> = {
 	"package.json": `${JSON.stringify({ name: "factory", dependencies: { "left-pad": "1.3.0" } })}\n`,
 	"package-lock.json": `${JSON.stringify({ packages: { "": {}, "node_modules/left-pad": { version: "1.3.0" } } })}\n`,
 	"worker/main.ts": "export const worker = 1;\n",
+	"api/main.ts": "export const api = 1;\n",
+	"control/main.ts": "export const control = 1;\n",
 	"index.ts": "export const factory = 1;\n",
 };
 
@@ -38,14 +46,18 @@ export type FactoryWorld = {
 	table: Map<number, string>;
 	killed: number[];
 	spawned: string[][];
+	// The environment each spawn was given on top of the caller's own, in the order of `spawned` (undefined: none).
+	spawnedEnvironment: (Readonly<Record<string, string>> | undefined)[];
 	// What `git rev-parse HEAD` answers, and the `git status --porcelain -- factory` text.
 	setHead: (commit: string) => void;
 	setDirty: (text: string) => void;
 	setNode: (text: string) => void;
 	// npm ci answers: ok by default.
 	setNpmFails: (fails: boolean) => void;
-	// When true the worker ends once it sees executor.stop (the contract); when false it ignores the stop file.
+	// When true every process ends once it sees its `<name>.stop` (the contract); when false they ignore the stop file.
 	setWorkerHonoursStop: (honours: boolean) => void;
+	// Makes this machine a server: writes `server.json` with these contents (default: the secrets folder and one setting) and the two secret files.
+	makeServer: (config?: Record<string, unknown>) => void;
 	// Scheduled tasks and enabled systemd units the scripted schtasks / systemctl know about.
 	tasks: Set<string>;
 	units: Set<string>;
@@ -70,6 +82,7 @@ export const createFactoryWorld = (platform: RuntimePorts["platform"] = "linux",
 	const table = new Map<number, string>();
 	const killed: number[] = [];
 	const spawned: string[][] = [];
+	const spawnedEnvironment: (Readonly<Record<string, string>> | undefined)[] = [];
 	const tasks = new Set<string>();
 	const units = new Set<string>();
 	let head = COMMIT_A;
@@ -113,10 +126,13 @@ export const createFactoryWorld = (platform: RuntimePorts["platform"] = "linux",
 		process: {
 			...harness.runtime.process,
 			run,
-			spawnDetached: async (command) => {
+			spawnDetached: async (command, _graceMs, _stderrLimit, _stderrPath, options) => {
 				spawned.push([...command]);
-				table.set(WORKER_PID, WORKER_CREATED);
-				return ok({ exited: false, exitCode: null, stderr: "", pid: WORKER_PID });
+				spawnedEnvironment.push(options?.environment);
+				const entry = command[1] ?? "";
+				const [pid, created] = entry.endsWith("/api/main.ts") ? [API_PID, API_CREATED] : entry.endsWith("/control/main.ts") ? [CONTROL_PID, CONTROL_CREATED] : [WORKER_PID, WORKER_CREATED];
+				table.set(pid, created);
+				return ok({ exited: false, exitCode: null, stderr: "", pid });
 			},
 			createdAt: async (pids) => ok(Object.fromEntries(pids.map((pid) => [String(pid), table.get(pid) ?? null]))),
 			killTree: async (pid) => { killed.push(pid); table.delete(pid); return ok(undefined); },
@@ -126,7 +142,9 @@ export const createFactoryWorld = (platform: RuntimePorts["platform"] = "linux",
 			...harness.runtime.clock,
 			// A worker that honours the contract ends once the stop file is there; the sleep is the point where it notices.
 			sleep: async (milliseconds) => {
-				if (honoursStop && harness.fs.files.has(`${WORLD_ROOT}/executor.stop`)) table.delete(WORKER_PID);
+				if (honoursStop) {
+					for (const [name, pid] of [["executor", WORKER_PID], ["api", API_PID], ["control", CONTROL_PID]] as const) if (harness.fs.files.has(`${WORLD_ROOT}/${name}.stop`)) table.delete(pid);
+				}
 				await harness.runtime.clock.sleep(milliseconds);
 			},
 		},
@@ -139,6 +157,11 @@ export const createFactoryWorld = (platform: RuntimePorts["platform"] = "linux",
 		table,
 		killed,
 		spawned,
+		spawnedEnvironment,
+		makeServer: (config = { secretsDir: SECRETS_DIR, env: { AF_PG_PORT: "55433" } }) => {
+			harness.fs.seed(`${WORLD_ROOT}/server.json`, `${JSON.stringify(config)}\n`);
+			for (const name of ["af_api", "af_control"]) harness.fs.seed(`${SECRETS_DIR}/${name}`, "password-never-read\n");
+		},
 		setHead: (commit) => { head = commit; },
 		setDirty: (text) => { dirty = text; },
 		setNode: (text) => { node = text; },

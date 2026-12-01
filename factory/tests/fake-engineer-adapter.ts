@@ -14,7 +14,10 @@ export class FakeEngineerAdapter implements AgentAdapter {
 	say(said: unknown): void {
 		this.ends = { status: "collected", report: { actions: [typeof said === "string" ? said : JSON.stringify(said)], changedFiles: [], commits: [], testResults: [], artifacts: [], problems: [], uncheckedScenarios: [], requirementDeviations: [], finalStatus: "done" } };
 	}
+	/** Set: `start` refuses with it (the adapter that cannot run: its environment checks fail, a path it does not accept). */
+	startError: Error | null = null;
 	async start(input: StartInput) {
+		if (this.startError !== null) throw this.startError;
 		if (!this.state.has(input.executionId)) { this.starts.push(input); this.state.set(input.executionId, "running"); }
 		return { launchId: `launch-${this.starts.length}`, profileRights: [], droppedRights: [] };
 	}

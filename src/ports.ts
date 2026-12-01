@@ -38,7 +38,9 @@ export type StreamingRun = {
 
 export type ProcessPorts = {
 	run(command: string, args: readonly string[], options?: ProcessOptions): Promise<Result<ProcessOutput>>;
-	spawnDetached(command: readonly string[], graceMs: number, stderrLimit: number, stderrPath: string, options?: { windowsHide?: boolean }): Promise<Result<{ exited: boolean; exitCode: number | null; stderr: string; pid?: number }>>;
+	// `environment`: settings added to the child's environment on top of the caller's own (never a secret: the factory's server processes
+	// read their passwords from files).
+	spawnDetached(command: readonly string[], graceMs: number, stderrLimit: number, stderrPath: string, options?: { windowsHide?: boolean; environment?: Readonly<Record<string, string>> }): Promise<Result<{ exited: boolean; exitCode: number | null; stderr: string; pid?: number }>>;
 	runStreaming(argv: readonly string[], cwd: string, env: Record<string, string>, append: (bytes: Uint8Array) => Promise<void>, verbatimArguments: boolean, appendStdout?: (bytes: Uint8Array) => Promise<void>): Promise<Result<StreamingRun>>;
 	// How many processes of the caller's own run, other than the caller itself, are alive: the runner's job on Windows,
 	// the runner's process group on POSIX. A process that left the run on purpose (setsid, job breakaway) is not counted.

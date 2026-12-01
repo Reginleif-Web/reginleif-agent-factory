@@ -556,6 +556,7 @@ Names in the other documents map to one place:
 | Budgets (tokens, cost) | Policy columns `max_tokens`, `max_cost` |
 | `retry.*`, `act.*`, `liveness.intervalSeconds`, `liveness.silenceSeconds`, `limit.maxWait`, `gpu.maxSeconds`, `history.maxEvents`, `disk.minFreeGb`, `clock.maxSkew`, `confirm.windowSeconds`, `stop.orderSeconds`, `token.overlapSeconds`, `rate.*`, `page.*`, `notice.repeatHours` | Table `settings`, global |
 | `history.maxEntryBytes` (history.md rule (c); not the Temporal `history.maxEvents` above) | Table `settings`, global; the size cap of one history row or chronicle entry in bytes, default 8192 in code while unset |
+| `chiefEngineer.model`, `chiefEngineer.maxSeconds` | Table `settings`, global; the model of the chief engineer's runs (a string the machine's `claude.allowedModels` lists) and the time limit of one run in seconds. No defaults: the Control Worker refuses to start while either is unset or invalid (deployment.md "Starting the Control Worker"). `chiefEngineer.agentId` is the position's own setting |
 | `registry.*`: `enabled` (default off, G1), `gateTimeoutMs`, `clauseMaxBytes`, `embeddingModel`, `searchLimit`, the text and vector thresholds, `draftNoticeHours` | Table `settings`, global; thresholds are set in phase 2 by the measurement of `registry-search` |
 | `personnel.*`: `mode` (`observe` or `enforce`, default `observe`; the owner's switch), `minFacts`, `weights`, `terms.*` | Table `settings`, global; starting values calibrated on real data in phase 8 |
 
@@ -588,7 +589,7 @@ event as a worker going offline (`worker_offline`: the worker is the machine's p
 | `workflow_failed` | a task reaches FAILED | spec 16.2 |
 | `task_blocked` | a task enters BLOCKED with `block_handler = 'owner'`, or the handler becomes `owner` (the `block_kind` is in the text) | spec 16.2 |
 | `approval_required` | a task enters AWAITING_APPROVAL | spec 16.2 |
-| `infrastructure_unavailable` | an infra failure class exhausts its retries (PostgreSQL, API, network); also a task whose write the data refuses for good (`StaleProjection`, `DedupeKeyConflict`) after the wait ramp, dedup key `data_conflict:<task>:<type>:<event seq>` | spec 16.2; architecture; temporal.md "Retry classes and limits" |
+| `infrastructure_unavailable` | an infra failure class exhausts its retries (PostgreSQL, API, network); also a task whose write the data refuses for good (`StaleProjection`, `DedupeKeyConflict`) after the wait ramp, dedup key `data_conflict:<task>:<type>:<event seq>`; also the chief engineer's adapter refusing to start for a reason that repeating will not change (environment checks failed, a path or the model not accepted), dedup key `infrastructure_unavailable:chief-engineer-adapter`, no task, one notice for the whole outage, resolved by the first start that works | spec 16.2; architecture; temporal.md "Retry classes and limits" |
 | `backup_failed` | a backup or a restore check fails | spec 16.2 |
 | `retry_limit_exceeded` | attempts, auto fixes or rework rounds reach the policy limit; also an outbox row that ran out of delivery attempts (dedup key `outbox-failed:<outbox id>`, `task_id` of the row) | spec 16.2; temporal.md "Delivery order" |
 | `budget_exceeded` | a token, cost or time limit stops a run | spec 16.2; F12 |

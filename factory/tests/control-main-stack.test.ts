@@ -1,22 +1,26 @@
 // The real Control Worker process against the real stack of deploy/compose.yml (Postgres, the schema step, the Temporal server):
 // it starts, creates the machine-liveness Schedule, relays a task's outbox row into a workflow, and stops with status 0 on the
-// supervisor's stop message. The password reaches it only as the file `af_control` of the stack's secrets directory. The stack is
+// stop file of Rig's contract. The password reaches it only as the file `af_control` of the stack's secrets directory. The stack is
 // brought up the way tests/machine-liveness-schedule.test.ts does it. The parts with fakes are in control-main.test.ts.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, describe, it } from "node:test";
 import { Client, Connection } from "@temporalio/client";
 import { freePort, realClock, runChecked, stackArgs, stackEnv, waitHealthy } from "../deploy/lib.ts";
 import { MACHINE_LIVENESS_SCHEDULE_ID } from "../control/machine-liveness-schedule.ts";
-import { READY_LINE, STOP_MESSAGE } from "../control/main.ts";
+import { READY_LINE } from "../control/main.ts";
+import type { OwnedDir } from "../deploy/owned.ts";
+import { stopFileOf } from "../deploy/process-contract.ts";
 import { taskWorkflowId } from "../control/workflow-client.ts";
 import { migrate } from "../db/migrate.ts";
 import { connectBench, jsonb } from "./database-bench.ts";
+import { ENGINEER_TEST_MODEL, writeMachineFile } from "./engineer-machine-fixture.ts";
 import { Cleanups, newBenchStackInfo, type SharedStackInfo } from "./helpers.ts";
+import { disposeScratch, makeScratch } from "./scratch.ts";
 import { stubSettings } from "./temporal/task-stub.ts";
 
 const NAMESPACE = "af-control-main-test";
@@ -35,6 +39,7 @@ describe("the Control Worker process on the real stack", { concurrency: false },
 	let client: Client;
 	let sql: ReturnType<typeof connectBench>;
 	let child: ChildProcess | undefined;
+	let machine: OwnedDir;
 
 	// Polls `check` until it returns without throwing; rethrows the last error at the deadline (conditions, not fixed waits).
 	const eventually = async <T>(check: () => Promise<T>, timeoutMs = 90_000): Promise<T> => {
@@ -77,12 +82,16 @@ describe("the Control Worker process on the real stack", { concurrency: false },
 		await migrate({ url });
 		sql = connectBench(url);
 		cleanups.add(() => sql.end());
-		for (const [key, value] of Object.entries({ ...stubSettings(), "stop.orderSeconds": 30 })) await sql`INSERT INTO settings(key,value) VALUES (${key}, ${jsonb(value)}::text::jsonb) ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+		// The chief engineer's model and time limit have no default either; the machine file says how Claude runs on this machine.
+		machine = await makeScratch("af-control-machine-");
+		await writeMachineFile(join(machine.path, "factory"), machine.path);
+		for (const [key, value] of Object.entries({ ...stubSettings(), "stop.orderSeconds": 30, "chiefEngineer.model": ENGINEER_TEST_MODEL, "chiefEngineer.maxSeconds": 600 })) await sql`INSERT INTO settings(key,value) VALUES (${key}, ${jsonb(value)}::text::jsonb) ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
 	});
 
 	after(async () => {
 		if (child !== undefined && child.exitCode === null) child.kill();
 		await cleanups.runAll();
+		await disposeScratch(machine);
 	});
 
 	it("starts, creates the Schedule, relays an outbox row into a workflow and stops cleanly on the stop message", { timeout: TEST_MS }, async () => {
@@ -91,7 +100,8 @@ describe("the Control Worker process on the real stack", { concurrency: false },
 		await sql`INSERT INTO tasks (id, depth, status, workflow_run_id) VALUES (${taskId}, 0, 'CREATED', NULL)`;
 		await sql`INSERT INTO outbox_events (id, kind, task_id, state, attempts, payload) VALUES (${outboxId}, 'start_workflow', ${taskId}, 'pending', 0, NULL)`;
 
-		child = spawn(process.execPath, [mainPath], {
+		const factoryRoot = join(machine.path, "factory");
+		child = spawn(process.execPath, [mainPath, "--factory-root", factoryRoot, "--release-dir", join(machine.path, "release")], {
 			env: { ...process.env, AF_SECRETS_DIR: info.secretsDir, AF_PG_PORT: String(info.port), AF_TEMPORAL_PORT: String(port), AF_TEMPORAL_NAMESPACE: NAMESPACE },
 			stdio: ["ignore", "pipe", "pipe", "ipc"],
 		});
@@ -109,10 +119,9 @@ describe("the Control Worker process on the real stack", { concurrency: false },
 		await eventually(async () => assert.match((await sql`SELECT state FROM outbox_events WHERE id = ${outboxId}`)[0]?.state, /^(sent|done)$/));
 		assert.ok(!output.includes((await readFile(join(info.secretsDir, "af_control"), "utf8")).trim()), "the password of af_control is nowhere in the output");
 
-		// Windows cannot deliver SIGTERM to a process (the system ends it at once, no handler runs), so there the supervisor message
-		// takes the same stop path.
-		if (process.platform === "win32") process_.send(STOP_MESSAGE);
-		else process_.kill("SIGTERM");
+		// Rig's stop contract: the file `<root>/control.stop` (a signal cannot reach a detached process on Windows). The signal and message
+		// paths are covered with fakes in control-main.test.ts.
+		await writeFile(stopFileOf(factoryRoot, "control"), "stop\n");
 		assert.deepEqual(await exited, { code: 0, signal: null }, output);
 		await client.workflow.getHandle(taskWorkflowId(taskId)).terminate("test ended").catch(() => undefined);
 	});

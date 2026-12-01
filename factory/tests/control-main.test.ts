@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -50,21 +50,36 @@ const eventually = async <T>(check: () => Promise<T>, timeoutMs = WAIT_MS): Prom
 
 describe("the settings of the process", () => {
 	const env = { AF_SECRETS_DIR: "/secrets" };
+	const root = resolve("/factory-root");
+	const release = resolve("/factory-root/releases/abc");
+	const argv = ["--factory-root", root, "--release-dir", release];
 
 	it("the defaults are the API's: PostgreSQL 55432, Temporal on the loopback 7233, namespace default", () => {
-		assert.deepEqual(loadControlConfig(env), { secretsDir: "/secrets", pgPort: 55432, database: "agent_factory", temporalAddress: "127.0.0.1:7233", namespace: "default", stopTimeoutMs: 10_000 });
+		assert.deepEqual(loadControlConfig(env, argv), { secretsDir: "/secrets", factoryRoot: root, releaseDir: release, pgPort: 55432, database: "agent_factory", temporalAddress: "127.0.0.1:7233", namespace: "default", stopTimeoutMs: 10_000 });
 	});
 
 	it("a Temporal address that is not the loopback is refused: the Control Worker speaks plaintext there only (security.md D6)", () => {
-		for (const host of ["0.0.0.0", "192.168.1.5", "example.test"]) assert.throws(() => loadControlConfig({ ...env, AF_TEMPORAL_HOST: host }), UsageError);
+		for (const host of ["0.0.0.0", "192.168.1.5", "example.test"]) assert.throws(() => loadControlConfig({ ...env, AF_TEMPORAL_HOST: host }, argv), UsageError);
 	});
 
 	it("no secrets directory, a bad port and a bad database name are usage errors", () => {
-		assert.throws(() => loadControlConfig({}), UsageError);
-		assert.throws(() => loadControlConfig({ ...env, AF_PG_PORT: "0" }), UsageError);
-		assert.throws(() => loadControlConfig({ ...env, AF_TEMPORAL_PORT: "x" }), UsageError);
-		assert.throws(() => loadControlConfig({ ...env, AF_PG_DATABASE: "a;b" }), UsageError);
-		assert.throws(() => loadControlConfig({ ...env, AF_FACTORY_ROOT: "relative/root" }), UsageError);
+		assert.throws(() => loadControlConfig({}, argv), UsageError);
+		assert.throws(() => loadControlConfig({ ...env, AF_PG_PORT: "0" }, argv), UsageError);
+		assert.throws(() => loadControlConfig({ ...env, AF_TEMPORAL_PORT: "x" }, argv), UsageError);
+		assert.throws(() => loadControlConfig({ ...env, AF_PG_DATABASE: "a;b" }, argv), UsageError);
+	});
+
+	it("the factory root and the release folder are the two arguments the worker gets: both required, both absolute, nothing else", () => {
+		assert.throws(() => loadControlConfig(env, []), UsageError);
+		assert.throws(() => loadControlConfig(env, ["--factory-root", root]), UsageError);
+		assert.throws(() => loadControlConfig(env, ["--release-dir", release]), UsageError);
+		assert.throws(() => loadControlConfig(env, ["--factory-root", "relative/root", "--release-dir", release]), UsageError);
+		assert.throws(() => loadControlConfig(env, ["--factory-root", root, "--release-dir", "relative/release"]), UsageError);
+		assert.throws(() => loadControlConfig(env, [...argv, "--extra", "x"]), UsageError);
+	});
+
+	it("the factory root has one source: the variable AF_FACTORY_ROOT is refused, not read next to the argument", () => {
+		assert.throws(() => loadControlConfig({ ...env, AF_FACTORY_ROOT: root }, argv), /--factory-root/);
 	});
 });
 
@@ -93,7 +108,7 @@ describe("the process refuses to start without the settings", () => {
 });
 
 const assertRefused = async (database: string, secretsDir: string, pgPort: string): Promise<void> => {
-		const child = spawn(process.execPath, [mainPath], {
+		const child = spawn(process.execPath, [mainPath, "--factory-root", join(secretsDir, "factory"), "--release-dir", join(secretsDir, "release")], {
 			env: { ...process.env, AF_SECRETS_DIR: secretsDir, AF_PG_PORT: pgPort, AF_PG_DATABASE: database, AF_TEMPORAL_PORT: "1" },
 			stdio: ["ignore", "pipe", "pipe"],
 		});
@@ -105,6 +120,8 @@ const assertRefused = async (database: string, secretsDir: string, pgPort: strin
 		assert.deepEqual(exit, { code: 2, signal: null }, stderr);
 		for (const key of allTimeoutKeys()) assert.ok(stderr.includes(key), `${key} is named`);
 		assert.ok(stderr.includes("Control Worker does not start"), stderr);
+		// The engineer's wiring is checked in the same pass: its two keys and the machine file are named next to the act.* keys.
+		for (const key of ["chiefEngineer.model", "chiefEngineer.maxSeconds", "worker.json"]) assert.ok(stderr.includes(key), `${key} is named`);
 		assert.ok(!stdout.includes("af-control ready"), "nothing was started");
 };
 
