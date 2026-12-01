@@ -215,6 +215,19 @@ forward slashes. `F/worker/recovery.ts` treats an unclear state by D16: the read
 folder, the machine and the agent comes first; BLOCKED `execution` follows only when the inspection settles nothing, handled first by the chief engineer (spec
 scenario E and D16 agree, Contradictions row 10).
 
+Executor start contract (`rig factory start`, `R/src/factory-executor.ts`): Rig runs
+`node <release>/factory/worker/main.ts --release-dir <release> --factory-root <root>`, where `<release>` is
+`~/.agent-rig/factory/releases/<commit>/` of the `current` pointer and `<root>` is `~/.agent-rig/factory/`. The worker stays
+in the foreground of its own detached process (no daemonizing: the pid Rig records is the worker's pid), writes its logs
+itself, and ends with a nonzero code on a start failure; Rig watches the first 3 s and keeps the last 4000 bytes of its
+stderr in `<root>/executor.stderr`. Identity is pid plus creation time, saved by Rig in `<root>/executor.json`
+(`pid`, `pidCreated`, `commit`, `startedAt`); a pid with another creation time is another process. The worker polls
+`<root>/executor.stop` (Rig removes it before a start) and, when it appears, ends within 10 s without touching running
+agents; only then does Rig fall back to killing the worker's process tree (Windows) or group, by pid. Agents are found by
+`<root>/executions/<id>/agent.json` (`pid`, `pidCreated`); `rig factory stop --kill-agents` prints them (progress
+`factory-killing`) before killing exactly those, and plain `stop` leaves them running. The worker never takes `rig.lock`
+and never writes `state.json`.
+
 Rig changes (all behind the feature, off by default): `R/features/factory/feature.json`; `R/src` command union, parser,
 usage, dispatch for `rig factory install|start|stop|status|diagnose` (the five places in `cli.ts` that a new command
 touches), the `api-output` fixture, and the messages in `messages.ts` and `messages-ru.ts`; the repository scans

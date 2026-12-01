@@ -14,7 +14,7 @@ const reference = (name: string, namespace: string): string => {
 
 test("uuid5 equals the node:crypto reference for names of every length class and non-ASCII text", () => {
 	// 0, 55, 56, 63, 64 and 119 bytes cross the SHA-1 padding boundaries; the last two names hold 2- and 4-byte characters.
-	const names = ["", "a", "x".repeat(55), "x".repeat(56), "x".repeat(63), "x".repeat(64), "y".repeat(119), "éж中", "\u{1f600}-event"];
+	const names = ["", "a", "x".repeat(55), "x".repeat(56), "x".repeat(63), "x".repeat(64), "y".repeat(119), "\u00e9\u0436\u4e2d", "\u{1f600}-event"];
 	for (const name of names) assert.equal(uuid5(name, STABLE_ID_NAMESPACE), reference(name, STABLE_ID_NAMESPACE), JSON.stringify(name));
 	// The RFC 4122 example: uuid5 of "www.example.com" in the DNS namespace.
 	assert.equal(uuid5("www.example.com", "6ba7b810-9dad-11d1-80b4-00c04fd430c8"), "2ed6657d-e927-568b-95e1-2665a8aea6a2");
