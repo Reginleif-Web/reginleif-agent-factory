@@ -3,6 +3,7 @@ import { artifactUploadRequestSchema, childTaskProposalRequestSchema, createTask
 import { executionPolicySchema, pageSchema, streamPageSchema, policyPutSchema, projectCreateSchema, projectDetailSchema, projectPatchSchema, projectSchema, routingRuleCreateSchema, routingRuleSchema } from './schemas/projects.ts';
 import * as R from './schemas/resources.ts';
 import * as Q from './schemas/requests.ts';
+import { runBriefSchema } from './schemas/run-brief.ts';
 
 /** The API document leaves some body shapes open for their handler packages. */
 export type Body = z.ZodType | 'unspecified' | 'none' | 'binary' | 'text' | 'event-stream';
@@ -132,6 +133,7 @@ const entries: Input[] = [
   { method: 'DELETE', path: '/tokens/{id}', roles: owner, errors: { 409: ['version_conflict'] } },
   { method: 'GET', path: '/notifications', roles: readers },
   { method: 'POST', path: '/notifications/{id}/ack', roles: ['owner', 'relay'] },
+  { method: 'GET', path: '/runs/{execution_id}/brief', roles: ['worker'], errors: { 409: ['brief_incomplete'], 422: ['secret_detected'] } },
   { method: 'POST', path: '/runs/{run_id}/artifacts', roles: workers, request: artifactUploadRequestSchema, idempotent: true },
   { method: 'PUT', path: '/artifacts/{id}/content', roles: workers, request: 'binary', idempotent: true, parameters: [{ name: 'Content-Length', in: 'header', required: true }, { name: 'Content-Range', in: 'header' }], errors: { 413: ['payload_too_large'], 422: ['checksum_mismatch'] } },
   { method: 'HEAD', path: '/artifacts/{id}/content', roles: workers, responses: { 200: 'none' } },
@@ -332,6 +334,7 @@ list('/workers',R.Worker); get('/workers/{id}',R.Worker); action('PATCH','/worke
 action('POST','/workers/register',200,Q.WorkerRegistered,Q.WorkerRegister); action('POST','/workers/{id}/heartbeat',200,Q.HeartbeatAnswer,Q.Heartbeat);
 list('/tokens',R.Token); action('POST','/tokens',201,Q.TokenSecret,Q.TokenCreate); action('POST','/tokens/{id}/rotate',201,Q.TokenSecret); action('DELETE','/tokens/{id}',200,R.Token);
 stream('/notifications',R.Notification); action('POST','/notifications/{id}/ack',200,R.Notification);
+get('/runs/{execution_id}/brief',runBriefSchema);
 shape('POST /runs/{run_id}/artifacts',{200:R.ArtifactUploadAnswer,201:R.ArtifactUploadAnswer},artifactUploadRequestSchema);
 shape('PUT /artifacts/{id}/content',{200:Q.ArtifactContent},'binary'); action('POST','/runs/{run_id}/proposals',201,R.TaskProposal,childTaskProposalRequestSchema);
 action('POST','/devices',201,Q.DeviceCode,Q.DeviceCreate); action('POST','/devices/enroll',201,Q.DeviceSessionSecret,Q.Enroll);

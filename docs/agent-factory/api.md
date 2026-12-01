@@ -376,6 +376,7 @@ or worker belongs to the token's `worker_id`, else `403 forbidden`.
 
 | Method and path | Body and answer |
 |---|---|
+| `GET /runs/{execution_id}/brief` | W, only the machine the workflow gave that execution to (`403 forbidden` for any other worker, for an execution that does not exist, and for every other role: an agent's `registry` token never reaches it). What the machine needs to carry the run out, all taken from the records: `runId`, `taskId`, `role`, `agentId`, `provider`, `branch`, `prompt` (the task's text: title, description, and the requirements, acceptance criteria and constraints of its current revision), `model` (`agents.configuration.model`), `rights` (role, active standing `permission` records that reach the run, live grants; a suspended agent holds none; a single-use right never enters), `maxSeconds` (`max_run_seconds` of the effective policy), `extraNetworkHosts` (the `network` rights), `checks` (`settings.checks` of the project: `checkId`, `command`, `args`, `timeoutSeconds`). The keys are camelCase, as the worker's client reads them; every other worker route is snake_case. A secret in any of its text is `422 secret_detected` (the whole brief is refused, nothing is cut or masked); a record the run cannot start without (no `model`, no run time limit, no task text, malformed checks) is `409 brief_incomplete`, never a guessed default. |
 | `POST /runs/{run_id}/artifacts` | `artifact_type`, `size`, `checksum`, `client_upload_id`, `metadata`. Creates a `pending` row and returns its id and an upload URL. The same `client_upload_id` returns the same row. |
 | `PUT /artifacts/{id}/content` | Raw bytes, `Content-Length`, `Content-Range` for resume (HEAD returns the received size). The server checks size and checksum; a match sets `confirmed`; a mismatch is `422 checksum_mismatch` and the file is dropped. A confirmed artifact never changes. |
 | `GET /artifacts/{id}/content` | O R, and W for its own runs. Streams the bytes; `ETag` is the checksum. |
@@ -664,6 +665,7 @@ Every route of the table `openapi-questions` lists (request and response). `L` i
 | Workers: `GET` L, `GET /{id}`, `PATCH`, `POST /register`, `POST /{id}/heartbeat` | WorkerPatch, WorkerRegister, Heartbeat | Page of Worker; 200 Worker; register and heartbeat as there |
 | Tokens: `GET` L, `POST`, `POST /{id}/rotate`, `DELETE /{id}` | TokenCreate | Page of Token; 201 Token plus secret; delete 200 Token with `revoked_at` |
 | `GET /notifications`, `POST /notifications/{id}/ack` | filters, none | StreamPage of Notification; 200 Notification |
+| `GET /runs/{execution_id}/brief` | none | 200 RunBrief (`contracts/schemas/run-brief.ts`) |
 | `POST /runs/{run_id}/artifacts`, `PUT/GET /artifacts/{id}/content`, `POST /runs/{run_id}/proposals` | ArtifactUpload, bytes, ChildProposal | TaskArtifact plus `upload_url`; ArtifactContent; bytes; 201 TaskProposal |
 | Devices: `POST /devices`, `POST /devices/enroll`, `GET /devices` L, `GET /devices/{id}/sessions` L, `DELETE /devices/{id}`, `DELETE /device-sessions/{id}` | DeviceCreate, Enroll | 201 Device plus code; 201 DeviceSession plus secret; Page of Device, Page of DeviceSession; delete 200 with `revoked_at` |
 | Conversations: `GET` L, `GET /{id}`, `GET .../messages` L, `POST .../messages`, `GET .../polls/{poll_id}`, `POST .../answer` | MessageCreate, PollAnswer | Page of Conversation; 200 Conversation; StreamPage of Message; MessageCreate answer; 200 Poll; 202 as PollAnswer |
@@ -710,6 +712,7 @@ Every error is `application/problem+json` with `type`, `title`, `status`, `code`
 | `idempotency_conflict`, `idempotency_in_progress` | 409 | See Idempotency. |
 | `dependency_cycle`, `depth_exceeded`, `project_active`, `task_active` | 409 | A fact of PostgreSQL forbids it. |
 | `queue_isolation_required` | 409 | A second machine registers while no gateway binds certificates to queues (D28). |
+| `brief_incomplete` | 409 | The records of a run do not give the machine what it needs to start it (`GET /runs/{execution_id}/brief`). |
 | `machine_mismatch`, `machine_conflict` | 409 | A worker registers a `machine_id` other than the one it is bound to; or registers one that another worker already holds. |
 | `checksum_mismatch`, `payload_too_large` | 422, 413 | Upload checks. |
 | `guard_conflict` | 409 | A draft record, regulation version or `permission` record conflicts with the list of guards in "Order of authority" ([governance.md](governance.md)); refused also for the owner. |

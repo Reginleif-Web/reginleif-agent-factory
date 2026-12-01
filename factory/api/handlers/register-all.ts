@@ -6,6 +6,7 @@ import { registerTasks } from './tasks.ts';
 import { registerHistoryHandlers } from './history.ts';
 import { registerRegistryHandlers } from './registry.ts';
 import { registerRightsHandlers } from './rights.ts';
+import { registerRunBriefHandler } from './run-brief.ts';
 import { registerRelayHandlers } from '../../telegram/relay-role.ts';
 import type { Embedder } from '../../registry/search.ts';
 
@@ -26,6 +27,7 @@ export function registerAllHandlers(api: ReturnType<typeof createApiServer>, rep
   registerClientHandlers(api, repo, client);
   registerRegistryHandlers(api, repo, { now, embed });
   registerRightsHandlers(api, { repo, now });
+  registerRunBriefHandler(api, { repo, contractVersion });
   registerHistoryHandlers(api, { repo, now, erasureFile });
   registerRelayHandlers(api, repo);
 }

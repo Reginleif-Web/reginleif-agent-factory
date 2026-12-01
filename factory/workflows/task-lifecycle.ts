@@ -13,6 +13,7 @@ import {
 import type { ControlActivities } from "../control/activities/index.ts";
 import type { ActivityCatalog, ActivityName } from "../control/activity-catalog.ts";
 import { ATTEMPT_MAX_KEY, AUTO_FIX_MAX_KEY, REWORK_MAX_ROUNDS_KEY } from "../control/lifecycle-settings.ts";
+import { taskBranch } from "../contracts/branches.ts";
 import { patchGate } from "./patch-gate.ts";
 import { historyPressed, INFRA_STRETCH_PATCH, maxEventsOf, STRETCH_MAX_DOUBLINGS } from "./rollover.ts";
 import { stableId } from "./stable-id.ts";
@@ -982,7 +983,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	// The accepted work leaves through the machine that ran it (temporal.md, PublishArtifacts after ACCEPTED).
 	const done = host.state();
 	if (done.status === "ACCEPTED" && done.machineId !== null && done.lastExecutionId !== null) {
-		const branch = `task/${taskId}`;
+		const branch = taskBranch(taskId);
 		try {
 			// The task is final here: nothing can park the driver or move the state, so a control activity out of retries is waited out
 			// (`durably`) instead of failing the workflow. The commits carry per-event dedupe keys, so a repeat writes the same event.

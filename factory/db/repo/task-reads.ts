@@ -1,10 +1,31 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { reviewFindingOutcomes, taskReviews } from '../schema/reviews.ts';
-import { taskArtifacts, taskRuns } from '../schema/runs.ts';
+import { taskArtifacts, taskEvents, taskRuns } from '../schema/runs.ts';
+
+/** The run roles of the machine contract (adapters/api.ts RUN_ROLES, kept here so the database layer imports no adapter). */
+const MACHINE_ROLES = ['implement', 'review', 'settle', 'plan'] as const;
+export type MachineRole = (typeof MACHINE_ROLES)[number];
 
 export const taskReadRepo = (db: PostgresJsDatabase<any>) => ({
 	getRun: async (id: string) => (await db.select().from(taskRuns).where(eq(taskRuns.id, id)).limit(1))[0],
+	runByExecution: async (executionId: string) => (await db.select().from(taskRuns).where(eq(taskRuns.executionId, executionId)).limit(1))[0],
+	/**
+	 * The machine a run was given to and the role it was given for, as the workflow recorded them when it chose the machine (the
+	 * events `lifecycle_agent_assigned` for an implementer's run and `lifecycle_side_run_started` for a planner's, a reviewer's and a
+	 * settling run, written before the machine is called). `machineId` is the id of the `workers` row the routing chose. Nothing
+	 * but those events says which machine holds a run: `task_runs.worker_id` is not written by the workflow.
+	 */
+	assignmentOf: async (taskId: string, executionId: string): Promise<{ machineId: string; role: MachineRole } | undefined> => {
+		const rows = await db.select({ eventType: taskEvents.eventType, payload: taskEvents.payload }).from(taskEvents)
+			.where(and(eq(taskEvents.taskId, taskId), inArray(taskEvents.eventType, ['lifecycle_agent_assigned', 'lifecycle_side_run_started']), sql`${taskEvents.payload}->>'executionId' = ${executionId}`))
+			.orderBy(asc(taskEvents.seq)).limit(1);
+		const row = rows[0];
+		const payload = row?.payload as { machineId?: unknown; role?: unknown } | null | undefined;
+		if (!row || typeof payload?.machineId !== 'string') return undefined;
+		const role = row.eventType === 'lifecycle_agent_assigned' ? 'implement' : payload.role;
+		return (MACHINE_ROLES as readonly unknown[]).includes(role) ? { machineId: payload.machineId, role: role as MachineRole } : undefined;
+	},
 	runsForSession: async (sessionId: string) => db.select().from(taskRuns).where(and(eq(taskRuns.sessionId, sessionId), isNull(taskRuns.finishedAt))),
   runs: (taskId: string, { status, role }: { status?: string; role?: string } = {}) => db.select().from(taskRuns).where(and(
     eq(taskRuns.taskId, taskId), status === undefined ? undefined : eq(taskRuns.status, status),
