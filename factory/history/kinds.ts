@@ -29,7 +29,7 @@ export const OWN_KINDS = [
 ] as const;
 
 // Kinds the history writes about itself: a consequence and a correction are new rows linked to an earlier one (history.md
-// "Consequences" and "Corrections"), an erase is itself an event, a selection_rule records which events are selected (H5).
+// "Consequences" and "Corrections"), an erasure is itself an event, a selection_rule records which events are selected (H5).
 export const LINKED_KINDS = ["consequence", "correction"] as const;
 export const SELF_KINDS = ["erase", "selection_rule"] as const;
 
@@ -39,7 +39,7 @@ export type OwnKind = (typeof OWN_KINDS)[number];
 export type LinkedKind = (typeof LINKED_KINDS)[number];
 
 // Kinds that a caller may write through the repository: every kind that is not written by a database trigger and not the
-// erase, which only the erase function writes.
+// erase, which only the erasure function writes.
 export const WRITABLE_KINDS = [...OWN_KINDS, ...LINKED_KINDS, "selection_rule"] as const;
 export type WritableKind = (typeof WRITABLE_KINDS)[number];
 

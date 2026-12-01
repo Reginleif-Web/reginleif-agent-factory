@@ -3,6 +3,7 @@ import type { createApiServer } from '../server.ts';
 import { registerClientHandlers } from './client.ts';
 import { registerAdminHandlers } from './index.ts';
 import { registerTasks } from './tasks.ts';
+import { registerHistoryHandlers } from './history.ts';
 import { registerRegistryHandlers } from './registry.ts';
 import { registerRightsHandlers } from './rights.ts';
 import { registerRelayHandlers } from '../../telegram/relay-role.ts';
@@ -24,5 +25,6 @@ export function registerAllHandlers(api: ReturnType<typeof createApiServer>, rep
   registerClientHandlers(api, repo, client);
   registerRegistryHandlers(api, repo, { now, embed });
   registerRightsHandlers(api, { repo, now });
+  registerHistoryHandlers(api, { repo, now });
   registerRelayHandlers(api, repo);
 }

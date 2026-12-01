@@ -208,6 +208,29 @@ Creation order. Every key target exists in 0001 and 0002. In 0003: `devices` and
 `polls`, `poll_answer_requests` (they point to `projects`, `tasks`, `task_decisions`, `task_artifacts` only by id list, `device_sessions`), then
 `audit_log.device_session_id` and the `hub` role value by `alter`.
 
+## History tables
+
+Three tables in migration 0012, design in [history.md](history.md). They are **not counted** in the 55 above (call, as for the
+robotics tables), so the totals of this document stay as they are. None has a foreign key: a reference to a source row is an id
+and a table name, so a source table is never changed for the history.
+
+| Table | Columns | Rules |
+|---|---|---|
+| `history_events` | `id`; `seq` identity and `commit_xid xid8` (one cursor, see Conventions); `occurred_at`; `initiator_kind` (`agent`, `role`, `human`, `system`) and `initiator_id`; `kind`; `rationale` text; `related_event_ids uuid[]`; `source_type` and `source_id`; `erased_at`, `erased_by`, `erase_reason` | the kind is one of the list in `F/history/kinds.ts` (a check constraint, mirrored by a test); a source kind has `source_type` and `source_id` and no `rationale`, an own kind has a `rationale`; a `consequence` or `correction` links at least one event; every link names an existing event and never the row itself |
+| `chronicle_entries` | `id`; `seq`, `commit_xid`; `author_kind`, `author_id`; `created_at`; `text`; `linked_event_ids uuid[]`; `erased_at`, `erased_by`, `erase_reason` | the same link rule; `text` is null only for an erased entry |
+| `history_erase_list` | `id`; `target_table` (`history_events` or `chronicle_entries`); `target_id`; `reason` (`secret` or `personal_data`); `erased_by`; `erased_at` | unique per target; written by the erase function only; carried by every backup |
+
+Triggers: all three tables refuse `update`, `delete` and `truncate` for every role, the schema owner included; the only change
+allowed is the erase of one named row (blank the text, set the tombstone, nothing else). The reference triggers on
+`registry_records`, `regulation_versions`, `audit_log`, `task_events`, `right_grants` and `rights_suspensions` insert the
+history row in the transaction of the source row. A size trigger refuses a text above `history.maxEntryBytes` once the owner
+has set it.
+
+Rights: `af_api` and `af_control` have `select` and `insert` on the two spaces and `select` on the erase list, and `usage` on
+their sequences; `af_backup` has `select`; `af_reader` has no right until one is granted. `af_history_erase` is granted to
+`af_api` alone and `af_history_blank` to no application role (the restore step runs it as the schema owner). Setting
+`history.maxEntryBytes`: the size cap of one entry in bytes, default 8192 in code while unset.
+
 ## Robotics tables (D34)
 
 Design in [robotics.md](robotics.md); the names are working names and the columns are settled when the stage that needs
@@ -380,7 +403,7 @@ exists since 0001 to 0004. It refers to nothing in 0014.
   version row), `task_dependencies` (except the removal mark), `task_artifacts` after `confirmed` (except the removal
   mark), `confirmations` (except use), the content of `task_decisions`, the content of `registry_records` and
   `regulation_versions` (their status columns change under audit), `registry_links`, `registry_embeddings`,
-  `registry_inquiries` (except the poll columns, set once), `registry_inquiry_results` (except the verdict columns, set once), `roles` (content; status columns change under audit), `role_assignments` (except `superseded_at`), `right_requests` and `right_answers` (never updated: an answer is a new row), `rights_suspensions` (except the restore columns, set once) and `right_grants` (except the ending columns, set once), `agent_versions`, `personnel_facts`, `assessments` and `qualification_reviews`, `position_assignments` (except the ending columns, set once), `incidents` (content; the status columns change under audit), `corrective_actions` (except the state columns, set once) and `measures` (content; the state columns change under audit), `messages`, `devices` (except the code-use and revoke columns, set once), `polls` (except the answer columns, set once) and `poll_answer_requests` (except `delivered_at` and the result columns, set once), and of D34 `robot_configurations`, `robot_experiments` (after start), `robot_evidence`, `robot_reviews`, `robot_qualifications`, `robot_admissions` (except `used_at`, set once), `robot_stages`, `unattended_policies`, `robot_leases` (except the end columns, set once, and the two answer columns, which only rise), `robot_start_presses` (except `used_at`, set once), `robot_commands` (except `fetched_at` and `recalled_at`, set once) and `robot_safety_events`. A trigger raises on `update` or `delete` of
+  `registry_inquiries` (except the poll columns, set once), `registry_inquiry_results` (except the verdict columns, set once), `roles` (content; status columns change under audit), `role_assignments` (except `superseded_at`), `right_requests` and `right_answers` (never updated: an answer is a new row), `rights_suspensions` (except the restore columns, set once) and `right_grants` (except the ending columns, set once), `agent_versions`, `personnel_facts`, `assessments` and `qualification_reviews`, `position_assignments` (except the ending columns, set once), `incidents` (content; the status columns change under audit), `corrective_actions` (except the state columns, set once) and `measures` (content; the state columns change under audit), `history_events` and `chronicle_entries` (never, by any role; the one exception is the emergency erase of one named row, which blanks the text and sets the tombstone: history.md), `history_erase_list`, `messages`, `devices` (except the code-use and revoke columns, set once), `polls` (except the answer columns, set once) and `poll_answer_requests` (except `delivered_at` and the result columns, set once), and of D34 `robot_configurations`, `robot_experiments` (after start), `robot_evidence`, `robot_reviews`, `robot_qualifications`, `robot_admissions` (except `used_at`, set once), `robot_stages`, `unattended_policies`, `robot_leases` (except the end columns, set once, and the two answer columns, which only rise), `robot_start_presses` (except `used_at`, set once), `robot_commands` (except `fetched_at` and `recalled_at`, set once) and `robot_safety_events`. A trigger raises on `update` or `delete` of
   the immutable columns, so the rule holds even for a mistake in code.
 - Soft delete (`deleted_at`) exists on `projects`, `tasks`, `agents`, `routing_rules`: the owner marks a row; every list hides it unless
   asked; unique names apply to live rows only (partial unique indexes). A task can be soft deleted only in a final state;
@@ -503,6 +526,7 @@ Names in the other documents map to one place:
 | `attempt.max`, `autoFix.max`, `rework.maxRounds`, `run.maxSeconds`, `child.maxDepth`, `child.maxPerParent` | Policy columns `max_attempts`, `max_auto_fixes`, `max_rework_rounds`, `max_run_seconds`, `max_child_depth`, `max_children_per_task` |
 | Budgets (tokens, cost) | Policy columns `max_tokens`, `max_cost` |
 | `retry.*`, `act.*`, `liveness.intervalSeconds`, `liveness.silenceSeconds`, `limit.maxWait`, `gpu.maxSeconds`, `history.maxEvents`, `disk.minFreeGb`, `clock.maxSkew`, `confirm.windowSeconds`, `stop.orderSeconds`, `token.overlapSeconds`, `rate.*`, `page.*`, `notice.repeatHours` | Table `settings`, global |
+| `history.maxEntryBytes` (history.md rule (c); not the Temporal `history.maxEvents` above) | Table `settings`, global; the size cap of one history row or chronicle entry in bytes, default 8192 in code while unset |
 | `registry.*`: `enabled` (default off, G1), `gateTimeoutMs`, `clauseMaxBytes`, `embeddingModel`, `searchLimit`, the text and vector thresholds, `draftNoticeHours` | Table `settings`, global; thresholds are set in phase 2 by the measurement of `registry-search` |
 | `personnel.*`: `mode` (`observe` or `enforce`, default `observe`; the owner's switch), `minFacts`, `weights`, `terms.*` | Table `settings`, global; starting values calibrated on real data in phase 8 |
 
@@ -564,8 +588,7 @@ restore the application dump into a database nobody else reads (the Temporal dum
 | `af_migrator` | Owns the schema; DDL; used only by the migration step, never by a running service |
 | `af_api` | `select`; `insert` and `update` on mutable tables; `insert` and `select` only on immutable ones; no `delete` anywhere |
 | `af_control` | As `af_api`, plus the outbox lease updates and the projection updates of `tasks` and `task_runs`; in the registry only the inserts named in Registry tables below (migration 0010 added the gate's `registry_inquiry_results` insert) |
-| `af_backup` | `select` on everything (`pg_dump`) |
-| `af_reader` | Read-only for a person or a tool that looks at the data: sessions are read-only, a 30 s statement timeout, at most 5 connections; holds no table right until one is granted per table |
+| `af_backup` | `select` on everything (`pg_dump`) || `af_reader` | Read-only for a person or a tool that looks at the data: sessions are read-only, a 30 s statement timeout, at most 5 connections; holds no table right until one is granted per table |
 | `af_temporal` | Owns `af_temporal` and `af_temporal_visibility` (Temporal's persistence and visibility stores) and has no right anywhere else; used only by the Temporal server and its schema tool |
 
 ## The Temporal databases
@@ -707,7 +730,8 @@ poll, takes the `pending` rows of `poll_answer_requests` and confirms or refuses
   | 0009 | initial revision for the seeded `_factory` standing task | the task and revision table exist since 0007 and 0003; phase 2 |
   | 0010 | no table: the grant of the insert on `registry_inquiry_results` to `af_control` and its guard trigger `af_0010_result_insert` | the target exists since 0006; the trigger and the grant are in one file with no key to order; phase 3 |
   | 0011 | no table: two `task_transitions` rows, ASSIGNED to BLOCKED and ASSIGNED to FAILED | no key; the rows are data in one file; phase 3 |
-  | 0012 | `gpu_leases` to `workers.machine_id`, `task_runs.execution_id`, `tasks` | all exist since 0001, 0002, 0004; phase 5 |
+  | 0012 | the history tables (`history_events`, `chronicle_entries`, `history_erase_list`) and the reference triggers on six source tables | no foreign key: a reference is an id and a table name; the triggers need the six source tables, which exist since 0001 to 0007; phase 4 |
+  | next free number | `gpu_leases` to `workers.machine_id`, `task_runs.execution_id`, `tasks` | all exist since 0001, 0002, 0004; phase 5; planned as 0013 after the history |
   | 0013 | the personnel tables of phase 5 (`agent_versions`, `positions`, `position_assignments`, `personnel_facts`) point to `agents`, `tasks`, `task_runs`, `roles`; `task_runs.agent_version_id` points to `agent_versions` | all targets exist since 0001 to 0010; `agent_versions` first, then `positions`, `position_assignments`, `personnel_facts`; `task_runs.agent_version_id` is nullable (an expand step) and is added by an `alter table` after `agent_versions`; phase 5 |
   | 0014 | the personnel tables of phase 8 (`assessments`, `incidents`, `qualification_reviews`, `corrective_actions`, `measures`) point to the 0013 tables, `task_reviews`, `task_runs`; `position_assignments.measure_id` points to `measures`; `incidents.suspension_id` points to `rights_suspensions` (0007) | `assessments`, `incidents`, `qualification_reviews`, `corrective_actions`, `measures` in this order (a measure needs the other three); `position_assignments.measure_id` is nullable and added by an `alter table` after `measures`; `incidents.suspension_id` is an ordinary nullable key, the target exists since 0007; phase 8 |
   | next free number | the robotics tables (D34, 18 tables, not counted in the 55) point to `agents`, `tasks`, `task_runs`, `task_artifacts`; the four physical `block_kind` values and their `task_transitions` rows | all targets exist since 0001 to 0004; order as in Robotics tables; independent of 0014 (each depends only on 0001 to 0013, the one built first takes the next free number, see Robotics tables); built when robotics starts |

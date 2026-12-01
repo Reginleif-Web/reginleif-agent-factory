@@ -44,9 +44,9 @@ const sourceCases: SourceCase[] = [
 			return id;
 		},
 		quiet: async (tx) => {
+			// A decision that stays a draft is not yet a decision of the registry: nothing to reference.
 			const id = randomUUID();
-			await tx`INSERT INTO registry_records (id, kind, status) VALUES (${id}, 'fact', 'draft')`;
-			await tx`UPDATE registry_records SET status = 'active' WHERE id = ${id}`;
+			await tx`INSERT INTO registry_records (id, kind, status) VALUES (${id}, 'decision', 'draft')`;
 			return id;
 		},
 	},
@@ -165,12 +165,13 @@ const sourceCases: SourceCase[] = [
 const rowsFor = (sql: Sql, kind: string, type: string, id: string) =>
 	sql<{ id: string; initiator_kind: string; rationale: string | null }[]>`SELECT id, initiator_kind, rationale FROM history_events WHERE kind = ${kind} AND source_type = ${type} AND source_id = ${id}`;
 
-const reference = async (sql: Sql, id: string): Promise<number> => (await sql`SELECT id FROM history_events WHERE source_id = ${id}`).length;
+const reference = async (sql: Sql, id: string, kind?: string): Promise<number> =>
+	(await sql`SELECT id FROM history_events WHERE source_id = ${id} AND (${kind ?? null}::text IS NULL OR kind = ${kind ?? null})`).length;
 
 it("applies migration 0012 after 0011", async () => {
 	const db = await bench;
 	const applied = await migrate({ url: db.migratorUrl });
-	assert.equal(applied.at(-1)?.slice(0, 4) >= "0012", true);
+	assert.equal((applied.at(-1) ?? "").slice(0, 4) >= "0012", true);
 	assert.ok(applied.some((name) => name === "0012_history.sql"));
 });
 
@@ -240,7 +241,8 @@ for (const source of sourceCases.filter((candidate) => !["a right grant", "a rig
 		try {
 			let id = "";
 			await sql.begin(async (tx) => { id = await source.quiet(tx as unknown as Tx); });
-			assert.equal(await reference(sql, id), 0);
+			// the grant behind a revocation case has its own reference (kind right_grant); the quiet row has none of the kind under test
+			assert.equal(await reference(sql, id, source.kind), 0);
 		} finally { await sql.end(); }
 	});
 }
@@ -293,7 +295,7 @@ it("refuses to change or delete a history row for every role (immutability)", as
 				await assert.rejects(sql.unsafe(`DELETE FROM ${table}`), refusal, `${role} DELETE ${table}`);
 				await assert.rejects(sql.unsafe(`TRUNCATE ${table}`), role === "migrator" ? /immutable/i : /permission denied/i, `${role} TRUNCATE ${table}`);
 				// a tombstone cannot be forged by a plain update either
-				await assert.rejects(sql.unsafe(`UPDATE ${table} SET ${column[table]} = NULL, erased_at = now(), erased_by = 'x', erase_reason = 'secret'`), refusal, `${role} forged erase of ${table}`);
+				await assert.rejects(sql.unsafe(`UPDATE ${table} SET ${column[table]} = NULL, erased_at = now(), erased_by = 'x', erase_reason = 'secret'`), refusal, `${role} forged erasure of ${table}`);
 			}
 		} finally { await sql.end(); }
 	}
@@ -315,7 +317,7 @@ it("refuses to change or delete a history row for every role (immutability)", as
 	} finally { await sql.end(); }
 });
 
-it("gives each role the grants of database.md and keeps the erase list writable only by the erase function", async () => {
+it("gives each role the grants of database.md and keeps the erasure list writable only by the erasure function", async () => {
 	const db = await bench;
 	const [list, backup] = [connectBench(db.apiUrl), connectBench(db.backupUrl)];
 	try {
@@ -340,7 +342,7 @@ it("gives each role the grants of database.md and keeps the erase list writable 
 
 const secretText = "the leaked value is hunter2-hunter2-hunter2";
 
-it("erases only the text, leaves a tombstone and an erase event, and refuses any other reason", async () => {
+it("erases only the text, leaves a tombstone and an erasure event, and refuses any other reason", async () => {
 	const db = await bench, sql = connectBench(db.migratorUrl), api = connectBench(db.apiUrl);
 	try {
 		const event = randomUUID(), entry = randomUUID(), consequence = randomUUID();
@@ -352,7 +354,7 @@ it("erases only the text, leaves a tombstone and an erase event, and refuses any
 		for (const reason of ["secret_but_not", "other", "", "SECRET"]) await assert.rejects(api`SELECT af_history_erase('history_events', ${event}, ${reason}, 'owner')`, /reason/i);
 		await assert.rejects(api`SELECT af_history_erase('registry_records', ${event}, 'secret', 'owner')`, /table/i);
 		await assert.rejects(api`SELECT af_history_erase('history_events', ${randomUUID()}, 'secret', 'owner')`, /not found/i);
-		assert.equal((await sql`SELECT rationale FROM history_events WHERE id = ${event}`)[0]?.rationale, secretText, "a refused erase changes nothing");
+		assert.equal((await sql`SELECT rationale FROM history_events WHERE id = ${event}`)[0]?.rationale, secretText, "a refused erasure changes nothing");
 
 		await api`SELECT af_history_erase('history_events', ${event}, 'secret', 'owner-1')`;
 		const [after] = await sql`SELECT * FROM history_events WHERE id = ${event}`;
@@ -368,46 +370,80 @@ it("erases only the text, leaves a tombstone and an erase event, and refuses any
 		assert.equal(erasedEntry?.erase_reason, "personal_data");
 		assert.deepEqual(erasedEntry?.linked_event_ids, [event]);
 
-		// the erase is itself a history event and carries no text of the erased row
-		const events = await sql`SELECT * FROM history_events WHERE kind = 'erase' ORDER BY seq`;
+		// the erasure is itself a history event and carries no text of the erased row
+		const events = await sql`SELECT * FROM history_events WHERE kind = 'erase' AND initiator_id = 'owner-1' ORDER BY seq`;
 		assert.equal(events.length, 2);
 		assert.equal(events[0]?.initiator_kind, "human");
 		assert.equal(events[0]?.initiator_id, "owner-1");
 		assert.deepEqual(events[0]?.related_event_ids, [event]);
 
-		const erased = await sql`SELECT target_table, target_id, reason FROM history_erase_list ORDER BY target_table`;
+		const erased = await sql`SELECT target_table, target_id, reason FROM history_erase_list WHERE erased_by = 'owner-1' ORDER BY target_table`;
 		assert.deepEqual(erased.map((row) => `${row.target_table}:${row.target_id}:${row.reason}`), [`chronicle_entries:${entry}:personal_data`, `history_events:${event}:secret`]);
 
-		// nothing else of the secret is readable anywhere in the history, the chronicle or the erase list
+		// nothing else of the secret is readable anywhere in the history, the chronicle or the erasure list
 		for (const table of ["history_events", "chronicle_entries", "history_erase_list"]) assert.doesNotMatch(JSON.stringify(await sql.unsafe(`SELECT * FROM ${table}`)), /hunter2/, `${table} keeps no trace of the erased text`);
 		assert.equal((await sql`SELECT rationale FROM history_events WHERE id = ${consequence}`)[0]?.rationale, "linked", "other rows are untouched");
 
-		// a second erase of the same row is a no-op: no second event, no second list row
+		// a second erasure of the same row is a no-op: no second event, no second list row
 		await api`SELECT af_history_erase('history_events', ${event}, 'secret', 'owner-1')`;
-		assert.equal((await sql`SELECT id FROM history_events WHERE kind = 'erase'`).length, 2);
-		assert.equal((await sql`SELECT id FROM history_erase_list`).length, 2);
+		assert.equal((await sql`SELECT id FROM history_events WHERE kind = 'erase' AND initiator_id = 'owner-1'`).length, 2);
+		assert.equal((await sql`SELECT id FROM history_erase_list WHERE erased_by = 'owner-1'`).length, 2);
 		// and the erased row cannot be edited back
 		await assert.rejects(sql`UPDATE history_events SET rationale = 'restored' WHERE id = ${event}`, /immutable/i);
 	} finally { await Promise.all([sql.end(), api.end()]); }
 });
 
-it("re-applies an erase list entry onto a row that was loaded with its text", async () => {
+it("re-applies an erasure list entry onto a row that was loaded with its text", async () => {
 	const db = await bench, sql = connectBench(db.migratorUrl);
 	try {
 		const event = randomUUID();
 		await sql`INSERT INTO history_events (id, initiator_kind, initiator_id, kind, rationale) VALUES (${event}, 'agent', 'a1', 'own_initiative', ${secretText})`;
-		// what a restore does after loading a backup that predates the erase (history.md "Emergency erase"): it blanks the text again
+		// what a restore does after loading a backup that predates the erasure (history.md "Emergency erase"): it blanks the text again
 		await sql`SELECT af_history_blank('history_events', ${event}, 'secret', 'owner-2', now())`;
 		await sql`SELECT af_history_blank('history_events', ${event}, 'secret', 'owner-2', now())`;
 		const [row] = await sql`SELECT rationale, erased_by FROM history_events WHERE id = ${event}`;
 		assert.equal(row?.rationale, null);
 		assert.equal(row?.erased_by, "owner-2");
 		assert.equal((await sql`SELECT id FROM history_erase_list WHERE target_id = ${event}`).length, 1);
-		// a blank is not an event: only af_history_erase writes the erase event
+		// a blank is not an event: only af_history_erase writes the erasure event
 		assert.equal((await sql`SELECT id FROM history_events WHERE kind = 'erase' AND related_event_ids = ${sql.array([event])}::uuid[]`).length, 0);
 		// a row id the backup never held is kept in the list and nothing else happens
 		await sql`SELECT af_history_blank('history_events', ${randomUUID()}, 'personal_data', 'owner-2', now())`;
 	} finally { await sql.end(); }
+});
+
+it("refuses to blank a source reference, which holds no text", async () => {
+	const db = await bench, sql = connectBench(db.migratorUrl), api = connectBench(db.apiUrl);
+	try {
+		const reference = randomUUID();
+		await sql`INSERT INTO history_events (id, initiator_kind, initiator_id, kind, source_type, source_id) VALUES (${reference}, 'system', 'test', 'audit_event_of_note', 'audit_log', ${randomUUID()})`;
+		await assert.rejects(api`SELECT af_history_erase('history_events', ${reference}, 'secret', 'owner')`, /no text/i);
+		assert.equal((await sql`SELECT erased_at FROM history_events WHERE id = ${reference}`)[0]?.erased_at, null);
+	} finally { await Promise.all([sql.end(), api.end()]); }
+});
+
+it("holds the size cap in the database once history.maxEntryBytes is set, for every writer", async () => {
+	const db = await bench, sql = connectBench(db.migratorUrl), api = connectBench(db.apiUrl), control = connectBench(db.controlUrl);
+	try {
+		await sql`INSERT INTO settings (key, value) VALUES ('history.maxEntryBytes', '20'::jsonb) ON CONFLICT (key) DO UPDATE SET value = '20'::jsonb`;
+		try {
+			for (const writer of [api, control]) {
+				await writer`INSERT INTO history_events (id, initiator_kind, initiator_id, kind, rationale) VALUES (${randomUUID()}, 'agent', 'a1', 'own_initiative', ${"x".repeat(20)})`;
+				await assert.rejects(writer`INSERT INTO history_events (id, initiator_kind, initiator_id, kind, rationale) VALUES (${randomUUID()}, 'agent', 'a1', 'own_initiative', ${"x".repeat(21)})`, /maxEntryBytes/);
+				await writer`INSERT INTO chronicle_entries (id, author_kind, author_id, text) VALUES (${randomUUID()}, 'agent', 'a1', ${"x".repeat(20)})`;
+				await assert.rejects(writer`INSERT INTO chronicle_entries (id, author_kind, author_id, text) VALUES (${randomUUID()}, 'agent', 'a1', ${"x".repeat(21)})`, /maxEntryBytes/);
+				// the cap counts bytes, not characters: 11 two-byte characters are 22 bytes
+				await assert.rejects(writer`INSERT INTO chronicle_entries (id, author_kind, author_id, text) VALUES (${randomUUID()}, 'agent', 'a1', ${"é".repeat(11)})`, /maxEntryBytes/);
+			}
+			// a cap far below the erasure event's own text must not make an emergency erasure impossible
+			const leaked = randomUUID();
+			await api`INSERT INTO history_events (id, initiator_kind, initiator_id, kind, rationale) VALUES (${leaked}, 'agent', 'a1', 'own_initiative', 'leaked text')`;
+			await api`SELECT af_history_erase('history_events', ${leaked}, 'secret', 'owner-cap')`;
+			assert.equal((await sql`SELECT rationale FROM history_events WHERE id = ${leaked}`)[0]?.rationale, null);
+			// the exemption is for the erasure event only, and is bounded: no way round the cap with that kind
+			await assert.rejects(api`INSERT INTO history_events (id, initiator_kind, initiator_id, kind, rationale) VALUES (${randomUUID()}, 'agent', 'a1', 'erase', ${"x".repeat(300)})`, /maxEntryBytes/);
+		} finally { await sql`UPDATE settings SET value = '8192'::jsonb WHERE key = 'history.maxEntryBytes'`; }
+	} finally { await Promise.all([sql.end(), api.end(), control.end()]); }
 });
 
 it("keeps the history and chronicle out of the registry search tables", async () => {

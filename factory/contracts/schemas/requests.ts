@@ -51,3 +51,8 @@ export const MeasureCreate=row({incident_id:u,level:i,clause_id:u,evidence:j,cir
 export const ChiefEngineer=row({agent_id:u});
 export const Mode=row({mode:z.enum(['observe','enforce'])});
 export const ArtifactContent=row({id:u,upload_state:z.enum(['pending','confirmed','removed']),size:i});
+// history.md: the initiator and the author are never in the body, the API takes them from the token.
+export const HistoryEventCreate=row({kind:s,rationale:s,related_event_ids:z.array(u).optional()});
+export const ChronicleCreate=row({text:s,linked_event_ids:z.array(u).optional()});
+export const HistoryErase=row({table:z.enum(['history_events','chronicle_entries']),id:u,reason:z.enum(['secret','personal_data'])});
+export const HistoryErased=row({table:z.enum(['history_events','chronicle_entries']),id:u,reason:z.enum(['secret','personal_data']),erased_by:s,erased_at:t});
