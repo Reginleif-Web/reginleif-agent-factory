@@ -4,6 +4,8 @@
 // secret takes a `CredentialStore`, so a test hands it a memory store with canary values and then looks for them in every sink.
 import { execFile } from "node:child_process";
 
+import { secretValuesOfEnv } from "../lib/secret-scan.ts";
+
 export interface CredentialStore {
 	/** The secret named `name`, or null when there is none. Throws when the store cannot be read (never read as "none"). */
 	read(name: string): Promise<string | null>;
@@ -105,6 +107,32 @@ export function windowsCredentials(options: { readonly prefix: string; readonly 
 			return true;
 		},
 	};
+}
+
+/**
+ * Every secret value the worker holds, for the redaction of what it uploads (security.md T12): the secrets of the executor itself, the
+ * Git credential of each remote it knows, and the secret-named variables of its environment. A Git credential contributes its secret
+ * and its raw stored text.
+ */
+export async function knownSecretValues(store: CredentialStore, remoteUrls: readonly string[], env: Readonly<Record<string, string | undefined>>): Promise<string[]> {
+	const out: string[] = [];
+	for (const name of [CREDENTIAL_OWNER_TOKEN, CREDENTIAL_API_TOKEN, CREDENTIAL_CERTIFICATE, CREDENTIAL_KEY]) {
+		const value = await store.read(name);
+		if (value !== null) out.push(value);
+	}
+	for (const url of remoteUrls) {
+		let host: string;
+		try { host = new URL(url).host; } catch { continue; }
+		const stored = await store.read(gitCredentialName(host));
+		if (stored === null) continue;
+		out.push(stored);
+		try {
+			const secret = (JSON.parse(stored) as { secret?: unknown } | null)?.secret;
+			if (typeof secret === "string") out.push(secret);
+		} catch { /* the raw text is already in the list */ }
+	}
+	out.push(...secretValuesOfEnv(env));
+	return out;
 }
 
 /** The text of an error with every secret value cut out, for the places where an error text is logged or returned. */

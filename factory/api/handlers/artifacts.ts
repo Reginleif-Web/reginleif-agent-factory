@@ -10,7 +10,7 @@ import type { ArtifactRow } from '../../db/repo/artifacts.ts';
 import type { Repo } from '../../db/repo/index.ts';
 import { writeFileAtomic } from '../../deploy/owned-write.ts';
 import { ARTIFACTS_MAX_BYTES_KEY, ARTIFACTS_ROOT_KEY, artifactKeyOf, below, maxBytesOf, rootOf } from '../../lib/artifact-storage.ts';
-import { findSecret, findSecretIn } from '../../lib/secret-scan.ts';
+import { findSecretIn, maskKnownValues, maskSecrets, secretValuesOfEnv } from '../../lib/secret-scan.ts';
 import { runOfMachine } from '../run-brief.ts';
 import type { createApiServer, HandlerContext } from '../server.ts';
 import { response } from './shared.ts';
@@ -24,9 +24,12 @@ import { response } from './shared.ts';
 //   PUT  /artifacts/{id}/content      the bytes. The size is the declared one and within `artifacts.maxBytes` (a setting with no
 //                                     default: unset, nothing is stored and the answer is 503), the checksum is computed over the
 //                                     received bytes and must equal the declared one (`422 checksum_mismatch`, nothing is stored). A text
-//                                     artifact (log, result, report, check_log) is scanned for secrets by the shared scan: a hit is
-//                                     `422 secret_detected`, nothing is stored or cut (the same refusal as the brief and the history). The
-//                                     file is written atomically under `artifacts.root` at the key the server derived (the row id,
+//                                     artifact (log, result, report, check_log) is masked (security.md T12): the known secret values
+//                                     and the matches of the shared scan become `[redacted]`, the audit names the pattern only, and the masked
+//                                     bytes are stored; the row's checksum and size are then those of the stored bytes and the declared ones
+//                                     stay in `metadata.upload_declared`, against which a repeat of the same upload is checked (so the worker's
+//                                     retry of its own bytes is 200, never a mismatch; one masking pass, idempotent, no loop). The
+//                                     metadata of the create call keeps its refusal. The file is written atomically under `artifacts.root` at the key the server derived (the row id,
 //                                     lib/artifact-storage.ts, which the retention sweep reads too), then the row is confirmed. A
 //                                     confirmed artifact never changes: the same bytes again are 200, other bytes are checksum_mismatch.
 //   HEAD /artifacts/{id}/content      the size received so far: the whole size once confirmed, 0 before (a file appears whole or not at
@@ -36,13 +39,21 @@ import { response } from './shared.ts';
 // Checksums are stored as lower-case hex (database.md); the worker sends `sha256-<hex>`, plain hex is accepted too.
 
 type Api = Pick<ReturnType<typeof createApiServer>, 'register'>;
-type Deps = { repo: Repo; contractVersion?: number; now?: () => Date };
+// `knownSecrets`: the secret values the API itself holds (default: the secret-named variables of its environment, read per call).
+type Deps = { repo: Repo; contractVersion?: number; now?: () => Date; knownSecrets?: () => readonly string[] };
 type Result = Awaited<ReturnType<Parameters<Api['register']>[2]>>;
 
 const uuid = z.uuid();
 const CHECKSUM = /^(?:sha256-)?([0-9a-fA-F]{64})$/;
 // The artifact types whose bytes are text: scanned for secrets. A screenshot and a free `file` are bytes the scan cannot read.
 const TEXT_TYPES: ReadonlySet<string> = new Set(['log', 'result', 'report', 'check_log']);
+// A masked artifact keeps what the worker declared here, since the row's own checksum and size describe the stored (masked) bytes.
+const DECLARED_KEY = 'upload_declared';
+const declaredOf = (row: ArtifactRow): { checksum: string; size: number } => {
+  const meta = row.metadata as Record<string, unknown> | null;
+  const kept = meta?.[DECLARED_KEY] as { checksum?: unknown; size?: unknown } | undefined;
+  return typeof kept?.checksum === 'string' && typeof kept.size === 'number' ? { checksum: kept.checksum, size: kept.size } : { checksum: row.checksum ?? '', size: Number(row.size ?? 0) };
+};
 const forbidden = () => response(403, { code: 'forbidden' });
 const own = (context: HandlerContext) => context.identity?.role === 'worker';
 const ownRunsOnly = async ({ scope }: { scope: string }) => scope === 'own_runs'; // the handler checks the run itself
@@ -54,7 +65,7 @@ const wire = (row: ArtifactRow, extra: Record<string, unknown> = {}) => ({
   removed_at: row.removedAt?.toISOString() ?? null, removed_by: row.removedBy, ...extra,
 });
 
-export function registerArtifactHandlers(api: Api, { repo, contractVersion = CONTRACT_VERSION, now = () => new Date() }: Deps): void {
+export function registerArtifactHandlers(api: Api, { repo, contractVersion = CONTRACT_VERSION, now = () => new Date(), knownSecrets = () => secretValuesOfEnv(process.env) }: Deps): void {
   const audit = (context: HandlerContext, action: string, targetId: string | null, outcome: string, reason: string) => repo.audit.append({
     id: randomUUID(), actorId: context.identity?.id ?? null, principal: principalOf(context.identity), requestId: context.requestId,
     action, targetType: 'artifact', targetId, requestHash: null, outcome, details: { route: context.route.path, reason },
@@ -113,7 +124,8 @@ export function registerArtifactHandlers(api: Api, { repo, contractVersion = CON
       id, taskId: run.taskId, runId: run.id, artifactType: request.artifact_type, storageKey: artifactKeyOf(id), checksum, size: request.size,
       metadata: request.metadata, clientUploadId: request.client_upload_id.toLowerCase(),
     });
-    if (!created && (row.artifactType !== request.artifact_type || row.checksum !== checksum || Number(row.size) !== request.size)) {
+    const earlier = declaredOf(row);
+    if (!created && (row.artifactType !== request.artifact_type || earlier.checksum !== checksum || earlier.size !== request.size)) {
       return response(409, { code: 'idempotency_conflict' });
     }
     const body = wire(row, { upload_url: `/artifacts/${row.id}/content` });
@@ -126,8 +138,10 @@ export function registerArtifactHandlers(api: Api, { repo, contractVersion = CON
     const found = await machineArtifact(context);
     if (!('artifact' in found)) return found;
     const { artifact } = found;
-    const size = Number(artifact.size ?? 0);
-    const answer = (state: string) => response(200, { id: artifact.id, upload_state: state, size });
+    // The declared size and checksum: those of the create call, which a masked artifact keeps in its metadata.
+    const declared = declaredOf(artifact);
+    const size = declared.size;
+    const answer = (state: string) => response(200, { id: artifact.id, upload_state: state, size: Number(artifact.size ?? 0) });
     // A removed artifact was confirmed once and its file left by retention: there is nothing to upload again.
     if (artifact.uploadState === 'removed') return answer('removed');
     const settings = await storage();
@@ -142,18 +156,35 @@ export function registerArtifactHandlers(api: Api, { repo, contractVersion = CON
     for await (const chunk of context.request) chunks.push(Buffer.from(chunk));
     const bytes = Buffer.concat(chunks);
     if (bytes.length !== size) return response(422, { code: 'validation_failed' });
-    if (createHash('sha256').update(bytes).digest('hex') !== artifact.checksum) return response(422, { code: 'checksum_mismatch' });
+    if (createHash('sha256').update(bytes).digest('hex') !== declared.checksum) return response(422, { code: 'checksum_mismatch' });
     if (artifact.uploadState === 'confirmed') return answer('confirmed');
+    // security.md T12: a text artifact is kept and masked, never refused. The known secret values and the scan patterns are cut out; what
+    // is stored is the masked text, and the row's checksum and size become those of the stored bytes (the declared ones stay in the metadata).
+    let stored = bytes;
+    let storedRow: { checksum: string; size: number; metadata: unknown } | undefined;
     if (TEXT_TYPES.has(artifact.artifactType ?? '')) {
-      const leaked = findSecret(new TextDecoder().decode(bytes));
-      if (leaked !== null) { await audit(context, 'artifact.content', artifact.id, 'denied', `secret_detected:${leaked}`); return response(422, { code: 'secret_detected' }); }
+      const text = new TextDecoder().decode(bytes);
+      const known = maskKnownValues(text, knownSecrets());
+      const masked = maskSecrets(known);
+      const patterns = [...(known !== text ? ['known_value'] : []), ...masked.patterns];
+      if (patterns.length > 0) {
+        stored = Buffer.from(masked.text);
+        storedRow = {
+          checksum: createHash('sha256').update(stored).digest('hex'), size: stored.length,
+          metadata: { ...(artifact.metadata as Record<string, unknown> | null), [DECLARED_KEY]: { checksum: declared.checksum, size: declared.size, masked: patterns } },
+        };
+        // The audit row names the patterns, never the text.
+        for (const pattern of patterns) await audit(context, 'artifact.content', artifact.id, 'ok', `secret_masked:${pattern}`);
+      }
     }
+    if (stored.length > settings.maxBytes) return response(413, { code: 'payload_too_large' });
     const path = below(settings.root, artifact.storageKey ?? '');
     if (path === undefined) return unavailable(context, [`${ARTIFACTS_ROOT_KEY}: the key of artifact ${artifact.id} leads outside it`]);
     await mkdir(settings.root, { recursive: true });
-    await writeFileAtomic(path, bytes);
-    const confirmed = await repo.artifacts.confirm(artifact.id, now());
-    return answer((confirmed ?? await repo.artifacts.get(artifact.id))?.uploadState ?? 'confirmed');
+    await writeFileAtomic(path, stored);
+    const confirmed = await repo.artifacts.confirm(artifact.id, now(), storedRow);
+    const final = confirmed ?? await repo.artifacts.get(artifact.id);
+    return response(200, { id: artifact.id, upload_state: final?.uploadState ?? 'confirmed', size: Number(final?.size ?? stored.length) });
   }, { authorizeScope: ownRunsOnly });
 
   api.register('HEAD', '/artifacts/{id}/content', async context => {

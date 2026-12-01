@@ -4,6 +4,7 @@ import { mkdir, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { ActivityError, MACHINE_CONTRACTS, type ActivityHeartbeat } from "../../contracts/machine-activities.ts";
+import { maskKnownValues } from "../../lib/secret-scan.ts";
 import { stableId } from "../../workflows/stable-id.ts";
 import { defineActivity, type ActivityFn } from "./wrap.ts";
 import type { MachineDeps } from "./deps.ts";
@@ -36,15 +37,22 @@ export function resultActivities(deps: MachineDeps): {
 				{ name: "stderr.log", type: "log", path: folder.outputPath("stderr") },
 				{ name: "result.json", type: "result", path: folder.resultPath },
 			];
-			const loaded: { candidate: Candidate; bytes: Buffer; checksum: string }[] = [];
+			const loaded: { candidate: Candidate; bytes: Buffer; checksum: string; originalChecksum: string }[] = [];
+			const secrets = (await deps.knownSecrets?.()) ?? [];
 			for (const candidate of candidates) {
 				const info = await stat(candidate.path).catch(() => null);
 				if (info === null || info.size > MAX_UPLOAD_BYTES) continue;
-				const bytes = await readFile(candidate.path);
-				loaded.push({ candidate, bytes, checksum: sha256(bytes) });
+				// security.md T12: every known secret value is cut out before upload. The checksum sent is that of the redacted bytes; the API
+				// verifies it against what it receives and then masks the scan patterns itself. A file that holds no secret is sent untouched.
+				const original = await readFile(candidate.path);
+				const text = original.toString("utf8");
+				const redacted = maskKnownValues(text, secrets);
+				const bytes = redacted === text ? original : Buffer.from(redacted, "utf8");
+				loaded.push({ candidate, bytes, checksum: sha256(bytes), originalChecksum: sha256(original) });
 			}
 			const wholeSet = input.fileHash === input.executionId;
-			const chosen = wholeSet ? loaded : loaded.filter((file) => file.checksum === input.fileHash || file.checksum === `sha256-${input.fileHash}`);
+			const named = (checksum: string): boolean => checksum === input.fileHash || checksum === `sha256-${input.fileHash}`;
+			const chosen = wholeSet ? loaded : loaded.filter((file) => named(file.checksum) || named(file.originalChecksum));
 			if (chosen.length === 0 && !wholeSet) throw new ActivityError("ApiUnavailable", `no file of ${input.executionId} has the hash ${input.fileHash}`);
 			for (const file of chosen) {
 				await deps.api.uploadArtifact(entry.runId, {

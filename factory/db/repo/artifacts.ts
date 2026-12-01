@@ -37,7 +37,11 @@ export const artifactRepo = (db: PostgresJsDatabase<any>) => ({
 		return { row: existing, created: false };
 	},
 	/** `pending` to `confirmed`; undefined when the row is not pending any more (another call confirmed it first). */
-	confirm: async (id: string, at: Date = new Date()): Promise<ArtifactRow | undefined> =>
-		(await db.update(taskArtifacts).set({ uploadState: "confirmed", confirmedAt: at, updatedAt: at, rowVersion: sql`${taskArtifacts.rowVersion} + 1` })
+	confirm: async (id: string, at: Date = new Date(), stored?: { checksum: string; size: number; metadata: unknown }): Promise<ArtifactRow | undefined> =>
+		(await db.update(taskArtifacts).set({
+			uploadState: "confirmed", confirmedAt: at, updatedAt: at, rowVersion: sql`${taskArtifacts.rowVersion} + 1`,
+			// The bytes stored after the server's own masking: the row's checksum and size are those of what is stored (the declared ones go to the metadata).
+			...(stored === undefined ? {} : { checksum: stored.checksum, size: BigInt(stored.size), metadata: stored.metadata }),
+		})
 			.where(and(eq(taskArtifacts.id, id), eq(taskArtifacts.uploadState, "pending"))).returning())[0],
 });

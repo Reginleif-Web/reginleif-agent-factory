@@ -116,6 +116,8 @@ export const OWNER_VALUES: Readonly<Record<string, number | string>> = {
 	"retention.artifactSeconds": 90 * DAY_S,
 	"retention.executionSeconds": 7 * DAY_S,
 	"retention.sweepSeconds": 3600,
+	// 256 MiB: the owner's decision (1 Dec). Basis: 672 Claude agent transcripts on this machine, median 1.5 MB, p95 22 MB, max 82 MB.
+	"artifacts.maxBytes": 256 * 1024 * 1024,
 };
 
 const LIVE_LOCAL: ReadonlySet<string> = new Set(["AskChiefEngineer", "AnswerBlock"]);
@@ -470,7 +472,7 @@ export const computeValues = (inputs: MeasuredInputs): KeyResult[] => {
 	// --- order: the start-required list, then the owner keys that need no measurement ---
 	const order = [
 		...allTimeoutKeys(), silenceKey, intervalKey, stopKey, "chiefEngineer.model", "chiefEngineer.maxSeconds", "attempt.max", "rework.maxRounds", "autoFix.max",
-		"retention.logSeconds", "retention.artifactSeconds", "retention.executionSeconds", "retention.sweepSeconds", "artifacts.root",
+		"retention.logSeconds", "retention.artifactSeconds", "retention.executionSeconds", "retention.sweepSeconds", "artifacts.root", "artifacts.maxBytes",
 	];
 	const list = order.map((key) => {
 		const r = results.get(key);

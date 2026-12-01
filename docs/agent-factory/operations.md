@@ -114,7 +114,7 @@ once and exits with 2. No `raf` command writes settings; each is a row with a va
 |---|---|
 | `act.<Activity>.S` and `.Q` (and the other timeout kinds an activity has), `liveness.intervalSeconds`, `liveness.silenceSeconds`, `stop.orderSeconds`, `chiefEngineer.maxSeconds` | Measured (the measurement runs of phase 4); no defaults, because a guessed timeout is a defect |
 | `chiefEngineer.model`, `attempt.max`, `rework.maxRounds`, `autoFix.max`, the `retention.*` periods, `artifacts.root` | The owner's decisions (model Opus 5.5; 5 attempts, 5 rework rounds, 2 automatic fixes; retention below; `artifacts.root` is the factory's folder on the server) |
-| `artifacts.maxBytes` | The owner's decision, still open: the size limit of one artifact. No default; until it is set the upload routes store nothing (`503 unavailable`) and a machine's UploadResults blocks the run (temporal.md) |
+| `artifacts.maxBytes` | The owner's decision (1 Dec): 256 MiB (268435456), the size limit of one artifact, recorded by the measurement harness with source `owner:2026-12-01`. Basis: 672 Claude agent transcripts on this machine, median 1.5 MB, p95 22 MB, max 82 MB. The route has no built-in default: while the setting is unset the upload routes store nothing (`503 unavailable`) and a machine's UploadResults blocks the run (temporal.md) |
 | `relay.*`, `history.maxEntryBytes`, and the bound of a local activity | Derived or defaulted in code from other numbers (the relay retry numbers, 8 attempts; a local activity's `S` must stay below the workflow task timeout, which a check enforces) |
 
 The chief engineer also needs `<factory root>/worker.json` with a `claude` block whose `allowedModels` lists

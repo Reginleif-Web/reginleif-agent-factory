@@ -240,6 +240,8 @@ test("rules: owner values, source labels, artifacts.root", () => {
 	assert.equal(r.get("retention.executionSeconds")?.value, 604800);
 	assert.equal(r.get("retention.sweepSeconds")?.value, 3600);
 	assert.equal(r.get("artifacts.root")?.value, join("base", "factory-root", "artifacts"));
+	assert.equal(r.get("artifacts.maxBytes")?.value, 268435456);
+	assert.equal(sourceOf(r.get("artifacts.maxBytes") as KeyResult, "rep1"), "owner:2026-12-01");
 	assert.equal(OWNER_SOURCE, "owner:2026-12-01");
 	assert.equal(sourceOf(r.get("attempt.max") as KeyResult, "rep1"), "owner:2026-12-01");
 	assert.equal(sourceOf(r.get("act.PrepareTask.S") as KeyResult, "rep1"), "measure:rep1");
@@ -259,10 +261,10 @@ test("completeness: every catalog key and every start-required key has a result;
 	];
 	assert.equal(startRequired.length, 77);
 	for (const key of startRequired) assert.ok(map.has(key), `no result for ${key}`);
-	for (const key of ["retention.logSeconds", "retention.artifactSeconds", "retention.executionSeconds", "retention.sweepSeconds", "artifacts.root"]) {
+	for (const key of ["retention.logSeconds", "retention.artifactSeconds", "retention.executionSeconds", "retention.sweepSeconds", "artifacts.root", "artifacts.maxBytes"]) {
 		assert.ok(map.has(key), `no result for ${key}`);
 	}
-	assert.equal(r.length, 82);
+	assert.equal(r.length, 83);
 	const startResults = startRequired.map((k) => map.get(k) as KeyResult);
 	const count = (status: string): number => startResults.filter((x) => x.status === status).length;
 	// plan section 3.5: T 28 + L 5 measured, D 40 derived, O 4 owner; all full inputs, nothing pending
@@ -270,7 +272,7 @@ test("completeness: every catalog key and every start-required key has a result;
 	assert.equal(count("derived"), 40);
 	assert.equal(count("owner"), 4);
 	assert.equal(count("pending") + count("violation"), 0);
-	assert.equal(r.filter((x) => x.status === "owner").length, 9, "4 start-required + 5 owner keys");
+	assert.equal(r.filter((x) => x.status === "owner").length, 10, "4 start-required + 6 owner keys");
 	// every numeric result passes the invariants on its own
 	const values: Record<string, unknown> = {};
 	for (const x of r) values[x.key] = x.value;

@@ -58,4 +58,6 @@ export interface MachineDeps {
 	/** Where `branchUrlOf` points a published branch (the remote's own address). */
 	readonly branchUrl: (repoUrl: string, branch: string) => string;
 	readonly version: string;
+	/** Every secret value this machine holds (its tokens, credentials, the environment's secrets): cut out of a text artifact before upload (security.md T12). */
+	readonly knownSecrets?: () => Promise<readonly string[]>;
 }

@@ -53,6 +53,48 @@ export const findSecret = (text: string): string | null => {
 	return null;
 };
 
+export const REDACTED = "[redacted]";
+
+// The private key block is masked whole (header, body and footer), not only its header line.
+const PRIVATE_KEY_BLOCK = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|$)/g;
+const globalOf = (pattern: RegExp): RegExp => new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
+
+// Masks every match of the pattern list (security.md T12: a secret in a text artifact is masked, the artifact is kept). Returns the masked
+// text and the names of the patterns that matched, never the matched text. Idempotent: the mask itself matches no pattern, so a second
+// pass over its own output changes nothing.
+export const maskSecrets = (text: string): { text: string; patterns: string[] } => {
+	const patterns: string[] = [];
+	let out = text;
+	for (const { name, pattern } of KNOWN) {
+		const global = name === "private_key_block" ? PRIVATE_KEY_BLOCK : globalOf(pattern);
+		global.lastIndex = 0;
+		const masked = out.replace(global, REDACTED);
+		if (masked !== out) { patterns.push(name); out = masked; }
+	}
+	const randomMasked = out.replace(RANDOM_RUN, (run) => (looksRandom(run) ? REDACTED : run));
+	if (randomMasked !== out) { patterns.push("random_token"); out = randomMasked; }
+	return { text: out, patterns };
+};
+
+// Known secret values (a token, a credential, an environment secret) cut out of a text. Values under 4 characters are not secrets
+// worth masking (they would mask ordinary text). Longest first, so a value that contains another is masked whole.
+export const maskKnownValues = (text: string, secrets: readonly string[]): string => {
+	let out = text;
+	for (const secret of [...secrets].sort((a, b) => b.length - a.length)) if (secret.length >= 4) out = out.split(secret).join(REDACTED);
+	return out;
+};
+
+// The values of the environment variables whose names say they are secrets and whose values are long enough to be one.
+const SECRET_ENV_NAME = /(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|CERT)/i;
+export const secretValuesOfEnv = (env: Readonly<Record<string, string | undefined>>): string[] =>
+	Object.entries(env).filter(([name, value]) => SECRET_ENV_NAME.test(name) && typeof value === "string" && value.length >= 8).map(([, value]) => value as string);
+
+// Masks a text artifact: known values, then the patterns. `patterns` names what the pattern scan masked (known values have no name).
+export const maskArtifactText = (text: string, secrets: readonly string[]): { text: string; patterns: string[] } => {
+	const masked = maskSecrets(maskKnownValues(text, secrets));
+	return masked;
+};
+
 // The same scan over a value of a text or json column: every string in it, object keys included (a key is free text too).
 // Numbers, booleans, null and dates hold no secret text.
 export const findSecretIn = (value: unknown): string | null => {

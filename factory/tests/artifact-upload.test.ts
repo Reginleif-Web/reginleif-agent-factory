@@ -217,23 +217,76 @@ test('the size is the declared one and within artifacts.maxBytes; unset, nothing
   await setting('artifacts.root', artifactsRoot);
 });
 
-test('a secret in a text artifact is refused whole; a file that is not text is not scanned', async () => {
+const maskedCount = async (pattern: string) => Number((await sql`SELECT count(*)::int AS n FROM audit_log WHERE action = 'artifact.content' AND outcome = 'ok' AND details->>'reason' =${'secret_masked:' + pattern}`)[0]!.n);
+
+test('a pattern match in a text artifact is masked and audited by the pattern; the artifact is kept and the checksum is that of the stored bytes (T12)', async () => {
   const { run } = await scenario();
   const leaking = `log line\ntoken ${FAKE_GITHUB_TOKEN}\n`;
+  const masked = 'log line\ntoken [redacted]\n';
   const id = (await create('machineA', run, { size: leaking.length, checksum: sha(leaking) })).json.id as string;
-  const before = await auditCount('secret_detected:github_token');
-  const refused = await put('machineA', id, leaking);
-  assert.deepEqual([refused.status, refused.json.code], [422, 'secret_detected']);
-  assert.ok(!refused.text.includes('ghp_'), 'the refusal carries none of the text');
-  assert.equal(await exists(join(artifactsRoot, id)), false, 'nothing is stored or cut');
-  assert.equal((await rowOf(id)).upload_state, 'pending');
-  assert.equal(await auditCount('secret_detected:github_token'), before + 1, 'the refusal is audited with the pattern, never the text');
-  // The same text in a type that is not text (a free file) is stored: the scan reads text artifacts only.
+  const before = await maskedCount('github_token');
+  const stored = await put('machineA', id, leaking);
+  assert.deepEqual([stored.status, stored.json.upload_state, stored.json.size], [200, 'confirmed', masked.length]);
+  assert.ok(!stored.text.includes('ghp_'));
+  assert.equal(await readFile(join(artifactsRoot, id), 'utf8'), masked, 'the masked text is stored, the secret is not');
+  const row = await rowOf(id);
+  assert.deepEqual([row.upload_state, row.checksum, Number(row.size)], ['confirmed', sha(masked), masked.length], 'the row describes the stored bytes');
+  assert.equal(await maskedCount('github_token'), before + 1, 'audited with the pattern, never the text');
+  assert.ok(!JSON.stringify(await sql`SELECT details FROM audit_log WHERE action = 'artifact.content' AND outcome = 'ok'`).includes('ghp_'));
+  const read = await call('owner', 'GET', `/artifacts/${id}/content`);
+  assert.deepEqual([read.text, read.headers.get('etag')], [masked, `"${sha(masked)}"`]);
+  // The agreement: the retry of the same declared upload is the same row and the same bytes are accepted again, not a mismatch; other bytes are not.
+  assert.equal((await put('machineA', id, leaking)).status, 200, 'the retry after a lost answer');
+  assert.equal((await put('machineA', id, masked)).status, 422, 'the stored bytes are not the declared ones');
+  const again = await create('machineA', run, { client_upload_id: row.client_upload_id, size: leaking.length, checksum: sha(leaking) });
+  assert.deepEqual([again.status, again.json.id], [200, id], 'the repeat of the create call names the same row');
+  assert.equal((await create('machineA', run, { client_upload_id: row.client_upload_id, size: masked.length, checksum: sha(masked) })).status, 409);
+  assert.equal(await readFile(join(artifactsRoot, id), 'utf8'), masked);
+  // Masking is one pass: bytes the worker already masked pass through unchanged, and the stored bytes of a second pass are the same.
+  const clean = await create('machineA', run, { size: masked.length, checksum: sha(masked) });
+  assert.equal((await put('machineA', clean.json.id, masked)).status, 200);
+  assert.equal((await rowOf(clean.json.id)).checksum, sha(masked));
+  // A known secret value held by the API is masked too, with no pattern to name it.
+  const known = 'handshake-value-for-the-test';
+  const known2 = await create('machineA', run, { size: known.length + 4, checksum: sha(`See ${known}`) });
+  const maskingApi = createApiServer({ tokens: repo.tokens });
+  registerArtifactHandlers(maskingApi, { repo, knownSecrets: () => [known] });
+  const maskingBase = `http://127.0.0.1:${(await maskingApi.listen(0)).port}`;
+  try {
+    const res = await fetch(`${maskingBase}/artifacts/${known2.json.id}/content`, { method: 'PUT', headers: { authorization: `Bearer ${secrets.get('machineA')}`, 'x-factory-contract': String(CONTRACT_VERSION), 'content-type': 'application/octet-stream' }, body: Buffer.from(`See ${known}`) });
+    assert.equal(res.status, 200, await res.text());
+  } finally { await maskingApi.close(); }
+  assert.equal(await readFile(join(artifactsRoot, known2.json.id), 'utf8'), 'See [redacted]');
+  // The same text in a type that is not text (a free file) is stored as it is: only text artifacts are masked.
   const binary = (await create('machineA', run, { artifact_type: 'file', size: leaking.length, checksum: sha(leaking) })).json.id as string;
   assert.equal((await put('machineA', binary, leaking)).status, 200);
   // A secret in the metadata refuses the row.
   const named = await create('machineA', run, { metadata: { name: FAKE_GITHUB_TOKEN } });
   assert.deepEqual([named.status, named.json.code], [422, 'secret_detected']);
+});
+
+test('secret-canary over the artifact sinks: a secret in every text type and in a pattern shape is in no file, row, audit entry or answer, and the run is not blocked', async t => {
+  const { run } = await scenario();
+  const canaries = [FAKE_GITHUB_TOKEN, `sk-${'Qw3rTy7uIo9pAs1dFg5h'}`, `password = ${'Zq9xZq9xZq9x'}`];
+  const answers: string[] = [];
+  const ids: string[] = [];
+  await setting('artifacts.maxBytes', 1000); // these texts are above the 100 bytes of the other tests
+  t.after(() => setting('artifacts.maxBytes', MAX_BYTES));
+  for (const type of ['log', 'result', 'report', 'check_log']) {
+    const text = `${type} output\n${canaries.join('\n')}\nend\n`;
+    const created = await create('machineA', run, { artifact_type: type, size: text.length, checksum: sha(text) });
+    ids.push(created.json.id);
+    const stored = await put('machineA', created.json.id, text);
+    assert.equal(stored.status, 200, `${type}: ${stored.text}`);
+    answers.push(created.text, stored.text);
+  }
+  const files = (await Promise.all(ids.map(id => readFile(join(artifactsRoot, id), 'utf8')))).join('\n');
+  const rows = JSON.stringify(await sql`SELECT * FROM task_artifacts WHERE run_id = ${run}`);
+  const audit = JSON.stringify(await sql`SELECT details FROM audit_log WHERE action = 'artifact.content'`);
+  const sinks = [files, rows, audit, answers.join('\n')].join('\n');
+  for (const canary of canaries) assert.ok(!sinks.includes(canary), `${canary.slice(0, 6)}... is in a sink`);
+  assert.ok(files.includes('[redacted]'), 'masked, not dropped');
+  assert.ok(files.startsWith('log output\n'), 'the rest of the text is kept');
 });
 
 test('a retry is idempotent: the same upload is the same row, the same bytes are accepted again, a confirmed file never changes', async () => {
@@ -325,9 +378,23 @@ test('the worker\'s UploadResults sends the standard set to the routes; a repeat
   // A restarted worker asks again: the stored answer comes back and the server is not asked.
   const restarted = createMachineActivities(world.machine({ api: workerApi }).deps);
   assert.deepEqual(await restarted.UploadResults({ contractVersion: CONTRACT_VERSION, executionId: execution, fileHash: execution }), uploaded);
-  // One file by its hash: only that one is sent, and a file with a secret is refused by the server, so the activity fails.
+  // One file by its hash: only that one is sent. A log with a token-shaped string is no longer refused: it is stored masked and the run goes on.
   const leak = `leak ${FAKE_GITHUB_TOKEN}\n`;
   await writeFile(folder.outputPath('stdout'), leak);
-  await assert.rejects(acts.UploadResults({ contractVersion: CONTRACT_VERSION, executionId: execution, fileHash: sha(leak) }), /secret|refused|422|ApiUnavailable/i);
-  assert.equal((await sql`SELECT count(*)::int AS n FROM task_artifacts WHERE run_id = ${run} AND upload_state = 'confirmed'`)[0]!.n, 3, 'the refused file is not an artifact');
+  const leaked = await acts.UploadResults({ contractVersion: CONTRACT_VERSION, executionId: execution, fileHash: sha(leak) }) as { uploadedHash: string };
+  assert.equal(leaked.uploadedHash, `sha256-${sha(leak)}`);
+  const leakRow = (await sql`SELECT id, checksum FROM task_artifacts WHERE run_id = ${run} AND upload_state = 'confirmed' AND checksum <> ${sha(files.stdout)} AND metadata->>'name' = 'stdout.log'`)[0]!;
+  assert.equal(await readFile(join(artifactsRoot, leakRow.id), 'utf8'), 'leak [redacted]\n');
+  assert.equal(leakRow.checksum, sha('leak [redacted]\n'));
+  assert.equal((await sql`SELECT count(*)::int AS n FROM task_artifacts WHERE run_id = ${run} AND upload_state = 'confirmed'`)[0]!.n, 4);
+  // A token the worker itself holds is cut out on the worker, before upload: the bytes the server receives already carry the mask.
+  const held = 'plain-words-only-credential';
+  await world.credentials.write('git:example.invalid', JSON.stringify({ username: 'u', secret: held }));
+  const own = `agent printed ${held}\n`;
+  await writeFile(folder.outputPath('stdout'), own);
+  const printed = await acts.UploadResults({ contractVersion: CONTRACT_VERSION, executionId: execution, fileHash: sha(own) }) as { uploadedHash: string };
+  assert.equal(printed.uploadedHash, `sha256-${sha('agent printed [redacted]\n')}`, 'the worker sent the masked bytes, so their checksum is the declared one');
+  const ownRow = (await sql`SELECT id, metadata FROM task_artifacts WHERE run_id = ${run} AND checksum = ${sha('agent printed [redacted]\n')}`)[0]!;
+  assert.equal(await readFile(join(artifactsRoot, ownRow.id), 'utf8'), 'agent printed [redacted]\n');
+  assert.equal(ownRow.metadata.upload_declared, undefined, 'the API had nothing more to mask: the declared checksum is the stored one');
 });

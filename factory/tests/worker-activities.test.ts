@@ -2,7 +2,8 @@
 // idempotency keys of the contract (the same keys the fakes use), repeated calls that do nothing again, the error kinds, and the
 // two proofs of security.md: env-allowlist (T5) and secret-canary (T12) over every sink the worker writes.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 
@@ -157,6 +158,23 @@ describe("secret-canary: a secret of the credential store is in no sink of the w
 		const sinks = `${await everyFileText(world.root.path)}\n${JSON.stringify(outputs)}\n${errors.join("\n")}\n${world.git.events.join("\n")}\n${JSON.stringify(world.api.uploads.map((upload) => upload.upload.metadata))}`;
 		for (const [name, value] of Object.entries(CANARY)) assert.ok(!sinks.includes(value), `${name} appears in a sink of the worker`);
 		assert.equal(world.api.uploads.every((upload) => !upload.upload.bytes.toString("utf8").includes(CANARY.token)), true, "no upload carries a secret");
+	});
+
+	test("a known secret printed into a log is cut out before upload, on the worker, and the run is not blocked", { timeout: 120_000 }, async (t) => {
+		const envSecret = "env-service-secret-4c9e21";
+		const world = await makeWorld(t, { env: { ...process.env, MY_SERVICE_TOKEN: envSecret } });
+		const id = "exec-canary-log";
+		const { machine, acts } = await run(world, id);
+		const folder = machine.deps.open(id).folder;
+		const printed = [...Object.values(CANARY), envSecret];
+		await writeFile(folder.outputPath("stdout"), `agent log\n${printed.map((value) => `value ${value}`).join("\n")}\nend\n`);
+		const uploaded = await acts.UploadResults({ contractVersion: V, executionId: id, fileHash: id });
+		assert.deepEqual(uploaded, { uploadedHash: id }, "the upload is not refused and the run goes on");
+		const sent = world.api.uploads.map((upload) => upload.upload.bytes.toString("utf8")).join("\n");
+		for (const value of printed) assert.ok(!sent.includes(value), `${value} reached the upload in the clear`);
+		const stdout = world.api.uploads.find((upload) => (upload.upload.metadata as { name: string }).name === "stdout.log")!.upload;
+		assert.equal(stdout.bytes.toString("utf8"), `agent log\n${printed.map(() => "value [redacted]").join("\n")}\nend\n`, "masked, not dropped");
+		assert.equal(stdout.checksum, `sha256-${createHash("sha256").update(stdout.bytes).digest("hex")}`, "the checksum is that of the redacted bytes");
 	});
 
 	test("the API client sends the token in the Authorization header only, and no error text carries it", async () => {

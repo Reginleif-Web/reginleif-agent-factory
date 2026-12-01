@@ -12,7 +12,7 @@ import { systemProcessControl, systemProcessTable, type ProcessControl, type Pro
 import type { ActivityRuntime, CheckRunner, MachineDeps } from "./activities/deps.ts";
 import { createCheckRunner } from "./check-runner.ts";
 import { createWorkerApi, type WorkerApi } from "./client.ts";
-import { CREDENTIAL_API_TOKEN, type CredentialStore } from "./credentials.ts";
+import { CREDENTIAL_API_TOKEN, knownSecretValues, type CredentialStore } from "./credentials.ts";
 import { branchUrl, createGitOps } from "./git-ops.ts";
 import { createGatedGit, createGitGate, type GitOps } from "./git-gate.ts";
 import { createGitHubPullRequests, type PullRequests } from "./pull-requests.ts";
@@ -63,7 +63,10 @@ export const temporalRuntime = (): ActivityRuntime => {
 	return { heartbeat: (details) => context.heartbeat(details), signal: context.cancellationSignal, previousDetails: () => context.info.heartbeatDetails as unknown };
 };
 
-const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+const knownSecretsOf = (store: CredentialStore, settings: WorkerSettings, env: Readonly<Record<string, string | undefined>>): Promise<string[]> =>
+	knownSecretValues(store, settings.repositories.flatMap((repository) => [repository.url, ...Object.values(repository.remotes)]), env);
+
+const errorText =(error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 export function createMachine(options: { readonly settings: WorkerSettings; readonly factoryRoot: string; readonly releaseDir: string; readonly version: string }, ports: MachinePorts): Machine {
 	const { settings } = options;
@@ -174,6 +177,7 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 			return branchUrl(repository?.remotes[repository.defaultTarget] ?? repoUrl, branch);
 		},
 		version: options.version,
+		knownSecrets: () => knownSecretsOf(ports.credentials, settings, ports.processEnv ?? process.env),
 	};
 	return { deps, layout, api, recovery, adapters, noteServerTime };
 }
