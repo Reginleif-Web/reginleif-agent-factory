@@ -55,7 +55,8 @@ export const loadRelaySettings = async (settings: SettingsReader): Promise<Relay
 
 /** `stop_run` and `cleanup` are carried out by activities (StopExecution, CleanupWorkspace); the relay only calls them. */
 export interface RelayEffects {
-	readonly stopRun: (payload: Record<string, unknown>) => Promise<void>;
+	/** `row` is the outbox row of the order: its id names the order for the worker's confirmation, its age decides the bypass (stop-run-effect.ts). */
+	readonly stopRun: (payload: Record<string, unknown>, row: { readonly id: string; readonly createdAt: Date | null }) => Promise<void>;
 	readonly cleanup: (payload: Record<string, unknown>) => Promise<void>;
 }
 
@@ -206,7 +207,7 @@ export const createOutboxRelay = (options: RelayOptions) => {
 	const effect = (name: keyof RelayEffects) => async (row: Row): Promise<Verdict> => {
 		const handler = effects?.[name];
 		if (!handler) throw new Error(`no ${name} handler configured`);
-		await handler({ ...((row.payload as Record<string, unknown> | null) ?? {}), taskId: row.taskId });
+		await handler({ ...((row.payload as Record<string, unknown> | null) ?? {}), taskId: row.taskId }, { id: row.id!, createdAt: row.createdAt ?? null });
 		return { end: "done" }; // the activity returned: nothing is left to confirm
 	};
 

@@ -323,8 +323,9 @@ independent evaluator is a run of its own role, and its server steps are local a
 (stop the run, close the rights, notify the owner), from phase 4, is no workflow step: it is one transaction of the
 control component (`af_control`): the suspension, the grants ended `critical`, the tokens revoked, the audit row
 `rights.suspend`, the outbox order `stop_run` (the run killed by its identity, whole tree) and the notice to the owner,
-with the same `StopExecution` and `NotifyUser` activities carrying out the outbox orders. It never waits for a workflow
-or the Temporal server. A measure or a replacement decided by the owner is an ordinary recorded decision read by
+with the outbox orders carried out without Temporal: the `stop_run` order reaches the worker in its heartbeat answer and
+the relay's effect closes it on the worker's confirmation (database.md, Where a right can live); the `notify` order is
+closed by the relay and the notice is read from the outbox row. It never waits for a workflow or the Temporal server. A measure or a replacement decided by the owner is an ordinary recorded decision read by
 `ReadDecision`. Nothing is added to the
 operation matrix and personnel adds no BLOCKED kind.
 

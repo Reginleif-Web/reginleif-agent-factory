@@ -10,7 +10,7 @@ import { pageLimits, tokenOverlapSeconds } from '../api/handlers/settings.ts';
 import { confirmationWindow } from '../api/second-press.ts';
 import { CONTRACT_VERSION } from '../contracts/contract-version.ts';
 import { routes } from '../contracts/routes.ts';
-import { connectBench, databaseBench } from './database-bench.ts';
+import { connectBench, databaseBench, jsonb } from './database-bench.ts';
 
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const benchPromise = databaseBench(import.meta.url);
@@ -270,6 +270,28 @@ test('heartbeat is for the worker own id only and is audited', async () => {
   assert.equal((await client`SELECT count(*)::int AS n FROM audit_log WHERE action = 'worker.heartbeat' AND target_id = ${workerId}`)[0]!.n, 1);
   assert.equal((await call(off, 'POST', `/workers/${other}/heartbeat`, worker, { body: { run_ids: [] } })).status, 403);
   assert.equal((await client`SELECT count(*)::int AS n FROM audit_log WHERE action = 'worker.heartbeat' AND target_id = ${other}`)[0]!.n, 0);
+});
+
+test('heartbeat lists the open stop orders of the worker and a confirmed result closes one, once', async () => {
+  const other = (await client`SELECT id FROM workers WHERE machine_id = 'machine-b'`)[0]!.id as string;
+  const mine = { run: randomUUID(), execution: randomUUID(), order: randomUUID() };
+  const theirs = { run: randomUUID(), execution: randomUUID(), order: randomUUID() };
+  for (const [attempt, who, run] of [[5, workerId, mine], [6, other, theirs]] as const) {
+    await client`INSERT INTO task_runs (id, task_id, attempt_number, role, status, execution_id, worker_id) VALUES (${run.run}, ${runningTask}, ${attempt}, 'implementer', 'running', ${run.execution}, ${who})`;
+    await client`INSERT INTO outbox_events (id, kind, task_id, payload, state, attempts) VALUES (${run.order}, 'stop_run', ${runningTask}, ${jsonb({ run_id: run.run, execution_id: run.execution })}::text::jsonb, 'pending', 0)`;
+  }
+  const beat = async (body: Json) => (await call(off, 'POST', `/workers/${workerId}/heartbeat`, worker, { body: { run_ids: [], ...body } })).json;
+  const stopAudit = async (order: string) => (await client`SELECT count(*)::int AS n FROM audit_log WHERE action = 'worker.stop_run' AND target_id = ${order}`)[0]!.n as number;
+
+  assert.deepEqual((await beat({})).stop_orders, [{ order_id: mine.order, run_id: mine.run, execution_id: mine.execution }], 'only the orders for runs of this worker');
+  assert.equal((await beat({ stop_results: [{ order_id: mine.order, confirmed: false }] })).stop_orders.length, 1, 'an unconfirmed result closes nothing');
+  assert.equal(await stopAudit(mine.order), 0);
+  await beat({ stop_results: [{ order_id: theirs.order, confirmed: true }] });
+  assert.equal(await stopAudit(theirs.order), 0, 'a worker cannot confirm the order of a run of another worker');
+
+  assert.deepEqual((await beat({ stop_results: [{ order_id: mine.order, confirmed: true }] })).stop_orders, [], 'the confirmed order is gone from the list');
+  await beat({ stop_results: [{ order_id: mine.order, confirmed: true }] });
+  assert.equal(await stopAudit(mine.order), 1, 'one audit row however often it is reported');
 });
 
 test('workers list, read and patch', async () => {

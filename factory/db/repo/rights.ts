@@ -112,6 +112,8 @@ export const rightsSuspensionRepo = (db: PostgresJsDatabase<any>) => ({
 	},
 	openForAgent: async (agentId: string): Promise<RightsSuspension | undefined> =>
 		(await db.select().from(rightsSuspensions).where(and(eq(rightsSuspensions.agentId, agentId), isNull(rightsSuspensions.endedAt))).limit(1))[0],
+	getByEventKey: async (eventKey: string): Promise<RightsSuspension | undefined> =>
+		(await db.select().from(rightsSuspensions).where(eq(rightsSuspensions.eventKey, eventKey)).limit(1))[0],
 	create: async (input: RightsSuspensionInsert): Promise<RightsSuspension> => refusing((reason) => new RightsSuspensionRefusedError(reason), async () =>
 		(await db.insert(rightsSuspensions).values(input).returning())[0]!),
 	get: async (id: string): Promise<RightsSuspension | undefined> => (await db.select().from(rightsSuspensions).where(eq(rightsSuspensions.id, id)).limit(1))[0],

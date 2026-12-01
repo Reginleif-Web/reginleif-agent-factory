@@ -63,10 +63,30 @@ export interface ArtifactUpload {
 	readonly metadata: Readonly<Record<string, unknown>>;
 }
 
+/** A `stop_run` order of the server for a run on this machine (database.md "Where a right can live"); `orderId` is its outbox row. */
+export interface StopOrderView {
+	readonly orderId: string;
+	readonly runId: string;
+	readonly executionId: string;
+}
+
+export interface StopResultView {
+	readonly orderId: string;
+	readonly confirmed: boolean;
+}
+
+export interface HeartbeatAnswer {
+	/** The server's clock, which the adapters' clock check compares with this machine's. */
+	readonly serverTime: Date;
+	readonly tokenExpiresAt: Date | null;
+	/** The stop orders still open for this machine's runs; absent from an older server (none). */
+	readonly stopOrders?: readonly StopOrderView[];
+}
+
 export interface WorkerApi {
 	register(input: RegisterInput): Promise<Registered>;
-	/** Returns the server's clock, which the adapters' clock check compares with this machine's. */
-	heartbeat(workerId: string, runIds: readonly string[]): Promise<{ readonly serverTime: Date; readonly tokenExpiresAt: Date | null }>;
+	/** Reports the live runs and the results of stop orders carried out; answers with the server's clock and the stop orders still open. */
+	heartbeat(workerId: string, runIds: readonly string[], stopResults?: readonly StopResultView[]): Promise<HeartbeatAnswer>;
 	brief(executionId: string): Promise<RunBrief>;
 	/** Creates the pending artifact row (a repeat of `clientUploadId` returns the same row) and sends the bytes. Returns the artifact id. */
 	uploadArtifact(runId: string, upload: ArtifactUpload): Promise<string>;
@@ -143,11 +163,20 @@ export function createWorkerApi(deps: WorkerApiDeps): WorkerApi {
 			if (typeof answer.worker_id !== "string" || (answer.status !== "online" && answer.status !== "outdated")) throw new ActivityError("ApiUnavailable", "register: unexpected answer");
 			return { workerId: answer.worker_id, status: answer.status, contractRange: { min: String(range.min), max: String(range.max) } };
 		},
-		async heartbeat(workerId, runIds) {
-			const answer = asObject(await call("POST", `/workers/${encodeURIComponent(workerId)}/heartbeat`, { contentType: "application/json", idempotent: true, body: JSON.stringify({ run_ids: [...runIds] }) }), "heartbeat");
+		async heartbeat(workerId, runIds, stopResults = []) {
+			const body = { run_ids: [...runIds], ...(stopResults.length === 0 ? {} : { stop_results: stopResults.map((result) => ({ order_id: result.orderId, confirmed: result.confirmed })) }) };
+			const answer = asObject(await call("POST", `/workers/${encodeURIComponent(workerId)}/heartbeat`, { contentType: "application/json", idempotent: true, body: JSON.stringify(body) }), "heartbeat");
 			const serverTime = date(answer.server_time);
 			if (serverTime === null) throw new ActivityError("ApiUnavailable", "heartbeat: no server time in the answer");
-			return { serverTime, tokenExpiresAt: date(answer.token_expires_at) };
+			const stopOrders: StopOrderView[] = [];
+			for (const item of Array.isArray(answer.stop_orders) ? (answer.stop_orders as unknown[]) : []) {
+				const order = item as Record<string, unknown> | null;
+				// An order that cannot be read is skipped, never guessed: it stays open on the server and comes again.
+				if (order !== null && typeof order.order_id === "string" && typeof order.run_id === "string" && typeof order.execution_id === "string") {
+					stopOrders.push({ orderId: order.order_id, runId: order.run_id, executionId: order.execution_id });
+				}
+			}
+			return { serverTime, tokenExpiresAt: date(answer.token_expires_at), stopOrders };
 		},
 		async brief(executionId) {
 			const answer = await call("GET", `/runs/${encodeURIComponent(executionId)}/brief`);

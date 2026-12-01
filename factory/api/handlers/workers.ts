@@ -1,6 +1,7 @@
 import type { HandlerDeps, HandlerRegistrar } from './shared.ts';
 import { apiRow, apiRows, id, query, response, writeAudit } from './shared.ts';
 import { MachineRegistrationRefused } from '../../db/repo/workers.ts';
+import { principalOf } from '../../db/repo/audit.ts';
 import { contractRange, isContractSupported } from '../../contracts/contract-range.ts';
 import { CONTRACT_VERSION } from '../../contracts/contract-version.ts';
 
@@ -62,13 +63,29 @@ export function registerWorkerHandlers(api: HandlerRegistrar, { repo, now = () =
     const { params, body, identity } = context;
     // api.md:150: a worker reports only for its own id.
     if (!identity || identity.workerId !== params.id) return response(403, { code: 'forbidden' });
-    const input = body as { capabilities?: unknown; run_ids: string[] };
+    const input = body as { capabilities?: unknown; run_ids: string[]; stop_results?: { order_id: string; confirmed: boolean }[] };
     const worker = await repo.transaction(async tx => {
       const updated = await tx.workers.heartbeat(params.id, input.capabilities, now());
-      if (updated) await writeAudit(tx, context, 'worker.heartbeat', 'worker', updated.id, 'ok', { run_ids: input.run_ids });
+      if (!updated) return updated;
+      await writeAudit(tx, context, 'worker.heartbeat', 'worker', updated.id, 'ok', { run_ids: input.run_ids });
+      // The results of stop orders (database.md, Where a right can live): a confirmed end is one audit row of the order, and that row
+      // is what closes the order (the control component's relay reads it). Only an order for a run of this worker counts; a repeat adds nothing.
+      for (const result of input.stop_results ?? []) {
+        if (!result.confirmed) continue;
+        const order = await tx.workers.stopOrder(params.id, result.order_id);
+        if (!order || await tx.workers.confirmedStop(order.orderId)) continue;
+        await tx.audit.append({
+          id: id(), actorId: identity.ownerId ?? identity.id, principal: principalOf(identity), requestId: context.requestId, action: 'worker.stop_run',
+          targetType: 'outbox_events', targetId: order.orderId, outcome: 'ok', details: { run_id: order.runId, execution_id: order.executionId, worker_id: params.id },
+        });
+      }
       return updated;
     });
     if (!worker) return response(404, { code: 'not_found' });
-    return response(200, { server_time: now().toISOString(), token_expires_at: identity.expiresAt?.toISOString() ?? null });
+    const stopOrders = await repo.workers.stopOrders(params.id);
+    return response(200, {
+      server_time: now().toISOString(), token_expires_at: identity.expiresAt?.toISOString() ?? null,
+      stop_orders: stopOrders.map(order => ({ order_id: order.orderId, run_id: order.runId, execution_id: order.executionId })),
+    });
   });
 }

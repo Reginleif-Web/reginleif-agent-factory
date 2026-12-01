@@ -51,6 +51,27 @@ export const workerRepo = (db: PostgresJsDatabase<any>) => ({
 		}),
 	heartbeat: async (id: string, capabilities?: unknown, now = new Date()): Promise<Worker | null> =>
 		(await db.update(workers).set({ ...(capabilities === undefined ? {} : { capabilities }), lastSeenAt: now, updatedAt: now, rowVersion: sql`${workers.rowVersion} + 1` }).where(eq(workers.id, id)).returning())[0] ?? null,
+	// The `stop_run` orders still open for the runs of this worker (database.md "Where a right can live"): an outbox row that is not
+	// finished and has no confirming audit row `worker.stop_run` of its own. A run with no execution id has nothing to stop.
+	stopOrders: async (workerId: string): Promise<{ orderId: string; runId: string; executionId: string }[]> => {
+		const rows = await db.execute<{ order_id: string; run_id: string; execution_id: string }>(sql`
+			SELECT o.id AS order_id, r.id AS run_id, r.execution_id AS execution_id
+			FROM outbox_events o JOIN task_runs r ON r.id = (o.payload->>'run_id')::uuid
+			WHERE o.kind = 'stop_run' AND o.state IN ('pending', 'sent') AND r.worker_id = ${workerId} AND r.execution_id IS NOT NULL
+			  AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.action = 'worker.stop_run' AND a.target_id = o.id)
+			ORDER BY o.seq`);
+		return rows.map((row) => ({ orderId: row.order_id, runId: row.run_id, executionId: row.execution_id }));
+	},
+	// The order's own row, for the worker that reports its result: only an order for a run of this worker can be confirmed by it.
+	stopOrder: async (workerId: string, orderId: string): Promise<{ orderId: string; runId: string; executionId: string } | undefined> => {
+		const rows = await db.execute<{ order_id: string; run_id: string; execution_id: string }>(sql`
+			SELECT o.id AS order_id, r.id AS run_id, r.execution_id AS execution_id
+			FROM outbox_events o JOIN task_runs r ON r.id = (o.payload->>'run_id')::uuid
+			WHERE o.id = ${orderId} AND o.kind = 'stop_run' AND r.worker_id = ${workerId} AND r.execution_id IS NOT NULL`);
+		const row = rows[0];
+		return row === undefined ? undefined : { orderId: row.order_id, runId: row.run_id, executionId: row.execution_id };
+	},
+	confirmedStop: async (orderId: string): Promise<boolean> => (await db.execute(sql`SELECT 1 FROM audit_log WHERE action = 'worker.stop_run' AND target_id = ${orderId} LIMIT 1`)).length > 0,
 	update: async (id: string, expectedVersion: bigint, patch: WorkerPatch): Promise<Worker | null> => versionedUpdate({
 		subject: ["worker", id].join(" "), expectedVersion,
 		update: async () => (await db.update(workers).set({ ...patch, updatedAt: new Date(), rowVersion: expectedVersion + 1n }).where(and(eq(workers.id, id), eq(workers.rowVersion, expectedVersion))).returning())[0],
