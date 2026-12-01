@@ -38,6 +38,26 @@ two). Neither holds the roles and their passwords (these live in the cluster) or
 empty databases come from a fresh start of the stack (init), with the passwords in the secrets directory. If those secret files are gone too, a new set is made with `setup-secrets.ts` on an
 empty directory, and the applications must receive the new passwords.
 
+## Erased text and a restore
+
+A backup taken before an emergency erase (`history.md`) still holds the erased text. A restore must never bring it back, so
+every path that writes history rows back from a backup (`restore.ts`, and the restore check, which shares its pipeline in
+`factory/deploy/backup/restore-check.ts`, `completeRestore`) applies the newest erase list after the comparison with the
+manifest and then proves that every listed row is blank with its tombstone; a list that cannot be read, or applied, or a row
+that stays readable, fails the restore and `restore.ts` removes the new project, so nothing is served. The list only grows, so
+the newest list is the union of three sources:
+
+- the list inside the dump being restored (the table `history_erase_list`, which every backup holds);
+- the list that every finished backup carries in its manifest (`eraseList`: ids, reasons and who erased, never text), read from
+  every manifest in the directory of the backup being restored, so an old backup is blanked by the lists of the newer ones
+  beside it (a backup made before this field existed carries none and is covered only by the other two sources);
+- the list of the live stack that the restore replaces: the stack `agent-factory` is asked by default (a stack that is not
+  running is a `note:` line in the output, not a failure); `--live-project` followed by a compose project name names another one, and a project
+  named there must be readable or the restore stops.
+
+What no source holds cannot be applied: text erased after the newest backup of the directory, when the live database is gone
+too, is known to no backup, so a restore from an older backup brings it back. Take a backup right after an emergency erase.
+
 ## Before relying on a backup
 
 Run the restore check on it (`deployment.md` "Restore check"). Exit 0 means the files match their checksums, the dump
@@ -72,12 +92,15 @@ uses a passfile that exists only while the command runs.
    The project name is generated, `agent-factory-restored-<hex>` (12 random hex digits); it cannot be chosen, so it
    never names an existing project, and the command refuses when any container, volume or network of that name
    exists. The loopback port is a free one; to choose it, run the same command with `--port` and a port number added at the end.
+   To read the erase list of another live project than `agent-factory`, add `--live-project` and that project's name at the end of the same command.
    The paths must be absolute, because npm runs the script inside `factory/`. The command verifies the checksum file and the
    manifest by content, starts the new project from an empty volume (init creates the roles and empty databases, the
    Temporal ones included), restores the dump with `pg_restore --exit-on-error` (an object that already exists stops
    it), restores the Temporal dumps of the backup into the empty Temporal databases the same way, as `af_temporal`,
    re-applies the database-level rights that a dump does not carry, and compares row counts, foreign keys and server image
-   with the manifest (and the row counts and the owner of every Temporal table). It does not run the migrations; see
+   with the manifest (and the row counts and the owner of every Temporal table). It then applies the newest emergency-erase
+   list (`history.md` "Emergency erase") and proves that no listed row is still readable; it cannot succeed without that
+   (see "Erased text and a restore" below). It does not run the migrations; see
    step 4. On
    success it prints `restored and verified in project agent-factory-restored-<hex> (loopback port <n>); the old stack
    was not touched` and keeps the project running. On failure it removes only what carries its own run label and

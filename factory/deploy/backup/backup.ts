@@ -39,6 +39,7 @@ import { pathsAccessProblems, restrictDirectory } from "../acl.ts";
 import { parseCliArgs, reportCliFailure } from "../cli-args.ts";
 import { OwnedDir, OwnedFiles } from "../owned.ts";
 import { TEMPORAL_DATABASES, TEMPORAL_ROLE } from "../init-postconditions.ts";
+import { ERASE_LIST_JSON_SQL, ERASE_LIST_PRESENT_SQL, parseListedErasures, type ListedErasure } from "../../history/erase-list.ts";
 
 export const MANIFEST_FORMAT = "agent-factory-backup-1";
 
@@ -69,6 +70,11 @@ export interface Manifest {
 	// Present when the server has the Temporal databases (both of them, in TEMPORAL_DATABASES order). A backup of a server
 	// that does not have them carries no such field; a server that has only one of them is refused, never half saved.
 	readonly temporal?: { readonly databases: readonly TemporalDump[] };
+	// The emergency-erase list as it stood in the snapshot of the dump (history.md "Emergency erase": every backup carries it;
+	// no text, only the erased ids, their reason and who erased them). A restore of ANY backup of the directory applies the union
+	// of these lists (restore-check.ts, completeRestore), so a backup older than an erasure is blanked by the lists of newer ones.
+	// Absent when the server is older than the history tables; a backup made before this field existed has none either.
+	readonly eraseList?: readonly ListedErasure[];
 }
 
 export interface BackupOptions {
@@ -298,6 +304,8 @@ export const backup = async (options: BackupOptions): Promise<BackupResult> => {
 		const [serverVersion, serverVersionNum] = version.split("|") as [string, string];
 		const rowCounts = JSON.parse(await session.query(ROW_COUNTS_SQL)) as Record<string, number>;
 		const foreignKeys = JSON.parse(await session.query(FOREIGN_KEYS_SQL)) as ForeignKey[];
+			// Read in the snapshot of the dump (the table is asked for first: a server older than the history has none).
+			const eraseList = (await session.query(ERASE_LIST_PRESENT_SQL)) === "t" ? parseListedErasures(JSON.parse(await session.query(ERASE_LIST_JSON_SQL))) : undefined;
 
 		const dumped = await captureDump(dumpProcess(container, snapshot), stagedDump, staging.files);
 		// link, not rename: a rename silently replaces a file that already has the name; link fails with EEXIST.
@@ -329,6 +337,7 @@ export const backup = async (options: BackupOptions): Promise<BackupResult> => {
 			rowCounts,
 			foreignKeys,
 			...(temporal ? { temporal } : {}),
+			...(eraseList ? { eraseList } : {}),
 		};
 		await writeStaged(staging.files, stagedManifest, `${JSON.stringify(manifest, null, 2)}\n`);
 		// The manifest is published last: its presence marks a finished backup.

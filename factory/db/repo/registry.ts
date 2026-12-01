@@ -4,6 +4,7 @@ import { auditLog } from "../schema/audit-log.ts";
 import { registryEmbeddings, registryInquiryResults, registryInquiries, registryLinks, registryRecords, regulationVersions } from "../schema/registry.ts";
 import { idempotencyKeys } from "../schema/decisions.ts";
 import { refusing, versionedUpdate } from "./errors.ts";
+import { refuseSecrets } from "../../lib/secret-scan.ts";
 
 type RegulationInsert = typeof regulationVersions.$inferInsert;
 type Regulation = typeof regulationVersions.$inferSelect;
@@ -25,7 +26,19 @@ export class RegistryRefusedError extends Error {
 	constructor(reason: string) { super(reason); this.reason = reason; }
 }
 
-type SearchFilters = { projectId?: string; category?: string; kind?: string; status?: string; scopeType?: string; reuse?: string };
+// history.md rule (b): "The same scan and the same list of patterns serve the registry and the audit." The free text of each
+// registry table is scanned here, at its write layer, so no handler or service can skip it; a hit refuses the write whole
+// (SecretRefusedError, the API answers 422 secret_detected). Identifiers, enumerations, references and times are not text.
+export const REGULATION_FREE_TEXT = ["clauses", "conflictReport"] as const;
+export const INQUIRY_FREE_TEXT = ["problem", "pollQuestion", "pollOptions"] as const;
+export const RECORD_FREE_TEXT = ["problem", "decision", "exceptionsText", "grounds", "consequences", "question", "options", "summary", "tags", "evidence"] as const;
+export const RESULT_FREE_TEXT = ["difference"] as const;
+const scanned = async <T>(input: object, fields: readonly string[], write: () => Promise<T>): Promise<T> => {
+	refuseSecrets(input, fields);
+	return write();
+};
+
+type SearchFilters ={ projectId?: string; category?: string; kind?: string; status?: string; scopeType?: string; reuse?: string };
 type SearchInput = SearchFilters & { query: string; limit: number; threshold: number };
 type SearchHit = { record: Record; score: number; matchedFields: string[] };
 
@@ -68,8 +81,8 @@ export const registryRepo = (db: PostgresJsDatabase<any>) => ({
 			: sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
 	},
 	regulations: {
-		create: async (input: RegulationInsert): Promise<Regulation> => refusing((reason) => new RegistryRefusedError(reason), async () =>
-			(await db.insert(regulationVersions).values(input).returning())[0]!),
+		create: async (input: RegulationInsert): Promise<Regulation> => scanned(input, REGULATION_FREE_TEXT, () => refusing((reason) => new RegistryRefusedError(reason), async () =>
+			(await db.insert(regulationVersions).values(input).returning())[0]!)),
 		get: async (id: string): Promise<Regulation | undefined> =>
 			(await db.select().from(regulationVersions).where(eq(regulationVersions.id, id)).limit(1))[0],
 		nextNumber: async (): Promise<number> =>
@@ -82,13 +95,13 @@ export const registryRepo = (db: PostgresJsDatabase<any>) => ({
 		active: async (): Promise<Regulation | undefined> =>
 			(await db.select().from(regulationVersions).where(eq(regulationVersions.status, "active")).limit(1))[0],
 		changeStatus: async (id: string, patch: Pick<RegulationInsert, "status" | "statusChangedAt"> & Partial<Pick<RegulationInsert, "conflictReport" | "confirmedBy" | "confirmationId" | "activatedAt">>): Promise<Regulation | null> =>
-			refusing((reason) => new RegistryRefusedError(reason), async () =>
-				(await db.update(regulationVersions).set(patch).where(eq(regulationVersions.id, id)).returning())[0] ?? null),
+			scanned(patch, REGULATION_FREE_TEXT, () => refusing((reason) => new RegistryRefusedError(reason), async () =>
+				(await db.update(regulationVersions).set(patch).where(eq(regulationVersions.id, id)).returning())[0] ?? null)),
 		history: async (id: string) => db.select().from(auditLog).where(and(eq(auditLog.targetType, "regulation_versions"), eq(auditLog.targetId, id), eq(auditLog.action, "regulation.status"))).orderBy(asc(auditLog.createdAt), asc(auditLog.seq)),
 	},
 	inquiries: {
-		create: async (input: InquiryInsert): Promise<Inquiry> => refusing((reason) => new RegistryRefusedError(reason), async () =>
-			(await db.insert(registryInquiries).values(input).returning())[0]!),
+		create: async (input: InquiryInsert): Promise<Inquiry> => scanned(input, INQUIRY_FREE_TEXT, () => refusing((reason) => new RegistryRefusedError(reason), async () =>
+			(await db.insert(registryInquiries).values(input).returning())[0]!)),
 		get: async (id: string): Promise<Inquiry | undefined> =>
 			(await db.select().from(registryInquiries).where(eq(registryInquiries.id, id)).limit(1))[0],
 		list: async ({ tokenId, runId, sessionRef, limit }: { tokenId?: string; runId?: string; sessionRef?: string; limit?: number } = {}): Promise<Inquiry[]> => {
@@ -100,13 +113,13 @@ export const registryRepo = (db: PostgresJsDatabase<any>) => ({
 			return limit === undefined ? query : query.limit(limit);
 		},
 		registerPoll: async (id: string, poll: Pick<InquiryInsert, "pollQuestion" | "pollOptions" | "pollRegisteredAt">): Promise<Inquiry | null> =>
-			refusing((reason) => new RegistryRefusedError(reason), async () =>
-				(await db.update(registryInquiries).set(poll).where(and(eq(registryInquiries.id, id), isNull(registryInquiries.pollRegisteredAt))).returning())[0] ?? null),
+			scanned(poll, INQUIRY_FREE_TEXT, () => refusing((reason) => new RegistryRefusedError(reason), async () =>
+				(await db.update(registryInquiries).set(poll).where(and(eq(registryInquiries.id, id), isNull(registryInquiries.pollRegisteredAt))).returning())[0] ?? null)),
 	},
 	records: {
-		create: async (input: RecordInsert): Promise<Record> => refusing((reason) => new RegistryRefusedError(reason), async () =>
-			(await db.insert(registryRecords).values(input).returning())[0]!),
-		createImportedIfAbsent: async (input: RecordInsert): Promise<{ record: Record; inserted: boolean }> => refusing((reason) => new RegistryRefusedError(reason), async () => {
+		create: async (input: RecordInsert): Promise<Record> => scanned(input, RECORD_FREE_TEXT, () => refusing((reason) => new RegistryRefusedError(reason), async () =>
+			(await db.insert(registryRecords).values(input).returning())[0]!)),
+		createImportedIfAbsent: async (input: RecordInsert): Promise<{ record: Record; inserted: boolean }> => scanned(input, RECORD_FREE_TEXT, () => refusing((reason) => new RegistryRefusedError(reason), async () => {
 			const inserted = (await db.insert(registryRecords).values(input).onConflictDoNothing({ target: registryRecords.id }).returning())[0];
 			if (inserted) return { record: inserted, inserted: true };
 			const existing = (await db.select().from(registryRecords).where(eq(registryRecords.id, input.id)).limit(1))[0];
@@ -114,7 +127,7 @@ export const registryRepo = (db: PostgresJsDatabase<any>) => ({
 			// The id is derived from the owner, so a row with another owner is an identity collision, never a hit.
 			if (existing.scopeType !== input.scopeType || (existing.projectId ?? null) !== (input.projectId ?? null) || existing.authority !== input.authority) throw new RegistryRefusedError("import_identity_mismatch");
 			return { record: existing, inserted: false };
-		}),
+		})),
 		get: async (id: string): Promise<Record | undefined> =>
 			(await db.select().from(registryRecords).where(eq(registryRecords.id, id)).limit(1))[0],
 		ruleIds: async (ids: string[]): Promise<string[]> =>
@@ -133,8 +146,8 @@ export const registryRepo = (db: PostgresJsDatabase<any>) => ({
 			return limit === undefined ? query : query.limit(limit);
 		},
 		updateContent: async (id: string, patch: RecordContentPatch): Promise<Record | null> =>
-			refusing((reason) => new RegistryRefusedError(reason), async () =>
-				(await db.update(registryRecords).set(patch).where(eq(registryRecords.id, id)).returning())[0] ?? null),
+			scanned(patch, RECORD_FREE_TEXT, () => refusing((reason) => new RegistryRefusedError(reason), async () =>
+				(await db.update(registryRecords).set(patch).where(eq(registryRecords.id, id)).returning())[0] ?? null)),
 		changeStatus: async (id: string, status: string, statusChangedAt: Date, statusChangedBy: unknown): Promise<Record | null> =>
 			refusing((reason) => new RegistryRefusedError(reason), async () =>
 				(await db.update(registryRecords).set({ status, statusChangedAt, statusChangedBy }).where(eq(registryRecords.id, id)).returning())[0] ?? null),
@@ -193,13 +206,13 @@ export const registryRepo = (db: PostgresJsDatabase<any>) => ({
 		},
 	},
 	results: {
-		create: async (input: ResultInsert): Promise<Result> => refusing((reason) => new RegistryRefusedError(reason), async () =>
-			(await db.insert(registryInquiryResults).values(input).returning())[0]!),
+		create: async (input: ResultInsert): Promise<Result> => scanned(input, RESULT_FREE_TEXT, () => refusing((reason) => new RegistryRefusedError(reason), async () =>
+			(await db.insert(registryInquiryResults).values(input).returning())[0]!)),
 		forInquiry: async (inquiryId: string): Promise<Result[]> =>
 			db.select().from(registryInquiryResults).where(eq(registryInquiryResults.inquiryId, inquiryId)).orderBy(asc(registryInquiryResults.ranking), desc(registryInquiryResults.score), asc(registryInquiryResults.recordId)),
 		setVerdict: async (id: string, verdict: Pick<ResultInsert, "verdict" | "difference" | "conflictsWithId" | "verdictAt">): Promise<Result | null> =>
-			refusing((reason) => new RegistryRefusedError(reason), async () =>
-				(await db.update(registryInquiryResults).set(verdict).where(and(eq(registryInquiryResults.id, id), isNull(registryInquiryResults.verdict))).returning())[0] ?? null),
+			scanned(verdict, RESULT_FREE_TEXT, () => refusing((reason) => new RegistryRefusedError(reason), async () =>
+				(await db.update(registryInquiryResults).set(verdict).where(and(eq(registryInquiryResults.id, id), isNull(registryInquiryResults.verdict))).returning())[0] ?? null)),
 	},
 });
 
