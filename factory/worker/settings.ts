@@ -50,6 +50,11 @@ export const WorkerSettingsSchema = z.object({
 	/** `node`, an absolute path: the runner and the hook run on the worker's own runtime. */
 	nodePath: absolute.default(process.execPath),
 	worktreesRoot: absolute,
+	/**
+	 * The GitHub command line (`gh`), an absolute path: PublishArtifacts opens the pull request of a GitHub remote with it.
+	 * Null: this machine cannot open one, and publishing a branch of a GitHub remote is refused rather than half done.
+	 */
+	ghPath: absolute.nullable().default(null),
 	repositories: z.array(RepositorySchema).min(1),
 	/** The settings of the two adapters; `executionsRoot` is the worker's own and cannot be overridden. */
 	claude: z.record(z.string(), z.unknown()).nullable().default(null),
@@ -81,6 +86,10 @@ export interface FactoryLayout {
 	readonly results: string;
 	readonly ledger: string;
 	readonly checks: string;
+	/** The shell repository of the remote Git calls (git/hardening.ts `runRemoteGit`): written by the worker alone. */
+	readonly seal: string;
+	/** The GitHub command line's own config folder (pull-requests.ts): not the owner's login, only the worker's. */
+	readonly gh: string;
 }
 
 export const layoutOf = (root: string): FactoryLayout => ({
@@ -91,4 +100,6 @@ export const layoutOf = (root: string): FactoryLayout => ({
 	results: path.join(root, "worker", "results"),
 	ledger: path.join(root, "worker", "ledger"),
 	checks: path.join(root, "worker", "checks"),
+	seal: path.join(root, "worker", "git-seal"),
+	gh: path.join(root, "worker", "gh"),
 });

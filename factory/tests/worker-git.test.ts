@@ -48,7 +48,7 @@ beforeEach(async () => {
 	base = g(repo, "rev-parse", "HEAD");
 	g(root, "init", "-q", "--bare", remote);
 	g(repo, "remote", "add", "origin", fwd(remote));
-	paths = { repoRoot: repo, worktreesRoot: path.join(root, "wt"), remotes: { origin: fwd(remote) } };
+	paths = { repoRoot: repo, worktreesRoot: path.join(root, "wt"), sealRoot: path.join(root, "seal"), remotes: { origin: fwd(remote) } };
 });
 
 afterEach(async () => {

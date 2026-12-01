@@ -17,6 +17,7 @@ import {
 	type GitPolicy,
 	resolveInside,
 	runGit,
+	runRemoteGit,
 	validateBranch,
 	validateKey,
 	validateRemoteName,
@@ -278,9 +279,9 @@ export interface UnpublishedWork {
 	readonly remoteHead: string | null;
 }
 
-async function remoteBranchHead(paths: GitLayerPaths, wt: string, target: string, branch: string, credential: GitCredential | null = null): Promise<string | null> {
+async function remoteBranchHead(paths: GitLayerPaths, target: string, branch: string, credential: GitCredential | null = null): Promise<string | null> {
 	const url = remoteUrl(paths, target);
-	const out = await runGit(["ls-remote", "--heads", "--", url, `refs/heads/${branch}`], { cwd: wt, policy: paths, credential });
+	const out = await runRemoteGit(["ls-remote", "--heads", "--", url, `refs/heads/${branch}`], { policy: paths, credential });
 	const first = lines(out.stdout)[0];
 	return first ? (first.split("\t")[0] ?? null) : null;
 }
@@ -294,7 +295,7 @@ export async function hasUnpublishedWork(paths: GitLayerPaths, worktreePath: str
 	const head = (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim();
 	const base = await storedBase(paths, info.branch);
 	const cred = await credentialForRemote(paths, target, credentials);
-	const remoteHead = await remoteBranchHead(paths, info.path, target, info.branch, cred);
+	const remoteHead = await remoteBranchHead(paths, target, info.branch, cred);
 	let unpublishedCommits: boolean;
 	if (remoteHead === head) unpublishedCommits = false;
 	else if (remoteHead && (await isAncestor(paths, head, remoteHead))) unpublishedCommits = false;
@@ -346,13 +347,14 @@ export async function publishBranch(
 	if (info.branch !== req.branch) throw new GitLayerError("WorktreeMismatch", `worktree is on ${info.branch ?? "a detached HEAD"}, not ${req.branch}`);
 	const head = (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim();
 	const cred = await credentialForRemote(paths, req.target, credentials);
-	const before = await lookupRemote(paths, info.path, req.target, req.branch, cred);
+	const before = await lookupRemote(paths, req.target, req.branch, cred);
 	if (before === head) return { branch: req.branch, target: req.target, remoteHead: head, created: false, pushed: false };
 	if (before !== null && !(await isAncestor(paths, before, head))) {
 		throw new GitLayerError("PublishFailed", `remote ${req.target}/${req.branch} is not an ancestor of the local branch; refusing without force`, { remoteHead: before });
 	}
 	try {
-		await runGit(["push", "--porcelain", "--", remoteUrl(paths, req.target), `refs/heads/${req.branch}:refs/heads/${req.branch}`], { cwd: info.path, policy: paths, credential: cred });
+		// The commit goes by its id, from the shell repository (runRemoteGit): the push reads no config of the repository.
+		await runRemoteGit(["push", "--porcelain", "--", remoteUrl(paths, req.target), `${head}:refs/heads/${req.branch}`], { policy: paths, credential: cred });
 	} catch (e) {
 		if (e instanceof GitLayerError && e.code === "GitFailed") throw new GitLayerError("PublishFailed", e.message);
 		throw e;
@@ -360,9 +362,9 @@ export async function publishBranch(
 	return { branch: req.branch, target: req.target, remoteHead: head, created: before === null, pushed: true };
 }
 
-async function lookupRemote(paths: GitLayerPaths, wt: string, target: string, branch: string, cred: GitCredential | null): Promise<string | null> {
+async function lookupRemote(paths: GitLayerPaths, target: string, branch: string, cred: GitCredential | null): Promise<string | null> {
 	try {
-		return await remoteBranchHead(paths, wt, target, branch, cred);
+		return await remoteBranchHead(paths, target, branch, cred);
 	} catch (e) {
 		if (e instanceof GitLayerError && e.code === "GitFailed") throw new GitLayerError("PublishFailed", e.message);
 		throw e;

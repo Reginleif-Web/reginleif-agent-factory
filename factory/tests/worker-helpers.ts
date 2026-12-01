@@ -18,6 +18,7 @@ import type { MachineDeps } from "../worker/activities/deps.ts";
 import type { ArtifactUpload, RunBrief, WorkerApi } from "../worker/client.ts";
 import { memoryCredentials } from "../worker/credentials.ts";
 import type { GitOps } from "../worker/git-gate.ts";
+import type { PullRequestRequest, PullRequests } from "../worker/pull-requests.ts";
 import { createMachine, type Machine, type MachinePorts } from "../worker/machine.ts";
 import { createProcessKiller, openExecutionStore } from "../worker/runner-wiring.ts";
 import { parseWorkerSettings, type WorkerSettings } from "../worker/settings.ts";
@@ -44,6 +45,7 @@ export interface World {
 	readonly settings: WorkerSettings;
 	readonly api: FakeApi;
 	readonly git: FakeGit;
+	readonly pullRequests: FakePullRequests;
 	readonly launcher: DetachedLauncher;
 	readonly credentials: ReturnType<typeof memoryCredentials>;
 	/** Builds a machine over this world: every call is a new worker process over the same folders (a restart). */
@@ -130,6 +132,24 @@ export class FakeGit implements GitOps {
 	}
 	defaultTarget(): string {
 		return "origin";
+	}
+}
+
+/** A pull request system that holds one request per branch and base, as GitHub does; it records what the activity asked. */
+export class FakePullRequests implements PullRequests {
+	readonly requests: PullRequestRequest[] = [];
+	private readonly opened = new Map<string, string>();
+	async ensure(request: PullRequestRequest): ReturnType<PullRequests["ensure"]> {
+		this.requests.push(request);
+		const key = `${request.branch}@${request.base}`;
+		const known = this.opened.get(key);
+		if (known !== undefined) return { url: known, created: false };
+		const url = `https://example.invalid/owner/repo/pull/${this.opened.size + 1}`;
+		this.opened.set(key, url);
+		return { url, created: true };
+	}
+	get count(): number {
+		return this.opened.size;
 	}
 }
 
@@ -249,6 +269,7 @@ export async function makeWorld(t: TestContext, options: { env?: NodeJS.ProcessE
 	const launcher = new DetachedLauncher(executionsRoot, options.env ?? process.env);
 	const api = new FakeApi();
 	const git = new FakeGit(worktrees);
+	const pullRequests = new FakePullRequests();
 	const credentials = memoryCredentials({ "worker-token": CANARY.token, "worker-certificate": CANARY.certificate, "worker-key": CANARY.key, "git:example.invalid": JSON.stringify({ username: "u", secret: CANARY.git }) });
 	const scripts = new Map<string, { steps: unknown[]; report: unknown }>();
 	const open = (id: string) => openExecutionStore(executionsRoot, id, systemProcessTable);
@@ -262,6 +283,7 @@ export async function makeWorld(t: TestContext, options: { env?: NodeJS.ProcessE
 		settings,
 		api,
 		git,
+		pullRequests,
 		launcher,
 		credentials,
 		ports: (): MachinePorts => ({
@@ -271,6 +293,7 @@ export async function makeWorld(t: TestContext, options: { env?: NodeJS.ProcessE
 			killer: createProcessKiller(systemProcessTable, { killTree: async (pid) => { killed.push(pid); git.events.push(`kill:${pid}`); await systemProcessControl.killTree(pid); } }),
 			adapters: { claude: runnerAdapter({ open, launcher, scripts }) },
 			gitOps: git,
+			pullRequests,
 			clock: { now: () => new Date(), sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) },
 			control: { killTree: async (pid) => { killed.push(pid); git.events.push(`kill:${pid}`); await systemProcessControl.killTree(pid); } },
 			runtime: () => ({ heartbeat: () => undefined, signal: undefined, previousDetails: () => undefined }),

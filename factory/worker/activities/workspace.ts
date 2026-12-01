@@ -39,12 +39,22 @@ export function workspaceActivities(deps: MachineDeps): {
 
 		// Key: branch@target. The branch is pushed to the repository's own publication remote, never forced; a repeat finds the remote
 		// branch at the local head and pushes nothing (publishBranch looks the remote up first). The target of the contract is the
-		// branch the work is meant for: it is part of the key and of the record, the push needs no more of it.
+		// branch the work is meant for: it is the base of the pull request that the GitHub command line opens after the push
+		// (pull-requests.ts looks the request up first, so a repeat opens no second one). A remote that is not on GitHub has no
+		// request this worker can open: the answer is then the branch address, and `created` says whether the push made the branch.
 		PublishArtifacts: defineActivity("PublishArtifacts", deps, async (input) => {
 			const entry = (await deps.ledger.byBranch(input.branch))[0];
 			if (entry === undefined) throw new ActivityError("ValidationError", `no worktree of this machine holds the branch ${input.branch}`);
 			const published = await deps.git.publish(entry.worktreePath, input.branch);
-			return { url: deps.branchUrl(entry.repoUrl, input.branch), created: published.created };
+			// The text of the request is the worker's own (ids the server gave), never a word the agent wrote.
+			const request = await deps.pullRequests.ensure({
+				repoUrl: entry.repoUrl,
+				branch: input.branch,
+				base: input.target,
+				title: `Agent Factory: ${input.branch}`,
+				body: `Opened by the Agent Factory worker of this machine.\n\nTask: ${entry.taskId}\nRun: ${entry.runId}\nBranch: ${input.branch} into ${input.target}\n`,
+			});
+			return request ?? { url: deps.branchUrl(entry.repoUrl, input.branch), created: published.created };
 		}),
 
 		// Key: the worktree path. Refuses (kept) when the worktree holds work that is not published; never removes the branch.

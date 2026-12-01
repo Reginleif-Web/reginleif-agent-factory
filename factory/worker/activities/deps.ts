@@ -6,6 +6,7 @@ import type { ProcessControl, ProcessTable } from "../../runner/identity.ts";
 import type { ExecutionFolder } from "../../runner/execution-folder.ts";
 import type { WorkerApi } from "../client.ts";
 import type { GatedGit, GitGate } from "../git-gate.ts";
+import type { PullRequests } from "../pull-requests.ts";
 import type { RecoveryPorts } from "../recovery.ts";
 import type { FactoryLayout, WorkerSettings } from "../settings.ts";
 import type { Ledger, ResultStore } from "../state.ts";
@@ -37,6 +38,8 @@ export interface MachineDeps {
 	readonly layout: FactoryLayout;
 	readonly api: WorkerApi;
 	readonly git: GatedGit;
+	/** The pull request of a published branch (the GitHub command line, never a repository's config). */
+	readonly pullRequests: PullRequests;
 	readonly gate: GitGate;
 	readonly ledger: Ledger;
 	readonly results: ResultStore;

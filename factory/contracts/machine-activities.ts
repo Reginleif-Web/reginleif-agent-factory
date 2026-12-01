@@ -85,6 +85,26 @@ export const AgentReport = z.strictObject({
 	findingAnswers: z.array(z.strictObject({ key: ref, answer: z.enum(["accepted", "disputed"]), scope: z.enum(["technical", "requirements"]), reason: z.string() })).optional(),
 });
 
+/**
+ * What the adapter measured of one run, as CollectResults hands it on (measurement package 11 reads it). `source` is always
+ * `estimated`: no provider's output format is verified yet (agent-adapters.md "Usage metrics per adapter"), so the worker
+ * labels every figure so whatever the adapter says. A figure the provider did not give is left out, never zero. Only the
+ * outcomes of a run the adapter looked at carry it; a run that never started has none.
+ */
+export const RunUsage = z.strictObject({
+	source: z.literal("estimated"),
+	provider: ref,
+	model: ref.nullable(),
+	startedAt: z.string().nullable(),
+	endedAt: z.string().nullable(),
+	wallSeconds: z.number().nonnegative().nullable(),
+	tokensIn: nonNegInt.optional(),
+	tokensOut: nonNegInt.optional(),
+	costEstimate: z.number().nonnegative().optional(),
+	priceTableVersion: ref.optional(),
+});
+export type RunUsageValue = z.infer<typeof RunUsage>;
+
 /** A finding of a reviewer run: `key` is stable within the review, `kind` decides whether it blocks (D25). */
 export const ReviewFinding = z.strictObject({ key: ref, kind: z.enum(["defect", "requirement_change", "suggestion"]), text: z.string() });
 
@@ -96,14 +116,14 @@ export const ReviewFinding = z.strictObject({ key: ref, kind: z.enum(["defect", 
  * unclear: the run ended and the worker cannot tell how; review and settled: the results of a reviewer run and of a settling reviewer run.
  */
 export const CollectOutcome = z.discriminatedUnion("status", [
-	z.strictObject({ status: z.literal("collected"), report: AgentReport }),
-	z.strictObject({ status: z.literal("schemaFinding"), findings: z.array(z.string()) }),
-	z.strictObject({ status: z.literal("died"), reason: z.string() }),
-	z.strictObject({ status: z.literal("limit"), waitSeconds: nonNegInt.nullable() }),
-	z.strictObject({ status: z.literal("question"), question: ref, inquiryId: ref, tokenId: ref, sessionRef: ref }),
-	z.strictObject({ status: z.literal("unclear"), reason: z.string() }),
-	z.strictObject({ status: z.literal("review"), verdict: z.enum(["pass", "fail", "inconclusive"]), findings: z.array(ReviewFinding) }),
-	z.strictObject({ status: z.literal("settled"), outcomes: z.array(z.strictObject({ key: ref, outcome: z.enum(["confirmed", "dismissed"]), reason: z.string() })) }),
+	z.strictObject({ status: z.literal("collected"), report: AgentReport, usage: RunUsage.optional() }),
+	z.strictObject({ status: z.literal("schemaFinding"), findings: z.array(z.string()), usage: RunUsage.optional() }),
+	z.strictObject({ status: z.literal("died"), reason: z.string(), usage: RunUsage.optional() }),
+	z.strictObject({ status: z.literal("limit"), waitSeconds: nonNegInt.nullable(), usage: RunUsage.optional() }),
+	z.strictObject({ status: z.literal("question"), question: ref, inquiryId: ref, tokenId: ref, sessionRef: ref, usage: RunUsage.optional() }),
+	z.strictObject({ status: z.literal("unclear"), reason: z.string(), usage: RunUsage.optional() }),
+	z.strictObject({ status: z.literal("review"), verdict: z.enum(["pass", "fail", "inconclusive"]), findings: z.array(ReviewFinding), usage: RunUsage.optional() }),
+	z.strictObject({ status: z.literal("settled"), outcomes: z.array(z.strictObject({ key: ref, outcome: z.enum(["confirmed", "dismissed"]), reason: z.string() })), usage: RunUsage.optional() }),
 ]);
 export type CollectOutcomeValue = z.infer<typeof CollectOutcome>;
 
@@ -242,6 +262,9 @@ export const SAMPLE_INPUTS: { readonly [K in MachineActivityName]: ActivityInput
 	ReconcileMachine: { contractVersion: CONTRACT_VERSION },
 };
 
+/** The usage of a sample run (small test values, no real measurement): the figures a fake's CollectResults carries. */
+export const SAMPLE_USAGE: RunUsageValue = { source: "estimated", provider: "test", model: "test-model", startedAt: null, endedAt: null, wallSeconds: 60, tokensIn: 1000, tokensOut: 200 };
+
 /** A valid output per machine activity: what a fake returns when a test scripts no behavior. */
 export const SAMPLE_OUTPUTS: { readonly [K in MachineActivityName]: ActivityOutput<K> } = {
 	PrepareWorkspace: { worktreePath: "/work/exec-1", baseCommit: "abc123" },
@@ -249,7 +272,7 @@ export const SAMPLE_OUTPUTS: { readonly [K in MachineActivityName]: ActivityOutp
 	StartAgentExecution: { launchId: "launch-1" },
 	MonitorExecution: { state: "running", logOffset: 0 },
 	StopExecution: { confirmed: true },
-	CollectResults: { status: "collected", report: { actions: [], changedFiles: [], commits: [], testResults: [], artifacts: [], problems: [], uncheckedScenarios: [], requirementDeviations: [], finalStatus: "done" } },
+	CollectResults: { status: "collected", report: { actions: [], changedFiles: [], commits: [], testResults: [], artifacts: [], problems: [], uncheckedScenarios: [], requirementDeviations: [], finalStatus: "done" }, usage: SAMPLE_USAGE },
 	UploadResults: { uploadedHash: "sha256-a" },
 	RunAutomatedChecks: { checkId: "unit", status: "passed", exitCode: 0, logRef: "log-1" },
 	PublishArtifacts: { url: "https://example.invalid/pr/1", created: true },

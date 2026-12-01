@@ -1,4 +1,4 @@
-import { CollectOutcome, SAMPLE_OUTPUTS, type CollectOutcomeValue } from "../../contracts/machine-activities.ts";
+import { CollectOutcome, SAMPLE_OUTPUTS, SAMPLE_USAGE, type CollectOutcomeValue } from "../../contracts/machine-activities.ts";
 
 /**
  * Sample CollectResults outcomes for the scripted fake: one helper per typed outcome of the machine run contract (contract 2).
@@ -9,11 +9,12 @@ type Report = Collected["report"];
 type Finding = Extract<CollectOutcomeValue, { status: "review" }>["findings"][number];
 type SettledOutcome = Extract<CollectOutcomeValue, { status: "settled" }>["outcomes"][number];
 
-const checked = (value: CollectOutcomeValue): CollectOutcomeValue => CollectOutcome.parse(value);
+// Every outcome of a run the adapter looked at carries its usage (the contract's `usage`, always `estimated`), as the activity returns it.
+const checked = (value: CollectOutcomeValue): CollectOutcomeValue => CollectOutcome.parse({ usage: SAMPLE_USAGE, ...value });
 
 /** A finished run's report; `over` changes single report fields (finalStatus, findingAnswers). */
 export const collected = (over: Partial<Report> = {}): CollectOutcomeValue =>
-	checked({ status: "collected", report: { ...(SAMPLE_OUTPUTS.CollectResults as Collected).report, ...over } });
+	checked({ status: "collected", report: { ...(SAMPLE_OUTPUTS.CollectResults as Collected).report, ...over }, usage: SAMPLE_USAGE });
 
 /** A finished planner run (role `plan`): a collected report whose `proposals` are the decomposition (none: the task is ready as it is). */
 export const planned = (proposals: NonNullable<Report["proposals"]> = []): CollectOutcomeValue => collected({ finalStatus: "done", proposals });

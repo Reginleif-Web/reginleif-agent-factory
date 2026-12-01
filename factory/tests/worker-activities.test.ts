@@ -52,7 +52,7 @@ describe("the activities in order, with the keys of the contract", () => {
 		const check = (await acts.RunAutomatedChecks(inputs.RunAutomatedChecks)) as { status: string; exitCode: number };
 		assert.equal(check.status, "passed");
 		assert.equal(check.exitCode, 0);
-		assert.deepEqual(await acts.PublishArtifacts(inputs.PublishArtifacts), { url: "https://example.invalid/owner/repo/tree/task/exec-all", created: true });
+		assert.deepEqual(await acts.PublishArtifacts(inputs.PublishArtifacts), { url: "https://example.invalid/owner/repo/pull/1", created: true });
 		assert.deepEqual(await acts.CleanupWorkspace(inputs.CleanupWorkspace), { status: "removed" });
 		assert.deepEqual(await acts.ReconcileMachine({ contractVersion: V }), { registered: true });
 

@@ -19,6 +19,26 @@ export const CREDENTIAL_CERTIFICATE = "worker-certificate";
 export const CREDENTIAL_KEY = "worker-key";
 export const gitCredentialName = (host: string): string => `git:${host.toLowerCase()}`;
 
+/**
+ * The Git credential `git:<host>` of a remote address: `{"username": ..., "secret": ...}`. Null when the address has no host (a
+ * local path, an scp-style address) or the store holds none: the remote needs no credential the worker has.
+ */
+export async function readGitCredential(store: CredentialStore, remoteUrl: string): Promise<{ readonly username: string; readonly secret: string } | null> {
+	let host: string;
+	try {
+		host = new URL(remoteUrl).host;
+	} catch {
+		return null;
+	}
+	const stored = await store.read(gitCredentialName(host));
+	if (stored === null) return null;
+	const parsed: unknown = JSON.parse(stored);
+	const username = (parsed as { username?: unknown } | null)?.username;
+	const secret = (parsed as { secret?: unknown } | null)?.secret;
+	if (typeof username !== "string" || typeof secret !== "string") throw new Error(`the Git credential for ${host} is not {username, secret}`);
+	return { username, secret };
+}
+
 /** A credential holds at most 2560 bytes (CRED_MAX_CREDENTIAL_BLOB_SIZE); a certificate and an ECDSA key are far below it. */
 export const MAX_SECRET_BYTES = 2560;
 

@@ -7,6 +7,10 @@
 //   - over (exit file, or died): its unit leader is killed by identity and found gone (`ensureUnitDead`).
 // A run that is still alive, a state that cannot be read, or a kill that did not take refuses the call. The lock is also
 // taken by `StartAgentExecution`, so no run can start on the worktree between the check and the call.
+// The gate covers the worktree it is given and nothing else: the repository's config, hooks folder and attributes are shared by
+// every worktree, and an agent alive in another task's worktree can rewrite them in the same window. That is closed by the
+// invocation itself (worker/git/hardening.ts: inert settings on every call, no repository config for a remote call), not by
+// waiting for every agent of the repository, so tasks of one repository do not block each other.
 import type { Baseline, Changes, PublishResult, WorktreeInfo } from "./git/index.ts";
 import { decide, endUnit, type RecoveryPorts, type Waiter } from "./recovery.ts";
 import type { Ledger, WorktreeEntry } from "./state.ts";

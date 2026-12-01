@@ -1,6 +1,7 @@
 // Private repositories only (the owner's decision; agent-adapters.md, "Open, decided in its phase", row "Codex login": one
 // `auth.json` must not be used for public repositories). The adapter refuses to start a Codex run in a worktree whose
 // repository is not known to be private. Fail closed: what cannot be read is `unknown`, and `unknown` refuses like `public`.
+import { inertGitArgs } from "../../lib/git-inert.ts";
 import type { CommandRunner } from "../api.ts";
 import { hostOfReference } from "../claude/network.ts";
 
@@ -31,6 +32,12 @@ export function githubRepository(address: string): { owner: string; repo: string
 	return match === null ? null : { owner: match[1] ?? "", repo: match[2] ?? "" };
 }
 
+/**
+ * `git remote -v` in the worktree, with the inert settings of every Git the worker starts (lib/git-inert.ts): this call reads the
+ * repository's shared config while other runs of the repository may be alive, and a key such as `pager.remote` names a program.
+ */
+export const REMOTES_ARGS: readonly string[] = [...inertGitArgs(), "remote", "-v"];
+
 /** The addresses of the remotes of a repository, from `git remote -v` (each once). */
 export function remoteAddresses(output: string): string[] {
 	const found = new Set<string>();
@@ -49,7 +56,7 @@ export function remoteAddresses(output: string): string[] {
 export function createGitHubVisibility(deps: { readonly commands: CommandRunner; readonly gitPath: string; readonly ghPath: string | null }): RepositoryVisibility {
 	return {
 		check: async (worktreePath) => {
-			const remotes = await deps.commands.run(deps.gitPath, ["remote", "-v"], { cwd: worktreePath, timeoutMs: 15_000 });
+			const remotes = await deps.commands.run(deps.gitPath, REMOTES_ARGS, { cwd: worktreePath, timeoutMs: 15_000 });
 			if (remotes.code !== 0) return { visibility: "unknown", detail: `git remote -v exited with ${remotes.code}` };
 			const addresses = remoteAddresses(remotes.stdout);
 			if (addresses.length === 0) return { visibility: "private", detail: "the repository has no remote" };

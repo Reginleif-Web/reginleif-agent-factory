@@ -2,13 +2,33 @@
 // the machine"). The provider adapter does the provider's work; these activities add what the worker owes on top of it: the
 // lookup table before any start (a repeated start never launches a second agent), the ledger, the Git rule (the unit of a run
 // is dead and verified before Git is called in its worktree) and the recomputation of changed files and commits from Git.
-import { AdapterError, type AgentAdapter } from "../../adapters/api.ts";
-import { ActivityError, AgentReport, MACHINE_CONTRACTS, type ActivityHeartbeat } from "../../contracts/machine-activities.ts";
+import { AdapterError, type AgentAdapter, type UsageReport } from "../../adapters/api.ts";
+import { ActivityError, AgentReport, MACHINE_CONTRACTS, type ActivityHeartbeat, type RunUsageValue } from "../../contracts/machine-activities.ts";
 import { decide } from "../recovery.ts";
 import type { WorktreeEntry } from "../state.ts";
 import { syncAgentRecord } from "../agent-records.ts";
 import { defineActivity, type ActivityFn } from "./wrap.ts";
 import type { MachineDeps } from "./deps.ts";
+
+/**
+ * The adapter's usage as the contract carries it. The label is always `estimated`, whatever the adapter says: no provider's
+ * output format is verified yet, so a figure must not be read as a measurement (agent-adapters.md "Usage metrics per adapter").
+ * A figure the adapter left out stays out.
+ */
+export function estimatedUsage(usage: UsageReport): RunUsageValue {
+	return {
+		source: "estimated",
+		provider: usage.provider,
+		model: usage.model,
+		startedAt: usage.startedAt,
+		endedAt: usage.endedAt,
+		wallSeconds: usage.wallSeconds,
+		...(usage.tokensIn === undefined ? {} : { tokensIn: usage.tokensIn }),
+		...(usage.tokensOut === undefined ? {} : { tokensOut: usage.tokensOut }),
+		...(usage.costEstimate === undefined ? {} : { costEstimate: usage.costEstimate }),
+		...(usage.priceTableVersion === undefined ? {} : { priceTableVersion: usage.priceTableVersion }),
+	};
+}
 
 export function executionActivities(deps: MachineDeps): {
 	StartAgentExecution: ActivityFn<"StartAgentExecution">;
@@ -124,14 +144,15 @@ export function executionActivities(deps: MachineDeps): {
 			// The run is over (finished or died). Its unit is killed and verified before anything reads the worktree (the Git rule).
 			await deps.gate.guarded(entry.worktreePath, async () => undefined);
 			const collected = await adapter.collectResult(input.executionId);
-			if (collected.outcome.status !== "collected") return collected.outcome;
+			const usage = estimatedUsage(collected.usage);
+			if (collected.outcome.status !== "collected") return { ...collected.outcome, usage };
 			const changes = await deps.git.changes(entry.worktreePath, entry.baseline);
 			const report = AgentReport.parse({
 				...collected.outcome.report,
 				changedFiles: [...changes.changedFiles],
 				commits: changes.commits.map((commit) => ({ hash: commit.sha, subject: commit.subject })),
 			});
-			return { status: "collected" as const, report };
+			return { status: "collected" as const, report, usage };
 		}),
 	};
 }

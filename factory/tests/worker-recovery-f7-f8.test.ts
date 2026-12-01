@@ -121,7 +121,7 @@ describe("F8: the machine reboots (every process of the run is gone, nothing wro
 		const counts = await recoverExecutions(restarted, noLog);
 		assert.equal(counts.died, 1);
 		assert.equal(((await acts.MonitorExecution(input(id).monitor)) as { state: string }).state, "lost");
-		assert.deepEqual(await acts.CollectResults(input(id).collect), { status: "died", reason: "the runner is gone" });
+		assert.deepEqual(await acts.CollectResults(input(id).collect), { status: "died", reason: "the runner is gone", usage: { source: "estimated", provider: "test", model: null, startedAt: null, endedAt: null, wallSeconds: null } });
 		const again = (await acts.StartAgentExecution(input(id).start(worktreePath))) as { launchId: string };
 		assert.equal(again.launchId, launchId);
 		assert.equal(world.launcher.launchesOf(id), 1, "a died run is not started again under the same execution id");

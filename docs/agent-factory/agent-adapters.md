@@ -105,6 +105,9 @@ Stored per execution: `provider`, `model`, `startedAt`, `endedAt`, `wallSeconds`
 In `task_runs.usage_metrics` the result maps to three keys: tokens in to `tokens_in`, tokens out to `tokens_out`,
 `costEstimate` to `cost_estimate` (a number in the currency of the policy's `max_cost`). An adapter that does not report
 a number leaves its key out; the run is then unmeasured for budgets (database.md, `CreateChildTasks`), never zero.
+`CollectResults` carries the adapter's figures to the server in the `usage` field of every outcome of a run the adapter
+looked at (contract `RunUsage`); until a provider's output format is verified in a live run, the worker labels every figure
+`estimated`, whatever the adapter reports. A run that never started has no `usage`.
 - Claude: wall time and token counts from the result event of the stream (field names to be checked in S3); cost is an
   estimate from the price table setting.
 - Codex: wall time from `state.json`; tokens from the events where present (unversioned, to be checked); cost estimate.
@@ -152,7 +155,11 @@ answers with `allow_agent` or fixes the cause; a review with no other provider w
 - Never `reset --hard`, never delete a branch, never force-push. `CleanupWorkspace` refuses if the worktree has unpublished
   commits or uncommitted changes and says which; removal of such a worktree is an owner command.
 - Push and pull request creation run on the machine by the owner's decision, after the remote branch and request are
-  looked up by key (spec 5.5, `external`).
+  looked up by key (spec 5.5, `external`). The push goes through the hardened Git, which reads no repository config for a
+  remote call (security.md T18); the pull request of a GitHub remote is opened by the GitHub command line (`ghPath` in the
+  machine settings) with the worker's own token for that one call, against the `target` of `PublishArtifacts`, with a text
+  the worker wrote. A remote that is not on GitHub has no pull request the worker can open; the branch address is then the
+  answer.
 
 ## GPU queue (D12)
 
