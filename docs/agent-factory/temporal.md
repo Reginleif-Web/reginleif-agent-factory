@@ -128,7 +128,13 @@ chief engineer's retry finds it free after the reset. The owner is not notified 
 
 Every run is recorded by `RecordRun` (by execution id, so a replay writes it once) with its status and error code and,
 from the call that assigns it, the machine (`task_runs.worker_id`, the `workers` row the routing chose; written once, never
-moved); a review or settling run is recorded with the row role `reviewer` and no attempt number (the machine role `review`
+moved); `started_at` is the first call that is not `created` and `finished_at` the first call that ends the run (`finished`,
+`failed`, `died`, `cancelled`; `unclear` is not an end), because the readers that ask whether a run is live test `finished_at`.
+The worktree is recorded the same way: after `PrepareWorkspace` returns, the workflow names its result (repository, base
+commit, path) in a `RecordRun` call before the agent starts, and `RecordRun` writes the `workspaces` row (the machine of the
+run's worker, the branch of the run's role, state `prepared`) and `task_runs.workspace_id`; the row is `done` when the run
+ends and `cleaned` or `kept` after a cleanup order. A run that has no machine on record has no worktree row and the call fails.
+A review or settling run is recorded with the row role `reviewer` and no attempt number (the machine role `review`
 or `settle`, kept in the `side_run_started` event, tells the two apart). `RecordReview` writes the review row, the finding
 answers and the settling outcomes. `ChooseBlockHandler` decides the owner notice of a block (owner-handled kinds raise one
 `task_blocked` notice; chief-engineer kinds raise none). It is the only source of a block's handler in the workflow (the default handler in
