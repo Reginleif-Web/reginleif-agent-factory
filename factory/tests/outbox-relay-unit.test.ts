@@ -160,12 +160,14 @@ describe("outbox relay routing", () => {
 		assert.equal(store.rows.get("c1")!.state, "done");
 	});
 
-	it("closes notify rows as done and fails an unknown kind", async () => {
+	it("closes a notify row as done once its notice is raised, fails a notify row without an order, and fails an unknown kind", async () => {
 		const { store, temporal, relay } = setup();
-		store.addRow("n1", "notify", {});
+		store.addRow("n1", "notify", { payload: { event: "stop_all", dedup_key: "stop_all:a1" } });
+		store.addRow("n2", "notify", {});
 		store.addRow("u1", "mystery", {});
 		await relay.pressOnce();
 		assert.equal(store.rows.get("n1")!.state, "done");
+		assert.equal(store.rows.get("n2")!.state, "failed", "a notify row that names no notice is never closed silently");
 		assert.equal(store.rows.get("u1")!.state, "failed");
 		assert.deepEqual(temporal.log, []);
 	});
@@ -261,9 +263,9 @@ describe("outbox relay failure and lease", () => {
 		const store = fakeStore();
 		const sleeps: number[] = [];
 		const controller = new AbortController();
-		const timers: RelayTimers = { every: () => () => undefined, sleep: async (ms) => { sleeps.push(ms); store.addRow(`late${sleeps.length}`, "notify", {}); if (sleeps.length === 2) controller.abort(); } };
+		const timers: RelayTimers = { every: () => () => undefined, sleep: async (ms) => { sleeps.push(ms); store.addRow(`late${sleeps.length}`, "notify", { payload: { event: "stop_all", dedup_key: `late${sleeps.length}` } }); if (sleeps.length === 2) controller.abort(); } };
 		const relay = createOutboxRelay({ repo: store.repo, workflows: fakeTemporal().client, owner: "a", timers });
-		store.addRow("first", "notify", {});
+		store.addRow("first", "notify", { payload: { event: "stop_all", dedup_key: "first" } });
 		await relay.run(controller.signal, 250);
 		assert.deepEqual(sleeps, [250, 250]);
 		assert.equal(store.rows.get("first")!.state, "done");

@@ -377,6 +377,11 @@ test('stop-all binds both presses and transactionally suspends runs and rights, 
   const stops = (await repo.outbox.listPending()).filter(row => row.kind === 'stop_run');
   assert.deepEqual(stops.filter(row => (row.payload as { run_id: string }).run_id === runId).map(row => row.payload), [{ run_id: runId, execution_id: executionId }]);
   assert.equal((await admin`SELECT id FROM audit_log WHERE id = ${suspension!.auditId} AND actor_id = ${ownerId}`).length, 1);
+  // The owner sees the stop: one audit row of the whole stop and one notify order in the same transaction (a replayed key writes none more).
+  const [stopAudit] = await admin<{ id: string }[]>`SELECT id FROM audit_log WHERE action = 'system.stop_all' AND target_type = 'system' AND outcome = 'ok' ORDER BY seq DESC LIMIT 1`;
+  const orders = (await repo.outbox.listPending()).filter(row => row.kind === 'notify' && (row.payload as { event?: string }).event === 'stop_all');
+  assert.equal(orders.length, 1);
+  assert.equal((orders[0]!.payload as { dedup_key: string }).dedup_key, `stop_all:${stopAudit!.id}`);
 });
 
 async function openEvents(path: string, lastEventId?: string) {

@@ -295,7 +295,7 @@ agent (all configurations of the same agent, not only the run of the event; each
 a right a running process cannot lose, the Codex sandbox, dies with it) and the notice to the owner. No new run of the
 agent starts until the restore. No token of an agent can write any of it. The incident record comes in phase 8 and is attached by
 `incidents.suspension_id`; until then the audit row is the record. The owner's `POST /system/stop-all` writes the same
-rows with the reason `owner_stop` for every agent with a run or a grant.
+rows with the reason `owner_stop` for every agent with a run or a grant, the audit rows `system.stop_all` and a `notify` outbox row, from which the relay raises the notice `stop_all`. The critical reaction's `notify` row raises the notice `critical_reaction` the same way (database.md, Notifications).
 
 ### Personnel
 

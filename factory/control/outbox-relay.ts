@@ -7,6 +7,7 @@ import type { notificationRepo } from "../db/repo/client.ts";
 import type { OutboxRepository, DecisionRepository } from "../db/repo/decisions.ts";
 import type { SettingsReader } from "../db/repo/settings.ts";
 import type { TaskRepository } from "../db/repo/tasks.ts";
+import { readNotifyOrder, type NotifyEvent } from "./notify-effect.ts";
 import type { WorkflowClient } from "./workflow-client.ts";
 
 export const RELAY_SETTING_KEYS = ["relay.leaseSeconds", "relay.retrySeconds", "relay.maxAttempts", "relay.retryMaxSeconds"] as const;
@@ -144,7 +145,7 @@ export const createOutboxRelay = (options: RelayOptions) => {
 	};
 
 	// One open notice per dedup key (`notifications_open_dedup`): the unique violation of a second insert only means "already raised".
-	const notice = async (taskId: string | null, eventType: "retry_limit_exceeded" | "decision_refused", dedupKey: string): Promise<void> => {
+	const notice = async (taskId: string | null, eventType: "retry_limit_exceeded" | "decision_refused" | NotifyEvent, dedupKey: string): Promise<void> => {
 		const at = clock();
 		try {
 			await repo.notifications.create({ id: randomUUID(), taskId, eventType, state: "open", dedupKey, occurrences: 1, firstRaisedAt: at, lastRaisedAt: at });
@@ -211,6 +212,15 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		return { end: "done" }; // the activity returned: nothing is left to confirm
 	};
 
+	// An emergency action the factory took (critical reaction, stop-all) reaches the owner as a notice; the notifier reads `notifications`
+	// itself. The notice is the effect: a repeated delivery meets the open dedup key and writes nothing more.
+	const notify = async (row: Row): Promise<Verdict> => {
+		const order = readNotifyOrder(row.payload);
+		if (typeof order === "string") return { end: "failed", error: order };
+		await notice(row.taskId, order.eventType, order.dedupKey);
+		return { end: "done" };
+	};
+
 	const route = async (row: Row): Promise<Verdict> => {
 		switch (row.kind) {
 			case "start_workflow": return startWorkflow(row);
@@ -218,7 +228,7 @@ export const createOutboxRelay = (options: RelayOptions) => {
 			case "wake": return wake(row);
 			case "stop_run": return effect("stopRun")(row);
 			case "cleanup": return effect("cleanup")(row);
-			case "notify": return { end: "done" }; // decided: the notifier reads notifications itself; the outbox row is only closed.
+			case "notify": return notify(row);
 			default: return { end: "failed", error: `unknown kind ${String(row.kind)}` };
 		}
 	};
