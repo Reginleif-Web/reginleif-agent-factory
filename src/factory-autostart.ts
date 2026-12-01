@@ -45,7 +45,8 @@ export const unitText = (executable: string, cli: string): string => [
 
 const unitPath = (runtime: RuntimePorts): string => joinPath(runtime.home, ".config", "systemd", "user", AUTOSTART_UNIT_NAME);
 
-const cliPath = async (runtime: RuntimePorts): Promise<string | null> => {
+// The Rig CLI entry of the repository this Rig runs from; the launcher, the unit and the supervisor all start `raf` through it.
+export const cliPath = async (runtime: RuntimePorts): Promise<string | null> => {
 	const state = await readState(runtime.fs, runtime.dataRoot, messagesFor(runtime.language));
 	return state.ok ? runtime.resolvePath(state.value.paths.repo, "src", "cli.ts") : null;
 };

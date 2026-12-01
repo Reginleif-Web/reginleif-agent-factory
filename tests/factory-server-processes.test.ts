@@ -53,7 +53,7 @@ describe("a machine that is not a server", () => {
 		const world = await installedWorld(false);
 		await startExecutor(world.runtime);
 		const status = await executorStatus(world.runtime);
-		expect(status.ok && Object.keys(status.value as Record<string, unknown>).sort()).toEqual(["autostart", "executions", "executor", "release", "restartNeeded"]);
+		expect(status.ok && Object.keys(status.value as Record<string, unknown>).sort()).toEqual(["autostart", "executions", "executor", "release", "restartNeeded", "role", "supervisor"]);
 		expect(await stopExecutor(world.runtime, false, nothing)).toEqual({ ok: true, value: { wasRunning: true, stopped: true, agentsLeft: 0, agentsKilled: 0 } });
 	});
 

@@ -18,6 +18,9 @@ export const API_PID = 4343;
 export const API_CREATED = "api-created-1";
 export const CONTROL_PID = 4444;
 export const CONTROL_CREATED = "control-created-1";
+// The supervisor `raf factory start` leaves running (`raf factory supervise`); the fake spawn tells it from the processes by its command.
+export const SUPERVISOR_PID = 4545;
+export const SUPERVISOR_CREATED = "supervisor-created-1";
 export const SECRETS_DIR = "/home/test/secrets";
 export const AGENT_PID = 5151;
 export const AGENT_CREATED = "agent-created-1";
@@ -56,6 +59,8 @@ export type FactoryWorld = {
 	setNpmFails: (fails: boolean) => void;
 	// When true every process ends once it sees its `<name>.stop` (the contract); when false they ignore the stop file.
 	setWorkerHonoursStop: (honours: boolean) => void;
+	// When false the supervisor fake does not end by itself at its stop file: a test that runs the real supervisor loop ends it from its own result.
+	setSupervisorHonoursStop: (honours: boolean) => void;
 	// Makes this machine a server: writes `server.json` with these contents (default: the secrets folder and one setting) and the two secret files.
 	makeServer: (config?: Record<string, unknown>) => void;
 	// Scheduled tasks and enabled systemd units the scripted schtasks / systemctl know about.
@@ -90,6 +95,7 @@ export const createFactoryWorld = (platform: RuntimePorts["platform"] = "linux",
 	let node = NODE_VERSION;
 	let npmFails = false;
 	let honoursStop = true;
+	let supervisorHonoursStop = true;
 
 	const output = (stdout: string, exitCode: number = SUCCESS, stderr = "") => ok({ stdout, stderr, exitCode });
 	const run = async (command: string, args: readonly string[], runOptions?: ProcessOptions) => {
@@ -130,7 +136,7 @@ export const createFactoryWorld = (platform: RuntimePorts["platform"] = "linux",
 				spawned.push([...command]);
 				spawnedEnvironment.push(options?.environment);
 				const entry = command[1] ?? "";
-				const [pid, created] = entry.endsWith("/api/main.ts") ? [API_PID, API_CREATED] : entry.endsWith("/control/main.ts") ? [CONTROL_PID, CONTROL_CREATED] : [WORKER_PID, WORKER_CREATED];
+				const [pid, created] = command[3] === "supervise" ? [SUPERVISOR_PID, SUPERVISOR_CREATED] : entry.endsWith("/api/main.ts") ? [API_PID, API_CREATED] : entry.endsWith("/control/main.ts") ? [CONTROL_PID, CONTROL_CREATED] : [WORKER_PID, WORKER_CREATED];
 				table.set(pid, created);
 				return ok({ exited: false, exitCode: null, stderr: "", pid });
 			},
@@ -143,7 +149,7 @@ export const createFactoryWorld = (platform: RuntimePorts["platform"] = "linux",
 			// A worker that honours the contract ends once the stop file is there; the sleep is the point where it notices.
 			sleep: async (milliseconds) => {
 				if (honoursStop) {
-					for (const [name, pid] of [["executor", WORKER_PID], ["api", API_PID], ["control", CONTROL_PID]] as const) if (harness.fs.files.has(`${WORLD_ROOT}/${name}.stop`)) table.delete(pid);
+					for (const [name, pid] of [["executor", WORKER_PID], ["api", API_PID], ["control", CONTROL_PID], ["supervisor", SUPERVISOR_PID]] as const) if (name !== "supervisor" || supervisorHonoursStop) if (harness.fs.files.has(`${WORLD_ROOT}/${name}.stop`)) table.delete(pid);
 				}
 				await harness.runtime.clock.sleep(milliseconds);
 			},
@@ -167,6 +173,7 @@ export const createFactoryWorld = (platform: RuntimePorts["platform"] = "linux",
 		setNode: (text) => { node = text; },
 		setNpmFails: (fails) => { npmFails = fails; },
 		setWorkerHonoursStop: (honours) => { honoursStop = honours; },
+		setSupervisorHonoursStop: (honours) => { supervisorHonoursStop = honours; },
 		tasks,
 		units,
 		addAgent: (id, pid = AGENT_PID, created = AGENT_CREATED) => {

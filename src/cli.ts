@@ -13,7 +13,8 @@ import { installRig } from "./commands/install.js";
 import { setLanguage, showLanguage } from "./commands/language.js";
 import { createRealRuntime, readRealLanguage } from "./commands/real-runtime.js";
 import { readStatus } from "./commands/status.js";
-import { FACTORY_FLAGS, isFactoryAction, runFactoryCommand, type FactoryAction } from "./commands/factory.js";
+import { factoryArgumentsValid, isFactoryAction, runFactoryCommand, type FactoryAction } from "./commands/factory.js";
+import { superviseFactory } from "./factory-supervisor.js";
 import { runRegistryCommand, type RegistryAction } from "./commands/registry.js";
 import { isSessionCommand, runSessionCommand } from "./commands/session.js";
 import { runExecCommand } from "./commands/exec.js";
@@ -60,7 +61,7 @@ const USAGE: string[] = [
 	"raf exec status <id> [--from <byte offset> [--wait <ms>]]",
 	"raf exec stop <id>",
 	"raf exec list",
-	"raf factory install [--rollback] [--no-autostart]",
+	"raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <path> [--env AF_NAME=value ...] | --no-server]",
 	"raf factory start",
 	"raf factory stop [--kill-agents]",
 	"raf factory status",
@@ -120,9 +121,8 @@ export const parseCommand = (args: string[]): ParsedCommand => {
 		return { ok: true, command: { name: "factory-registry", action: rest[1] as RegistryAction, args: rest.slice(2) } };
 	}
 	if (head === "factory" && isFactoryAction(rest[0])) {
-		const flags = FACTORY_FLAGS[rest[0]];
 		const args = rest.slice(1);
-		return args.every((argument) => flags.includes(argument)) && new Set(args).size === args.length
+		return factoryArgumentsValid(rest[0], args)
 			? { ok: true, command: { name: "factory", action: rest[0], args } }
 			: { ok: false, error: (messages) => messages.factory.usage() };
 	}
@@ -286,6 +286,8 @@ const execute = async (command: Command, context: CommandContext): Promise<Comma
 		case "exec":
 			return { kind: "json", result: await runExecCommand(runtime, command.subcommand, command.args) };
 		case "factory":
+			// The supervisor `raf factory start` leaves running: it ends by its stop file and prints nothing.
+			if (command.action === "supervise") return { kind: "internal", exitCode: await superviseFactory(runtime) };
 			return { kind: "json", result: await runFactoryCommand(runtime, command, context.writeProgress) };
 		case "factory-registry":
 			return { kind: "json", result: await runRegistryCommand(runtime, command) };
