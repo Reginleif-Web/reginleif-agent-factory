@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { AdapterError, type AgentAdapter } from "../../adapters/api.ts";
 import type { Repo } from "../../db/repo/index.ts";
 import { taskRuns } from "../../db/schema/runs.ts";
+import { adapterCannotRun, raiseEngineerAdapterNotice, resolveEngineerAdapterNotice } from "./engineer-notice.ts";
 import { RecordRun } from "./record-run.ts";
 import { CHIEF_ENGINEER_AGENT_KEY, engineerAvailable, rowId } from "./run-outcomes.ts";
 
@@ -12,7 +13,8 @@ import { CHIEF_ENGINEER_AGENT_KEY, engineerAvailable, rowId } from "./run-outcom
 // for the model: each call does one bounded piece and is repeated by its caller with the same key until the run has an answer. Every
 // step is idempotent by the key: the run has an execution id derived from the key and the attempt, so a repeat never starts a second
 // run; an engineer that cannot answer (unassigned, over its limit, suspended, run lost, unusable output) leaves the work open and
-// tells nobody (G13, G14).
+// tells nobody (G13, G14). The one exception is an adapter that cannot run at all: that is the owner's to fix, so it is told once
+// (engineer-notice.ts) and the run stays `starting` instead of one failed run row per round.
 
 export type WaitReason = "engineer_unavailable" | "engineer_not_configured" | "run_lost" | "engineer_limit" | "run_failed" | "unusable_answer" | "adapter_error";
 
@@ -82,8 +84,12 @@ export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 		RecordRun(db, { taskId: runRow.taskId, executionId, role: "chief_engineer", participant: "chief_engineer", agentId, attemptNumber: null, status, ...extra }, now);
 
 	const adapter = wiring.adapter;
+	let starting = true;
 	try {
 		await adapter.start({ executionId, role: "plan", agentId, worktreePath: wiring.scratchDir(executionId), prompt: await spec.prompt(), model: wiring.model, rights: [], maxSeconds: wiring.maxSeconds });
+		starting = false;
+		// The adapter ran: an outage notice of an earlier refusal is over.
+		await resolveEngineerAdapterNotice(db, now);
 		const status = await adapter.getStatus(executionId);
 		if (status.state === "starting" || status.state === "running") {
 			await record("running");
@@ -110,6 +116,13 @@ export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 		};
 	} catch (error) {
 		if (!(error instanceof AdapterError)) throw error;
+		// An adapter that refuses to start for a reason that repeating will not change is the owner's to fix: the owner is told once
+		// (engineer-notice.ts) instead of the work waiting silently. The run stays `starting` and is started again with the same execution id
+		// by the next call, so a refusal that lasts for hours makes one run row, not one every round.
+		if (starting && adapterCannotRun(error.code)) {
+			await raiseEngineerAdapterNotice(db, now);
+			return { kind: "waiting", reason: "adapter_error" };
+		}
 		await record("failed", { errorCode: error.code });
 		return { kind: "waiting", reason: "adapter_error" };
 	}

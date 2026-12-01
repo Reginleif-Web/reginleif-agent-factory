@@ -238,6 +238,15 @@ agents; only then does Rig fall back to killing the worker's process tree (Windo
 `factory-killing`) before killing exactly those, and plain `stop` leaves them running. The worker never takes `rig.lock`
 and never writes `state.json`.
 
+The same contract covers the server's two processes on a machine with `<root>/server.json` (`R/src/factory-server.ts`,
+deployment.md "Server processes on this machine"): `node <release>/factory/api/main.ts --factory-root <root>` and
+`node <release>/factory/control/main.ts --release-dir <release> --factory-root <root>`, started in the order API, Control Worker,
+worker, with `AF_SECRETS_DIR` and the `env` of `server.json` in their environment and nothing secret. Each has `<name>.json`,
+`<name>.stop` and `<name>.stderr` under the root (`F/deploy/process-contract.ts` names them; `tests/factory-process-contract.test.ts`
+compares them with `R/src/factory-release.ts`) and polls its stop file every second. The factory root is given to all three by
+the one layout of Rig; no process reads it from a variable. The Control Worker reads `<root>/worker.json` too: its `claude` block
+is how the chief engineer's Claude adapter runs on this machine (`F/control/engineer-wiring.ts`, `F/worker/claude-wiring.ts`).
+
 Rig changes (the `factory` feature is always on; its hooks are silent while the factory is not configured): `R/features/factory/feature.json`; `R/src` command union, parser,
 usage, dispatch for `raf factory install|start|stop|status|diagnose` (the five places in `cli.ts` that a new command
 touches), the `api-output` fixture, and the messages in `messages.ts` and `messages-ru.ts`; the repository scans

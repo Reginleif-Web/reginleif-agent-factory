@@ -156,7 +156,8 @@ The API is one process, `factory/api/main.ts`. It needs the stack healthy and th
 
 `$env:AF_SECRETS_DIR = $secrets; npm run start`
 
-The same from the repository root: `$env:AF_SECRETS_DIR = $secrets; node factory/api/main.ts`. It connects as `af_api`
+The same from the repository root: `$env:AF_SECRETS_DIR = $secrets; node factory/api/main.ts`. On a machine that Rig runs as the server
+the API is started by `raf factory start` ("Server processes on this machine" below), not by hand. It connects as `af_api`
 with the password from the file `af_api` in `AF_SECRETS_DIR` (never from an environment variable), checks the
 database, and prints `af-api ready` with the address when it listens. A wrong password or a missing database ends it
 with exit 1; a bad setting is exit 2.
@@ -181,14 +182,19 @@ process that listens on an external address (`security.md` T25; `api.md` "Authen
 
 Stop: Ctrl+C (SIGINT) or SIGTERM. The server stops taking requests, finishes the running ones, stops the re-embedding
 loop and closes the database pool, then exits 0. Windows cannot deliver SIGTERM to a process, so a supervisor that
-starts it with an IPC channel sends the message `af-api-stop` instead, with the same effect.
+starts it with an IPC channel sends the message `af-api-stop` instead, with the same effect. Given the argument
+`--factory-root` and the factory root of the machine (an absolute path; Rig always gives it) the process also looks every second for the file `<root>/api.stop` and stops as above when it
+appears: the stop contract of the worker's `executor.stop`, the only stop that reaches a process Rig started detached.
 
 ## Starting the Control Worker
 
 The Control Worker is the second server process, `factory/control/main.ts`, on the host like the API (neither is a compose
 service, so no container holds the passwords of `af_api` or `af_control`; `factory/tests/control-main-deploy.test.ts`).
 It needs the stack healthy, the migrations applied, the Temporal server up and the namespace registered. From the repository
-root: `$env:AF_SECRETS_DIR = $secrets; node factory/control/main.ts`. It connects as `af_control` with the password from the file
+root: `$env:AF_SECRETS_DIR = $secrets; node factory/control/main.ts --factory-root $root --release-dir $release` (on a server machine
+Rig starts it, "Server processes on this machine" below). The two arguments are the ones the worker is started with, both absolute
+and both required: `$root` is the factory root of this machine (`~/.raf/factory`) and `$release` the release folder the process
+runs from. It connects as `af_control` with the password from the file
 `af_control` in `AF_SECRETS_DIR` (never from an environment variable), and to Temporal on `127.0.0.1` in plaintext (`security.md`
 D6).
 
@@ -200,7 +206,19 @@ unit: when any of them ends or fails, the others are stopped and the process exi
 It refuses to start, exit 2, naming every problem at once, when a setting of the database is unset or invalid: the `act.*`
 timeouts (measured in package 11, no defaults), the liveness and lifecycle loop bounds, the `relay.*` values that are set, and
 `stop.orderSeconds` (the wait for the worker's confirmation of a `stop_run` order before the control component ends the run itself).
-Nothing is started in that case.
+It refuses in the same pass, naming the keys, when the chief engineer cannot be wired: the settings `chiefEngineer.model` and
+`chiefEngineer.maxSeconds` (the model of the engineer's runs and the time limit of one run in seconds; like `act.*` they have no
+defaults, the numbers are the owner's) are unset or invalid, `<root>/worker.json` is missing or invalid or has no `claude` block, or
+the model is not in that block's `allowedModels`. Nothing is started in that case.
+
+The chief engineer is Claude (`governance.md` G14): the process runs the engineer's runs through the Claude adapter and `raf exec`
+of this machine, so how Claude runs here is read from the `claude` block of the same `<root>/worker.json` the worker uses, and
+the working folder of a run is a new empty folder under the machine's `worktreesRoot`, in `chief-engineer/`. An adapter that
+cannot run is told to the owner: the first start the adapter refuses for a reason that repeating will not change (its environment
+checks fail, a path or the model is not accepted) opens one `infrastructure_unavailable` notice, dedup key
+`infrastructure_unavailable:chief-engineer-adapter`, and the first start that works resolves it; the run stays `starting` and is
+started again, so a refusal that lasts makes one run row, not one per round. An engineer that is only away (a limit, an outage,
+suspended) stays silent (`governance.md` G13).
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -209,13 +227,45 @@ Nothing is started in that case.
 | `AF_TEMPORAL_HOST` | `127.0.0.1` | only `127.0.0.1` or `localhost` is accepted |
 | `AF_TEMPORAL_PORT` | 7233 | the published port of the Temporal frontend, as for compose |
 | `AF_TEMPORAL_NAMESPACE` | `default` | the namespace the application registered |
-| `AF_FACTORY_ROOT` | unset | the factory root of this machine (an absolute path); its `executions` folder is where a `stop_run` order that the worker did not answer is carried out through the runner's stop-request file. Unset: such an order fails and is tried again |
 | `AF_CONTROL_STOP_TIMEOUT_MS` | 10000 | longest time a stop may take; after it the process ends with exit 1 |
 
-Stop: Ctrl+C (SIGINT), SIGTERM, or on Windows the IPC message `af-control-stop`: the Worker finishes its running tasks, the loops
-end, the connections close, exit 0. Not wired in this process yet: the chief engineer's adapter (its blocks and rights requests
-wait, and the process says so at the start) and the `cleanup` order (such a row fails and the owner is told after
+There is no variable for the factory root: the argument `--factory-root` is its only source (a variable `AF_FACTORY_ROOT` is
+refused with exit 2, so two sources cannot disagree). Its `executions` folder is where a `stop_run` order that the worker did not
+answer is carried out through the runner's stop-request file; its `worker.json` is the machine file of the chief engineer's
+adapter; `<root>/control.stop` is the stop request.
+
+Stop: Ctrl+C (SIGINT), SIGTERM, on Windows the IPC message `af-control-stop`, or the file `<root>/control.stop` (looked for every
+second; the contract of the worker's `executor.stop`): the Worker finishes its running tasks, the loops end, the connections
+close, exit 0. Not wired in this process yet: the `cleanup` order (such a row fails and the owner is told after
 `relay.maxAttempts`).
+
+## Server processes on this machine
+
+The server parts of Rig are optional (`architecture.md` anti-goals): a machine is the server when the file
+`~/.raf/factory/server.json` exists, and only then do `raf factory start|stop|status|diagnose` also handle the API and the Control
+Worker. Without the file a machine starts only the worker and the commands print what they always did.
+
+`server.json` holds facts of the machine and no secret: `{ "secretsDir": "<absolute path of $secrets>", "env": { "AF_PG_PORT": "55432" } }`.
+`secretsDir` is required and becomes `AF_SECRETS_DIR` of the two processes; `env` is optional and holds the `AF_*` settings of the
+two tables above that differ from their defaults, as text. A name that is not `AF_` plus capitals and digits, a name that carries
+a secret (`PASSWORD`, `SECRET`, `TOKEN`, `KEY`, `PASSFILE`, `CERT`), `AF_FACTORY_ROOT` and an unknown field are refused, and a file
+that is not valid starts nothing, not even the worker. The passwords stay in the files of `secretsDir`: the processes read their own
+(`af_api`, `af_control`), Rig only checks in `diagnose` that the two files exist.
+
+- `raf factory start` starts the API, then the Control Worker, then the worker, from the release of `current.json`: the same
+  folder, the same checks, and for each its own identity file (`api.json`, `control.json`, `executor.json`: pid, creation time,
+  commit, start time) and the last bytes of its stderr (`<name>.stderr`). A process already alive is left alone, so a second start is
+  harmless. The API gets `--factory-root`, the Control Worker and the worker `--release-dir` and `--factory-root`, all from the one
+  layout of Rig. If one fails to start the command reports it and the ones started before it keep running.
+- `raf factory stop` writes `executor.stop`, `control.stop`, `api.stop` in that order and waits up to 10 s for each process to end
+  by itself before it kills that process's tree by pid and creation time; running agents are left alone unless `--kill-agents`.
+  It also stops an API or Control Worker that is still running after `server.json` was removed.
+- `raf factory status` adds `api` and `control` (running, pid, commit, start time) beside `executor`; `restartNeeded` is true when
+  any running process runs an older release than `current.json`. An invalid `server.json` shows as `server.problem`.
+- `raf factory diagnose` adds the check `server`: valid file, secret files present.
+- Autostart is unchanged: the one Scheduled Task (Linux: the one systemd user unit) runs `raf factory start` at logon, which starts
+  everything this machine runs. Nothing restarts a process that exits later, and at logon the Docker stack may not be up yet, in
+  which case `start` reports the failed process; the way to bring it back is `raf factory start` again.
 
 ## Embedder container
 

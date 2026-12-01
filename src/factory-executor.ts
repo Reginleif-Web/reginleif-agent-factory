@@ -6,7 +6,9 @@ import { messagesFor } from "./messages.js";
 import { apiFail, apiOk, FACTORY_IO, FACTORY_LAUNCH, FACTORY_NOT_INSTALLED, FACTORY_CORRUPT, FACTORY_STOP, PROGRESS_CODE_FACTORY_KILLING } from "./output.js";
 import { autostartStatus } from "./factory-autostart.js";
 import { layoutOf, readPointer, releaseDirOf, verifyRelease } from "./factory-release.js";
-import type { FactoryLayout } from "./factory-release.js";
+import type { FactoryLayout, HostProcessName, Pointer } from "./factory-release.js";
+import { missingSecrets, readServerConfig } from "./factory-server.js";
+import type { ServerConfig, ServerConfigState } from "./factory-server.js";
 import { errorText } from "./result.js";
 import { readState } from "./state.js";
 
@@ -14,6 +16,13 @@ import { readState } from "./state.js";
 //   node <release>/factory/worker/main.ts --release-dir <release> --factory-root <factory root>
 // The worker runs in the foreground, so the pid Rig gets is the worker's own pid.
 export const EXECUTOR_ENTRY = joinPath("factory", "worker", "main.ts");
+// The server's two processes, started the same way from the same release folder (deployment.md "Server processes on this machine"):
+//   node <release>/factory/api/main.ts --factory-root <factory root>
+//   node <release>/factory/control/main.ts --release-dir <release> --factory-root <factory root>
+// Only a machine with `<factory root>/server.json` starts them. Their settings are the AF_* of deployment.md, given in the environment
+// (AF_SECRETS_DIR from server.json, the rest from its `env`); the passwords are never given, the processes read their own files.
+export const API_ENTRY = joinPath("factory", "api", "main.ts");
+export const CONTROL_ENTRY = joinPath("factory", "control", "main.ts");
 // A worker that fails its start checks (release checksums, missing dependencies, a bad port) exits within a second or two;
 // one still alive after this has passed its checks. Estimate for a Node 24 start with type stripping, not a measurement.
 const START_GRACE_MS = 3000;
@@ -30,8 +39,23 @@ const MIN_FREE_BYTES = 10 * 1024 ** 3;
 const MS_PER_SECOND = 1000;
 const DISK_PROBE_SCRIPT = "const s=require('fs').statfsSync(process.argv[1]);console.log(String(s.bavail*s.bsize))";
 
+// Start order: the API first (the worker registers with it), then the Control Worker, then the worker. Stop is the reverse: the worker
+// stops taking work first, the API goes last.
+const START_ORDER: readonly HostProcessName[] = ["api", "control", "executor"];
+const STOP_ORDER: readonly HostProcessName[] = ["executor", "control", "api"];
+const ENTRY: Record<HostProcessName, string> = { executor: EXECUTOR_ENTRY, api: API_ENTRY, control: CONTROL_ENTRY };
+
 type Identity = { pid: number; pidCreated: string; commit: string; startedAt: string };
 type Agent = { id: string; pid: number; pidCreated: string };
+type Started = { started: boolean; running: boolean; pid: number; commit: string };
+
+const commandOf = (name: HostProcessName, entry: string, dir: string, root: string): string[] => {
+	// The same two options for the worker and the Control Worker (one root and one release folder from one layout); the API needs the root only.
+	return name === "api" ? ["node", entry, "--factory-root", root] : ["node", entry, "--release-dir", dir, "--factory-root", root];
+};
+
+const environmentOf = (name: HostProcessName, config: ServerConfig | null): Record<string, string> | undefined =>
+	name === "executor" || config === null ? undefined : { ...config.env, AF_SECRETS_DIR: config.secretsDir };
 
 const parseObject = (text: string): Record<string, unknown> | null => {
 	try {
@@ -47,8 +71,8 @@ const readJson = async (runtime: RuntimePorts, path: string): Promise<Record<str
 	catch { return null; }
 };
 
-const readIdentity = async (runtime: RuntimePorts, layout: FactoryLayout): Promise<Identity | null> => {
-	const value = await readJson(runtime, layout.executor);
+const readIdentity = async (runtime: RuntimePorts, layout: FactoryLayout, name: HostProcessName): Promise<Identity | null> => {
+	const value = await readJson(runtime, layout.processes[name].identity);
 	if (value === null || typeof value.pid !== "number" || typeof value.pidCreated !== "string" || typeof value.commit !== "string") return null;
 	return { pid: value.pid, pidCreated: value.pidCreated, commit: value.commit, startedAt: typeof value.startedAt === "string" ? value.startedAt : "" };
 };
@@ -100,78 +124,146 @@ const removeFile = async (runtime: RuntimePorts, path: string): Promise<void> =>
 
 // ---- start ----------------------------------------------------------------------------------------------------------
 
+const launchFailure = (runtime: RuntimePorts, name: HostProcessName, detail: string): ApiResult<never> => {
+	const messages = messagesFor(runtime.language).factory;
+	return apiFail(FACTORY_LAUNCH, name === "executor" ? messages.launchFailed(detail) : messages.hostProcessLaunchFailed(name, detail));
+};
+
+// Starts one process of the release and records its identity (pid plus creation time). The caller has checked the release.
+const startProcess = async (runtime: RuntimePorts, layout: FactoryLayout, pointer: Pointer, name: HostProcessName, config: ServerConfig | null): Promise<ApiResult<Started>> => {
+	const messages = messagesFor(runtime.language).factory;
+	const files = layout.processes[name];
+	const dir = releaseDirOf(layout, pointer.commit);
+	const entry = joinPath(dir, ENTRY[name]);
+	if ((await runtime.fs.stat(entry)) === null) return name === "executor" ? apiFail(FACTORY_LAUNCH, messages.entryMissing(entry)) : launchFailure(runtime, name, `entry-missing:${entry}`);
+
+	await removeFile(runtime, files.stop);
+	await removeFile(runtime, files.identity);
+	const environment = environmentOf(name, config);
+	const spawned = await runtime.process.spawnDetached(commandOf(name, entry, dir, layout.root), START_GRACE_MS, STDERR_LIMIT, files.stderr, { windowsHide: true, ...(environment === undefined ? {} : { environment }) });
+	if (!spawned.ok) return launchFailure(runtime, name, spawned.error);
+	const { exited, exitCode, stderr, pid } = spawned.value;
+	if (exited || pid === undefined) return launchFailure(runtime, name, stderr === "" ? String(exitCode) : stderr);
+	const created = await runtime.process.createdAt([pid]);
+	const pidCreated = created.ok ? created.value[String(pid)] : null;
+	if (pidCreated === null || pidCreated === undefined) return launchFailure(runtime, name, created.ok ? String(pid) : created.error);
+	const identity: Identity = { pid, pidCreated, commit: pointer.commit, startedAt: runtime.clock.nowText() };
+	const written = await atomicWrite(runtime.fs, files.identity, `${JSON.stringify(identity)}\n`, messagesFor(runtime.language));
+	if (!written.ok) return apiFail(FACTORY_IO, messages.io(written.error));
+	return apiOk({ started: true, running: true, pid, commit: pointer.commit });
+};
+
+// Which processes this machine runs: the worker always, the API and the Control Worker only where server.json is.
+const processesOf = (server: ServerConfigState): readonly HostProcessName[] => (server.kind === "ok" ? START_ORDER : ["executor"]);
+
+// The worker's own outcome, with the API's and the Control Worker's beside it on a server machine.
+const withServerParts = (outcomes: Record<HostProcessName, JsonValue | undefined>, server: boolean): JsonValue =>
+	server ? { ...(outcomes.executor as Record<string, JsonValue>), api: outcomes.api ?? null, control: outcomes.control ?? null } : outcomes.executor as JsonValue;
+
 export const startExecutor = async (runtime: RuntimePorts): Promise<ApiResult<JsonValue>> => {
 	const messages = messagesFor(runtime.language).factory;
 	const layout = layoutOf(runtime);
 	const pointer = await readPointer(runtime, layout);
 	if (pointer === null) return apiFail(FACTORY_NOT_INSTALLED, messages.notInstalled());
-	const running = await readIdentity(runtime, layout);
-	if (running !== null && await isAlive(runtime, running.pid, running.pidCreated)) {
-		return apiOk({ started: false, running: true, pid: running.pid, commit: running.commit });
-	}
-	const dir = releaseDirOf(layout, pointer.commit);
-	const problems = await verifyRelease(runtime, dir);
-	if (problems.length > 0) return apiFail(FACTORY_CORRUPT, messages.releaseCorrupt(problems.join(",")));
-	const entry = joinPath(dir, EXECUTOR_ENTRY);
-	if ((await runtime.fs.stat(entry)) === null) return apiFail(FACTORY_LAUNCH, messages.entryMissing(entry));
+	// A server.json that cannot be read starts nothing: half a server would look like a working one.
+	const server = await readServerConfig(runtime, layout);
+	if (server.kind === "invalid") return apiFail(FACTORY_LAUNCH, messages.serverConfigInvalid(server.problem));
+	const config = server.kind === "ok" ? server.config : null;
 
-	await removeFile(runtime, layout.stop);
-	await removeFile(runtime, layout.executor);
-	const spawned = await runtime.process.spawnDetached(["node", entry, "--release-dir", dir, "--factory-root", layout.root], START_GRACE_MS, STDERR_LIMIT, layout.stderr, { windowsHide: true });
-	if (!spawned.ok) return apiFail(FACTORY_LAUNCH, messages.launchFailed(spawned.error));
-	const { exited, exitCode, stderr, pid } = spawned.value;
-	if (exited || pid === undefined) return apiFail(FACTORY_LAUNCH, messages.launchFailed(stderr === "" ? String(exitCode) : stderr));
-	const created = await runtime.process.createdAt([pid]);
-	const pidCreated = created.ok ? created.value[String(pid)] : null;
-	if (pidCreated === null || pidCreated === undefined) return apiFail(FACTORY_LAUNCH, messages.launchFailed(created.ok ? String(pid) : created.error));
-	const identity: Identity = { pid, pidCreated, commit: pointer.commit, startedAt: runtime.clock.nowText() };
-	const written = await atomicWrite(runtime.fs, layout.executor, `${JSON.stringify(identity)}\n`, messagesFor(runtime.language));
-	if (!written.ok) return apiFail(FACTORY_IO, messages.io(written.error));
-	return apiOk({ started: true, running: true, pid, commit: pointer.commit });
+	const outcomes: Record<HostProcessName, JsonValue | undefined> = { executor: undefined, api: undefined, control: undefined };
+	const toStart: HostProcessName[] = [];
+	for (const name of processesOf(server)) {
+		const running = await readIdentity(runtime, layout, name);
+		if (running !== null && await isAlive(runtime, running.pid, running.pidCreated)) outcomes[name] = { started: false, running: true, pid: running.pid, commit: running.commit };
+		else toStart.push(name);
+	}
+	if (toStart.length > 0) {
+		const problems = await verifyRelease(runtime, releaseDirOf(layout, pointer.commit));
+		if (problems.length > 0) return apiFail(FACTORY_CORRUPT, messages.releaseCorrupt(problems.join(",")));
+		for (const name of START_ORDER) {
+			if (!toStart.includes(name)) continue;
+			const started = await startProcess(runtime, layout, pointer, name, config);
+			if (!started.ok) return started;
+			outcomes[name] = started.value;
+		}
+	}
+	return apiOk(withServerParts(outcomes, config !== null));
 };
 
 // ---- stop -----------------------------------------------------------------------------------------------------------
 
-// Stops the executor only. Running agents are left alone unless `killAgents` is set; then the agents that are alive are
-// announced through `writeProgress` before anything is killed.
+// Asks one process to stop through its stop file and waits for it to end by itself; only a process that does not end in time is killed.
+// Returns whether it was running once it is stopped (or was not running), else the failure.
+const stopProcess = async (runtime: RuntimePorts, layout: FactoryLayout, name: HostProcessName): Promise<{ wasRunning: boolean } | ApiResult<never>> => {
+	const messages = messagesFor(runtime.language).factory;
+	const files = layout.processes[name];
+	const identity = await readIdentity(runtime, layout, name);
+	const wasRunning = identity !== null && await isAlive(runtime, identity.pid, identity.pidCreated);
+	if (identity !== null && wasRunning) {
+		try { await runtime.fs.writeText(files.stop, `${runtime.clock.nowText()}\n`); }
+		catch (error) { return apiFail(FACTORY_IO, messages.io(errorText(error))); }
+		const ended = await waitGone(runtime, identity.pid, identity.pidCreated, STOP_GRACE_MS);
+		if (!ended && !(await killProcess(runtime, identity.pid, identity.pidCreated))) return apiFail(FACTORY_STOP, name === "executor" ? messages.stopNotConfirmed() : messages.hostProcessStopNotConfirmed(name));
+	}
+	await removeFile(runtime, files.identity);
+	await removeFile(runtime, files.stop);
+	return { wasRunning };
+};
+
+// Stops the host processes (the worker, then on a server the Control Worker and the API). Running agents are left alone unless
+// `killAgents` is set; then the agents that are alive are announced through `writeProgress` before anything is killed. A process of the
+// server is stopped wherever it runs, also when server.json has been removed since: its identity file is what says it is there.
 export const stopExecutor = async (runtime: RuntimePorts, killAgents: boolean, writeProgress: (event: ProgressEvent) => void): Promise<ApiResult<JsonValue>> => {
 	const messages = messagesFor(runtime.language).factory;
 	const layout = layoutOf(runtime);
-	const identity = await readIdentity(runtime, layout);
-	const wasRunning = identity !== null && await isAlive(runtime, identity.pid, identity.pidCreated);
 	const agents = await liveAgents(runtime, layout);
 	if (killAgents && agents.length > 0) writeProgress({ code: PROGRESS_CODE_FACTORY_KILLING, data: { agents: agents.map((agent) => ({ pid: agent.pid })) } });
 
-	if (identity !== null && wasRunning) {
-		try { await runtime.fs.writeText(layout.stop, `${runtime.clock.nowText()}\n`); }
-		catch (error) { return apiFail(FACTORY_IO, messages.io(errorText(error))); }
-		const ended = await waitGone(runtime, identity.pid, identity.pidCreated, STOP_GRACE_MS);
-		if (!ended && !(await killProcess(runtime, identity.pid, identity.pidCreated))) return apiFail(FACTORY_STOP, messages.stopNotConfirmed());
+	const was: Record<HostProcessName, boolean> = { executor: false, api: false, control: false };
+	for (const name of STOP_ORDER) {
+		const stopped = await stopProcess(runtime, layout, name);
+		if (!("wasRunning" in stopped)) return stopped;
+		was[name] = stopped.wasRunning;
 	}
-	await removeFile(runtime, layout.executor);
-	await removeFile(runtime, layout.stop);
+	const server = await readServerConfig(runtime, layout);
+	const serverParts = server.kind === "ok" || was.api || was.control;
+	const parts: Record<string, JsonValue> = serverParts ?{ api: { wasRunning: was.api, stopped: true }, control: { wasRunning: was.control, stopped: true } } : {};
 
-	if (!killAgents) return apiOk({ wasRunning, stopped: true, agentsLeft: agents.length, agentsKilled: 0 });
+	if (!killAgents) return apiOk({ wasRunning: was.executor, stopped: true, agentsLeft: agents.length, agentsKilled: 0, ...parts });
 	const stuck: number[] = [];
 	for (const agent of agents) if (!(await killProcess(runtime, agent.pid, agent.pidCreated))) stuck.push(agent.pid);
 	if (stuck.length > 0) return apiFail(FACTORY_STOP, messages.killFailed(stuck.join(",")));
-	return apiOk({ wasRunning, stopped: true, agentsLeft: 0, agentsKilled: agents.length });
+	return apiOk({ wasRunning: was.executor, stopped: true, agentsLeft: 0, agentsKilled: agents.length, ...parts });
 };
 
 // ---- status ---------------------------------------------------------------------------------------------------------
 
+type Report = { running: boolean; pid: number | null; commit: string | null; startedAt: string | null };
+
+const reportOf = async (runtime: RuntimePorts, layout: FactoryLayout, name: HostProcessName): Promise<Report> => {
+	const identity = await readIdentity(runtime, layout, name);
+	const running = identity !== null && await isAlive(runtime, identity.pid, identity.pidCreated);
+	return running && identity !== null ? { running: true, pid: identity.pid, commit: identity.commit, startedAt: identity.startedAt } : { running: false, pid: null, commit: null, startedAt: null };
+};
+
 export const executorStatus = async (runtime: RuntimePorts): Promise<ApiResult<JsonValue>> => {
 	const layout = layoutOf(runtime);
 	const pointer = await readPointer(runtime, layout);
-	const identity = await readIdentity(runtime, layout);
-	const running = identity !== null && await isAlive(runtime, identity.pid, identity.pidCreated);
+	const server = await readServerConfig(runtime, layout);
+	const reports: Record<HostProcessName, Report> = { executor: await reportOf(runtime, layout, "executor"), api: await reportOf(runtime, layout, "api"), control: await reportOf(runtime, layout, "control") };
 	const intact = pointer === null ? false : (await verifyRelease(runtime, releaseDirOf(layout, pointer.commit))).length === 0;
+	const restartNeeded = pointer !== null && STOP_ORDER.some((name) => reports[name].running && reports[name].commit !== pointer.commit);
+	// The server's two processes are reported where the machine is a server, or where one of them is still running (a removed server.json
+	// must not hide a live process).
+	const showServer = server.kind === "ok" || reports.api.running || reports.control.running;
 	return apiOk({
-		executor: running && identity !== null ? { running: true, pid: identity.pid, commit: identity.commit, startedAt: identity.startedAt } : { running: false, pid: null, commit: null, startedAt: null },
+		executor: reports.executor,
+		...(showServer ? { api: reports.api, control: reports.control } : {}),
+		...(server.kind === "invalid" ? { server: { problem: server.problem } } : {}),
 		release: { commit: pointer?.commit ?? null, previous: pointer?.previous ?? null, intact },
 		autostart: await autostartStatus(runtime),
 		executions: await countExecutions(runtime, layout),
-		restartNeeded: running && identity !== null && pointer !== null && identity.commit !== pointer.commit,
+		restartNeeded,
 	});
 };
 
@@ -184,7 +276,8 @@ const runText = async (runtime: RuntimePorts, program: string, args: string[]): 
 	return run.ok && run.value.exitCode === 0 ? run.value.stdout.trim() : null;
 };
 
-// Checks that need no server: where things are, the tools, free disk, the clock. Details are tokens and numbers.
+// Checks that need no server: where things are, the tools, free disk, the clock. Details are tokens and numbers. On a server machine one
+// more: the server file is valid and the two secret files are in the secrets directory (their presence, never their content).
 export const diagnoseFactory = async (runtime: RuntimePorts): Promise<ApiResult<JsonValue>> => {
 	const messages = messagesFor(runtime.language).factory;
 	const layout = layoutOf(runtime);
@@ -214,6 +307,13 @@ export const diagnoseFactory = async (runtime: RuntimePorts): Promise<ApiResult<
 	const commitTime = repo === null ? null : await runText(runtime, "git", ["-C", repo, "log", "-1", "--format=%ct"]);
 	const nowSeconds = Math.floor(runtime.clock.now().getTime() / MS_PER_SECOND);
 	checks.push({ name: "clock", ok: commitTime !== null && Number.isFinite(Number(commitTime)) && nowSeconds >= Number(commitTime), detail: runtime.clock.nowText() });
+
+	const server = await readServerConfig(runtime, layout);
+	if (server.kind === "invalid") checks.push({ name: "server", ok: false, detail: `config:${server.problem}` });
+	else if (server.kind === "ok") {
+		const absent = await missingSecrets(runtime, server.config);
+		checks.push({ name: "server", ok: absent.length === 0, detail: absent.length === 0 ? "ok" : `secrets-missing:${absent.join(",")}` });
+	}
 
 	const stamp = runtime.clock.nowText().replace(/[:.]/gu, "-");
 	const report = joinPath(layout.reports, `diagnose-${stamp}.json`);

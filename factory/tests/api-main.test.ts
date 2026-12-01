@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { assertLoopback, loadApiConfig, NonLoopbackRefused, READY_PREFIX } from "../api/main.ts";
+import { stopFileOf } from "../deploy/process-contract.ts";
 import { migrate } from "../db/migrate.ts";
 import { createRepo } from "../db/repo/index.ts";
 import { connectBench, databaseBench } from "./database-bench.ts";
 import { benchStack } from "./helpers.ts";
+import { disposeScratch, makeScratch } from "./scratch.ts";
 
 const mainPath = new URL("../api/main.ts", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
 const benchPromise = databaseBench(import.meta.url);
@@ -76,4 +79,32 @@ test("the real process serves a public and an authenticated route and stops clea
 	if (process.platform === "win32") child.send("af-api-stop");
 	else child.kill("SIGTERM");
 	assert.deepEqual(await exited, { code: 0, signal: null });
+});
+
+test("given --factory-root the real process stops when Rig writes <root>/api.stop, and a relative root is a usage error", async () => {
+	const bench = await benchPromise;
+	const stack = await benchStack();
+	const relative = spawn(process.execPath, [mainPath, "--factory-root", "relative/root"], { stdio: ["ignore", "pipe", "pipe"] });
+	children.add(relative);
+	assert.equal(await new Promise<number | null>((resolve) => relative.once("exit", resolve)), 2);
+
+	const root = await makeScratch("af-api-stop-");
+	try {
+		const child = spawn(process.execPath, [mainPath, "--factory-root", root.path], {
+			env: { ...process.env, AF_SECRETS_DIR: stack.secretsDir, AF_PG_PORT: String(stack.port), AF_PG_DATABASE: bench.database, AF_API_PORT: "0" },
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		children.add(child);
+		let stderr = "";
+		child.stderr!.on("data", (chunk) => { stderr += chunk; });
+		const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
+		await new Promise<void>((resolve, reject) => {
+			createInterface({ input: child.stdout! }).on("line", (line) => { if (line.startsWith(READY_PREFIX)) resolve(); });
+			void exited.then(() => reject(new Error(`process exited before it was ready: ${stderr}`)));
+		});
+		await writeFile(stopFileOf(root.path, "api"), "stop\n");
+		assert.deepEqual(await exited, { code: 0, signal: null }, stderr);
+	} finally {
+		await disposeScratch(root);
+	}
 });

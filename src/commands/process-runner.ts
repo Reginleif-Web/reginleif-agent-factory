@@ -25,15 +25,16 @@ const WINDOWS_PATH_SEPARATOR = ";";
 // cmd.exe expands %VAR% even inside double quotes and cannot escape a double quote there.
 const CMD_UNSAFE_ARGUMENT = /["%\r\n]/;
 
-export const spawnDetached = async (command: readonly string[], graceMs: number, stderrLimit: number, path: string, language: Language, options?: { windowsHide?: boolean }): Promise<Result<{ exited: boolean; exitCode: number | null; stderr: string; pid?: number }>> => {
+export const spawnDetached = async (command: readonly string[], graceMs: number, stderrLimit: number, path: string, language: Language, options?: { windowsHide?: boolean; environment?: Readonly<Record<string, string>> }): Promise<Result<{ exited: boolean; exitCode: number | null; stderr: string; pid?: number }>> => {
+	const environment = { ...cleanEnvironment(process.env), ...options?.environment };
 	// Windows: the process must also leave the caller's job object (see windows-spawn.ts), which node's spawn cannot do.
-	if (hostPlatform() === "win32") return await spawnDetachedWindows({ command, graceMs, stderrLimit, stderrPath: path, hide: options?.windowsHide === true, environment: cleanEnvironment(process.env), language });
+	if (hostPlatform() === "win32") return await spawnDetachedWindows({ command, graceMs, stderrLimit, stderrPath: path, hide: options?.windowsHide === true, environment, language });
 	const [executable, ...args] = command;
 	if (!executable) return err(messagesFor(language).failure.emptyLaunchCommand());
 	try {
 		const fd = openSync(path, "w");
 		let child;
-		try { child = spawn(executable, args, { env: cleanEnvironment(process.env), detached: true, windowsHide: options?.windowsHide, stdio: ["ignore", "ignore", fd] }); } finally { closeSync(fd); }
+		try { child = spawn(executable, args, { env: environment, detached: true, windowsHide: options?.windowsHide, stdio: ["ignore", "ignore", fd] }); } finally { closeSync(fd); }
 		return await new Promise((resolve) => {
 			let settled = false;
 			const finish = (result: Result<{ exited: boolean; exitCode: number | null; stderr: string; pid?: number }>): void => {

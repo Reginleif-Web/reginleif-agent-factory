@@ -5,7 +5,8 @@ import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { integerValue, reportCliFailure, UsageError } from "../deploy/cli-args.ts";
+import { integerValue, parseCliArgs, reportCliFailure, UsageError } from "../deploy/cli-args.ts";
+import { stopFileOf, watchStopFile } from "../deploy/process-contract.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { erasureFileIn } from "../history/erasure-file.ts";
 import { createLogger } from "../lib/log.ts";
@@ -168,6 +169,11 @@ export const READY_PREFIX = "af-api ready ";
 
 if (import.meta.main) {
 	try {
+		// `--factory-root <root>` is the one argument Rig gives (as it gives the worker and the Control Worker): it names `<root>/api.stop`, the stop request
+		// that reaches a detached process on Windows. Started by hand without it, the API stops on Ctrl+C or SIGTERM only.
+		const { values } = parseCliArgs(process.argv.slice(2), { flags: { "--factory-root": "value" } });
+		const factoryRoot = values["--factory-root"];
+		if (factoryRoot !== undefined && !isAbsolute(factoryRoot)) throw new UsageError("--factory-root must be an absolute path");
 		const config = await loadApiConfig(process.env);
 		const running = await startApi(config);
 		const deadline = (code: number) => {
@@ -178,6 +184,8 @@ if (import.meta.main) {
 			setTimeout(() => process.exit(1), config.stopTimeoutMs).unref();
 		};
 		installShutdown(process, () => running.stop(), deadline);
+		// `running.stop()` runs once whoever asks first (signal or file); the second ask gets the same answer.
+		if (factoryRoot !== undefined) watchStopFile(stopFileOf(factoryRoot, "api"), () => { running.stop().then(() => deadline(0), (error) => { console.error(`stop failed: ${error instanceof Error ? error.message : String(error)}`); deadline(1); }); });
 		console.log(`${READY_PREFIX}http://127.0.0.1:${running.port}`);
-	} catch (error) { reportCliFailure(error, "api failed to start", "usage: node factory/api/main.ts (settings: AF_SECRETS_DIR, AF_PG_PORT, AF_PG_DATABASE, AF_API_HOST, AF_API_PORT, AF_EMBEDDER_URL, AF_BACKUPS_DIR)"); }
+	} catch (error) { reportCliFailure(error, "api failed to start", "usage: node factory/api/main.ts [--factory-root <root>] (settings: AF_SECRETS_DIR, AF_PG_PORT, AF_PG_DATABASE, AF_API_HOST, AF_API_PORT, AF_EMBEDDER_URL, AF_BACKUPS_DIR)"); }
 }

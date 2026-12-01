@@ -268,7 +268,9 @@ the code checks the routing, the model (through the AgentAdapter, as for a right
 kind or, for `scope` and `agent_question`, with text, and the code checks the answer again: an answer that does a dangerous
 operation, raises a budget, or carries a secret is replaced by a `code` call to the owner, and an answer outside the kind's
 choices counts as no answer. The effect is the engineer's `resolve_block` decision, applied by the workflow like the
-owner's. With the engineer unavailable (limit, outage, suspended) the block waits and nobody is told (G13), as before.
+owner's. With the engineer unavailable (limit, outage, suspended) the block waits and nobody is told (G13), as before. An engineer
+whose adapter cannot run at all (its environment checks fail, a path or the model is not accepted) is not away but broken, and
+only the owner can fix it: one `infrastructure_unavailable` notice tells the owner, and the first start that works resolves it.
 
 **The record.** Each answer is one immutable row of the ledger `block_answers` (database.md "Block answers"): the kind,
 the choice or the answer text, the reason, the basis (the regulation clauses it cites that exist, the code rule that decided,

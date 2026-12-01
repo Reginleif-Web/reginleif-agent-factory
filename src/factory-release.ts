@@ -27,6 +27,13 @@ const DIGEST_IMAGE = /^\S+?:([A-Za-z0-9_][A-Za-z0-9_.-]*)@sha256:[0-9a-f]{64}$/u
 const DIGEST_ONLY = /@sha256:[0-9a-f]{64}$/u;
 const FLOATING_TAG = "latest";
 
+// The host processes of a machine and the three files Rig keeps for each: the identity (pid plus creation time), the stop request and the
+// last bytes of stderr. `executor` is the worker; `api` and `control` are the server's, and run only where `server.json` exists. The names
+// are the contract of factory/deploy/process-contract.ts (tests/factory-process-contract.test.ts compares the two).
+export type HostProcessName = "executor" | "api" | "control";
+export const HOST_PROCESS_NAMES: readonly HostProcessName[] = ["executor", "api", "control"];
+export type ProcessFiles = { identity: string; stop: string; stderr: string };
+
 export type FactoryLayout = {
 	root: string;
 	releases: string;
@@ -37,6 +44,9 @@ export type FactoryLayout = {
 	executions: string;
 	reports: string;
 	launcher: string;
+	// The file that makes this machine a server: where the secrets are and the settings of the API and the Control Worker.
+	server: string;
+	processes: Record<HostProcessName, ProcessFiles>;
 };
 
 export type Pointer = { commit: string; previous: string | null };
@@ -45,6 +55,7 @@ export type InstallOutcome = { commit: string; previous: string | null; changed:
 
 export const layoutOf = (runtime: RuntimePorts): FactoryLayout => {
 	const root = joinPath(runtime.dataRoot, "factory");
+	const filesOf = (name: HostProcessName): ProcessFiles => ({ identity: joinPath(root, `${name}.json`), stop: joinPath(root, `${name}.stop`), stderr: joinPath(root, `${name}.stderr`) });
 	return {
 		root,
 		releases: joinPath(root, "releases"),
@@ -55,6 +66,8 @@ export const layoutOf = (runtime: RuntimePorts): FactoryLayout => {
 		executions: joinPath(root, "executions"),
 		reports: joinPath(root, "reports"),
 		launcher: joinPath(root, "executor-start.cmd"),
+		server: joinPath(root, "server.json"),
+		processes: { executor: filesOf("executor"), api: filesOf("api"), control: filesOf("control") },
 	};
 };
 
@@ -206,14 +219,19 @@ export const readPointer = async (runtime: RuntimePorts, layout: FactoryLayout):
 	return { commit: value.commit, previous };
 };
 
-// The commit of the executor that is running (or was last started), so a switch never prunes the release it runs from.
-const executorCommit = async (runtime: RuntimePorts, layout: FactoryLayout): Promise<string | null> => {
-	try {
-		const value = parseObject(await runtime.fs.readText(layout.executor));
-		return typeof value?.commit === "string" ? value.commit : null;
-	} catch {
-		return null;
+// The commits the host processes run (or were last started) from: the worker, and on a server the API and the Control Worker. A switch
+// never prunes a release one of them runs from.
+const runningCommits = async (runtime: RuntimePorts, layout: FactoryLayout): Promise<(string | null)[]> => {
+	const commits: (string | null)[] = [];
+	for (const name of HOST_PROCESS_NAMES) {
+		try {
+			const value = parseObject(await runtime.fs.readText(layout.processes[name].identity));
+			commits.push(typeof value?.commit === "string" ? value.commit : null);
+		} catch {
+			commits.push(null);
+		}
 	}
+	return commits;
 };
 
 const writePointer = async (runtime: RuntimePorts, layout: FactoryLayout, pointer: Pointer): Promise<ApiResult<null>> => {
@@ -284,7 +302,7 @@ export const installRelease = async (runtime: RuntimePorts): Promise<ApiResult<I
 		if (pointer?.commit === commit) return apiOk({ commit, previous: pointer.previous, changed: false, releaseDir: dir });
 		const switched = await writePointer(runtime, layout, { commit, previous: nextPrevious });
 		if (!switched.ok) return switched;
-		await prune(runtime, layout, new Set([commit, nextPrevious, await executorCommit(runtime, layout)]));
+		await prune(runtime, layout, new Set([commit, nextPrevious, ...await runningCommits(runtime, layout)]));
 		return apiOk({ commit, previous: nextPrevious, changed: true, releaseDir: dir });
 	}
 	// A partial or damaged folder of this commit is never reused.
@@ -325,7 +343,7 @@ export const installRelease = async (runtime: RuntimePorts): Promise<ApiResult<I
 
 	const switched = await writePointer(runtime, layout, { commit, previous: nextPrevious });
 	if (!switched.ok) return switched;
-	await prune(runtime, layout, new Set([commit, nextPrevious, await executorCommit(runtime, layout)]));
+	await prune(runtime, layout, new Set([commit, nextPrevious, ...await runningCommits(runtime, layout)]));
 	return apiOk({ commit, previous: nextPrevious, changed: true, releaseDir: dir });
 };
 

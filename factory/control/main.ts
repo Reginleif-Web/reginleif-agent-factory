@@ -1,7 +1,8 @@
-// The Control Worker process: `node factory/control/main.ts` (docs/agent-factory/deployment.md "Starting the Control Worker").
-// Like the API it is a process on the host, next to the compose stack, not a container: it reaches PostgreSQL as `af_control` and
-// the Temporal frontend on 127.0.0.1 in plaintext (security.md D6). Settings come from the environment, the password from the
-// file `af_control` in AF_SECRETS_DIR (never from an environment variable), the same way api/main.ts does it.
+// The Control Worker process: `node factory/control/main.ts --factory-root <root> --release-dir <release>` (docs/agent-factory/deployment.md
+// "Starting the Control Worker"). Like the API it is a process on the host, next to the compose stack, not a container: it reaches PostgreSQL
+// as `af_control` and the Temporal frontend on 127.0.0.1 in plaintext (security.md D6). Settings come from the environment, the password from
+// the file `af_control` in AF_SECRETS_DIR (never from an environment variable), the same way api/main.ts does it; the factory root and the
+// release folder are the two arguments the worker gets too, so one layout (Rig's) names them for every process of the machine.
 //
 // One process runs four things (temporal.md "Workers", modules.md `F/control/`): the Temporal Worker of queue `control` (workflows and
 // local activities), the outbox relay, the loop over the BLOCKED tasks of the chief engineer, and the Schedule of the machine-liveness
@@ -14,13 +15,16 @@ import { Client, Connection } from "@temporalio/client";
 import { IllegalStateError } from "@temporalio/common";
 import { NativeConnection, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import { integerValue, reportCliFailure, UsageError } from "../deploy/cli-args.ts";
+import { integerValue, parseCliArgs, reportCliFailure, UsageError, type CliSpec } from "../deploy/cli-args.ts";
+import { stopFileOf, watchStopFile } from "../deploy/process-contract.ts";
 import type { Repo } from "../db/repo/index.ts";
+import type { SettingsReader } from "../db/repo/settings.ts";
 import { layoutOf } from "../worker/settings.ts";
 import { createLogger } from "../lib/log.ts";
 import type { AskChiefEngineerWiring } from "./activities/engineer-run.ts";
 import { createControlActivities } from "./activities/index.ts";
 import { createBlockAnswerLoop } from "./block-answer-loop.ts";
+import { loadEngineerWiring } from "./engineer-wiring.ts";
 import { connectControl, controlPassword } from "./index.ts";
 import { createOutboxRelay, loadRelaySettings, type RelayEffects, type RelayRepo, type RelayTimers } from "./outbox-relay.ts";
 import { createCleanupEffect } from "./cleanup-effect.ts";
@@ -38,8 +42,13 @@ export interface ControlConfig {
 	/** Temporal frontend, always on the loopback in plaintext: the loopback port is the owner's, not a worker's (deployment.md "Temporal server"). */
 	readonly temporalAddress: string;
 	readonly namespace: string;
-	/** The factory root of this machine (the worker's `<root>/executions` folder lives there); unset: a stop order the worker does not answer cannot be bypassed. */
-	readonly factoryRoot?: string;
+	/**
+	 * The factory root of this machine, given by Rig as `--factory-root` (the same root, from the same layout, as the worker's): the worker's
+	 * `<root>/executions` folder (the `stop_run` bypass), its `worker.json` (how Claude runs here, for the chief engineer) and `<root>/control.stop`.
+	 */
+	readonly factoryRoot: string;
+	/** The release folder this process runs from, given by Rig as `--release-dir`: the runner and the permission hook of the engineer's runs are its files. */
+	readonly releaseDir: string;
 	/** Longest time a stop may take; after it the process ends with status 1 (the same limit and name as the API's). */
 	readonly stopTimeoutMs: number;
 }
@@ -49,18 +58,27 @@ type Env = Readonly<Record<string, string | undefined>>;
 // Chosen, not measured: the API's own stop limit (api/main.ts), so one supervisor setting covers both processes.
 const DEFAULT_STOP_TIMEOUT_MS = "10000";
 
-export const loadControlConfig = (env: Env): ControlConfig => {
+/** `--factory-root` and `--release-dir`: exactly the two options the worker is started with (worker/main.ts), the same values from Rig's one layout. */
+export const CONTROL_ARGS: CliSpec = { flags: { "--factory-root": "value", "--release-dir": "value" }, required: ["--factory-root", "--release-dir"] };
+
+export const loadControlConfig = (env: Env, argv: readonly string[]): ControlConfig => {
+	// One source of truth for the factory root: the argument Rig passes. A variable of the same purpose would be a second one that could disagree.
+	if (env.AF_FACTORY_ROOT) throw new UsageError("AF_FACTORY_ROOT is no longer read: the factory root is the argument --factory-root, the same one the worker gets");
+	const { values } = parseCliArgs(argv, CONTROL_ARGS);
+	const factoryRoot = values["--factory-root"] as string;
+	const releaseDir = values["--release-dir"] as string;
+	if (!isAbsolute(factoryRoot)) throw new UsageError("--factory-root must be an absolute path");
+	if (!isAbsolute(releaseDir)) throw new UsageError("--release-dir must be an absolute path");
 	const secretsDir = env.AF_SECRETS_DIR;
 	if (!secretsDir) throw new UsageError("AF_SECRETS_DIR is required");
 	const database = env.AF_PG_DATABASE ?? "agent_factory";
 	if (!/^[A-Za-z0-9_]+$/.test(database)) throw new UsageError("AF_PG_DATABASE may hold letters, digits and underscores only");
 	const temporalHost = env.AF_TEMPORAL_HOST ?? "127.0.0.1";
 	if (!LOOPBACK_HOSTS.includes(temporalHost)) throw new UsageError(`AF_TEMPORAL_HOST ${temporalHost} is not loopback: the Control Worker reaches Temporal in plaintext on the loopback only (security.md D6)`);
-	const factoryRoot = env.AF_FACTORY_ROOT || undefined;
-	if (factoryRoot !== undefined && !isAbsolute(factoryRoot)) throw new UsageError("AF_FACTORY_ROOT must be an absolute path");
 	return {
 		secretsDir,
-		...(factoryRoot !== undefined ? { factoryRoot } : {}),
+		factoryRoot,
+		releaseDir,
 		pgPort: integerValue("AF_PG_PORT", env.AF_PG_PORT ?? "55432", 1, 65535),
 		database,
 		temporalAddress: `${temporalHost}:${integerValue("AF_TEMPORAL_PORT", env.AF_TEMPORAL_PORT ?? "7233", 1, 65535)}`,
@@ -103,7 +121,7 @@ export const controlEffects = (repo: Pick<Repo, "settings" | "workers" | "tasks"
 		settings: repo.settings,
 		confirmed: (orderId) => repo.workers.confirmedStop(orderId),
 		bypass: executionsRoot === undefined
-			? async () => { throw new Error("AF_FACTORY_ROOT is not set: the stop order cannot be carried out without the worker"); }
+			? async () => { throw new Error("no executions folder is known (startControl was given no executionsRoot): the stop order cannot be carried out without the worker"); }
 			: folderBypass(executionsRoot),
 		...(orders === undefined ? {} : temporalStop(repo, orders)),
 		...(log === undefined ? {} : { onDispatchError: (error: unknown, order: { orderId: string }) => log(`stop order ${order.orderId}: Temporal did not carry it out, the heartbeat still will`, error) }),
@@ -204,10 +222,23 @@ export const installShutdown = (source: SignalSource, stop: () => void): void =>
 	source.on("message", (message) => { if (message === STOP_MESSAGE) run(); });
 };
 
-const USAGE = "usage: node factory/control/main.ts (settings: AF_SECRETS_DIR, AF_PG_PORT, AF_PG_DATABASE, AF_TEMPORAL_HOST, AF_TEMPORAL_PORT, AF_TEMPORAL_NAMESPACE, AF_FACTORY_ROOT, AF_CONTROL_STOP_TIMEOUT_MS)";
+const USAGE = "usage: node factory/control/main.ts --factory-root <root> --release-dir <release> (settings: AF_SECRETS_DIR, AF_PG_PORT, AF_PG_DATABASE, AF_TEMPORAL_HOST, AF_TEMPORAL_PORT, AF_TEMPORAL_NAMESPACE, AF_CONTROL_STOP_TIMEOUT_MS)";
+
+/**
+ * Every start check at once: the settings of the parts and the chief engineer's wiring (its keys, worker.json and the adapter's own
+ * settings). Throws one ControlSettingsError naming every problem, or returns the wiring.
+ */
+export const checkStart = async (settings: SettingsReader, engineer: Parameters<typeof loadEngineerWiring>[0]): Promise<AskChiefEngineerWiring> => {
+	const [parts, wiring] = await Promise.allSettled([readControlSettings(settings), loadEngineerWiring(engineer)]);
+	const refusals = [parts, wiring].flatMap((result) => (result.status === "rejected" ? [result.reason as unknown] : []));
+	const other = refusals.find((reason) => !(reason instanceof ControlSettingsError));
+	if (other !== undefined) throw other;
+	if (refusals.length > 0) throw new ControlSettingsError(refusals.map((reason) => (reason as ControlSettingsError).message).join("; "));
+	return (wiring as PromiseFulfilledResult<AskChiefEngineerWiring>).value;
+};
 
 const main = async (): Promise<number> => {
-	const config = loadControlConfig(process.env);
+	const config = loadControlConfig(process.env, process.argv.slice(2));
 	// The password is also given to the logger, so a message that carries it by mistake is redacted.
 	const log = createLogger({ secretValues: [await controlPassword(config.secretsDir)] });
 	const sink = (message: string, error: unknown) => { if (error === null) log.info(message); else log.error(`${message}${error instanceof Error && error.stack ? ` | ${error.stack}` : ""}`); };
@@ -218,8 +249,8 @@ const main = async (): Promise<number> => {
 		// A wrong password or a missing database ends the start here, before anything else is opened.
 		await control.client`SELECT 1`;
 		// The settings are checked before Temporal is touched: a refusal names every missing key and leaves nothing running.
-		await readControlSettings(control.repo.settings);
-		native = await NativeConnection.connect({ address: config.temporalAddress });
+		const engineer = await checkStart(control.repo.settings, { settings: control.repo.settings, factoryRoot: config.factoryRoot, releaseDir: config.releaseDir });
+		native =await NativeConnection.connect({ address: config.temporalAddress });
 		connection = await Connection.connect({ address: config.temporalAddress });
 		const running = await startControl({
 			repo: control.repo,
@@ -227,18 +258,22 @@ const main = async (): Promise<number> => {
 			connection: native,
 			client: new Client({ connection, namespace: config.namespace }),
 			namespace: config.namespace,
-			...(config.factoryRoot !== undefined ? { executionsRoot: layoutOf(config.factoryRoot).executions } : {}),
+			engineer,
+			executionsRoot: layoutOf(config.factoryRoot).executions,
 			owner: `control-${hostname()}-${process.pid}`,
 			log: sink,
 		});
-		log.warn("chief engineer: no adapter is wired into this process, so blocks and rights requests that wait for the engineer stay open until the owner takes them");
 		let stopping = false;
-		installShutdown(process, () => {
+		const stop = (): void => {
+			if (stopping) return;
 			stopping = true;
 			// The stop is bounded: when something keeps the process alive past the limit, it ends with status 1.
 			setTimeout(() => process.exit(1), config.stopTimeoutMs).unref();
 			running.stop().catch(() => undefined);
-		});
+		};
+		installShutdown(process, stop);
+		// Rig's stop request (`<root>/control.stop`, the contract of the worker's `executor.stop`): a signal cannot reach a detached process on Windows.
+		watchStopFile(stopFileOf(config.factoryRoot, "control"), stop);
 		log.info(`${READY_LINE} on queue control, temporal ${config.temporalAddress}`);
 		try {
 			await running.done;
