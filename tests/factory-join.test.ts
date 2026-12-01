@@ -212,6 +212,59 @@ describe("machine add", () => {
 	});
 });
 
+describe("owner token", () => {
+	const NEW_OWNER_TOKEN = "afk_aaaaaaaaaaaa_NEWOWNERSECRETNEWOWNERSECRETNEWOWNER01";
+	const reissued = (args: readonly string[]): Script => (args[1] === "owner-token"
+		? { exitCode: 0, stdout: `${JSON.stringify({ owner: { id: "o1", name: "Ada" }, token: NEW_OWNER_TOKEN, revoked: 1 })}\n` }
+		: serverAnswer());
+
+	test("on the server it starts the script with the server's settings and shows the new token once, in no argument, environment or file", async () => {
+		const world = createFactoryWorld();
+		const { runtime, calls } = scripted(world, { provision: reissued });
+		await run(runtime, ["install", "--server", "--secrets-dir", SECRETS_DIR, "--env", "AF_PG_PORT=55433", "--owner-name", "Ada"]);
+		const outcome = await run(runtime, ["owner", "token"]);
+		expect(outcome.code).toBe(0);
+		expect(calls[1]!.args).toEqual([`${provisionDir}/provision.ts`, "owner-token"]);
+		expect(calls[1]!.options?.environment).toEqual({ AF_PG_PORT: "55433", AF_SECRETS_DIR: SECRETS_DIR });
+		expect(outcome.value).toMatchObject({ token: NEW_OWNER_TOKEN, revoked: 1 });
+		expect(outcome.lines.join("\n").split(NEW_OWNER_TOKEN)).toHaveLength(2);
+		expect(secretsOutsideOutput(world, calls, [NEW_OWNER_TOKEN])).toEqual([]);
+	});
+
+	test("a machine that is not the server is refused and no script runs; so is a machine with no release", async () => {
+		const worker = createFactoryWorld();
+		const { runtime, calls } = scripted(worker, { provision: reissued });
+		await run(runtime, ["install"]);
+		expect((await run(runtime, ["owner", "token"])).value).toMatchObject({ error: { code: "factory-owner" } });
+		const bare = createFactoryWorld("linux", { state: true });
+		const scriptedBare = scripted(bare, { provision: reissued });
+		expect((await run(scriptedBare.runtime, ["owner", "token"])).value).toMatchObject({ error: { code: "factory-not-installed" } });
+		expect(calls).toHaveLength(0);
+		expect(scriptedBare.calls).toHaveLength(0);
+	});
+
+	test("the server's refusals are errors with their reason, and a secret in the error text is cut out", async () => {
+		const world = createFactoryWorld();
+		let answer: Script = serverAnswer();
+		const { runtime } = scripted(world, { provision: () => answer });
+		await run(runtime, ["install", "--server", "--secrets-dir", SECRETS_DIR, "--owner-name", "Ada"]);
+		answer = { exitCode: 4, stderr: `refused: no_owner ${NEW_OWNER_TOKEN}\n` };
+		const refused = await run(runtime, ["owner", "token"]);
+		expect(refused.code).not.toBe(0);
+		expect(refused.lines.join("\n")).toContain("no_owner");
+		expect(refused.lines.join("\n")).not.toContain(NEW_OWNER_TOKEN);
+		answer = { exitCode: 0, stdout: "{}\n" };
+		expect((await run(runtime, ["owner", "token"])).code).not.toBe(0);
+	});
+
+	test("only `owner token` is a valid form", async () => {
+		const world = createFactoryWorld();
+		const { runtime, calls } = scripted(world, { provision: reissued });
+		for (const args of [["owner"], ["owner", "show"], ["owner", "token", "extra"], ["owner", "token", "--token", "x"]]) expect((await run(runtime, args)).value).toMatchObject({ error: { code: "usage" } });
+		expect(calls).toHaveLength(0);
+	});
+});
+
 describe("the arguments", () => {
 	test("combinations that make no sense are usage errors and start nothing", async () => {
 		const bad: string[][] = [

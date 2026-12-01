@@ -4,23 +4,24 @@ import type { ApiResult, JsonValue, ProgressEvent } from "../output.js";
 import { applyAutostart } from "../factory-autostart.js";
 import { diagnoseFactory, executorStatus, stopExecutor } from "../factory-executor.js";
 import { installRelease, layoutOf, rollbackRelease } from "../factory-release.js";
-import { addMachine, joinCodeFrom, joinServer, provisionServer, readProvisionRequest } from "../factory-provision.js";
+import { addMachine, joinCodeFrom, joinServer, provisionServer, readProvisionRequest, reissueOwnerToken } from "../factory-provision.js";
 import { commitServerMark, planServerMark, readServerRequest } from "../factory-server-mark.js";
 import { startFactory } from "../factory-supervisor.js";
 import { messagesFor } from "../messages.js";
 import { apiFail, apiOk, ERROR_CODE_USAGE } from "../output.js";
 
 // `supervise` is the supervisor's own entry (`raf factory start` spawns it, src/factory-supervisor.ts); it is not in the usage text.
-export type FactoryAction = "install" | "machine" | "start" | "stop" | "status" | "diagnose" | "supervise";
+export type FactoryAction = "install" | "machine" | "owner" | "start" | "stop" | "status" | "diagnose" | "supervise";
 
 // The commands of the usage text; `supervise` is accepted by the parser but is not one of them.
-export const FACTORY_ACTIONS: readonly FactoryAction[] = ["install", "machine", "start", "stop", "status", "diagnose"];
+export const FACTORY_ACTIONS: readonly FactoryAction[] = ["install", "machine", "owner", "start", "stop", "status", "diagnose"];
 
 // The flags each action accepts; the parser rejects anything else, so the handlers can trust `args`. `FACTORY_VALUE_FLAGS` are the
 // flags of an action that take the next argument as their value (`--env` may repeat; the others at most once).
 export const FACTORY_FLAGS: Record<FactoryAction, readonly string[]> = {
 	install: ["--rollback", "--no-autostart", "--server", "--no-server"],
 	machine: [],
+	owner: [],
 	start: [],
 	stop: ["--kill-agents"],
 	status: [],
@@ -30,6 +31,7 @@ export const FACTORY_FLAGS: Record<FactoryAction, readonly string[]> = {
 export const FACTORY_VALUE_FLAGS: Record<FactoryAction, readonly string[]> = {
 	install: ["--secrets-dir", "--env", "--owner-name", "--telegram-user-id"],
 	machine: [],
+	owner: [],
 	start: [],
 	stop: [],
 	status: [],
@@ -42,6 +44,7 @@ export const FACTORY_VALUE_FLAGS: Record<FactoryAction, readonly string[]> = {
 export const FACTORY_SECRET_FLAGS: Record<FactoryAction, readonly string[]> = {
 	install: ["--join"],
 	machine: [],
+	owner: [],
 	start: [],
 	stop: [],
 	status: [],
@@ -57,6 +60,8 @@ export const isFactoryAction = (value: string | undefined): value is FactoryActi
 export const factoryArgumentsValid = (action: FactoryAction, args: string[]): boolean => {
 	// `machine add <name>`: the one action with a positional argument; the name's own rules are the script's (a refusal names them).
 	if (action === "machine") return args.length === 2 && args[0] === "add" && args[1] !== "" && !args[1]!.startsWith("--");
+	// `owner token`: the one subcommand, no flags (the secret is shown in the answer, never asked for or taken as an argument).
+	if (action === "owner") return args.length === 1 && args[0] === "token";
 	const seen = new Set<string>();
 	for (let index = 0; index < args.length; index += 1) {
 		const argument = args[index]!;
@@ -134,6 +139,7 @@ export const runFactoryCommand = async (
 	switch (action) {
 		case "install": return await runInstall(runtime, args, writeProgress);
 		case "machine": return await addMachine(runtime, layoutOf(runtime), args[1]!);
+		case "owner": return await reissueOwnerToken(runtime, layoutOf(runtime));
 		case "start": return await startFactory(runtime);
 		case "stop": return await stopExecutor(runtime, args.includes("--kill-agents"), writeProgress);
 		case "status": return await executorStatus(runtime);

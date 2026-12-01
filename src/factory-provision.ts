@@ -3,7 +3,7 @@ import type { ApiResult, JsonValue, ProgressEvent } from "./output.js";
 
 import { atomicWrite, joinPath } from "./file-system.js";
 import { messagesFor } from "./messages.js";
-import { apiFail, apiOk, FACTORY_IO, FACTORY_JOIN, FACTORY_MACHINE, FACTORY_NOT_INSTALLED, FACTORY_PROVISION, PROGRESS_CODE_SECRET_IN_ARGUMENTS } from "./output.js";
+import { apiFail, apiOk, FACTORY_IO, FACTORY_JOIN, FACTORY_MACHINE, FACTORY_NOT_INSTALLED, FACTORY_OWNER, FACTORY_PROVISION, PROGRESS_CODE_SECRET_IN_ARGUMENTS } from "./output.js";
 import { readPointer, releaseDirOf } from "./factory-release.js";
 import type { FactoryLayout } from "./factory-release.js";
 import { readServerConfig } from "./factory-server.js";
@@ -20,6 +20,7 @@ import type { ServerConfig } from "./factory-server.js";
 //   `install --join [<code>]`   registers this machine with the one-time code of `machine add`; the worker token goes to the credential
 //        store. The code is a secret and is not an argument: it is typed hidden on a terminal, or read from standard input. A code that is
 //        given as an argument still works, with a warning that it stays in the shell history.
+//   `owner token`             on the server: revokes the owner's live tokens and issues a new owner token (printed once), for an owner who lost it
 //   `machine add <name>`      on the server: a worker row for a machine that is not there yet, and the code it joins with (printed once)
 // The join code reaches the script on its standard input, never as an argument of the child process; no secret is put in an environment.
 export type ProvisionRequest =
@@ -276,6 +277,24 @@ export const joinServer = async (runtime: RuntimePorts, layout: FactoryLayout, c
 	const { exitCode, stdout, stderr } = ran.value;
 	const parsed = exitCode === 0 ? lastObject(stdout) : null;
 	if (parsed === null) return apiFail(FACTORY_JOIN, messages.joinFailed(scrub(stderr).split(code).join("[secret]") || String(exitCode)));
+	return apiOk(parsed);
+};
+
+/**
+ * `owner token`: on the server only (the server mark; the script then proves it by the server's own database account, as `machine add`).
+ * It revokes the owner's live tokens and issues a new one, shown once in the answer's `token`, like the install's. No secret is put in an
+ * argument or an environment, and the answer is the only place the secret goes; what the script says on standard error is scrubbed.
+ */
+export const reissueOwnerToken = async (runtime: RuntimePorts, layout: FactoryLayout): Promise<ApiResult<Record<string, JsonValue>>> => {
+	const messages = messagesFor(runtime.language).factory;
+	const ready = await releaseOf(runtime, layout);
+	if (!ready.ok) return ready;
+	if (ready.value.config === null) return apiFail(FACTORY_OWNER, messages.machineNotServer());
+	const ran = await runtime.process.run("node", [joinPath(ready.value.dir, "factory", "deploy", "provision.ts"), "owner-token"], { environment: serverEnvironment(ready.value.config), timeoutMs: SCRIPT_TIMEOUT_MS });
+	if (!ran.ok) return apiFail(FACTORY_OWNER, messages.ownerTokenFailed(scrub(ran.error)));
+	const { exitCode, stdout, stderr } = ran.value;
+	const parsed = exitCode === 0 ? lastObject(stdout) : null;
+	if (parsed === null || typeof parsed.token !== "string") return apiFail(FACTORY_OWNER, messages.ownerTokenFailed(scrub(stderr) || String(exitCode)));
 	return apiOk(parsed);
 };
 

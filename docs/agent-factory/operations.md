@@ -26,10 +26,19 @@ and this machine as the first worker.
   advance, `--telegram-user-id 123456789` adds the Telegram id (digits only). A server that already has an owner keeps it and
   asks nothing.
 - **The owner token is shown once**, in `provisioning.owner.token` of the answer. Copy it into a password manager at once;
-  no later command shows it again (recovery.md, "The owner token was not seen"). Repeating the install makes no second owner
-  and prints no second token.
+  the install shows it no second time (repeating it makes no second owner and prints no second token). If it is lost, the
+  server issues a new one: `raf factory owner token` below.
 - If the database is not up yet, the install still succeeds with `provisioning.status` `pending`; the supervisor finishes
   the setup when PostgreSQL answers and keeps the token for `raf factory status` to show once (below).
+
+**A lost owner token.** On the server machine only, issue a new owner token:
+
+`raf factory owner token`
+
+The answer has `token`, shown once, and `revoked`, the number of owner tokens it switched off (all of the owner's live tokens
+are revoked first, so anything that used one has to be given the new token). It writes one audit row and raises one owner
+notice (`owner_token_issued`) each time it runs. Another machine, a machine with no installed release, and a database that
+is not up are refused with the reason and change nothing (recovery.md, "The owner token was not seen").
 
 **Another machine.** On the server, give the machine a name and get its join code:
 

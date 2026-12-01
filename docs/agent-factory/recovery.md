@@ -451,9 +451,19 @@ every case.
   `raf factory status`
 
   If `setup.ownerTokenError` is there, the credential store could not hand the token over and it is still kept: run the
-  status again. If the token was shown and is lost, this release has no command that issues a second owner token (repeating
-  `install --server` makes no second owner and prints none); that is a gap in the tools, not something to work around by
-  hand in the database.
+  status again. If the token was shown and is lost, issue a new one on the server (below).
+- **A lost token is replaced on the server.** Run on the server machine only (the command is refused anywhere else, and with
+  no release installed):
+
+  `raf factory owner token`
+
+  The answer has `token`, the new owner token, **shown once**: copy it into a password manager at once. The command revokes
+  every live token of the owner first (a token that was only mislaid stops working too), so a token held by a script or a
+  device of the owner has to be replaced with the new one. It writes the audit row `owner.token_reissue` and raises the owner
+  notice `owner_token_issued` once per run; neither holds the secret. Running it again revokes the token it just issued and
+  shows another. Repeating `install --server` makes no second owner and prints none. If the database is not up the command
+  says so and changes nothing; run it again once `raf factory status` shows the stack running. The token is never in a log,
+  a file, an environment or a command line; do not work around it by hand in the database.
 
 ### A backup must be restored
 

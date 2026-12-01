@@ -18,7 +18,7 @@ import { Cleanups, newSecretsDir, trackedProject } from "./helpers.ts";
 import { runContainer } from "./owned-docker.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
 
-const DOCS = ["deployment.md", "recovery.md", "database.md"];
+const DOCS = ["deployment.md", "recovery.md", "database.md", "operations.md"];
 
 // The doc line that copies the data volume: the one command with a shell script for the container.
 const copyLine = (): string => {

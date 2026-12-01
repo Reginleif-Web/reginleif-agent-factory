@@ -34,7 +34,7 @@ export class ProvisioningRefused extends Error {
 
 export interface IssuedToken { readonly id: string; readonly secret: string }
 
-type Tx = Pick<Repo, 'audit' | 'owners' | 'workers' | 'tokens'>;
+type Tx = Pick<Repo, 'audit' | 'owners' | 'workers' | 'tokens' | 'outbox'>;
 
 const audit = (tx: Tx, actorId: string | null, action: string, targetType: string, targetId: string | null, details: Record<string, unknown> = {}, outcome = 'ok') =>
 	tx.audit.append({ id: randomUUID(), actorId, principal: null, requestId: null, action, targetType, targetId, outcome,
@@ -133,6 +133,32 @@ export const addMachine = (repo: Repo, input: { readonly name: string; readonly 
 	if (issued === null) throw new ProvisioningRefused('machine_exists');
 	await audit(tx, owner.id, 'worker.join_code', 'worker', worker.id, { expires_at: expiresAt.toISOString() });
 	return { workerId: worker.id, name: input.name, code, expiresAt, created };
+});
+
+// ---- `owner token` ------------------------------------------------------------------------------------------------------
+
+export interface OwnerTokenReissued { readonly ownerId: string; readonly ownerName: string; readonly token: IssuedToken; readonly revokedTokenIds: readonly string[] }
+
+/**
+ * A new owner token for the first active owner, when the one-time token of the install is lost (security.md "Secrets and rotation": the
+ * old token is revoked, the plain value shown once; "Create, rotate or revoke an API token" is a dangerous operation, but with no token
+ * left there is no API call to confirm it, so the proof is the server mark and the API's own database account, as for `machine add`).
+ * All the owner's live tokens are revoked first, in the same transaction that issues the new one, so a failure leaves the old tokens
+ * valid. One audit row `owner.token_reissue` and one `notify` outbox row (the relay raises the owner's notice `owner_token_issued`);
+ * the secret is in neither.
+ */
+export const reissueOwnerToken = (repo: Repo): Promise<OwnerTokenReissued> => repo.transaction(async (tx) => {
+	const owner = await tx.owners.firstActive();
+	if (owner === undefined) throw new ProvisioningRefused('no_owner');
+	const ownerName = owner.name ?? 'owner';
+	const revokedTokenIds = await tx.tokens.revokeForOwner(owner.id);
+	const token = await issueToken(tx, { name: `owner:${ownerName}`, role: 'owner', ownerId: owner.id, workerId: null, createdBy: owner.id });
+	const auditId = randomUUID();
+	await tx.audit.append({ id: auditId, actorId: owner.id, principal: null, requestId: null, action: 'owner.token_reissue', targetType: 'owner', targetId: owner.id, outcome: 'ok',
+		requestHash: createHash('sha256').update(JSON.stringify(['owner.token_reissue', auditId])).digest('hex'), details: { token_id: token.id, revoked_token_ids: revokedTokenIds } });
+	await tx.outbox.create({ id: randomUUID(), kind: 'notify', taskId: null, decisionId: null, state: 'pending', attempts: 0,
+		payload: { event: 'owner_token_issued', dedup_key: `owner_token_issued:${auditId}`, audit_id: auditId, owner_id: owner.id, token_id: token.id } });
+	return { ownerId: owner.id, ownerName, token, revokedTokenIds };
 });
 
 // ---- `POST /workers/join` -----------------------------------------------------------------------------------------------

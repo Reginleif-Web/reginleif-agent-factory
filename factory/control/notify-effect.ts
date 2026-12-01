@@ -4,7 +4,7 @@
 // and by `payload.dedup_key`, so a row delivered twice raises one open notice (`notifications_open_dedup`).
 
 /** The notice types an outbox `notify` row may raise: each one is an emergency action the owner must see. */
-export const NOTIFY_EVENTS = ["critical_reaction", "stop_all"] as const;
+export const NOTIFY_EVENTS = ["critical_reaction", "stop_all", "owner_token_issued"] as const;
 export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
 
 export interface NotifyOrder {

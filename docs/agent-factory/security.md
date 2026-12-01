@@ -131,7 +131,7 @@ proxy, with the few calls its allowlist gives them.
 
 | Secret | Where it lives | Rotation |
 |---|---|---|
-| API tokens | hash in PostgreSQL; plain value shown once | owner creates a new token, old one revoked; two valid at once during a short overlap |
+| API tokens | hash in PostgreSQL; plain value shown once | owner creates a new token, old one revoked; two valid at once during a short overlap. An owner who lost the token gets a new one from `raf factory owner token` on the server (proof: the server mark and the API's own database account, as for `machine add`; there is no token to confirm a second press with, so none is asked): every live token of the owner is revoked in the same transaction that issues the new one, shown once, with an audit row and an owner notice |
 | Join code of a machine (owner's decision of 1 Dec) | sha-256 in `workers`; the code is printed once by `raf factory machine add` and reaches the new machine on standard input, never in an argument, environment, file or log | none: valid for one hour and good once; a new code replaces it. A worker token issued by a join is stored only in the machine's credential store |
 | Worker certificate and key | Windows credential storage on the PC, restricted files on the server | issue a new one for a new id with `--replaces worker-1` naming the old id (the old id leaves the allowlist in the same write) and restart the worker (see Revoking a worker certificate below) |
 | Temporal CA and server certificates | server files, restricted rights | planned reissue before expiry; the expiry date is checked by diagnose |

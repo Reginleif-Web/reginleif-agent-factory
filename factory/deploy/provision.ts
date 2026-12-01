@@ -10,6 +10,9 @@
 //        call is the one that dropped it. `raf factory status` runs it. Exit 5 when none is kept.
 //   node factory/deploy/provision.ts machine-add --name <name>
 //        a worker row for a machine that is not there yet and its one-time join code. `raf factory machine add <name>` runs it.
+//   node factory/deploy/provision.ts owner-token
+//        revokes the owner's live tokens and issues a new owner token: {"owner": {...}, "token": "...", "revoked": n}, shown once.
+//        `raf factory owner token` runs it.
 // It runs on the server with the API's own database account (`af_api`, read from the secrets directory like the API process does): nothing
 // can authenticate through the HTTP API before the first owner exists. Settings come from the environment (AF_SECRETS_DIR, AF_PG_PORT, ...)
 // as for the API; no password is read from an environment variable.
@@ -25,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { loadApiConfig } from "../api/main.ts";
-import { addMachine, ProvisioningRefused, provisionServer, type MachineAdded, type ServerSetup } from "../api/provisioning.ts";
+import { addMachine, ProvisioningRefused, provisionServer, reissueOwnerToken, type MachineAdded, type ServerSetup } from "../api/provisioning.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { workerCertificateId } from "../worker/certificate-id.ts";
 import { CREDENTIAL_API_TOKEN, CREDENTIAL_CERTIFICATE, CREDENTIAL_OWNER_TOKEN, powershellRunner, windowsCredentials, type ErasableCredentialStore } from "../worker/credentials.ts";
@@ -35,7 +38,7 @@ import { ownerTokenFlagOf } from "./process-contract.ts";
 export const EXIT_DATABASE = 3;
 export const EXIT_REFUSED = 4;
 export const EXIT_NO_TOKEN = 5;
-const USAGE = "usage: node factory/deploy/provision.ts server --factory-root <root> (--owner-name <name> | --default-owner-name <name>) [--telegram-user-id <id>] [--keep-owner-token] | owner-exists | owner-token-take --factory-root <root> | machine-add --name <name>";
+const USAGE = "usage: node factory/deploy/provision.ts server --factory-root <root> (--owner-name <name> | --default-owner-name <name>) [--telegram-user-id <id>] [--keep-owner-token] | owner-exists | owner-token-take --factory-root <root> | machine-add --name <name> | owner-token";
 const DEFAULT_WORKER_NAME = "server";
 const DEFAULT_CREDENTIAL_PREFIX = "AgentFactory";
 
@@ -144,6 +147,13 @@ export const runProvision = async (argv: readonly string[], deps: ProvisionDeps)
 			const { values } = parseCliArgs(rest, { flags: { "--name": "value" }, required: ["--name"] });
 			opened = await open(deps);
 			deps.out(machineLine(await addMachine(opened.repo, { name: values["--name"]!, now: deps.now() })));
+			return 0;
+		}
+		if (command === "owner-token") {
+			parseCliArgs(rest, { flags: {} });
+			opened = await open(deps);
+			const issued = await reissueOwnerToken(opened.repo);
+			deps.out(JSON.stringify({ owner: { id: issued.ownerId, name: issued.ownerName }, token: issued.token.secret, revoked: issued.revokedTokenIds.length }));
 			return 0;
 		}
 		throw new UsageError(`unknown command: ${command ?? "(none)"}`);

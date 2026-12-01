@@ -59,6 +59,8 @@ export const FACTORY_SERVER = "factory-server";
 export const FACTORY_PROVISION = "factory-provision";
 export const FACTORY_JOIN = "factory-join";
 export const FACTORY_MACHINE = "factory-machine";
+// `owner token` was refused or failed (not the server, no owner, the database not reachable).
+export const FACTORY_OWNER = "factory-owner";
 // `rig factory stop --kill-agents` is about to kill these agent processes; data: {agents: [{pid}]}.
 export const PROGRESS_CODE_FACTORY_KILLING = "factory-killing";
 export const PROGRESS_CODE_SESSION_WAITING = "session-waiting";

@@ -51,7 +51,7 @@ export const ru: Messages = {
 		refused: (): string => "API реестра отклонил запрос.",
 	},
 	factory: {
-		usage: (): string => "Использование: raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <абсолютный путь> [--env AF_NAME=value ...] [--owner-name <имя>] [--telegram-user-id <id>] | --no-server | --join [<код>]]; machine add <имя>; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
+		usage: (): string => "Использование: raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <абсолютный путь> [--env AF_NAME=value ...] [--owner-name <имя>] [--telegram-user-id <id>] | --no-server | --join [<код>]]; machine add <имя>; owner token; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
 		notInstalled: (): string => "Релиз фабрики не установлен. Сначала выполни raf factory install.",
 		gitFailed: (detail: string): string => `Не удалось прочитать репозиторий Rig: ${detail}`,
 		installFailed: (detail: string): string => `Установка релиза фабрики не удалась: ${detail}`,
@@ -76,6 +76,7 @@ export const ru: Messages = {
 			provisionFailed: (detail: string): string => `Настройка сервера (владелец и исполнитель этой машины) не удалась: ${detail}`,
 			joinFailed: (detail: string): string => `Присоединение к серверу не удалось: ${detail}`,
 			machineAddFailed: (detail: string): string => `Добавить машину не удалось: ${detail}`,
+			ownerTokenFailed: (detail: string): string => `Выдать новый токен владельца не удалось: ${detail}`,
 			machineNotServer: (): string => "Эта машина не сервер: сначала выполни raf factory install --server (машины добавляют на сервере).",
 			ownerNameMissing: (): string => "Нет имени владельца: укажи --owner-name <имя> (имя учётной записи этого пользователя прочитать не удалось).",
 			ownerNameInvalid: (name: string): string => `Имя владельца «${name}» не подходит: от 1 до 64 знаков (латинские буквы, цифры, пробел, точка, подчёркивание, дефис), первый знак буква или цифра. Укажи другое через --owner-name <имя>.`,

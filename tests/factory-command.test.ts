@@ -43,7 +43,9 @@ describe("parser and usage", () => {
 		expect(world.harness.fs.operations).toEqual([]);
 		for (const action of FACTORY_ACTIONS) {
 			// `machine` is the one action with a positional argument (`machine add <name>`).
-			const result = await run(world, ["factory", action, ...(action === "machine" ? ["add", "laptop"] : FACTORY_FLAGS[action].slice(0, 1))]);
+			// `owner token` takes a positional argument too.
+			const positional = action === "machine" ? ["add", "laptop"] : action === "owner" ? ["token"] : FACTORY_FLAGS[action].slice(0, 1);
+			const result = await run(world, ["factory", action, ...positional]);
 			expect(JSON.stringify(result.lines[0])).not.toContain("\"code\":\"usage\"");
 		}
 	});

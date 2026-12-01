@@ -18,6 +18,9 @@ export const tokenRepo = (db: PostgresJsDatabase<any>) => ({
 				sessionRefs.length ? inArray(apiTokens.sessionRef, sessionRefs) : undefined,
 			)));
 	},
+	/** Revokes every live token of one owner at once (the reissue of a lost owner token, security.md "Secrets and rotation"); the ids it revoked. */
+	revokeForOwner: async (ownerId: string): Promise<string[]> => (await db.update(apiTokens).set({ revokedAt: sql`now()`, updatedAt: sql`now()`, rowVersion: sql`${apiTokens.rowVersion} + 1` })
+		.where(and(eq(apiTokens.ownerId, ownerId), eq(apiTokens.role, "owner"), isNull(apiTokens.revokedAt))).returning({ id: apiTokens.id })).map((row) => row.id),
 	list: async (): Promise<ListedToken[]> => db.select({ id: apiTokens.id, name: apiTokens.name, role: apiTokens.role, ownerId: apiTokens.ownerId, workerId: apiTokens.workerId, sessionRef: apiTokens.sessionRef, runId: apiTokens.runId, prefix: apiTokens.prefix, createdBy: apiTokens.createdBy, createdAt: apiTokens.createdAt, expiresAt: apiTokens.expiresAt, lastUsedAt: apiTokens.lastUsedAt, revokedAt: apiTokens.revokedAt, replacesTokenId: apiTokens.replacesTokenId, validUntil: apiTokens.validUntil, updatedAt: apiTokens.updatedAt, rowVersion: apiTokens.rowVersion }).from(apiTokens).orderBy(apiTokens.createdAt, apiTokens.id),
 	get: async (id: string): Promise<Token | undefined> => (await db.select().from(apiTokens).where(eq(apiTokens.id, id)).limit(1))[0],
 	byHash: async (tokenHash: string): Promise<Token | undefined> => (await db.select().from(apiTokens).where(eq(apiTokens.tokenHash, tokenHash)).limit(1))[0],
