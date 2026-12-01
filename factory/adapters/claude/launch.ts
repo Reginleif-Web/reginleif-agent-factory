@@ -56,6 +56,7 @@ export const REPORT_SHAPES: Record<RunRole, string> = {
 		'actions (list of text), changedFiles (list of paths), commits (list of {hash, subject}), testResults (list of {checkId, command, exitCode, status: "passed"|"failed"|"not_run", logRef}),',
 		'artifacts (list of {kind, path, hash}), problems (list of text), uncheckedScenarios (list of text), requirementDeviations (list of text), finalStatus ("done"|"partial"|"failed").',
 		"Report a check as passed only if you ran it. Your claim about a test is never a result: the worker runs the checks itself.",
+		'If the task data holds the section "Findings to answer", the report also has findingAnswers: one {key, answer: "accepted"|"disputed", scope: "technical"|"requirements", reason} for every finding of that section. Accept a finding and fix it, or dispute it with your reason.',
 	].join("\n"),
 	plan: [
 		"Your last message is the report: one JSON object in a ```json block with the implementer's report fields",
@@ -64,10 +65,11 @@ export const REPORT_SHAPES: Record<RunRole, string> = {
 	].join("\n"),
 	review: [
 		'Your last message is the review: one JSON object in a ```json block: {"verdict": "pass"|"fail"|"inconclusive", "findings": [{"key": stable text, "kind": "defect"|"requirement_change"|"suggestion", "text": text}]}.',
+		'Review the changes of your branch against the base ref given in the section "Base ref" of the task data.',
 		"You change no files. A finding of kind defect blocks the task; a suggestion never does.",
 	].join("\n"),
 	settle: [
-		'Your last message is the settlement: one JSON object in a ```json block: {"outcomes": [{"key": the finding key, "outcome": "confirmed"|"dismissed", "reason": text}]}, one entry for every finding you were given.',
+		'Your last message is the settlement: one JSON object in a ```json block: {"outcomes": [{"key": the finding key, "outcome": "confirmed"|"dismissed", "reason": text}]}, one entry for every finding of the section "Disputed findings to settle" of the task data. Each has the reviewer\'s finding and the implementer\'s reason for disputing it.',
 		"You change no files.",
 	].join("\n"),
 };

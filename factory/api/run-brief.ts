@@ -4,6 +4,7 @@ import { briefCheckSchema, runBriefSchema, type RunBrief } from '../contracts/sc
 import type { Repo } from '../db/repo/index.ts';
 import { refuseSecrets } from '../lib/secret-scan.ts';
 import { runRights } from '../rights/run-profile.ts';
+import { inputSection } from '../contracts/run-inputs.ts';
 
 // The brief of one execution (api.md, `GET /runs/{execution_id}/brief`): everything the machine needs to carry a run out, taken
 // from the server's records and nothing from the worker. The worker decides none of it (worker/client.ts RunBriefSchema).
@@ -14,7 +15,10 @@ import { runRights } from '../rights/run-profile.ts';
 //                               the workflow's event of that run tells apart (`side_run_started`, db/repo/task-reads.ts assignmentOf).
 //                               The same event is the consistency check of the row: it must name the same machine and a role the
 //                               row can have, or the brief is refused
-//   prompt                      the task's title, description and the requirements, acceptance criteria and constraints of its current revision
+//   prompt                      the task's title, description and the requirements, acceptance criteria and constraints of its current revision,
+//                               then the inputs the role's instructions name, each a labelled data section (contracts/run-inputs.ts): the base
+//                               ref of a review, the disputed findings of a settling run, the findings a rework run answers. A missing input is
+//                               `incomplete` (409), never a prompt that tells the run to act on material it does not have
 //   provider, model             `agents.provider`, and `model` of `agents.configuration` (a name, never a credential; an agent
 //                               with none has no model to run on, so the brief is incomplete: no default model is invented)
 //   rights, extraNetworkHosts   rights/run-profile.ts: role, active permission records, live grants (permission-by-record)
@@ -83,6 +87,58 @@ const checksOf = (settings: unknown): z.output<typeof briefCheckSchema>[] | { er
   return parsed.data.map(({ checkId, command, args, timeoutSeconds }) => ({ check_id: checkId, command, args, ...(timeoutSeconds === undefined ? {} : { timeout_seconds: timeoutSeconds }) }));
 };
 
+const findingSchema = z.object({ key: z.string().min(1), kind: z.enum(['defect', 'requirement_change', 'suggestion']), text: z.string().min(1) });
+type Review = Awaited<ReturnType<Store['taskReads']['reviews']>>[number];
+
+/** The review the task's workflow has open: the newest first-instance review (not a settling one), by round and then by time. */
+const openReviewOf = (reviews: Review[]): Review | undefined =>
+  reviews.filter(review => review.disputesReviewId === null)
+    .sort((a, b) => (a.round ?? 0) - (b.round ?? 0) || (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0)).at(-1);
+
+/** The newest outcome of each finding key (the repo returns them oldest first). */
+const latestOutcomes = (review: Review): Map<string, { outcome: string | null; reason: string | null }> =>
+  new Map(review.outcomes.filter(row => row.findingKey !== null).map(row => [row.findingKey as string, { outcome: row.outcome, reason: row.reason }]));
+
+type InputResult = { sections: string[] } | { incomplete: string };
+
+/**
+ * The inputs the role's instructions name (contracts/run-inputs.ts ROLE_INPUTS), each filled from the records as a labelled data
+ * section, or the reason the records cannot fill it. Every role of ROLE_INPUTS is handled here; a role with an input this function
+ * does not fill is caught by tests/run-inputs.test.ts.
+ */
+async function roleInputs(tx: Store, role: MachineRole, taskId: string, project: { defaultBranch: string | null } | undefined): Promise<InputResult> {
+  const sections: string[] = [];
+  if (role === 'review') {
+    // The same base the workflow starts the worktree from (workflows/task-lifecycle.ts PrepareWorkspace).
+    if (!project) return { incomplete: 'the task has no project, so the review has no base ref' };
+    sections.push(inputSection('base_ref', present(project.defaultBranch) ? project.defaultBranch.trim() : 'main'));
+  }
+  if (role === 'settle' || role === 'implement') {
+    const open = openReviewOf(await tx.taskReads.reviews(taskId));
+    if (role === 'implement' && (!open || open.verdict !== 'fail')) return { sections };
+    if (!open) return { incomplete: 'the settling run has no review to settle' };
+    const parsed = z.array(findingSchema).safeParse(open.findings);
+    if (!parsed.success) return { incomplete: 'the findings of the open review are not a list of {key, kind, text}' };
+    const outcomes = latestOutcomes(open);
+    if (role === 'implement') {
+      // A rework run answers the defects that still stand: not answered yet, or confirmed by the settling run.
+      const pending = parsed.data.filter(finding => finding.kind === 'defect' && [undefined, 'confirmed'].includes(outcomes.get(finding.key)?.outcome ?? undefined));
+      if (pending.length > 0) sections.push(inputSection('findings_to_answer', JSON.stringify(pending, null, 2)));
+    } else {
+      const disputed = [...outcomes].filter(([, row]) => row.outcome === 'disputed');
+      if (disputed.length === 0) return { incomplete: 'the settling run has no disputed finding' };
+      const rows: { key: string; kind: string; text: string; implementer_reason: string }[] = [];
+      for (const [key, row] of disputed) {
+        const finding = parsed.data.find(item => item.key === key);
+        if (!finding) return { incomplete: 'a disputed finding has no text in the review' };
+        rows.push({ key, kind: finding.kind, text: finding.text, implementer_reason: row.reason ?? '' });
+      }
+      sections.push(inputSection('findings_to_settle', JSON.stringify(rows, null, 2)));
+    }
+  }
+  return { sections };
+}
+
 export async function buildRunBrief(tx: Store, input: { executionId: string; workerId: string }): Promise<BriefOutcome> {
   const owned = await runOfMachine(tx, input.executionId, input.workerId);
   if (!owned) return { kind: 'forbidden' };
@@ -100,13 +156,17 @@ export async function buildRunBrief(tx: Store, input: { executionId: string; wor
   const model = typeof configuration.model === 'string' ? configuration.model.trim() : '';
   if (model === '') return incomplete('the agent has no model in its configuration');
   const project = task.projectId === null ? undefined : await tx.projects.get(task.projectId);
+  const inputs = await roleInputs(tx, role, task.id, project);
+  if ('incomplete' in inputs) return incomplete(inputs.incomplete);
   const policy = await tx.policies.effective(task.projectId);
   const maxSeconds = policy?.maxRunSeconds ?? null;
   if (maxSeconds === null || maxSeconds <= 0) return incomplete('the execution policy sets no run time limit');
   const checks = checksOf(project?.settings);
   if ('error' in checks) return incomplete(checks.error);
-  const prompt = taskPrompt(task, revision);
-  if (prompt === '') return incomplete('the task has no text');
+  const text = taskPrompt(task, revision);
+  if (text === '') return incomplete('the task has no text');
+  // The task text, then the inputs of the role as labelled data sections (contracts/run-inputs.ts).
+  const prompt = [text, ...inputs.sections].join('\n\n');
 
   const machine = await tx.workers.get(input.workerId);
   const rights = await runRights(tx, {
