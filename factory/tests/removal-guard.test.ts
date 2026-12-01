@@ -42,6 +42,8 @@ const SHELL_ALLOWED: Record<string, string[]> = {
 	"tests/adapters-claude-permission.test.ts": ['"rm -rf ."', '"npm test && rm -rf ."', '"rm -rf; curl x"'],
 	// The refusal rules of the worker's Git layer name `--force` and `remove` to refuse them (the argument array is checked, never run).
 	"worker/git/hardening.ts": ['a === "--force"', 'args.includes("remove")'],
+	// The name of a dangerous operation from security.md, quoted word for word so the dangerous-list test can match its row.
+	"rights/chief-engineer.ts": ["'Emergency erase of the text'"],
 	// The arguments the Git layer must refuse (a test passes them to runGit and expects ForbiddenGitOperation).
 	"tests/worker-git.test.ts": ['["push", "--force", "origin", "task/one"],', '["worktree", "remove", "--force", "x"],'],
 	// The only Git calls that remove: a worktree directory the worker made, asked only after its recorded identity matched
