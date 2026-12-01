@@ -39,8 +39,10 @@ from analysis_file import check as analysis_check, project_root  # noqa: E402
 from transcript_file import resolve as resolve_transcript  # noqa: E402
 
 HOME_CLAUDE = Path.home() / ".claude"
-# rig apply records which features are on in this file: {"features": {"<name>": true|false}}.
-RIG_STATE = Path.home() / ".agent-rig" / "state.json"
+# raf apply records which features are on in this file: {"features": {"<name>": true|false}}.
+# The data folder of raf: ~/.raf; the old ~/.agent-rig while only that exists (before `raf install` moves it).
+_DATA_DIR = ".agent-rig" if not (Path.home() / ".raf").exists() and (Path.home() / ".agent-rig").exists() else ".raf"
+RIG_STATE = Path.home() / _DATA_DIR / "state.json"
 ANALYSIS_FEATURE = "analysis-gate"
 PROMPT_FILE = Path(__file__).with_name("reflect_prompt.md")
 STATE_DIR = HOME_CLAUDE / "reflect"

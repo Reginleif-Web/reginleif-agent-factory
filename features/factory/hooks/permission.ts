@@ -36,6 +36,10 @@ const hookConfig = (environment: Record<string, string | undefined>): HookConfig
 	return { baseUrl: parsed.toString().replace(/\/$/u, ""), token, ...(runId ? { runId } : {}) };
 };
 
+// Whether the owner has pointed this session at a Factory: both the server address and the key are set.
+const isConfigured = (environment: Record<string, string | undefined>): boolean =>
+	Boolean(environment.AF_API_URL?.trim()) && Boolean(environment.AF_REGISTRY_TOKEN?.trim());
+
 const request = async (
 	config: HookConfig,
 	dependencies: PermissionHookDependencies,
@@ -135,6 +139,9 @@ export const runPermissionHook = async (payload: Record<string, unknown>, depend
 		emit({ decision: factoryRun ? "deny" : "ask", reason }, dependencies.writeStdout);
 		return 0;
 	};
+	// A Factory that is not configured (no server address or no key) is not in play: ordinary sessions stay silent and
+	// Claude Code's own permissions apply, with no output and no added delay. A Factory run without them is a doubt: denied.
+	if (!isConfigured(environment) && !factoryRun) return 0;
 	const config = hookConfig(environment);
 	if (!config) return fallback("the Factory is not configured");
 	if (!isString(payload.tool_name)) return fallback("the tool call is unreadable");

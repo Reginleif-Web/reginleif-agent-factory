@@ -1,4 +1,4 @@
-// The shapes and the pure parts of the files rig and the window exchange under ~/.agent-rig/sessions/<id>/.
+// The shapes and the pure parts of the files rig and the window exchange under ~/.raf/sessions/<id>/.
 // See docs/superpowers/specs/rig-sessions-design.md. Nothing here touches the engine.
 import type { SessionContextUsage, SessionCost, SessionRateLimit } from "claude-code";
 

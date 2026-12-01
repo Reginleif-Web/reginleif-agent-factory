@@ -38,7 +38,7 @@ describe("parser and usage", () => {
 		];
 		for (const args of rejected) {
 			const message = usageOf(await run(world, args));
-			expect(message).toContain("rig factory install");
+			expect(message).toContain("raf factory install");
 		}
 		expect(world.harness.fs.operations).toEqual([]);
 		for (const action of FACTORY_ACTIONS) {
@@ -51,7 +51,7 @@ describe("parser and usage", () => {
 		const world = createFactoryWorld();
 		const message = usageOf(await run(world, ["factory", "registry"]));
 		expect(message).toContain("registry");
-		expect(message).not.toContain("rig factory install");
+		expect(message).not.toContain("raf factory install");
 	});
 
 	test("the usage message is in the language of the runtime", async () => {
@@ -59,13 +59,13 @@ describe("parser and usage", () => {
 		const english = usageOf(await run(world, ["factory"]));
 		const russian = usageOf(await run({ ...world, runtime: { ...world.runtime, language: "ru" } }, ["factory"]));
 		expect(russian).not.toBe(english);
-		expect(russian).toContain("rig factory install");
+		expect(russian).toContain("raf factory install");
 	});
 
 	test("help lists all five commands", async () => {
 		const world = createFactoryWorld();
 		const text = JSON.stringify((await run(world, ["help"])).lines);
-		for (const action of FACTORY_ACTIONS) expect(text).toContain(`rig factory ${action}`);
+		for (const action of FACTORY_ACTIONS) expect(text).toContain(`raf factory ${action}`);
 	});
 });
 

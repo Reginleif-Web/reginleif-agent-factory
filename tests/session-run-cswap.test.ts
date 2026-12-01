@@ -7,7 +7,7 @@ import { ok } from "../src/result.js";
 import { createMemoryRuntime } from "./fakes/memory-runtime.js";
 
 const ID = "11111111-1111-1111-1111-111111111111";
-const ROOT = "/home/test/.agent-rig";
+const ROOT = "/home/test/.raf";
 const CREATED = "2026-01-01";
 const session: SessionRecord = { id: ID, cwd: "/work", transcriptPath: "/transcript", startedAt: CREATED, processes: [] };
 const raw = { session_id: ID, cwd: session.cwd, transcript_path: session.transcriptPath, pid: 42, pid_created: CREATED, started_at: CREATED, ended_at: CREATED, config_dir: "/cfg/1-test" };

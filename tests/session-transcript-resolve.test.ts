@@ -7,7 +7,7 @@ import { ok } from "../src/result.js";
 import { createMemoryRuntime, FAKE_OWNER_CREATED } from "./fakes/memory-runtime.js";
 
 const HOME = "/home/test";
-const ROOT = `${HOME}/.agent-rig/sessions`;
+const ROOT = `${HOME}/.raf/sessions`;
 const ID = "abc";
 const CREATED = "creation";
 const NAMED = `${HOME}/.claude/projects/proj-sub/${ID}.jsonl`;

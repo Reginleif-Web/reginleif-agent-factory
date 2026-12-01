@@ -6,7 +6,7 @@ import { ok } from "../src/result.js";
 import { createMemoryRuntime } from "./fakes/memory-runtime.js";
 
 const HOME = "/home/test";
-const RUN = `${HOME}/.agent-rig/exec/event-1`;
+const RUN = `${HOME}/.raf/exec/event-1`;
 const NOW = "2026-10-30T00:00:00.000Z";
 const START = Date.parse(NOW);
 const PID = 100;

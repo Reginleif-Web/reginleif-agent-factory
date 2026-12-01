@@ -1,7 +1,8 @@
 {
   "name": "factory",
   "description": "Delivers the active Factory regulation to Claude sessions and keeps in-progress sessions current.",
-  "enabledByDefault": false,
+  "enabledByDefault": true,
+  "alwaysOn": true,
   "platforms": [
     "linux",
     "windows",

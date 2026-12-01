@@ -42,7 +42,7 @@ const pidAlive = (pid: number): boolean => {
 
 // The runner pids that the runs under home recorded in their identity.json (the runner writes it first, before launching the shell).
 const runnerPids = async (home: string): Promise<number[]> => {
-	const execDir = join(home, ".agent-rig", "exec");
+	const execDir = join(home, ".raf", "exec");
 	const pids: number[] = [];
 	for (const entry of await readdir(execDir).catch(() => [] as string[])) {
 		try {
@@ -75,8 +75,8 @@ const seedState = async (home: string): Promise<void> => {
 		badPairs: [],
 		pendingHubRestart: null,
 	};
-	await mkdir(join(home, ".agent-rig"), { recursive: true });
-	await writeFile(join(home, ".agent-rig", "state.json"), `${JSON.stringify(state, null, 2)}\n`, "utf8");
+	await mkdir(join(home, ".raf"), { recursive: true });
+	await writeFile(join(home, ".raf", "state.json"), `${JSON.stringify(state, null, 2)}\n`, "utf8");
 };
 
 const restoreVariable = (name: "USERPROFILE" | "HOME", value: string | undefined): void => {

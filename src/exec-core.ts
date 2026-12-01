@@ -2,6 +2,8 @@ import type { ApiResult, JsonValue } from "./output.js";
 import type { RuntimePorts, StreamingRun } from "./ports.js";
 import type { Result } from "./result.js";
 
+import type { DirectoryEntry } from "./file-system.js";
+import { legacyDataRootOf } from "./data-home.js";
 import { ID_PATTERN } from "../plugins/agent-rig-window/mod/queue-protocol.js";
 import { cleanEnvironment } from "./clean-environment.js";
 import { atomicWrite, joinPath } from "./file-system.js";
@@ -53,24 +55,29 @@ export type ExecShell = "pwsh" | "cmd" | "bash";
 export type ShellLaunch = { argv: string[]; env: Record<string, string>; files: { path: string; bytes: Uint8Array }[]; verbatimArguments?: boolean };
 export type ShellBuilder = (runtime: RuntimePorts, shell: ExecShell, text: string, runDir: string) => Promise<ApiResult<ShellLaunch>>;
 type ShellRecord = { id: string; shell: ExecShell; cwd: string; text: string; startedAt: string };
-type RigRecord = { id: string; shell: "rig"; args: string[]; startedAt: string };
+type RigRecord = { id: string; shell: "raf"; args: string[]; startedAt: string };
 type RecordData = ShellRecord | RigRecord;
 type Identity = { pid: number; pidCreated: string };
 type End = { kind: "exit" | "stopped" | "lost"; code: number | null; at: string; reason?: string };
-type Summary = { id: string; shell: ExecShell; cwd: string; state: "running" | "ended"; startedAt: string; end?: End } | { id: string; shell: "rig"; args: string[]; state: "running" | "ended"; startedAt: string; end?: End };
+type Summary = { id: string; shell: ExecShell; cwd: string; state: "running" | "ended"; startedAt: string; end?: End } | { id: string; shell: "raf"; args: string[]; state: "running" | "ended"; startedAt: string; end?: End };
 // Commands a `rig` run refuses: no recursion into exec, no internal commands.
 const EXEC_RIG_REFUSED = new Set(["exec", "exec-runner", "update-step"]);
 const object = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const shellValue = (value: unknown): value is ExecShell => value === "pwsh" || value === "cmd" || value === "bash";
-const root = (r: RuntimePorts): string => joinPath(r.home, ".agent-rig", "exec");
-const dir = (r: RuntimePorts, id: string): string => joinPath(root(r), id);
+const root = (r: RuntimePorts): string => joinPath(r.dataRoot, "exec");
+// Runs that had not ended when `raf install` moved the data folder stay in the old folder (their runner still writes
+// there); they are found by id there, and every file of such a run is read from that folder.
+const legacyRoot = (r: RuntimePorts): string => joinPath(legacyDataRootOf(r.home), "exec");
+const legacyRuns = new WeakMap<RuntimePorts, Map<string, string>>();
+const runsOf = (r: RuntimePorts): Map<string, string> => { let found = legacyRuns.get(r); if (found === undefined) { found = new Map(); legacyRuns.set(r, found); } return found; };
+const dir = (r: RuntimePorts, id: string): string => runsOf(r).get(id) ?? joinPath(root(r), id);
 const file = (r: RuntimePorts, id: string, name: string): string => joinPath(dir(r, id), name);
 const missing = (error: unknown): boolean => object(error) && (error.code === "ENOENT" || error.code === "ENOTDIR");
 const io = (r: RuntimePorts, error: unknown): ApiResult<never> => apiFail(EXEC_IO, messagesFor(r.language).exec.io(errorText(error)));
-const validRecord = (value: unknown, id: string): value is RecordData => object(value) && value.id === id && typeof value.startedAt === "string" && (value.shell === "rig"
+const validRecord = (value: unknown, id: string): value is RecordData => object(value) && value.id === id && typeof value.startedAt === "string" && ((value.shell === "raf" || value.shell === "rig")
 	? Array.isArray(value.args) && value.args.every((arg) => typeof arg === "string")
 	: shellValue(value.shell) && typeof value.cwd === "string" && typeof value.text === "string");
-const rigHome = (r: RuntimePorts): string => joinPath(r.home, ".agent-rig");
+const rigHome = (r: RuntimePorts): string => r.dataRoot;
 const validEnd = (value: unknown): value is End => object(value) && (value.kind === "exit" || value.kind === "stopped" || value.kind === "lost") && (value.code === null || (typeof value.code === "number" && Number.isInteger(value.code))) && typeof value.at === "string" && (value.reason === undefined || typeof value.reason === "string");
 const validIdentity = (value: unknown): value is Identity => object(value) && typeof value.pid === "number" && Number.isSafeInteger(value.pid) && value.pid > 0 && typeof value.pidCreated === "string" && value.pidCreated.length > 0;
 
@@ -88,8 +95,18 @@ const load = async (r: RuntimePorts, id: string): Promise<ApiResult<RecordData>>
 	const m = messagesFor(r.language).exec;
 	if (!ID_PATTERN.test(id)) return apiFail(EXEC_BAD_ID, m.badId());
 	try {
-		const value: unknown = JSON.parse(await r.fs.readText(file(r, id, "record.json")));
-		return validRecord(value, id) ? apiOk(value) : apiFail(EXEC_INVALID, m.invalid());
+		let text: string;
+		try { text = await r.fs.readText(file(r, id, "record.json")); } catch (error) {
+			// Not in the current folder: a run that stayed in the old folder when the data folder moved.
+			if (!missing(error) || r.dataRoot === legacyDataRootOf(r.home)) throw error;
+			const old = joinPath(legacyRoot(r), id);
+			text = await r.fs.readText(joinPath(old, "record.json"));
+			runsOf(r).set(id, old);
+		}
+		const value: unknown = JSON.parse(text);
+		if (!validRecord(value, id)) return apiFail(EXEC_INVALID, m.invalid());
+		// A record written before the rename names the shell `rig`; it is the same shell.
+		return apiOk((value.shell as string) === "rig" ? { ...value, shell: "raf" } as RecordData : value);
 	} catch (error) { return missing(error) ? apiFail(EXEC_UNKNOWN, m.unknown()) : error instanceof SyntaxError ? apiFail(EXEC_INVALID, m.invalid()) : io(r, error); }
 };
 
@@ -129,7 +146,7 @@ const reapGroup = async (r: RuntimePorts, state: RunnerState): Promise<void> => 
 };
 
 const summary = async (r: RuntimePorts, record: RecordData): Promise<ApiResult<Summary>> => {
-	const base = record.shell === "rig" ? { id: record.id, shell: record.shell, args: record.args, startedAt: record.startedAt } : { id: record.id, shell: record.shell, cwd: record.cwd, startedAt: record.startedAt };
+	const base = record.shell === "raf" ? { id: record.id, shell: record.shell, args: record.args, startedAt: record.startedAt } : { id: record.id, shell: record.shell, cwd: record.cwd, startedAt: record.startedAt };
 	const lost = (reason: string): ApiResult<Summary> => apiOk({ ...base, state: "ended", end: { kind: "lost", code: null, at: r.clock.nowText(), reason } });
 	try {
 		const exitPath = file(r, record.id, "exit.json");
@@ -155,7 +172,13 @@ const summary = async (r: RuntimePorts, record: RecordData): Promise<ApiResult<S
 
 const scan = async (r: RuntimePorts): Promise<ApiResult<{ runs: Summary[]; broken: string[] }>> => {
 	try {
-		const entries = await r.fs.listDirectory(root(r)).catch((error: unknown) => { if (missing(error)) return []; throw error; });
+		const listing = async (path: string): Promise<DirectoryEntry[]> => r.fs.listDirectory(path).catch((error: unknown) => { if (missing(error)) return []; throw error; });
+		const entries = await listing(root(r));
+		// Runs that stayed in the old folder (see `dir`) are listed too, unless the current folder has the same id.
+		if (r.dataRoot !== legacyDataRootOf(r.home)) {
+			const known = new Set(entries.map((entry) => entry.name));
+			for (const entry of await listing(legacyRoot(r))) if (!known.has(entry.name)) entries.push(entry);
+		}
 		const runs: Summary[] = [];
 		const broken: string[] = [];
 		for (const entry of entries) {
@@ -171,14 +194,14 @@ const scan = async (r: RuntimePorts): Promise<ApiResult<{ runs: Summary[]; broke
 	} catch (error) { return io(r, error); }
 };
 
-type StartTarget = { kind: "shell"; shell: ExecShell; cwd: string; text: string } | { kind: "rig"; args: readonly string[] };
+type StartTarget = { kind: "shell"; shell: ExecShell; cwd: string; text: string } | { kind: "raf"; args: readonly string[] };
 
 const start = async (r: RuntimePorts, target: StartTarget): Promise<ApiResult<JsonValue>> => {
 	const m = messagesFor(r.language).exec;
-	const state = await readState(r.fs, r.home, messagesFor(r.language));
+	const state = await readState(r.fs, r.dataRoot, messagesFor(r.language));
 	if (!state.ok) return apiFail(EXEC_IO, m.io(state.error));
 	let resolved = "";
-	if (target.kind === "rig") {
+	if (target.kind === "raf") {
 		if (target.args.length === 0 || EXEC_RIG_REFUSED.has(target.args[0])) return apiFail(ERROR_CODE_USAGE, m.usage());
 	} else {
 		if (target.shell !== "bash" && (r.platform !== "windows" || state.value.features[target.shell] !== true)) return apiFail(EXEC_UNAVAILABLE, m.unavailable());
@@ -198,14 +221,15 @@ const start = async (r: RuntimePorts, target: StartTarget): Promise<ApiResult<Js
 		let excess = Math.max(0, listed.value.runs.length - (EXEC_MAX_RUNS - 1));
 		for (const run of [...listed.value.runs].reverse()) {
 			if (excess === 0) break;
-			if (run.state === "ended") { try { await r.fs.removeDirectoryTree(dir(r, run.id)); } catch (error) { if (!missing(error)) throw error; } excess -= 1; }
+			// Runs that live in the old folder are never pruned: it is the backup.
+			if (run.state === "ended" && !dir(r, run.id).startsWith(legacyRoot(r))) { try { await r.fs.removeDirectoryTree(dir(r, run.id)); } catch (error) { if (!missing(error)) throw error; } excess -= 1; }
 		}
 		const id = r.ids.next();
 		if (!ID_PATTERN.test(id)) return apiFail(EXEC_BAD_ID, m.badId());
 		const path = dir(r, id);
 		await r.fs.ensureDirectory(path);
 		const startedAt = r.clock.nowText();
-		const record: RecordData = target.kind === "rig" ? { id, shell: "rig", args: [...target.args], startedAt } : { id, shell: target.shell, cwd: resolved, text: target.text, startedAt };
+		const record: RecordData = target.kind === "raf" ? { id, shell: "raf", args: [...target.args], startedAt } : { id, shell: target.shell, cwd: resolved, text: target.text, startedAt };
 		await r.fs.writeText(file(r, id, "heartbeat"), record.startedAt);
 		await r.fs.writeText(file(r, id, "log"), "");
 		const created = await r.fs.writeExclusive(file(r, id, "record.json"), JSON.stringify(record));
@@ -214,7 +238,7 @@ const start = async (r: RuntimePorts, target: StartTarget): Promise<ApiResult<Js
 		const spawned = await r.process.spawnDetached([r.executablePath, r.resolvePath(state.value.paths.repo, "src", "cli.ts"), "exec-runner", id], 0, EXEC_RUNNER_STDERR_LIMIT, file(r, id, "runner-stderr"), { windowsHide: true });
 		if (!spawned.ok || spawned.value.pid === undefined) { const reason = spawned.ok ? messagesFor(r.language).failure.missingProcessId() : spawned.error; await r.fs.writeExclusive(file(r, id, "exit.json"), JSON.stringify({ kind: "lost", code: null, at: r.clock.nowText(), reason: "start-failed" })); return apiFail(EXEC_LAUNCH, m.launch(reason)); }
 		const pid = spawned.value.pid;
-		const started: JsonValue = record.shell === "rig" ? { id, shell: "rig", pid, startedAt: record.startedAt } : { id, shell: record.shell, cwd: resolved, pid, startedAt: record.startedAt };
+		const started: JsonValue = record.shell === "raf" ? { id, shell: "raf", pid, startedAt: record.startedAt } : { id, shell: record.shell, cwd: resolved, pid, startedAt: record.startedAt };
 		return apiOk(started);
 	} catch (error) { return io(r, error); }
 };
@@ -234,7 +258,7 @@ const snapshot = async (r: RuntimePorts, id: string, record: RecordData, from: n
 		const length = state.value.state === "running" || start + bytes.length < size ? completeUtf8Length(bytes) : bytes.length;
 		const log = { from: start, to: start + length, size, text: new TextDecoder().decode(bytes.subarray(0, length)) };
 		const ready = state.value.state === "ended" || start + length > from;
-		if (record.shell !== "rig" || state.value.state !== "ended" || state.value.end === undefined) return apiOk({ value: { ...state.value, log }, ready });
+		if (record.shell !== "raf" || state.value.state !== "ended" || state.value.end === undefined) return apiOk({ value: { ...state.value, log }, ready });
 		const outcome = await rigResult(r, id);
 		if (outcome.result !== undefined) return apiOk({ value: { ...state.value, result: outcome.result, log }, ready });
 		const end = state.value.end.kind === "exit" && state.value.end.reason === undefined ? { ...state.value.end, reason: outcome.reason } : state.value.end;
@@ -350,7 +374,7 @@ const stop = async (r: RuntimePorts, id: string): Promise<ApiResult<JsonValue>> 
 };
 
 export const startExec = (r: RuntimePorts, shell: ExecShell, cwd: string, text: string): Promise<ApiResult<JsonValue>> => start(r, { kind: "shell", shell, cwd, text });
-export const startRigExec = (r: RuntimePorts, args: readonly string[]): Promise<ApiResult<JsonValue>> => start(r, { kind: "rig", args });
+export const startRigExec = (r: RuntimePorts, args: readonly string[]): Promise<ApiResult<JsonValue>> => start(r, { kind: "raf", args });
 export const stopExec = stop;
 export const statusExec = status;
 export const listExecs = async (r: RuntimePorts): Promise<ApiResult<{ runs: Summary[] }>> => {
@@ -360,7 +384,7 @@ export const listExecs = async (r: RuntimePorts): Promise<ApiResult<{ runs: Summ
 
 // Rig's own CLI runs with the runner's environment minus the secret-bearing variables: its commands read none of them.
 const rigLaunch = async (r: RuntimePorts, args: readonly string[]): Promise<ApiResult<ShellLaunch>> => {
-	const state = await readState(r.fs, r.home, messagesFor(r.language));
+	const state = await readState(r.fs, r.dataRoot, messagesFor(r.language));
 	if (!state.ok) return apiFail(EXEC_IO, messagesFor(r.language).exec.io(state.error));
 	return apiOk({ argv: [r.executablePath, r.resolvePath(state.value.paths.repo, "src", "cli.ts"), ...args], env: cleanEnvironment(r.environment.entries()), files: [] });
 };
@@ -456,8 +480,8 @@ export const runExecRunner = async (r: RuntimePorts, id: string, build: ShellBui
 		if (!identity.ok) { await finish({ kind: "exit", code: null, at: r.clock.nowText(), reason: identity.error }); return 1; }
 		// A stop recorded before the identity existed is honoured here: the run ends stopped and no shell is launched.
 		if (await r.fs.stat(file(r, id, "stop-request")) !== null) { return (await finish({ kind: "stopped", code: null, at: r.clock.nowText() })) ? 0 : 1; }
-		const rig = record.value.shell === "rig" ? record.value : null;
-		const launch = rig !== null ? await rigLaunch(r, rig.args) : record.value.shell === "rig" ? apiFail(EXEC_INVALID, messagesFor(r.language).exec.invalid()) : await build(r, record.value.shell, record.value.text, path);
+		const rig = record.value.shell === "raf" ? record.value : null;
+		const launch = rig !== null ? await rigLaunch(r, rig.args) : record.value.shell === "raf" ? apiFail(EXEC_INVALID, messagesFor(r.language).exec.invalid()) : await build(r, record.value.shell, record.value.text, path);
 		if (!launch.ok) { await finish({ kind: "exit", code: null, at: r.clock.nowText(), reason: launch.error.message }); return 1; }
 		for (const item of launch.value.files) await r.fs.writeBytes(item.path, item.bytes);
 		const beat = (): void => { void atomicWrite(r.fs, file(r, id, "heartbeat"), r.clock.nowText(), messagesFor(r.language)); };
@@ -468,7 +492,7 @@ export const runExecRunner = async (r: RuntimePorts, id: string, build: ShellBui
 			// The result is one JSON object: its stdout is collected and written whole once the run has ended.
 			const stdout: Uint8Array[] = [];
 			const command: CommandState = { result: null };
-			const settled = r.process.runStreaming(launch.value.argv, record.value.shell === "rig" ? rigHome(r) : record.value.cwd, launch.value.env, (bytes) => r.fs.appendBytes(file(r, id, "log"), bytes), launch.value.verbatimArguments ?? false, rig === null ? undefined : async (bytes) => { stdout.push(bytes.slice()); })
+			const settled = r.process.runStreaming(launch.value.argv, record.value.shell === "raf" ? rigHome(r) : record.value.cwd, launch.value.env, (bytes) => r.fs.appendBytes(file(r, id, "log"), bytes), launch.value.verbatimArguments ?? false, rig === null ? undefined : async (bytes) => { stdout.push(bytes.slice()); })
 				.then((value) => { command.result = value; }, (error: unknown) => { command.result = err(messagesFor(r.language).failure.unexpectedFailure(errorText(error))); });
 			// The run is one unit: it stays running while any process of it lives, and ends with the command's own code
 			// once the last one is gone. Output keeps arriving meanwhile.

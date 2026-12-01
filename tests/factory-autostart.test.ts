@@ -9,8 +9,8 @@ const UNIT_PATH = `${WORLD_HOME}/.config/systemd/user/${AUTOSTART_UNIT_NAME}`;
 
 describe("autostart text", () => {
 	test("the Windows task starts at logon, with limited rights, from the launcher path", () => {
-		expect(taskCreateArguments("C:/Users/x/.agent-rig/factory/executor-start.cmd")).toEqual([
-			"/Create", "/TN", "RigFactoryExecutor", "/SC", "ONLOGON", "/TR", "\"C:\\Users\\x\\.agent-rig\\factory\\executor-start.cmd\"", "/RL", "LIMITED", "/F",
+		expect(taskCreateArguments("C:/Users/x/.raf/factory/executor-start.cmd")).toEqual([
+			"/Create", "/TN", "RigFactoryExecutor", "/SC", "ONLOGON", "/TR", "\"C:\\Users\\x\\.raf\\factory\\executor-start.cmd\"", "/RL", "LIMITED", "/F",
 		]);
 		expect(taskDeleteArguments()).toEqual(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"]);
 		expect(taskQueryArguments()).toEqual(["/Query", "/TN", AUTOSTART_TASK_NAME]);

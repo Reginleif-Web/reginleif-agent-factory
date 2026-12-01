@@ -10,7 +10,7 @@ import { messagesFor } from "../src/messages";
 const TEST_MESSAGES = messagesFor("en");
 
 const HOME = "/home/test";
-const LOCK_PATH = "/home/test/.agent-rig/rig.lock";
+const LOCK_PATH = "/home/test/.raf/rig.lock";
 const POLL_INTERVAL_MS = 1;
 const DEAD_PID = 55;
 const DEAD_START = 100;
@@ -70,7 +70,7 @@ const dependenciesFor = (
 	now: () => number = () => 0,
 ): LockDependencies => ({
 	fs,
-	home: HOME,
+	dataRoot: `${HOME}/.raf`,
 	process: { pid, startTime, ownerStartTime },
 	clock: { sleep, now },
 	messages: TEST_MESSAGES,

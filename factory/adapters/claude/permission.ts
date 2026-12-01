@@ -65,7 +65,7 @@ const rulesOf = (rules: readonly string[], tool: string): (string | null)[] => r
 const FILE_TOOLS_READ = new Set(["Read", "Glob", "Grep"]);
 const FILE_TOOLS_WRITE = new Set(["Edit", "Write", "NotebookEdit"]);
 /** Folders an agent never writes in, inside its own worktree: Git internals (hooks, config) and the policy files of the agents. */
-const NO_WRITE_SEGMENTS = new Set([".git", ".claude", ".agent-rig"]);
+const NO_WRITE_SEGMENTS = new Set([".git", ".claude", ".raf", ".agent-rig"]);
 
 const stringOf = (value: unknown): string | null => (typeof value === "string" && value.length > 0 ? value : null);
 

@@ -82,7 +82,7 @@ const readGitVersion = async (runtime: RuntimePorts, path: string, commit: strin
 
 const readEvents = async (runtime: RuntimePorts): Promise<Result<RigEvent[]>> => {
 	try {
-		const text = await runtime.fs.readText(pathJoin(runtime.home, ".agent-rig", "events.jsonl"));
+		const text = await runtime.fs.readText(pathJoin(runtime.dataRoot, "events.jsonl"));
 		const events: RigEvent[] = [];
 		for (const line of text.split(/\r?\n/)) {
 			if (line.length === 0) continue;

@@ -101,13 +101,13 @@ describe("paths named in shipped rule text", () => {
 			badPairs: [],
 			pendingHubRestart: null,
 		};
-		harness.fs.seed(`${MEMORY_HOME}/.agent-rig/state.json`, JSON.stringify(state));
-		const runtime = { ...harness.runtime, home: WINDOWS_HOME, pythonCommand: WINDOWS_PYTHON };
+		harness.fs.seed(`${MEMORY_HOME}/.raf/state.json`, JSON.stringify(state));
+		const runtime = { ...harness.runtime, home: WINDOWS_HOME, dataRoot: `${WINDOWS_HOME}/.raf`, pythonCommand: WINDOWS_PYTHON };
 
 		const applied = await applyRig(runtime, { state, mode: "install" });
 
 		expect(applied.ok ? "ok" : applied.error).toBe("ok");
-		const generated = await harness.fs.readText("C:/Users/me/home/.agent-rig/generated/CLAUDE.md");
+		const generated = await harness.fs.readText("C:/Users/me/home/.raf/generated/CLAUDE.md");
 		expect(generated).toContain("C:/Users/me/home/.claude/x C:/work/rig/y C:/work/hub/z C:/Python/python.exe");
 		expect(generated).not.toContain("\\");
 	});

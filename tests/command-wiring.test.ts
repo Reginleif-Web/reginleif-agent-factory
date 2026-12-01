@@ -25,8 +25,8 @@ import {
 const HOME = "/home/test";
 const REPO = "/repo";
 const HUB = "/hub";
-const STATE_PATH = `${HOME}/.agent-rig/state.json`;
-const EVENTS_PATH = `${HOME}/.agent-rig/events.jsonl`;
+const STATE_PATH = `${HOME}/.raf/state.json`;
+const EVENTS_PATH = `${HOME}/.raf/events.jsonl`;
 const REFLECT_TEST_TIMEOUT_SECONDS = 5;
 const NO_FILE_OPERATIONS = 0;
 // The 2 s restart pause from check.ts (the wait before a restarted hub starts again), plus the 1 s recheck margin.
@@ -128,7 +128,7 @@ describe("command wiring", () => {
 
 	test("server install reads the crontab in the C locale so the missing-crontab message is matched in any language", async () => {
 		const harness = createMemoryRuntime();
-		seedFeature(harness.fs, `${HOME}/.agent-rig/repo`, baseManifest());
+		seedFeature(harness.fs, `${HOME}/.raf/repo`, baseManifest());
 		harness.fs.seed(`${HOME}/.claude/settings.json`, "{}\n");
 
 		const installed = await installRig(harness.runtime, false, () => undefined);
@@ -236,7 +236,7 @@ describe("command wiring", () => {
 		expect(result.error.code).toBe("service-not-started");
 		expect(result.error.message).toContain("unit failed");
 		expect(harness.fs.files.get(STATE_PATH)).toContain('"telegram": false');
-		expect(harness.fs.files.get(`${HOME}/.agent-rig/events.jsonl`) ?? "").not.toContain("features-changed");
+		expect(harness.fs.files.get(`${HOME}/.raf/events.jsonl`) ?? "").not.toContain("features-changed");
 	});
 
 	test("check sends reflect a stop_hook_active test event and never invokes claude -p", async () => {
@@ -655,7 +655,7 @@ const seedTelegramRig = (fs: ReturnType<typeof createMemoryRuntime>["fs"]): void
 // Seeds the files checkRig reads: the Codex rule block, the generated rules, the Claude imports and settings.json.
 const seedCheckableRig = (fs: ReturnType<typeof createMemoryRuntime>["fs"], settingsText: string, codexText = CODEX_RULE_BLOCK): void => {
 	fs.seed(`${HOME}/.codex/AGENTS.md`, codexText);
-	fs.seed(`${HOME}/.agent-rig/generated/CLAUDE.md`, "");
-	fs.seed(`${HOME}/.claude/CLAUDE.md`, "@../.codex/AGENTS.md\n@../.agent-rig/generated/CLAUDE.md\n");
+	fs.seed(`${HOME}/.raf/generated/CLAUDE.md`, "");
+	fs.seed(`${HOME}/.claude/CLAUDE.md`, "@../.codex/AGENTS.md\n@../.raf/generated/CLAUDE.md\n");
 	fs.seed(`${HOME}/.claude/settings.json`, settingsText);
 };

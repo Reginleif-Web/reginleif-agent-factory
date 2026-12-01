@@ -110,15 +110,40 @@ describe("Factory permission hook", () => {
 		expect(decision(stdout).permissionDecision).toBe("ask");
 	});
 
-	test("not configured falls back to the prompt without a call", async () => {
-		for (const env of [{}, { AF_API_URL: environment.AF_API_URL }, { AF_REGISTRY_TOKEN: "x" }, { ...environment, AF_API_URL: "ftp://x" }]) {
+	test("not configured is silent for an ordinary session: no output, no call, Claude Code's own permissions apply", async () => {
+		for (const env of [{}, { AF_API_URL: environment.AF_API_URL }, { AF_REGISTRY_TOKEN: "x" }, { AF_API_URL: "  ", AF_REGISTRY_TOKEN: "x" }]) {
 			const { dependencies, stdout, stderr, calls } = setup(() => { throw new Error("transport must not run"); }, env);
-			await runPermissionHook(payload, dependencies);
-			expect(decision(stdout).permissionDecision).toBe("ask");
-			expect(stderr).toHaveLength(1);
-			expect(stderr[0]).toContain("not configured");
+			expect(await runPermissionHook(payload, dependencies)).toBe(0);
+			expect(stdout).toEqual([]);
+			expect(stderr).toEqual([]);
 			expect(calls).toEqual([]);
 		}
+	});
+
+	test("a configured address that is not a usable URL still asks the owner", async () => {
+		const { dependencies, stdout, stderr, calls } = setup(() => { throw new Error("transport must not run"); }, { ...environment, AF_API_URL: "ftp://x" });
+		await runPermissionHook(payload, dependencies);
+		expect(decision(stdout).permissionDecision).toBe("ask");
+		expect(stderr[0]).toContain("not configured");
+		expect(calls).toEqual([]);
+	});
+
+	test("a Factory run that lacks the configuration is denied, never silent", async () => {
+		for (const env of [{ AF_TASK_RUN_ID: "run-1" }, { AF_TASK_RUN_ID: "run-1", AF_API_URL: environment.AF_API_URL }]) {
+			const { dependencies, stdout, calls } = setup(() => { throw new Error("transport must not run"); }, env);
+			await runPermissionHook(payload, dependencies);
+			expect(decision(stdout).permissionDecision).toBe("deny");
+			expect(calls).toEqual([]);
+		}
+	});
+
+	test("configured but unreachable: an ordinary session asks, a Factory run is denied", async () => {
+		const ordinary = setup(() => { throw new Error("connect refused"); });
+		await runPermissionHook(payload, ordinary.dependencies);
+		expect(decision(ordinary.stdout).permissionDecision).toBe("ask");
+		const run = setup(() => { throw new Error("connect refused"); }, { ...environment, AF_TASK_RUN_ID: "run-1" });
+		await runPermissionHook(payload, run.dependencies);
+		expect(decision(run.stdout).permissionDecision).toBe("deny");
 	});
 
 	test("malformed answers never allow", async () => {

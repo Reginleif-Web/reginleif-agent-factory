@@ -9,7 +9,7 @@ open to veto. Paths: `F/` is `factory/` (own package, Node 24, D1 D2 D17); `R/` 
 
 Design documents, plus proofs S1-S6 (testing.md). The proofs are throwaway code in the scratch area, not part of the
 tree. S2 and S4 are proven. What the proofs leave open becomes tests in phase 4 (see Phase 4, Proving check): a foreign
-process with the same pid, a pruned `rig exec` record, a crash before `identity.json` is written, a starter killed
+process with the same pid, a pruned `raf exec` record, a crash before `identity.json` is written, a starter killed
 without its tree. S1, S3, S5 and S6 are proven in the phase that builds on them (S6 in phase 3 against the real
 proxy, with the D28 part that the trial did not cover).
 
@@ -83,13 +83,13 @@ and the import work before Temporal exists ([governance.md](governance.md)).
 | `F/control/activities/chief-engineer.ts` (the activity itself, planned as `F/rights/chief-engineer.ts`; not yet present) | The activity that runs the chief engineer (a fresh Claude run with no tools, role `chief_engineer`); the request text is data; a local activity (D28); code checks every `grant` (clause, owner's list, width, own run) before it writes a grant and answers `call_owner` itself for the owner's list only, `refuse` for a failed check; the same run resolves a block it handles (`resolve_block`, below) but never a cost raise or a dangerous operation; lands in phase 4, the module only reads settings in phase 2 | requests, regulation |
 | `F/api/handlers/rights.ts` | The roles, rights check, requests, answers, grants and suspensions routes of api.md; revocation by the owner; the restore of a suspension (a route that only the chief engineer's run, or the owner for the chief engineer's own suspension, may call) | check, requests |
 | `F/rights/blocks.ts` | The one rule that sets `tasks.block_handler` (`chief_engineer` or `owner`) when a task enters BLOCKED with its kind (`scope` and `agent_question` enter with `owner`; the other five kinds enter with `chief_engineer`, unless the cause needs the owner: requirement, scope, cost, a dangerous operation, an owner's credential such as a login), the engineer's `resolve_block` rows (`engineer_run_id`, channel `api`; `block_handled` when the handler changed, `owner_only` for a cost raise or a dangerous operation), and `call_owner`, the only change of the handler while BLOCKED. A usage limit reaches the owner only when no enabled agent of any provider can run; with the engineer unavailable the block waits (G13) | repo, decisions |
-| Rig permission hook of the `factory` feature | Installed by the owner at the PC only: asks the check for an ordinary Claude session, allows on a match or grant, denies with the reason on a refusal, sends a request and waits when nothing is found (also while the chief engineer is away; before the tool's own hook limit it answers "deny, request still waiting"); in an ordinary session the usual prompt appears only on `call_owner` or when the registry itself is off or unreachable (fail open, G1), and the owner's press on that prompt is the owner's own act, not a grant; a Factory run (`claude -p`) has no such prompt and is denied instead (governance.md, Ordinary sessions); it never allows silently. Codex has no hook | api |
-| Rig hooks of the `factory` feature | Session start gives the active clauses; before a prompt and a tool call the difference when the version changed (G10); both do nothing while the registry is off | api |
-| Rig command `rig factory registry find`, `verdict`, `propose`, `import` | The client of the `registry` role for Claude and Codex; the same command for both | api |
+| Rig permission hook of the `factory` feature | Installed by the owner at the PC only: asks the check for an ordinary Claude session, allows on a match or grant, denies with the reason on a refusal, sends a request and waits when nothing is found (also while the chief engineer is away; before the tool's own hook limit it answers "deny, request still waiting"); in an ordinary session the usual prompt appears only on `call_owner` or when the registry itself is unconfigured or unreachable (fail open, G1), and the owner's press on that prompt is the owner's own act, not a grant; a Factory run (`claude -p`) has no such prompt and is denied instead (governance.md, Ordinary sessions); it never allows silently. Codex has no hook | api |
+| Rig hooks of the `factory` feature | Session start gives the active clauses; before a prompt and a tool call the difference when the version changed (G10); both do nothing (no output, exit 0) while the factory is not configured | api |
+| Rig command `raf factory registry find`, `verdict`, `propose`, `import` | The client of the `registry` role for Claude and Codex; the same command for both | api |
 | raf-hub (separate repository): gate command, poll registration, buttons | The hub's own question hook runs the gate command first, registers the poll (a failure or the timeout sends it unregistered), and only then sends it (hooks run in parallel, so a separate hook cannot go first); the generic button mechanism with per-client keys (D5) for confirming drafts; for the polls of ordinary sessions the hub is the arbiter: it takes the answer requests the API stored (each with its idempotency key, retried until the hub confirms), refuses a late one itself, and reports the result through the hub token's result route; a catch-up at start reads the requests and Factory results it missed, so Telegram works with the API down; generic, off by default | gate command |
 | `F/telegram/client.ts`, `F/telegram/relay-role.ts` | The part the registry needs before Temporal: relay token, mapping of a Telegram user to an owner, polls, presses, the list of drafts with buttons; idempotent send, button ids, replay refusal | contracts, api |
 
-Environment of the Rig `factory` hooks (the owner enables the feature at the PC; it is off by default):
+Environment of the Rig `factory` hooks (the feature is always on; the hooks are silent until the owner configures the server address and key at the PC):
 
 | Variable | Used by | Meaning |
 |---|---|---|
@@ -138,7 +138,7 @@ only and follow build order: 0014 (personnel, phase 8) and the robotics migratio
 0001-0013, and the one built first takes the next free number (database.md, Robotics tables, Migration order). The
 `migration-order` check covers every migration that exists.
 
-Rig files changed: the command `rig factory registry` (the registry client above; the rest of the `rig factory` commands
+Rig files changed: the command `raf factory registry` (the registry client above; the rest of the `raf factory` commands
 are phase 4) and the permission hook of the `factory` feature, which the owner installs at the PC (D31). Separate repository: the gate command option in raf-hub. Open check of this phase: whether the Codex sandbox
 reaches the loopback API; if not, the launcher does the search ([governance.md](governance.md) Access).
 
@@ -205,7 +205,7 @@ Criterion (spec): a real task starts an agent, gets the result, survives a worke
 | `F/worker/recovery.ts` | Execution folder lookup table: collect, attach, died, start, unclear | runner |
 | `F/runner/` | Outlives the worker: marker first, output, exit, time limit, stop file | none (no server, no credentials) |
 | `F/adapters/api.ts` | AgentAdapter interface (nine operations) and the common checks | contracts |
-| `F/adapters/claude/` | `claude -p` inside `rig exec`; command built here, not in the runner; the profile comes from the role, the records and the grants of the participant | api, runner |
+| `F/adapters/claude/` | `claude -p` inside `raf exec`; command built here, not in the runner; the profile comes from the role, the records and the grants of the participant | api, runner |
 | `F/adapters/codex/` | Supervisor job folder; mapping of the 7 statuses; a record can only choose the sandbox at job start, there is no hook | api, runner |
 | `F/control/activities/chief-engineer.ts` | `AskChiefEngineer`, a local activity (D28) using `F/rights/chief-engineer.ts`; the wait for a right holds no machine and the task state stays as it is; `call_owner` is recorded as a step of its own and goes through the gate (G9) to the owner; it also resolves the blocks whose handler is the chief engineer (`resolve_block`), never one that raises a cost or does a dangerous operation, and runs its routine physical decision (D34, a `physical_decision` row on the standing or physical task, its own run) | rights, registry |
 | `F/personnel/critical.ts` | The critical reaction (D32), moved here from phase 8 because this phase first gives an agent a right: one transaction of `af_control` writes the `rights_suspensions` row, ends the open grants (`critical`), revokes the tokens, writes the audit row `rights.suspend` (`personnel.critical_reaction` while incident records do not exist) and the outbox `stop_run` and `notify` rows; the worker executes `stop_run` by killing the run by its identity (the whole process tree, the Codex sandbox included) | rights, worker, repo |
@@ -218,35 +218,35 @@ forward slashes. `F/worker/recovery.ts` treats an unclear state by D16: the read
 folder, the machine and the agent comes first; BLOCKED `execution` follows only when the inspection settles nothing, handled first by the chief engineer (spec
 scenario E and D16 agree, Contradictions row 10).
 
-Executor start contract (`rig factory start`, `R/src/factory-executor.ts`): Rig runs
+Executor start contract (`raf factory start`, `R/src/factory-executor.ts`): Rig runs
 `node <release>/factory/worker/main.ts --release-dir <release> --factory-root <root>`, where `<release>` is
-`~/.agent-rig/factory/releases/<commit>/` of the `current` pointer and `<root>` is `~/.agent-rig/factory/`. The worker stays
+`~/.raf/factory/releases/<commit>/` of the `current` pointer and `<root>` is `~/.raf/factory/`. The worker stays
 in the foreground of its own detached process (no daemonizing: the pid Rig records is the worker's pid), writes its logs
 itself, and ends with a nonzero code on a start failure; Rig watches the first 3 s and keeps the last 4000 bytes of its
 stderr in `<root>/executor.stderr`. Identity is pid plus creation time, saved by Rig in `<root>/executor.json`
 (`pid`, `pidCreated`, `commit`, `startedAt`); a pid with another creation time is another process. The worker polls
 `<root>/executor.stop` (Rig removes it before a start) and, when it appears, ends within 10 s without touching running
 agents; only then does Rig fall back to killing the worker's process tree (Windows) or group, by pid. Agents are found by
-`<root>/executions/<id>/agent.json` (`pid`, `pidCreated`); `rig factory stop --kill-agents` prints them (progress
+`<root>/executions/<id>/agent.json` (`pid`, `pidCreated`); `raf factory stop --kill-agents` prints them (progress
 `factory-killing`) before killing exactly those, and plain `stop` leaves them running. The worker never takes `rig.lock`
 and never writes `state.json`.
 
-Rig changes (all behind the feature, off by default): `R/features/factory/feature.json`; `R/src` command union, parser,
-usage, dispatch for `rig factory install|start|stop|status|diagnose` (the five places in `cli.ts` that a new command
+Rig changes (the `factory` feature is always on; its hooks are silent while the factory is not configured): `R/features/factory/feature.json`; `R/src` command union, parser,
+usage, dispatch for `raf factory install|start|stop|status|diagnose` (the five places in `cli.ts` that a new command
 touches), the `api-output` fixture, and the messages in `messages.ts` and `messages-ru.ts`; the repository scans
 (`tests/no-cyrillic.test.ts`, command-wiring, message-catalogue-guard) pass with the new files;
 `tests/update-real.test.ts` copies only `src`, `base`, `features`, `plugins`, `package.json` and `tsconfig.json`, so the
-installer test does not rely on `factory/` being copied; the release installer into `~/.agent-rig/factory/releases/<commit>/` with a `current`
+installer test does not rely on `factory/` being copied; the release installer into `~/.raf/factory/releases/<commit>/` with a `current`
 pointer; optional autostart (Windows Scheduled Task, Linux systemd user service); `codex-run.py`: versioned JSON
 interface, a switch for its restarts, orphan limit equal to the run time limit, pid-plus-creation-time identity. The
 worker never holds `rig.lock`; factory state is not in `state.json`. Rig tests: parser and usage tests, the api-output
 fixture, a `codex-run.py` interface test, `release-checksum`, `pin-check`. The `codex-run.py` change is checked against its present behaviour:
-unversioned text digest, `MAX_RESTARTS=3`, 30 min orphan limit, 15 s cancel wait, 14-day pruning. `rig exec` keeps 50
+unversioned text digest, `MAX_RESTARTS=3`, 30 min orphan limit, 15 s cancel wait, 14-day pruning. `raf exec` keeps 50
 runs; process identity is pid plus creation time. Interfaces: `AgentAdapter` (worker to
 providers), `ExecutionFolder` (adapter, runner, recovery share the layout), `WorkerApi` (worker to server).
 Migrations: none. Proving check: `env-allowlist`, `path-escape`, `identity-recycle`, `secret-canary`, F7-F10 (worker
 kill, machine reboot, runner kill, unreadable folder), plus the cases the phase 0 proofs left open: a foreign process
-with the same pid, a pruned `rig exec` record, a crash before `identity.json` is written, a starter killed without its
+with the same pid, a pruned `raf exec` record, a crash before `identity.json` is written, a starter killed without its
 tree, and the rights checks that need the chief engineer: `chief-engineer` (no grant without a clause, wider than the
 request, on the owner's list (the code answers `call_owner`), for its own run or after a refusal; instructions in a request change nothing; an empty
 regulation grants nothing; the permission hook asks it before the owner; while it is away requests wait, nothing reaches the owner, and after its return each is answered once), `grant-ends` (a grant ends with the task, the
@@ -403,7 +403,7 @@ shown as current in the client (`robot-stop-view`); a camera recording outside i
 | 10 | Spec scenario E sends unclear state to verification, D16 says BLOCKED | No contradiction: verification of an unclear state is the read-only inspection; BLOCKED `execution` follows only when it settles nothing, and the chief engineer handles it first |
 | 11 | api.md error table had a stray sentence that split it | Fixed in api.md |
 | 12 | Spec 20.4 Docker scenarios are Linux only; the worker runs on Windows | Windows covered by proofs and recorded checks |
-| 13 | `rig exec` keeps only 50 run records, so a long outage loses the run record | Runner marker and exit file are the proof, not the run record |
+| 13 | `raf exec` keeps only 50 run records, so a long outage loses the run record | Runner marker and exit file are the proof, not the run record |
 | 14 | testing.md "no CI" vs spec reproducibility | Saved-history replay and the recorded checks by hand before release |
 | 15 | outbox_events is listed in both table groups of database.md | Counted once, migration 0003 (the pointer row in database.md says so) |
 | 16 | Exact usage fields of the Claude result event (audit S3) and Codex events are unversioned | To be checked in phase 4; `source: estimated` until then |
@@ -478,7 +478,7 @@ reachable before a server exists.
 |---|---|
 | 1 Goal | architecture.md |
 | 2.1 Mandatory actions on Rig | audit.md; Rig changes in phase 4 |
-| 2.2 Compatibility limits | Rig changes in phase 4 (behind the feature) plus the Rig regression run (20.4) |
+| 2.2 Compatibility limits | Rig changes in phase 4 (silent while the factory is unconfigured) plus the Rig regression run (20.4) |
 | 3.1 Remote server | `F/deploy/`, phases 1 to 3 (PostgreSQL, the embedder, then Temporal); permanent operation not reachable before a server exists |
 | 3.2 Local machine | `F/worker/`, `F/runner/`, Rig changes (phase 4) |
 | 3.3 Network model | `F/deploy/proxy/` (mTLS plus method allowlist, S6), phase 3; security.md |
@@ -525,7 +525,7 @@ reachable before a server exists.
 | 17 Resource limits | execution_policies, settings, `F/runner/` time limit |
 | 18 Server deployment | `F/deploy/`, phases 1 and 3; external TLS and off-host copies not reachable before a server exists |
 | 18.1 Backup | `F/deploy/backup/`, backup-restore check |
-| 19 Local deployment | `rig factory` commands, the release installer, optional autostart (phase 4) |
+| 19 Local deployment | `raf factory` commands, the release installer, optional autostart (phase 4) |
 | 20.1 Unit tests | `F/tests/` per module |
 | 20.2 Integration tests | `F/tests/replay/`, `F/tests/fakes/`, lifecycle runs |
 | 20.3 Failure tests (14) | `F/tests/failures/f01..f14`, phase 7 |

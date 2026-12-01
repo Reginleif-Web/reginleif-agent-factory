@@ -5,10 +5,10 @@ set -eu
 rig_test_prepare
 scenario_cleanup() {
 	if [ -n "${ACTIVE_RIG_PID:-}" ]; then kill -KILL "$ACTIVE_RIG_PID" 2>/dev/null || true; fi
-	if [ -f "$HOME/.agent-rig/fakes/claude.pid" ]; then
-		fake_pid="$(cat "$HOME/.agent-rig/fakes/claude.pid")"
+	if [ -f "$HOME/.raf/fakes/claude.pid" ]; then
+		fake_pid="$(cat "$HOME/.raf/fakes/claude.pid")"
 		kill -KILL "$fake_pid" 2>/dev/null || true
-		rm -f "$HOME/.agent-rig/fakes/claude.pid"
+		rm -f "$HOME/.raf/fakes/claude.pid"
 	fi
 	rig_test_cleanup
 }
@@ -47,9 +47,9 @@ unset FAKE_CLAUDE_GATE_ENTER FAKE_CLAUDE_GATE_RELEASE
 [ "$(rig_test_feature_flag superpowers)" = "false" ] || rig_test_fail "first feature transition was lost"
 [ "$(rig_test_feature_flag js-ts-rules)" = "true" ] || rig_test_fail "second feature transition was lost"
 rig check
-[ ! -e "$HOME/.agent-rig/rig.lock" ] || rig_test_fail "completed commands left a lock behind"
+[ ! -e "$HOME/.raf/rig.lock" ] || rig_test_fail "completed commands left a lock behind"
 
-rm -rf "$HOME/.agent-rig/fakes/claude-gate-used"
+rm -rf "$HOME/.raf/fakes/claude-gate-used"
 gate_enter="$RIG_TEST_ROOT/killed-enter.fifo"
 gate_release="$RIG_TEST_ROOT/killed-release.fifo"
 mkfifo "$gate_enter" "$gate_release"
@@ -59,12 +59,12 @@ export FAKE_CLAUDE_GATE_RELEASE="$gate_release"
 ACTIVE_RIG_PID="$!"
 read -r gate_message < "$gate_enter"
 [ "$gate_message" = "entered" ] || rig_test_fail "gated process did not reach fake claude"
-fake_claude_pid="$(cat "$HOME/.agent-rig/fakes/claude.pid")"
+fake_claude_pid="$(cat "$HOME/.raf/fakes/claude.pid")"
 kill -KILL "$ACTIVE_RIG_PID" 2>/dev/null || true
 kill -KILL "$fake_claude_pid" 2>/dev/null || true
-rm -f "$HOME/.agent-rig/fakes/claude.pid"
+rm -f "$HOME/.raf/fakes/claude.pid"
 ACTIVE_RIG_PID=""
 unset FAKE_CLAUDE_GATE_ENTER FAKE_CLAUDE_GATE_RELEASE
 
 rig apply
-[ ! -e "$HOME/.agent-rig/rig.lock" ] || rig_test_fail "next command did not reclaim the killed process lock"
+[ ! -e "$HOME/.raf/rig.lock" ] || rig_test_fail "next command did not reclaim the killed process lock"

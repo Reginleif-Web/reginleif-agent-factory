@@ -34,9 +34,9 @@ const ONE_HOUR_MS = 60 * ONE_MINUTE_MS;
 const FIVE_MINUTES_MS = 5 * ONE_MINUTE_MS;
 const T0 = "2026-10-30T00:00:00.000Z";
 const HOME = "/home/test";
-const STATE_PATH = `${HOME}/.agent-rig/state.json`;
-const EVENTS_PATH = `${HOME}/.agent-rig/events.jsonl`;
-const OFFSET_PATH = `${HOME}/.agent-rig/events.offset`;
+const STATE_PATH = `${HOME}/.raf/state.json`;
+const EVENTS_PATH = `${HOME}/.raf/events.jsonl`;
+const OFFSET_PATH = `${HOME}/.raf/events.offset`;
 const OVER_TRIM_THRESHOLD_BYTES = 1024 * 1024 + 1;
 const TEST_USER = ["-c", "user.name=Cycle Test", "-c", "user.email=cycle-test@example.com"];
 

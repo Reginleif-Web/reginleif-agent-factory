@@ -17,14 +17,14 @@ test("rig exec start rig -- status runs rig's own read-only command through the 
 		const made = await createRealRuntime();
 		if (!made.ok) throw new Error(made.error);
 		const runtime = made.value;
-		const started = await runExecCommand(runtime, "start", ["rig", "--", "status"]);
+		const started = await runExecCommand(runtime, "start", ["raf", "--", "status"]);
 		if (!started.ok) throw new Error(started.error.message);
 		const value = started.value;
 		if (typeof value !== "object" || value === null || Array.isArray(value) || typeof value.id !== "string") throw new Error("Unexpected start result");
 		const id = value.id;
 		// The run directory goes with the temporary home, after the runner has exited (withIsolatedHome).
 		{
-			expect(value.shell).toBe("rig");
+			expect(value.shell).toBe("raf");
 			const deadline = Date.now() + WAIT_BOUND_MS;
 			let latest = await runExecCommand(runtime, "status", [id]);
 			while (latest.ok && typeof latest.value === "object" && latest.value !== null && !Array.isArray(latest.value) && latest.value.state === "running" && Date.now() < deadline) {
@@ -33,9 +33,9 @@ test("rig exec start rig -- status runs rig's own read-only command through the 
 			}
 			if (!latest.ok) throw new Error(latest.error.message);
 			const status = await runExecCommand(runtime, "status", [id]);
-			expect(status.ok && status.value).toMatchObject({ shell: "rig", args: ["status"], state: "ended", end: { kind: "exit", code: 0 } });
+			expect(status.ok && status.value).toMatchObject({ shell: "raf", args: ["status"], state: "ended", end: { kind: "exit", code: 0 } });
 			// The detached runner wrote its exit under the temporary home, the home the test set, not the real one.
-			expect(existsSync(runtime.resolvePath(home, ".agent-rig", "exec", id, "exit.json"))).toBe(true);
+			expect(existsSync(runtime.resolvePath(home, ".raf", "exec", id, "exit.json"))).toBe(true);
 			const direct = await readStatus(runtime);
 			if (!direct.ok || !status.ok || typeof status.value !== "object" || status.value === null || Array.isArray(status.value)) throw new Error("Status unavailable");
 			expect(Object.keys(status.value.result ?? {}).sort()).toEqual(Object.keys(direct.value).sort());

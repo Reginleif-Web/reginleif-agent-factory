@@ -133,8 +133,8 @@ const createFixture = async (secondCommitChange: (origin: string) => Promise<voi
 	// project-tmp.sh calls this helper from the user's hooks directory, which a fresh home does not have.
 	await fs.mkdir(join(home, ".claude", "hooks"), { recursive: true });
 	await fs.copyFile(join(process.cwd(), "base", "hooks", "project-tmp-settings.ps1"), join(home, ".claude", "hooks", "project-tmp-settings.ps1"));
-	await fs.mkdir(join(home, ".agent-rig"), { recursive: true });
-	await fs.writeFile(join(home, ".agent-rig", "state.json"), `${JSON.stringify(state, null, 2)}\n`, "utf8");
+	await fs.mkdir(join(home, ".raf"), { recursive: true });
+	await fs.writeFile(join(home, ".raf", "state.json"), `${JSON.stringify(state, null, 2)}\n`, "utf8");
 	process.env.USERPROFILE = home;
 	process.env.HOME = home;
 	// The base feature installs a plugin through the real `claude`: its marketplaces must land in the fixture, never in the user's real Claude config.
@@ -158,7 +158,7 @@ const runGit = (cwd: string, args: string[]): string => {
 };
 
 const readState = async (home: string): Promise<RigState> => {
-	const parsed: RigState = JSON.parse(await fs.readFile(join(home, ".agent-rig", "state.json"), "utf8"));
+	const parsed: RigState = JSON.parse(await fs.readFile(join(home, ".raf", "state.json"), "utf8"));
 	return parsed;
 };
 

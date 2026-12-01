@@ -7,7 +7,7 @@ import { err, ok } from "../src/result.js";
 import { createMemoryRuntime, streamed } from "./fakes/memory-runtime.js";
 
 const HOME = "/home/test";
-const ROOT = `${HOME}/.agent-rig/exec`;
+const ROOT = `${HOME}/.raf/exec`;
 const RUN = `${ROOT}/event-1`;
 const PID = 100;
 const COMMAND_CODE = 7;
@@ -18,7 +18,7 @@ const FAILING_POLLS = 3;
 
 const seed = (platform: Parameters<typeof createMemoryRuntime>[0] = "linux") => {
 	const h = createMemoryRuntime(platform);
-	h.fs.seed(`${HOME}/.agent-rig/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: {}, records: {}, badPairs: [], pendingHubRestart: null }));
+	h.fs.seed(`${HOME}/.raf/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: {}, records: {}, badPairs: [], pendingHubRestart: null }));
 	h.fs.directories.add("/work");
 	h.runtime.lock.process.pid = PID;
 	h.runtime.process.createdAt = async () => ok({ [PID]: "born" });

@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createNodeAssetFileSystem } from "../assets/node-asset-file-system.js";
+import { resolveDataRoot } from "../data-home.js";
 import { atomicWrite, toSlashPath } from "../file-system.js";
 import { DEFAULT_LANGUAGE, messagesFor } from "../messages.js";
 import { modeOf, resolveTarget, writeDurable, writeExclusiveAtomic } from "../node-file-operations.js";
@@ -60,13 +61,18 @@ type RealRuntimeOptions = { hostName?: NodeJS.Platform };
 const realHome = (): string => toSlashPath(process.env.USERPROFILE ?? process.env.HOME ?? homedir());
 
 // Reads only the language (state.json), without building the runtime: for `rig help` and usage errors.
-export const readRealLanguage = async (): Promise<Language> => readStoredLanguage(createFileSystem(messagesFor(DEFAULT_LANGUAGE)), realHome());
+export const readRealLanguage = async (): Promise<Language> => {
+	const files = createFileSystem(messagesFor(DEFAULT_LANGUAGE));
+	return readStoredLanguage(files, await resolveDataRoot(files, realHome()));
+};
 
 export const createRealRuntime = async (options: RealRuntimeOptions = {}): Promise<Result<RuntimePorts>> => {
 	const home = realHome();
 	// The language is read here, once per command run, before anything that can fail and print; it travels in the
 	// runtime from now on. A missing or unreadable state.json means the default language.
-	const language = await readStoredLanguage(createFileSystem(messagesFor(DEFAULT_LANGUAGE)), home);
+	const languageFiles = createFileSystem(messagesFor(DEFAULT_LANGUAGE));
+	const dataRoot = await resolveDataRoot(languageFiles, home);
+	const language = await readStoredLanguage(languageFiles, dataRoot);
 	const startMessages = messagesFor(language);
 	const fileSystem = createFileSystem(startMessages);
 	const hostName = options.hostName ?? hostPlatform();
@@ -89,7 +95,7 @@ export const createRealRuntime = async (options: RealRuntimeOptions = {}): Promi
 		stdin: { read: async () => await Bun.stdin.text() },
 		lock: {
 			fs: fileSystem,
-			home,
+			dataRoot,
 			process: {
 				pid: process.pid,
 				startTime: processStart.value,
@@ -100,6 +106,7 @@ export const createRealRuntime = async (options: RealRuntimeOptions = {}): Promi
 			messages: startMessages,
 		},
 		home,
+		dataRoot,
 		currentDirectory: process.cwd(),
 		resolvePath: (...parts) => toSlashPath(resolve(...parts)),
 		executablePath: process.execPath,

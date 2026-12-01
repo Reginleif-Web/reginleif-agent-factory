@@ -254,7 +254,7 @@ class SessionRecordTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
-        self.sessions = self.home / ".agent-rig" / "sessions"
+        self.sessions = self.home / ".raf" / "sessions"
         self.processes = self.sessions / SESSION / "processes"
         self.loads = 0
 
@@ -468,7 +468,7 @@ class CommandLineTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
-        self.sessions = self.home / ".agent-rig" / "sessions"
+        self.sessions = self.home / ".raf" / "sessions"
 
     def run_script(self, event, text):
         env = {key: value for key, value in os.environ.items() if not key.startswith("CLAUDE_")}

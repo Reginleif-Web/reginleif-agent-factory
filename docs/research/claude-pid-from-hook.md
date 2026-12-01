@@ -1,6 +1,6 @@
 # Finding the Claude Code PID from a SessionStart hook (Windows)
 
-Question: can a SessionStart command hook reliably find the PID of the Claude Code process that runs it? Rig needs that PID so that `rig session stop` can end the session's process by PID.
+Question: can a SessionStart command hook reliably find the PID of the Claude Code process that runs it? Rig needs that PID so that `raf session stop` can end the session's process by PID.
 
 **Short answer: yes on Windows, with Claude Code 2.1.325. Use the `CLAUDE_PID` environment variable, checked against the process ancestry.**
 
@@ -35,7 +35,7 @@ Chain positions counted from the hook's own Python process (index 0).
 
 1. Read `CLAUDE_PID` from the environment. Accept it only if the process exists, its image name is `claude.exe`, and it is an ancestor of the hook process.
 2. If that check fails, walk up from the hook's parent PID and take the first ancestor whose image name is `claude.exe`.
-3. Store the PID together with the process `CreationDate` from the process table. Before `rig session stop` ends the PID, confirm that a live process with that PID still has the stored `CreationDate`. Windows reuses PIDs.
+3. Store the PID together with the process `CreationDate` from the process table. Before `raf session stop` ends the PID, confirm that a live process with that PID still has the stored `CreationDate`. Windows reuses PIDs.
 4. Do not stop a wrapper above `claude.exe` (`cswap.exe`, `cmd.exe`, `timeout.exe`). Stop `claude.exe` itself.
 
 ## Where the rule can fail

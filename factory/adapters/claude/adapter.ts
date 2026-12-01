@@ -1,9 +1,9 @@
 // The Claude adapter (agent-adapters.md; modules.md Phase 4, `F/adapters/claude/`): `claude -p` with stream JSON inside
-// `rig exec`, one fixed session id per execution, the permission hook on every tool call. The adapter builds the command and
+// `raf exec`, one fixed session id per execution, the permission hook on every tool call. The adapter builds the command and
 // the profile; the runner (another branch) runs the command and writes the execution folder; this file reads the folder back.
 //
 // What the adapter cannot do (fixed limits of the provider, agent-adapters.md): pause a running turn; survive the 50-run
-// limit of `rig exec` (the runner copied the result into the execution folder, so nothing here relies on the run record
+// limit of `raf exec` (the runner copied the result into the execution folder, so nothing here relies on the run record
 // after the end); and report exact usage: the result event's fields are not verified yet (audit task S3), so every usage
 // figure is labelled `estimated`.
 import * as fs from "node:fs/promises";
@@ -49,7 +49,7 @@ export const CHECK_MODEL = "claude.model";
 /** Usage is `estimated` until the output format is verified in a live run (audit task S3); then this becomes "reported". */
 export const USAGE_SOURCE = "estimated" as const;
 
-/** `rig exec stop` gives the runner this long before the job is killed (agent-adapters.md, "What an adapter cannot do"). */
+/** `raf exec stop` gives the runner this long before the job is killed (agent-adapters.md, "What an adapter cannot do"). */
 export const CANCEL_GRACE_MS = 5000;
 /** Looks for the end this often while waiting; one poll of the runner is about this long (rig-exec-design.md, EXEC_WAIT_POLL_MS). */
 export const CANCEL_POLL_MS = 250;
@@ -160,15 +160,15 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 
 	const checkRigExec = async (): Promise<EnvironmentCheck> => {
 		const info = await fs.stat(settings.rigPath).catch(() => null);
-		if (info === null || !info.isFile()) return { name: CHECK_RIG_EXEC, status: "fail", detail: "rig is not at the path of the machine settings" };
+		if (info === null || !info.isFile()) return { name: CHECK_RIG_EXEC, status: "fail", detail: "raf is not at the path of the machine settings" };
 		const listed = await deps.commands.run(settings.rigPath, ["exec", "list"], { timeoutMs: 20_000 });
-		if (listed.code !== 0) return { name: CHECK_RIG_EXEC, status: "fail", detail: `rig exec list exited with ${listed.code}` };
+		if (listed.code !== 0) return { name: CHECK_RIG_EXEC, status: "fail", detail: `raf exec list exited with ${listed.code}` };
 		try {
 			const parsed: unknown = JSON.parse(listed.stdout);
 			const runs = typeof parsed === "object" && parsed !== null ? (parsed as { runs?: unknown }).runs : undefined;
-			return Array.isArray(runs) ? { name: CHECK_RIG_EXEC, status: "pass", detail: `${runs.length} runs recorded` } : { name: CHECK_RIG_EXEC, status: "fail", detail: "rig exec list gave no runs list" };
+			return Array.isArray(runs) ? { name: CHECK_RIG_EXEC, status: "pass", detail: `${runs.length} runs recorded` } : { name: CHECK_RIG_EXEC, status: "fail", detail: "raf exec list gave no runs list" };
 		} catch {
-			return { name: CHECK_RIG_EXEC, status: "fail", detail: "rig exec list did not answer with JSON" };
+			return { name: CHECK_RIG_EXEC, status: "fail", detail: "raf exec list did not answer with JSON" };
 		}
 	};
 
@@ -258,7 +258,7 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 			try {
 				probe = await deps.launcher.probe(executionId);
 			} catch (error) {
-				throw new AdapterError("Unclear", `the rig exec records cannot be read: ${errorText(error)}`);
+				throw new AdapterError("Unclear", `the raf exec records cannot be read: ${errorText(error)}`);
 			}
 			if (probe === null || !probe.alive) return { kind: "none" };
 			await store.writeLaunchId(probe.launchId);
@@ -270,7 +270,7 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		try {
 			probe = await deps.launcher.probe(executionId);
 		} catch (error) {
-			throw new AdapterError("Unclear", `the rig exec records cannot be read: ${errorText(error)}`);
+			throw new AdapterError("Unclear", `the raf exec records cannot be read: ${errorText(error)}`);
 		}
 		if (probe === null) throw new AdapterError("Unclear", "a run exists in the folder but no launch id is known");
 		await store.writeLaunchId(probe.launchId);
@@ -461,7 +461,7 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		const first = await store.classify();
 		if (first.state === "finished") return { endConfirmed: true };
 		if (first.state === "unclear") return { endConfirmed: false };
-		// The request file is what a runner that has not started yet will see; the stop of `rig exec` is the request to one that has.
+		// The request file is what a runner that has not started yet will see; the stop of `raf exec` is the request to one that has.
 		await store.requestStop("cancel");
 		const launchId = await store.readLaunchId();
 		if (launchId !== null) await deps.launcher.stop(launchId).catch(() => undefined);

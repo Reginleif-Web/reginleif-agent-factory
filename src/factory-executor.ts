@@ -189,7 +189,7 @@ export const diagnoseFactory = async (runtime: RuntimePorts): Promise<ApiResult<
 	const messages = messagesFor(runtime.language).factory;
 	const layout = layoutOf(runtime);
 	const checks: Check[] = [];
-	const state = await readState(runtime.fs, runtime.home, messagesFor(runtime.language));
+	const state = await readState(runtime.fs, runtime.dataRoot, messagesFor(runtime.language));
 	const repo = state.ok ? state.value.paths.repo : null;
 
 	const missing: string[] = [];

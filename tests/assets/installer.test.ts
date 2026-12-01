@@ -73,7 +73,7 @@ const assetPlan: AssetPlan = {
   enabled: true,
   clonePath: "C:/clone",
   homePath: "C:/Users/me",
-  hubPath: "C:/Users/me/.agent-rig/hub",
+  hubPath: "C:/Users/me/.raf/hub",
   pythonPath: "python",
   files: [{ sourcePath: "C:/clone/features/skills/one", targetPath: "C:/Users/me/.claude/skills/one" }],
 };
@@ -88,7 +88,7 @@ describe("applyAssets", () => {
     const result = await applyAssets({ fs, now: () => DAY, messages: TEST_MESSAGES }, [assetPlan], {});
 
     expect(result.ok).toBe(true);
-    expect(fs.files.get("C:/Users/me/.claude/skills/one/SKILL.md")).toBe("C:/clone C:/Users/me/.agent-rig/hub python C:/Users/me");
+    expect(fs.files.get("C:/Users/me/.claude/skills/one/SKILL.md")).toBe("C:/clone C:/Users/me/.raf/hub python C:/Users/me");
     expect(result.ok && Object.keys(result.value.records).sort()).toEqual([
       "C:/Users/me/.claude/skills/one/SKILL.md",
       "C:/Users/me/.claude/skills/one/nested/run.py",

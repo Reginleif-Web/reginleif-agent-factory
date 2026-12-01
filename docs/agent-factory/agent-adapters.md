@@ -8,7 +8,7 @@ marks a design choice made here, open to veto.
 
 An adapter lives on the worker (machine), never on the server. It is the only code that knows a provider. Every
 operation takes an `executionId` created on the server; the adapter keeps its facts in
-`~/.agent-rig/factory/executions/<execution_id>/` (intent, launch id, started marker, output, exit, result).
+`~/.raf/factory/executions/<execution_id>/` (intent, launch id, started marker, output, exit, result).
 
 | Operation | Meaning |
 |---|---|
@@ -43,7 +43,7 @@ What an adapter cannot do (fixed limits of the providers, from the audit):
 
 | Adapter | Cannot do |
 |---|---|
-| Claude (`claude -p`, stream JSON, fixed session id, inside `rig exec`) | Pause a running turn; survive the 50-run limit of `rig exec` (the runner copies the result into the execution folder at once and the run record is not relied on after that); cancel is `rig exec stop` with 5 s grace, then kill of the job (Windows kill-on-close). Exact usage fields of the result event: to be checked (audit task S3). |
+| Claude (`claude -p`, stream JSON, fixed session id, inside `raf exec`) | Pause a running turn; survive the 50-run limit of `raf exec` (the runner copies the result into the execution folder at once and the run record is not relied on after that); cancel is `raf exec stop` with 5 s grace, then kill of the job (Windows kill-on-close). Exact usage fields of the result event: to be checked (audit task S3). |
 | Codex (supervisor, job folder `~/.claude/codex-jobs/`) | Report usage as a stable schema (events are unversioned); detect a usage limit before it hits (detection is reactive, status `limit`); `cancel` safely without pid-and-creation-time identity (this is added); the launcher's own restarts and orphan limit must be switched off, the factory owns attempts. Statuses mapped: done, question, blocked, malformed, cancelled, orphaned, limit. |
 | OpenAI API | Run tools in a worktree (only text and file outputs through our code); resume a lost request: an unanswered request is recorded as `unclear`, its retry counts against the budget. Streaming of partial output is an option of the call, not a given. |
 | ComfyUI (HTTP and WebSocket: queue, watch, cancel, fetch) | Edit code or files in a worktree; cancel a node that is already inside a long GPU kernel before it ends; give a model-specific quality verdict. |
@@ -53,7 +53,7 @@ What an adapter cannot do (fixed limits of the providers, from the audit):
 
 Run by `validateEnvironment` at worker registration, at every machine heartbeat summary, and before each `start`.
 Checks are named and stored with the machine record. Minimal set per adapter:
-- Claude: executable path, `rig exec` available, logged-in account is in the allowlist, requested model is allowed by
+- Claude: executable path, `raf exec` available, logged-in account is in the allowlist, requested model is allowed by
   the profile.
 - Codex: executable and supervisor path, `codex-jobs` folder writable, account and model gates.
 - OpenAI: key present in the machine secret store, endpoint reachable, model in the allowed list, monthly budget left.
@@ -65,9 +65,9 @@ A failed check marks that capability unavailable on that machine; it never stops
 
 ## The runner (`factory/runner/`)
 
-Started by `rig exec`; it is the process that outlives the worker (scenarios A and B).
+Started by `raf exec`; it is the process that outlives the worker (scenarios A and B).
 1. Writes the started marker (execution id, pid, creation time, time of start) before anything else. The marker and the
-   exit file, not the run record of `rig exec` (which keeps only 50 runs), are what proves `died` against `unclear`
+   exit file, not the run record of `raf exec` (which keeps only 50 runs), are what proves `died` against `unclear`
    after a long outage.
 2. Starts the agent with the command in the intent file; the command is built by the adapter, never by the runner.
 3. Streams stdout and stderr into `output` (append-only, offset-addressable) and keeps a last-output time.

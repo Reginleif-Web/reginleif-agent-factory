@@ -6,8 +6,9 @@ import type { RigState } from "../state.js";
 import type { RuntimePorts } from "../ports.js";
 import type { HookPrograms } from "../hook-programs.js";
 
+import { isAlwaysOn } from "../feature.js";
 import { toSlashPath } from "../file-system.js";
-import { ensureClaudeImports } from "../rules/assemble-rules.js";
+import { ensureClaudeImports, generatedImportFor } from "../rules/assemble-rules.js";
 import { resolvePlaceholders } from "../placeholders.js";
 import { resolveHookPrograms, resolvedHookCommand } from "../hook-programs.js";
 import { mergeSettings } from "../settings/merge-settings.js";
@@ -21,7 +22,6 @@ import { pathJoin, readFeatureManifests, readRigState } from "./shared.js";
 const CODEX_BEGIN_MARKER = "<!-- rig:begin -->";
 const CODEX_END_MARKER = "<!-- rig:end -->";
 const CODEX_IMPORT_LINE = "@../.codex/AGENTS.md";
-const GENERATED_IMPORT_LINE = "@../.agent-rig/generated/CLAUDE.md";
 const TEST_HOOK_NAME = "rig-check";
 const TOOL_EVENTS = ["PreToolUse", "PostToolUse"] as const;
 const TOOL_TEST_NAME = "Bash";
@@ -81,13 +81,13 @@ export const inspectRig = async (runtime: RuntimePorts): Promise<Result<RigInspe
 	const featuresResult = await readFeatureManifests(runtime, state.paths.repo);
 	if (!featuresResult.ok) return featuresResult;
 	const features = featuresResult.value;
-	const enabled = new Set(features.filter((feature) => feature.name === "base" || state.features[feature.name] === true).map((feature) => feature.name));
+	const enabled = new Set(features.filter((feature) => isAlwaysOn(feature) || state.features[feature.name] === true).map((feature) => feature.name));
 	const problems: string[] = [];
 	const programs = await resolveHookPrograms(runtime, features, enabled);
 	const expectedHooks = programs.ok ? resolveExpectedHooks(runtime, state, features, enabled, programs.value) : programs;
 	if (!expectedHooks.ok) problems.push(expectedHooks.error);
 	const codexPath = pathJoin(runtime.home, ".codex", "AGENTS.md");
-	const generatedPath = pathJoin(runtime.home, ".agent-rig", "generated", "CLAUDE.md");
+	const generatedPath = pathJoin(runtime.dataRoot, "generated", "CLAUDE.md");
 	const claudePath = pathJoin(runtime.home, ".claude", "CLAUDE.md");
 	const settingsPath = pathJoin(runtime.home, ".claude", "settings.json");
 	const [codex, generated, claude, settings] = await Promise.all([
@@ -101,9 +101,10 @@ export const inspectRig = async (runtime: RuntimePorts): Promise<Result<RigInspe
 	if (!generated.ok) problems.push(generated.error);
 	if (!claude.ok) problems.push(claude.error);
 	else {
-		const imports = ensureClaudeImports(claude.value);
+		const generatedImport = generatedImportFor(runtime.dataRoot);
+			const imports = ensureClaudeImports(claude.value, generatedImport);
 		const importLines = claude.value.split(/\r?\n/).map((line) => line.replace(/^\uFEFF/, ""));
-		if (imports !== claude.value || !importLines.includes(CODEX_IMPORT_LINE) || !importLines.includes(GENERATED_IMPORT_LINE)) {
+		if (imports !== claude.value || !importLines.includes(CODEX_IMPORT_LINE) || !importLines.includes(generatedImport)) {
 			problems.push(messages.check.importsMissing(claudePath));
 		}
 	}

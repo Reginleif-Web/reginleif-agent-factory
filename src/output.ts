@@ -82,6 +82,9 @@ export const PROGRESS_CODE_UPDATE_STEP_OUTPUT = "update-step-output";
 // A system package the enabled feature needs is missing and the user has to install it; data: {name, command}.
 export const PROGRESS_CODE_PROGRAM_INSTALL = "program-install";
 
+// `raf install` moved the data folder from ~/.agent-rig to ~/.raf; data: {files, message}.
+export const PROGRESS_CODE_DATA_MOVED = "data-moved";
+
 // `rig feature telegram disable` is stopping the hub service before it exits; it carries no data.
 export const PROGRESS_CODE_SERVICE_STOPPING = "service-stopping";
 

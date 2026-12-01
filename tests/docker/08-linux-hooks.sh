@@ -14,7 +14,7 @@ printf '%s\n' '{"hook_event_name":"Stop","session_id":"docker-reflection","cwd":
 python3 -I "$RIG_TEST_REPO/features/codex/tools/codex-run.py" session-hint
 codex --version
 
-if grep -Fq -- ' -p ' "$HOME/.agent-rig/fakes/claude.calls"; then
+if grep -Fq -- ' -p ' "$HOME/.raf/fakes/claude.calls"; then
 	rig_test_fail "reflection tried to make a real Claude call for its active-hook check"
 fi
-grep -Fq -- '--version' "$HOME/.agent-rig/fakes/codex.calls" || rig_test_fail "fake Codex did not run on Linux"
+grep -Fq -- '--version' "$HOME/.raf/fakes/codex.calls" || rig_test_fail "fake Codex did not run on Linux"

@@ -7,8 +7,8 @@ import { baseManifest, createMemoryRuntime, featureManifest, seedFeature } from 
 
 const HOME = "/home/test";
 const REPO = "/repo";
-const SERVER_REPO = `${HOME}/.agent-rig/repo`;
-const SERVER_HUB = `${HOME}/.agent-rig/hub`;
+const SERVER_REPO = `${HOME}/.raf/repo`;
+const SERVER_HUB = `${HOME}/.raf/hub`;
 const SETTINGS_PATH = `${HOME}/.claude/settings.json`;
 const SUCCESS_EXIT_CODE = 0;
 const FAILURE_EXIT_CODE = 1;

@@ -44,7 +44,7 @@ export type Manifest = { commit: string; files: Record<string, string> };
 export type InstallOutcome = { commit: string; previous: string | null; changed: boolean; releaseDir: string };
 
 export const layoutOf = (runtime: RuntimePorts): FactoryLayout => {
-	const root = joinPath(runtime.home, ".agent-rig", "factory");
+	const root = joinPath(runtime.dataRoot, "factory");
 	return {
 		root,
 		releases: joinPath(root, "releases"),
@@ -262,7 +262,7 @@ const git = async (runtime: RuntimePorts, repo: string, args: string[]): Promise
 export const installRelease = async (runtime: RuntimePorts): Promise<ApiResult<InstallOutcome>> => {
 	const messages = messagesFor(runtime.language).factory;
 	const layout = layoutOf(runtime);
-	const state = await readState(runtime.fs, runtime.home, messagesFor(runtime.language));
+	const state = await readState(runtime.fs, runtime.dataRoot, messagesFor(runtime.language));
 	if (!state.ok) return apiFail(FACTORY_GIT, messages.gitFailed(state.error));
 	const repo = state.value.paths.repo;
 

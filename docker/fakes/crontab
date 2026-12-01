@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 
-state_dir="$HOME/.agent-rig/fakes"
+state_dir="$HOME/.raf/fakes"
 state_file="$state_dir/crontab"
 mkdir -p "$state_dir"
 case "${1:-}" in

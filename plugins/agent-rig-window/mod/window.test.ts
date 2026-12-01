@@ -6,7 +6,7 @@ import type { Deps } from "./window";
 
 import { Window } from "./window";
 
-const DIR = "/home/tester/.agent-rig/sessions/sess-1";
+const DIR = "/home/tester/.raf/sessions/sess-1";
 const TOKENS = 1;
 const PID = 4242;
 

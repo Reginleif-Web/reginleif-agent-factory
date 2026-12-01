@@ -14,7 +14,7 @@ const TEST_MESSAGES = messagesFor("en");
 
 const REPO = "/repo";
 const SETTINGS = "/home/test/.claude/settings.json";
-const STATE = "/home/test/.agent-rig/state.json";
+const STATE = "/home/test/.raf/state.json";
 const SCRIPT = "/repo/base/hooks/example.py";
 const BASH_SCRIPT = "/repo/base/hooks/example.sh";
 const HOOKS = [
@@ -94,7 +94,7 @@ describe("hook executable resolution", () => {
 		const checked = await inspectRig(harness.runtime);
 		expect(checked.ok).toBe(true);
 		if (!checked.ok) return;
-		expect(checked.value.problems.join("\n")).toContain("/usr/bin/python3 no longer exists; run rig apply");
+		expect(checked.value.problems.join("\n")).toContain("/usr/bin/python3 no longer exists; run raf apply");
 	});
 
 	test("old owned bare hooks are replaced without duplicates", async () => {

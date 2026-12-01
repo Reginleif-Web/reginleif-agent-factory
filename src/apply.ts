@@ -10,11 +10,12 @@ import type { FileSystem } from "./file-system.js";
 import type { HookPrograms } from "./hook-programs.js";
 import type { ProgressEvent } from "./output.js";
 
+import { isAlwaysOn } from "./feature.js";
 import { buildJournal, emitJournalEvents, isRigRecordKey, planEvents, recoverRecords } from "./apply-journal.js";
 import { executeAssetOperations, planAssets, applyPlugins } from "./assets/installer.js";
 import { chooseBackupPath } from "./backup-path.js";
 import { hashText } from "./content-hash.js";
-import { assembleRules, ensureClaudeImports, executeRuleFilePlan, planRuleFiles } from "./rules/assemble-rules.js";
+import { assembleRules, ensureClaudeImports, executeRuleFilePlan, generatedImportFor, planRuleFiles } from "./rules/assemble-rules.js";
 import { resolveJsonPlaceholders, resolvePlaceholders } from "./placeholders.js";
 import { resolveHookPrograms, resolvedHookCommand } from "./hook-programs.js";
 import { mergeSettings } from "./settings/merge-settings.js";
@@ -71,14 +72,14 @@ export const applyRig = async (
 	const featuresResult = await loadFeatures(runtime.fs, request.state.paths.repo, messages);
 	if (!featuresResult.ok) return featuresResult;
 	const manifests = featuresResult.value;
-	const enabled = new Set(manifests.filter((feature) => feature.name === "base" || request.state.features[feature.name] === true).map((feature) => feature.name));
+	const enabled = new Set(manifests.filter((feature) => isAlwaysOn(feature) || request.state.features[feature.name] === true).map((feature) => feature.name));
 	const platform = runtime.platform;
 	const claudeHome = joinPath(runtime.home, ".claude");
 	const codexPath = joinPath(runtime.home, ".codex", "AGENTS.md");
-	const generatedPath = joinPath(runtime.home, ".agent-rig", "generated", "CLAUDE.md");
+	const generatedPath = joinPath(runtime.dataRoot, "generated", "CLAUDE.md");
 	const claudePath = joinPath(claudeHome, "CLAUDE.md");
 	const settingsPath = joinPath(claudeHome, SETTINGS_FILENAME);
-	const statePath = joinPath(runtime.home, ".agent-rig", "state.json");
+	const statePath = joinPath(runtime.dataRoot, "state.json");
 	const [codexRead, generatedRead, claudeRead, settingsRead, stateRead] = await Promise.all([
 		readOptional(runtime, codexPath, messages),
 		readOptional(runtime, generatedPath, messages),
@@ -102,7 +103,7 @@ export const applyRig = async (
 		messages,
 		fs: runtime.fs,
 		assetFs: runtime.assetFs,
-		home: runtime.home,
+		dataRoot: runtime.dataRoot,
 		clock: runtime.clock,
 		ids: runtime.ids,
 	};
@@ -159,7 +160,7 @@ export const applyRig = async (
 	const ruleFiles = [
 		{ path: codexPath, content: assembled.codex },
 		{ path: generatedPath, content: assembled.claude },
-		{ path: claudePath, content: ensureClaudeImports(claudeRead.value ?? "") },
+		{ path: claudePath, content: ensureClaudeImports(claudeRead.value ?? "", generatedImportFor(runtime.dataRoot)) },
 	];
 	const ruleRead = (path: string) => readOptional(runtime, path, messages);
 	const rulePorts = {
@@ -297,11 +298,11 @@ const withoutJournal = (state: RigState): RigState => {
 const saveState = async (runtime: RuntimePorts, state: RigState): Promise<Result<void>> => {
 	const messages = messagesFor(runtime.language);
 	try {
-		await runtime.fs.ensureDirectory(joinPath(runtime.home, ".agent-rig"));
+		await runtime.fs.ensureDirectory(runtime.dataRoot);
 	} catch (error) {
 		return err(messages.failure.applyStateWriteFailed(errorText(error)));
 	}
-	const written = await writeState(runtime.fs, runtime.home, state, messages);
+	const written = await writeState(runtime.fs, runtime.dataRoot, state, messages);
 	return written.ok ? ok(undefined) : written;
 };
 

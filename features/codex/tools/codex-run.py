@@ -11,7 +11,7 @@ Commands:
   list                                 recent jobs and their states
   session-hint                         SessionStart hook: context for a cswap account outside the Codex allowlist
 
-start and reply refuse on a cswap account outside "codex" in ~/.agent-rig/account-allowlist.json.
+start and reply refuse on a cswap account outside "codex" in ~/.raf/account-allowlist.json.
 
 
 Model names resolve to the newest visible model of the line in ~/.codex/models_cache.json, never

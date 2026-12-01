@@ -12,7 +12,8 @@ export type LockOwner = { pid: number; startTime: number };
 type LockRecord = LockOwner & { token: string };
 export type LockDependencies = {
 	fs: FileSystem;
-	home: string;
+	// The data folder (`~/.raf`); the lock file rig.lock lives in it.
+	dataRoot: string;
 	lockPath?: string;
 	messages: Messages;
 	process: {
@@ -144,9 +145,9 @@ const takeOverStale = async (fs: FileSystem, lockPath: string, stale: LockRecord
 type LockProbeProblem = { pid: number; error: string };
 const acquire = async (dependencies: LockDependencies, onWait: ((problem?: LockProbeProblem) => void) | null): Promise<Result<LockHandle | null>> => {
 	const fs = dependencies.fs;
-	const lockPath = dependencies.lockPath ?? joinPath(dependencies.home, ".agent-rig", "rig.lock");
+	const lockPath = dependencies.lockPath ?? joinPath(dependencies.dataRoot, "rig.lock");
 	try {
-		await fs.ensureDirectory(joinPath(dependencies.home, ".agent-rig"));
+		await fs.ensureDirectory(dependencies.dataRoot);
 		const owner: LockRecord = { pid: dependencies.process.pid, startTime: dependencies.process.startTime, token: `new-${fs.uniqueSuffix()}` };
 		let announced = false;
 		let lastProblem = "";

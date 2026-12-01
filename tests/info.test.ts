@@ -14,8 +14,8 @@ import { createMemoryRuntime } from "./fakes/memory-runtime.js";
 
 const HOME = "/home/test";
 const REPO = "/repo";
-const STATE_PATH = `${HOME}/.agent-rig/state.json`;
-const SESSIONS = `${HOME}/.agent-rig/sessions`;
+const STATE_PATH = `${HOME}/.raf/state.json`;
+const SESSIONS = `${HOME}/.raf/sessions`;
 const NOW = Date.parse("2026-10-30T00:00:00.000Z");
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -391,8 +391,8 @@ describe("rig info", () => {
 			expect(failed(await run(runtime, ["info", "--session", id]))).toEqual(failure("bad-session", `Not a valid session id: ${id}`));
 		}
 		expect(failed(await run(runtime, ["info", "--session", "missing-id"]))).toEqual(failure("unknown-session", "Unknown session: missing-id"));
-		expect(failed(await run(runtime, ["info"]))).toEqual(failure("usage", "Usage: rig info --session <id>"));
-		expect(failed(await run(runtime, ["info", "--session"]))).toEqual(failure("usage", "Usage: rig info --session <id>"));
+		expect(failed(await run(runtime, ["info"]))).toEqual(failure("usage", "Usage: raf info --session <id>"));
+		expect(failed(await run(runtime, ["info", "--session"]))).toEqual(failure("usage", "Usage: raf info --session <id>"));
 	});
 
 	test("unreadable rig state fails the command with its own code", async () => {

@@ -9,7 +9,7 @@ import { baseManifest, createMemoryRuntime, featureManifest, seedFeature } from 
 const HOME = "/home/test";
 const REPO = "/repo";
 const HUB = "/hub";
-const STATE_PATH = `${HOME}/.agent-rig/state.json`;
+const STATE_PATH = `${HOME}/.raf/state.json`;
 const SETTINGS_PATH = `${HOME}/.claude/settings.json`;
 const SUCCESS_EXIT_CODE = 0;
 const ENGLISH_MESSAGE = "Reflecting on the turn";
@@ -44,7 +44,7 @@ const setup = (language: "en" | "ru" = "en"): MemoryRuntimeHarness => {
 
 const run = async (harness: MemoryRuntimeHarness, args: string[]): Promise<{ code: number; output: string[] }> => {
 	const output: string[] = [];
-	harness.runtime.language = await readStoredLanguage(harness.fs, HOME);
+	harness.runtime.language = await readStoredLanguage(harness.fs, `${HOME}/.raf`);
 	const code = await runCli(args, (line) => output.push(line), harness.runtime);
 	return { code, output };
 };

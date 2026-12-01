@@ -18,7 +18,7 @@ switches off a security guard; a registry that stops ordinary work when it is do
 
 | # | Decision | Source |
 |---|---|---|
-| G1 | The registry serves Factory agents and ordinary Claude and Codex sessions. It is off by default in Rig; when it is off or unreachable an agent asks as it does today. | Owner |
+| G1 | The registry serves Factory agents and ordinary Claude and Codex sessions. Rig is the factory and the server parts are optional: without a configured server the hooks are silent (no output, exit 0, Claude Code's own permissions apply); with a configured but unreachable server an ordinary session asks the owner and a factory-launched agent gets deny. | Owner |
 | G2 | An answer to a poll becomes an active record by itself, word for word, inside one project. Global rules, anything about security and everything from ordinary messages become active only by the owner's button. | Owner |
 | G3 | Search by meaning uses a local embedding model; no text of a record leaves the PC. | Owner |
 | G4 | The registry starts with drafts taken from the Factory documents and the projects' memories; the owner confirms them as one list. | Owner |
@@ -111,7 +111,7 @@ difference, changed circumstances or conflict is always open to the agent.
   settings (a generic mechanism in raf-hub, off by default). Without Telegram mode the same hook runs the gate alone.
 - **Codex**: a job started by a Claude session that ends as `question` reaches the owner only through that session's
   question tool, so it passes the same gate, from phase 2. An interactive Codex session has no question tool a hook
-  could refuse: there the rule and the `rig factory registry` command act. This is a limit.
+  could refuse: there the rule and the `raf factory registry` command act. This is a limit.
 - **Factory agents**: `agent_question` and BLOCKED `scope` go through it on the server. The other kinds of BLOCKED come
   from the system (a fault, a limit, a missing check), not from an agent's question, and go to the chief engineer first,
   not through the gate and not to the owner; the owner hears only what the chief engineer calls, or what needs the owner
@@ -318,7 +318,7 @@ are collected from the text and trigram matches; vector similarity alone does no
 - `registry` role: search, open an inquiry, give a verdict, propose a draft. Bound to one session or run. It is the only
   token an agent may hold (security.md T5).
 - The hub's relay role records presses. Activation, revocation and regulation changes are the owner's.
-- Client: the command `rig factory registry find | verdict | propose`, the same for Claude and Codex. Whether the Codex
+- Client: the command `raf factory registry find | verdict | propose`, the same for Claude and Codex. Whether the Codex
   sandbox lets a command reach the loopback API is to be checked in phase 2; if not, the launcher does the search.
 - A process of the same Windows user could present a forged press (T8, D13). The result is a wrong project record; a forged
   button press of the owner could make a `permission` record. This is D13 at a higher price: closed only by a separate

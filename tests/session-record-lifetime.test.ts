@@ -7,7 +7,7 @@ import { apiOk } from "../src/output.js";
 import { err, ok } from "../src/result.js";
 import { createMemoryRuntime } from "./fakes/memory-runtime.js";
 
-const ROOT = "/home/test/.agent-rig/sessions";
+const ROOT = "/home/test/.raf/sessions";
 const ID = "lifetime";
 const NAMED = "/home/test/.claude/projects/old/lifetime.jsonl";
 const OTHER = "/home/test/.claude/projects/other/lifetime.jsonl";

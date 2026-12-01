@@ -1,6 +1,6 @@
 # Agent Factory: audit of Rig and the local environment
 
-Purpose: facts that limit or help the design of Agent Factory (PostgreSQL, Temporal, API, a local Windows worker, as an optional Rig component). This file states facts only; decisions belong to the architecture document.
+Purpose: facts that limit or help the design of Agent Factory (PostgreSQL, Temporal, API, a local Windows worker, as optional server parts of Rig, which is the factory). This file states facts only; decisions belong to the architecture document.
 
 Marks: [V] verified by reading code, files or official pages; [I] inferred; [?] not verified. Paths are relative to the Rig repo unless a prefix says otherwise. Rig is version 0.7.14 (HEAD 95a6729). The hub is the separate repo claude-telegram-hub, plugin 0.5.6, called HUB below (its source is under the Claude plugin cache, `telegram-hub/0.5.6/src`).
 
@@ -8,7 +8,7 @@ Marks: [V] verified by reading code, files or official pages; [I] inferred; [?] 
 
 | Component | Where | What it does |
 |---|---|---|
-| CLI `rig` | src/cli.ts (entry :270-274, usage :38-61) | Bun TypeScript, no runtime dependencies. One JSON object on stdout; failure is `{"error":{code,message}}` with exit 1; progress is JSON lines on stderr (src/output.ts:1-5, 55-61) [V] |
+| CLI `raf` | src/cli.ts (entry :270-274, usage :38-61) | Bun TypeScript, no runtime dependencies. One JSON object on stdout; failure is `{"error":{code,message}}` with exit 1; progress is JSON lines on stderr (src/output.ts:1-5, 55-61) [V] |
 | Feature graph | base/feature.json, features/*/feature.json, src/feature-graph.ts:56-67, src/feature.ts:132-169 | Declares rules, hooks, settings, plugins, assets, agents, skills, programs per feature [V] |
 | Apply/install/update | src/commands/install.ts:46-98, apply.ts, update.ts:54-96, src/update/update.ts | Writes rules/settings/agents into `~/.claude` and `~/.codex`, installs shim, cron, updates by git fast-forward [V] |
 | Sessions | src/commands/session*.ts, session-core.ts, base/hooks/session_record.py | List, stop, cleanup, compact, rename, autocompact, run (resume only), mode [V] |
@@ -21,7 +21,7 @@ Marks: [V] verified by reading code, files or official pages; [I] inferred; [?] 
 
 Facts about the shape of Rig:
 - No permanent process of its own. Running things are: the hourly cron update, detached exec runners, the hub service, Codex/volunteer supervisors [V].
-- State is JSON and JSONL files under `~/.agent-rig`; no database, no schema versions except `rig status --json` schemaVersion 1 [V].
+- State is JSON and JSONL files under `~/.raf`; no database, no schema versions except `raf status --json` schemaVersion 1 [V].
 - Output is JSON only; there is no web UI and no HTTP server in Rig itself [V].
 - Process identity everywhere is pid plus creation time [V].
 
@@ -45,7 +45,7 @@ Facts about the shape of Rig:
 - Telegram is hard-wired outside manifests: feature.ts:53, 81; check.ts:136-140; update.ts:236-239, 408-410; session-run.ts:72-75; real-runtime.ts:457, 504-535; install.ts:23 [V].
 
 ### 2.3 Install
-- src/commands/install.ts:46-98. Server paths: `~/.agent-rig/repo` and `~/.agent-rig/hub`. Shim at `~/.local/bin/rig` [V].
+- src/commands/install.ts:46-98. Server paths: `~/.raf/repo` and `~/.raf/hub`. Shim at `~/.local/bin/rig` [V].
 - Cron is installed only on non-dev installs (install.ts:87, 140-164) [V].
 - No install step exists on user machines for dependencies (README.md:7, INSTALL.md:76) [V].
 
@@ -54,12 +54,12 @@ Facts about the shape of Rig:
 - Then `merge --ff-only`, then `update-step apply|check` runs in the new code; exit codes 0, 1, 2 [V].
 - Rollback (src/update/update.ts:470-537, 554-586): record badPairs, `git reset --keep`, re-apply, service restart [V].
 - Pending hub restart is Telegram-only with a 5 minute timeout [V].
-- Cron: `rig update` hourly and `rig update --pending` every 5 minutes (src/update/cron.ts:4-5, 17-36) [V].
+- Cron: `raf update` hourly and `raf update --pending` every 5 minutes (src/update/cron.ts:4-5, 17-36) [V].
 - There are no migrations. A rollback cannot undo a database schema; only two repos move on update [V/I].
 - Plugin installs and managed programs are not reverted by a rollback [I].
 
 ### 2.5 State on disk
-- Inside `~/.agent-rig`: state.json, rig.lock, events.jsonl (trimmed at 1 MiB), hub-restarting.json, hub-ready.json, update.log, generated/CLAUDE.md, sessions/, exec/, launch-stderr, account-allowlist.json, volunteer-projects.json [V].
+- Inside `~/.raf`: state.json, rig.lock, events.jsonl (trimmed at 1 MiB), hub-restarting.json, hub-ready.json, update.log, generated/CLAUDE.md, sessions/, exec/, launch-stderr, account-allowlist.json, volunteer-projects.json [V].
 - state.json is flat; unknown top-level keys are dropped on rewrite (state.ts:76-86); records prefixed `setting:`, `asset:`, `plugin:` are rebuilt by apply [V].
 - Outside it: `~/.claude/settings.json`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.claude/agents`, `~/.claude/skills`, `~/.claude/projects`, `~/.claude/channels/telegram-hub`, `~/.local/bin`, crontab, systemd units, a Windows Scheduled Task, `/etc/claude-code/managed-settings.json`, temp dirs [V].
 - Locks: rig.lock is held by install, apply, feature, language and update. It is not held by status, check, info, session list or exec. A live owner is waited on with no deadline [V]. The session-ending lock is a separate mechanism (src/session-ending.ts) [V].
@@ -69,7 +69,7 @@ Facts about the shape of Rig:
 ## 3. Sessions, exec runs, process identity, stop guarantees, platforms
 
 ### 3.1 Sessions
-- Rig has no function that starts a new Claude or Codex run. `rig session run` only resumes with `claude --resume <id>` in a visible terminal (session-run.ts:172-198) [V].
+- Rig has no function that starts a new Claude or Codex run. `raf session run` only resumes with `claude --resume <id>` in a visible terminal (session-run.ts:172-198) [V].
 - Terminal launch: Windows `cmd /c start "" wt.exe -w new ...` (src/launch-command.ts:9-21); Linux without display uses tmux; macOS uses osascript [V]. Real Windows Terminal behaviour [?].
 - `session run` returns `{session,pid,mode,account}`; polls every 1 s for up to 90 s plus 2 s grace, then fails with launch-timeout (session-run.ts:28-32, 40) [V].
 - Accounts: `accountOf` (src/commands/info.ts:138), `resolveLaunch` (session-run.ts:154-170), used only if the external tool cswap is found [V]; cswap behaviour [?].
@@ -117,7 +117,7 @@ Facts about the shape of Rig:
 - Cancel waits 15 s then kills the supervisor (:660-681) [V].
 - Terminal jobs older than 14 days are deleted on each start (:78, 470-477) [V].
 - Model gates by line (luna, terra, sol, astra) from `~/.codex/models_cache.json` (:62, 262-278). Effort above high or astra needs `--approved` (:501-504): a flag, not authentication [V].
-- Account gating: account_allowlist.refuse_if_blocked("codex") against `~/.agent-rig/account-allowlist.json` (:499, 640) [V].
+- Account gating: account_allowlist.refuse_if_blocked("codex") against `~/.raf/account-allowlist.json` (:499, 640) [V].
 - Limit detection is reactive (LIMIT_RE, free-text limit_reset, :86-87, 437-440); no quota query [V].
 - Platforms: Linux, Windows, macOS (:480-491, 222-252) [V].
 - A machine consumer would parse state.json and events.jsonl; the schema is de facto and unversioned [I].
@@ -128,7 +128,7 @@ Facts about the shape of Rig:
 - Worker is OpenCode (`opencode run --format json`) through a local freellmpool proxy at 127.0.0.1:18080 (VOLUNTEER_PROXY_URL). ALLOWED_PROVIDERS = openrouter, groq, requesty, zhipu (volunteer-models.py:46) [V].
 - Direct model API calls in the repo: only list URLs for OpenRouter and Requesty (volunteer-models.py:41-42) [V].
 - `volunteer-models.py limits [--json]` gives daily counters [V].
-- cwd allowlist `~/.agent-rig/volunteer-projects.json` (volunteer-run.py:387-409); without it every folder is refused [V].
+- cwd allowlist `~/.raf/volunteer-projects.json` (volunteer-run.py:387-409); without it every folder is refused [V].
 - OpenCode permission map is code-enforced (volunteer-run.py:173-177, 544-566): read-only mode allows a short bash list; write mode denies git commit, push, reset; webfetch, websearch, external_directory always denied [V].
 - Design doc: volunteer-design.md. The hub does not show volunteer jobs (its card code is Codex-specific) [V].
 
@@ -143,7 +143,7 @@ Facts about the shape of Rig:
 - Buttons exist only in hub-owned features (questions, permissions, /rig confirmations). No generic custom button or callback [V].
 - Fixed bot commands: /run /stop /cleanup /mode /info /compact /rename /pwsh /cmd /bash and /rig forms (router.ts:73, 90). No API to add a menu command; other /commands arrive as plain messages [V].
 - Access: chat.id equals groupId, non-bot sender, id in allowFrom (router.ts:25-42, 58-66) [V].
-- /bash, /pwsh, /cmd run arbitrary text through `rig exec` for allowFrom users; /rig commands act on the hub host's Rig [V].
+- /bash, /pwsh, /cmd run arbitrary text through `raf exec` for allowFrom users; /rig commands act on the hub host's Rig [V].
 - A remote server cannot reach the PC's hub; with the PC off nothing serves the bot [V/I].
 - Needs a hub change: new buttons or callbacks, new menu commands, Agent Factory job cards, any non-loopback access, a second consumer of the bot token [I].
 
@@ -191,7 +191,7 @@ Not limited by Rig:
 ### 7.5 Conflicts with a server, worker or database
 - Persistent process: README.md:7 and spec :38 say "no permanent process". Already present in practice: exec runner, hourly cron, hub service [V].
 - Server component: spec :39 says the hub is separate [V].
-- State only in `~/.agent-rig`: spec :52-56, :638. Already broken by the paths listed in 2.5 [V].
+- State only in `~/.raf`: spec :52-56, :638. Already broken by the paths listed in 2.5 [V].
 - Database: none today; state is JSON and JSONL [V].
 - Web UI: none; output is JSON only [V].
 - Multi-user: features are machine-wide [V].
@@ -265,7 +265,7 @@ Claude column: existing Rig function (file:line) and fit. Codex column likewise.
 | Operation | Claude | Codex |
 |---|---|---|
 | getCapabilities | missing; nearest findCswap session-run.ts:58, prepareLaunch :60 | partial; model gate and cache read codex-run.py:62, 262-278; no capability query |
-| validateEnvironment | partial; prepareLaunch session-run.ts:60-98, resolveLaunch :154-170, `rig check` src/commands/check.ts | partial; account_allowlist refusal :499, 640; model and approval checks :501-504; `check` covers the managed codex program |
+| validateEnvironment | partial; prepareLaunch session-run.ts:60-98, resolveLaunch :154-170, `raf check` src/commands/check.ts | partial; account_allowlist refusal :499, 640; model and approval checks :501-504; `check` covers the managed codex program |
 | start | missing for a new run; resume runSession session-run.ts:172, runCommand :200; generic shell startExec exec-core.ts:352 | partial; `start` codex-run.py:498-524 (detached supervisor, text output) |
 | attach | missing for a live process; resume of a stopped session is runSession | partial; attach :608-628 (sets blocked, does not respawn supervisor) |
 | getStatus | partial; lookupSession session-core.ts:134, readSession :75, sessionLive :115, liveProcesses :106, listSessions :165; exec statusExec exec-core.ts:355, listExecs :356 | partial; state.json fields :321-324, 356-357, 514-518; `wait` digest; `list` |

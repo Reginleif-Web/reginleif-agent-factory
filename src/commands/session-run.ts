@@ -129,7 +129,7 @@ export const transcriptMode = async (runtime: RuntimePorts, path: string | null)
 };
 
 const spawnLaunch = async (runtime: RuntimePorts, command: string[], ending?: SessionEnding): Promise<ApiResult<number>> => {
-	const directory = joinPath(runtime.home, ".agent-rig", "launch-stderr");
+	const directory = joinPath(runtime.dataRoot, "launch-stderr");
 	const now = runtime.clock.now().getTime();
 	const path = joinPath(directory, `${now}-${runtime.ids.next()}.log`);
 	try {
@@ -166,7 +166,7 @@ export const resolveLaunch = async (runtime: RuntimePorts, session: SessionRecor
 		const state = await readRigState(runtime);
 		if (!state.ok) return apiFail(INFO_ERROR_STATE_UNREADABLE, state.error);
 		let record: unknown;
-		try { record = JSON.parse(await runtime.fs.readText(joinPath(runtime.home, ".agent-rig", "sessions", `${session.id}.json`))); } catch { record = null; }
+		try { record = JSON.parse(await runtime.fs.readText(joinPath(runtime.dataRoot, "sessions", `${session.id}.json`))); } catch { record = null; }
 		const account = await accountOf(runtime, state.value, object(record) && typeof record.config_dir === "string" ? record.config_dir : "");
 		if (account.ok) accountText = account.value === null ? "" : String(account.value);
 		else if (cswap !== null) return apiFail(LAUNCH_ACCOUNT_LOOKUP, m.session.launchAccountLookup(account.error));
@@ -184,7 +184,7 @@ export const runSession = async (runtime: RuntimePorts, session: SessionRecord, 
 	if (!launch.ok) return launch;
 	const accountText = launch.value.account;
 	const remoteTerminal = launch.value.command[1]?.replaceAll("\\", "/").endsWith("/terminal/main.mjs") === true;
-	const relayRecord = joinPath(runtime.home, ".agent-rig", "terminals", `${session.id}.json`);
+	const relayRecord = joinPath(runtime.dataRoot, "terminals", `${session.id}.json`);
 	const relayGeneration = async (): Promise<{ generation: string; childPid: number } | null> => {
 		try {
 			const value: unknown = JSON.parse(await runtime.fs.readText(relayRecord));

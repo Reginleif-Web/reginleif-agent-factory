@@ -17,11 +17,11 @@ import { baseManifest, createMemoryRuntime, featureManifest, seedFeature } from 
 const HOME = "/home/test";
 const REPO = "/repo";
 const HUB = "/hub";
-const STATE_PATH = `${HOME}/.agent-rig/state.json`;
+const STATE_PATH = `${HOME}/.raf/state.json`;
 const SETTINGS_PATH = `${HOME}/.claude/settings.json`;
 const SOURCE_PATH = `${REPO}/features/demo/assets/folder/note.md`;
 const TARGET_PATH = `${HOME}/.claude/notes/note.md`;
-const RECORD_PATH = `${HOME}/.agent-rig/exec/event-1/record.json`;
+const RECORD_PATH = `${HOME}/.raf/exec/event-1/record.json`;
 const ONCE = 1;
 const NONE = 0;
 const messages = messagesFor("en");
@@ -84,7 +84,7 @@ describe("a client message says each fact once", () => {
 		const harness = createMemoryRuntime();
 		harness.fs.seed(STATE_PATH, JSON.stringify({ mode: "dev", paths: { repo: REPO, hub: HUB }, features: {}, records: {}, badPairs: [], pendingHubRestart: null }));
 		harness.runtime.process.spawnDetached = async () => err(messages.failure.processSpawnFailed("boom"));
-		const result = await runExecCommand(harness.runtime, "start", ["rig", "--", "language"]);
+		const result = await runExecCommand(harness.runtime, "start", ["raf", "--", "language"]);
 		if (result.ok) throw new Error("start was expected to fail");
 		expect(result.error.code).toBe("exec-launch");
 		expect(occurrences(result.error.message, "boom")).toBe(ONCE);
@@ -96,7 +96,7 @@ describe("a client message says each fact once", () => {
 		harness.fs.seed(STATE_PATH, JSON.stringify({ mode: "dev", paths: { repo: REPO, hub: HUB }, features: {}, records: {}, badPairs: [], pendingHubRestart: null }));
 		const original = harness.fs.writeExclusive.bind(harness.fs);
 		harness.fs.writeExclusive = async (path, value) => path === RECORD_PATH ? err(messages.failure.createFailed(path, "disk gone")) : original(path, value);
-		const result = await runExecCommand(harness.runtime, "start", ["rig", "--", "language"]);
+		const result = await runExecCommand(harness.runtime, "start", ["raf", "--", "language"]);
 		if (result.ok) throw new Error("start was expected to fail");
 		expect(result.error.code).toBe("exec-io");
 		expect(occurrences(result.error.message, RECORD_PATH)).toBe(ONCE);
@@ -110,8 +110,8 @@ describe("a client message says each fact once", () => {
 		seedFeature(harness.fs, REPO, featureManifest("demo", { hooks: [{ event: "Stop", matcher: "", command: "echo", shell: "bash" }] }));
 		seedState(harness, { demo: true });
 		harness.fs.seed(`${HOME}/.codex/AGENTS.md`, "<!-- rig:begin -->\n<!-- rig:end -->\n");
-		harness.fs.seed(`${HOME}/.agent-rig/generated/CLAUDE.md`, "");
-		harness.fs.seed(`${HOME}/.claude/CLAUDE.md`, "@../.codex/AGENTS.md\n@../.agent-rig/generated/CLAUDE.md\n");
+		harness.fs.seed(`${HOME}/.raf/generated/CLAUDE.md`, "");
+		harness.fs.seed(`${HOME}/.claude/CLAUDE.md`, "@../.codex/AGENTS.md\n@../.raf/generated/CLAUDE.md\n");
 		harness.fs.seed(SETTINGS_PATH, "{ not json");
 		const output: string[] = [];
 		await runCli(["check"], (line) => output.push(line), harness.runtime);

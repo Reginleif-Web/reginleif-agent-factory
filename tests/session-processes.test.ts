@@ -6,7 +6,7 @@ import { ok } from "../src/result.js";
 import { listSessions, lookupSession, sessionLive } from "../src/session-core.js";
 import { createMemoryRuntime } from "./fakes/memory-runtime.js";
 
-const ROOT = "/home/test/.agent-rig/sessions";
+const ROOT = "/home/test/.raf/sessions";
 const ID = "abc";
 const START = "2026-01-01T00:00:00Z";
 const WINDOW_PID = 100;

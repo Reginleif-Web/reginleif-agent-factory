@@ -60,7 +60,7 @@ const SOURCE_EXTENSIONS = [".md", ".py", ".sh", ".ps1"] as const;
 const MANAGED_OUTPUT_PREFIXES = [
 	`${HOME_PATH}/.claude/`,
 	`${HOME_PATH}/.codex/`,
-	`${HOME_PATH}/.agent-rig/`,
+	`${HOME_PATH}/.raf/`,
 ] as const;
 const CLONE_PATH_PATTERN = /\{\{CLONE\}\}\/((?:base|features\/[a-z0-9-]+)\/[A-Za-z0-9._/-]+)/g;
 const SECTION_PATTERN = /claude-delegation-(\d\d)-/;
@@ -276,7 +276,9 @@ describe("real feature manifests", () => {
 			const part = row[INDEX_PART_COLUMN];
 			const condition = row[INDEX_HOOK_CONDITION_COLUMN];
 			if (part === undefined || condition === undefined) throw new Error("Hook index row has no part or condition");
-			expect(condition === "always" ? part === "base" : condition === `\`${part}\` on`).toBe(true);
+			// `always on` is the condition of a feature whose manifest says `alwaysOn`: it has no switch.
+			const alwaysOn = loaded.value.some((feature) => feature.name === part && feature.alwaysOn === true);
+			expect(condition === "always" ? part === "base" : condition === "always on" ? alwaysOn : condition === `\`${part}\` on`).toBe(true);
 		}
 		const indexedHooks = hookRows.map(indexedHook);
 		const manifestHooks = loaded.value.flatMap((feature) =>
@@ -378,7 +380,7 @@ describe("real feature manifests", () => {
 		});
 		expect(applied.ok).toBe(true);
 
-		for (const path of [`${HOME_PATH}/.agent-rig/generated/CLAUDE.md`, `${HOME_PATH}/.codex/AGENTS.md`]) {
+		for (const path of [`${HOME_PATH}/.raf/generated/CLAUDE.md`, `${HOME_PATH}/.codex/AGENTS.md`]) {
 			const lines = (harness.fs.files.get(path) ?? "").split("\n");
 			expect(lines.length).toBeGreaterThan(HEADING_MIN_LINES);
 			const unseparated: string[] = [];

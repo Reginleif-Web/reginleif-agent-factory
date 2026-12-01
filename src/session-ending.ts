@@ -18,7 +18,7 @@ export type SessionEnding = {
 	startLaunch<T>(action: (deadline: number) => T, deadline: () => number): Promise<ApiResult<T>>;
 };
 
-const markerPath = (runtime: RuntimePorts, id: string): string => joinPath(runtime.home, ".agent-rig", "sessions", id, "ending.json");
+const markerPath = (runtime: RuntimePorts, id: string): string => joinPath(runtime.dataRoot, "sessions", id, "ending.json");
 const io = (runtime: RuntimePorts, error: string): ApiResult<never> => apiFail(SESSION_IO, messagesFor(runtime.language).session.io(error));
 const missing = (error: unknown): boolean => typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 const parseOwner = (value: unknown): Owner | null => {
@@ -77,7 +77,7 @@ const launchPending = (runtime: RuntimePorts, owner: Owner): boolean => launchRe
 // Reuse rig's lock only around marker transitions, including stale-owner removal. Two contenders must never
 // both delete a stale marker: the second could otherwise delete the first contender's new, live ownership.
 const guarded = async <T>(runtime: RuntimePorts, id: string, action: () => Promise<ApiResult<T>>): Promise<ApiResult<T>> => {
-	const directory = joinPath(runtime.home, ".agent-rig", "sessions");
+	const directory = joinPath(runtime.dataRoot, "sessions");
 	try { await runtime.fs.ensureDirectory(directory); } catch (error) { return io(runtime, errorText(error)); }
 	const locked = await acquireLock({ ...runtime.lock, lockPath: joinPath(directory, `${id}.ending.lock`), messages: messagesFor(runtime.language) }, () => {});
 	if (!locked.ok) return io(runtime, locked.error);
@@ -92,7 +92,7 @@ export const removeSessionUnlessEnding = async (runtime: RuntimePorts, id: strin
 	const live = await sessionEndingLive(runtime, id);
 	if (!live.ok) return live;
 	if (live.value) return apiOk(false);
-	const directory = joinPath(runtime.home, ".agent-rig", "sessions");
+	const directory = joinPath(runtime.dataRoot, "sessions");
 	await runtime.fs.remove(joinPath(directory, `${id}.json`));
 	await runtime.fs.removeDirectoryTree(joinPath(directory, id));
 	return apiOk(true);
@@ -118,7 +118,7 @@ export const withSessionEnding = async <T>(runtime: RuntimePorts, id: string, ac
 		const pidCreated = created.value[String(pid)];
 		if (pidCreated === undefined || pidCreated === null || pidCreated === "") return io(runtime, messagesFor(runtime.language).runtime.processNotFound());
 		const marker: Marker = { pid, pidCreated, token: runtime.fs.uniqueSuffix(), launch: null, takenOver: interrupted, otherOwners };
-		await runtime.fs.ensureDirectory(joinPath(runtime.home, ".agent-rig", "sessions", id));
+		await runtime.fs.ensureDirectory(joinPath(runtime.dataRoot, "sessions", id));
 		if (interrupted) {
 			const recorded = await atomicWrite(runtime.fs, path, JSON.stringify(marker), messagesFor(runtime.language));
 			return recorded.ok ? apiOk({ marker, interrupted }) : io(runtime, recorded.error);
