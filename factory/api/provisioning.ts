@@ -64,6 +64,11 @@ export interface ServerSetupInput {
 	readonly certificateId: string | null;
 	/** False when the credential store already holds this machine's worker token: no second token is issued. */
 	readonly issueWorkerToken: boolean;
+	/**
+	 * Where a new owner's token goes when no person is there to read it (the supervisor finishing a pending setup). It runs inside the
+	 * transaction, so a store that cannot keep the token rolls the owner back instead of leaving an owner nobody has a token for.
+	 */
+	readonly keepOwnerToken?: (secret: string) => Promise<void>;
 }
 
 export interface ServerSetup {
@@ -95,6 +100,8 @@ export const provisionServer = (repo: Repo, input: ServerSetupInput): Promise<Se
 	const workerToken = input.issueWorkerToken
 		? await issueToken(tx, { name: `worker:${input.workerName}`, role: 'worker', ownerId: null, workerId: worker.id, createdBy: owner.id })
 		: null;
+	// Last, so nothing after it can still fail and roll the owner back while the kept token stays behind.
+	if (ownerToken !== null) await input.keepOwnerToken?.(ownerToken.secret);
 	return {
 		owner: { id: owner.id, name: owner.name ?? input.ownerName, created: ownerCreated, token: ownerToken },
 		worker: { id: worker.id, name: input.workerName, created: workerCreated, token: workerToken },

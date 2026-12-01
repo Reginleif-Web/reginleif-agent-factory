@@ -9,7 +9,7 @@ import { describe, test } from "node:test";
 import { writeFileAtomic } from "../deploy/owned-write.ts";
 import { stopFileOf } from "../deploy/process-contract.ts";
 import { ExecutionFolder } from "../runner/execution-folder.ts";
-import { MAX_SECRET_BYTES, windowsCredentials, type ScriptRunner } from "../worker/credentials.ts";
+import { MAX_SECRET_BYTES, memoryCredentials, windowsCredentials, type ScriptRunner } from "../worker/credentials.ts";
 import { AGENT_RECORD, syncAgentRecord } from "../worker/agent-records.ts";
 import { main, parseArgs } from "../worker/main.ts";
 import { verifyRelease } from "../worker/release-check.ts";
@@ -120,6 +120,26 @@ describe("the Windows credential store", () => {
 		const script = await readFile(new URL("../worker/credential-store.ps1", import.meta.url), "utf8");
 		assert.ok(!/@['"]\s*$/mu.test(script) && !script.includes("env:"), "no here-string, no environment");
 		assert.ok(script.includes("CredReadW") && script.includes("CredWriteW") && script.includes("[Console]::In.ReadToEnd()"));
+	});
+
+	test("discard drops one credential of the prefix and says whether this call did; a missing one is false, a failing store an error", async () => {
+		const calls: (readonly string[])[] = [];
+		let code = 0;
+		const credentials = windowsCredentials({ prefix: "AgentFactory", run: async (args) => { calls.push(args); return { code, stdout: "", stderr: code === 1 ? "denied" : "" }; } });
+		assert.equal(await credentials.discard("owner-token-pending"), true);
+		assert.deepEqual(calls, [["discard", "AgentFactory/owner-token-pending"]]);
+		code = 3;
+		assert.equal(await credentials.discard("owner-token-pending"), false);
+		code = 1;
+		await assert.rejects(credentials.discard("owner-token-pending"), /cannot be changed/u);
+		await assert.rejects(credentials.discard("../x"), /plain name/u);
+		const memory = memoryCredentials({ a: "1" });
+		assert.deepEqual([await memory.discard("a"), await memory.discard("a"), await memory.read("a")], [true, false, null]);
+	});
+
+	test("the program of the store drops a credential with CredDeleteW, and answers 3 when there is none", async () => {
+		const script = await readFile(new URL("../worker/credential-store.ps1", import.meta.url), "utf8");
+		assert.ok(script.includes("CredDeleteW") && script.includes("'discard'") && /Discard\(\$Target\)[\s\S]*exit 3/u.test(script));
 	});
 });
 

@@ -4,7 +4,7 @@ import type { ApiResult, JsonValue, ProgressEvent } from "../output.js";
 import { applyAutostart } from "../factory-autostart.js";
 import { diagnoseFactory, executorStatus, stopExecutor } from "../factory-executor.js";
 import { installRelease, layoutOf, rollbackRelease } from "../factory-release.js";
-import { addMachine, joinServer, provisionServer, readProvisionRequest } from "../factory-provision.js";
+import { addMachine, joinCodeFrom, joinServer, provisionServer, readProvisionRequest } from "../factory-provision.js";
 import { commitServerMark, planServerMark, readServerRequest } from "../factory-server-mark.js";
 import { startFactory } from "../factory-supervisor.js";
 import { messagesFor } from "../messages.js";
@@ -28,7 +28,19 @@ export const FACTORY_FLAGS: Record<FactoryAction, readonly string[]> = {
 	supervise: [],
 };
 export const FACTORY_VALUE_FLAGS: Record<FactoryAction, readonly string[]> = {
-	install: ["--secrets-dir", "--env", "--owner-name", "--telegram-user-id", "--join"],
+	install: ["--secrets-dir", "--env", "--owner-name", "--telegram-user-id"],
+	machine: [],
+	start: [],
+	stop: [],
+	status: [],
+	diagnose: [],
+	supervise: [],
+};
+// The flags of an action whose value is a secret. A secret must not appear in process arguments or shell history, so the value is optional
+// here: without it the secret is asked (hidden on a terminal) or read from standard input; with it the command still works and warns
+// (joinCodeFrom). Every flag of a raf command that is named like a secret must be listed here (tests/secret-arguments.test.ts scans for it).
+export const FACTORY_SECRET_FLAGS: Record<FactoryAction, readonly string[]> = {
+	install: ["--join"],
 	machine: [],
 	start: [],
 	stop: [],
@@ -51,6 +63,14 @@ export const factoryArgumentsValid = (action: FactoryAction, args: string[]): bo
 		if (FACTORY_FLAGS[action].includes(argument)) {
 			if (seen.has(argument)) return false;
 			seen.add(argument);
+		} else if (FACTORY_SECRET_FLAGS[action].includes(argument)) {
+			if (seen.has(argument)) return false;
+			seen.add(argument);
+			const value = args[index + 1];
+			if (value !== undefined && !value.startsWith("--")) {
+				if (value === "") return false;
+				index += 1;
+			}
 		} else if (FACTORY_VALUE_FLAGS[action].includes(argument)) {
 			const value = args[index + 1];
 			if (value === undefined || value === "" || value.startsWith("--")) return false;
@@ -64,13 +84,22 @@ export const factoryArgumentsValid = (action: FactoryAction, args: string[]): bo
 
 // Install: the release first, then the server mark (when `--server` or `--no-server` is given), then the autostart (on unless
 // `--no-autostart`). A rollback switches back to the previous release and changes nothing else.
-const runInstall = async (runtime: RuntimePorts, args: string[]): Promise<ApiResult<JsonValue>> => {
+const runInstall = async (runtime: RuntimePorts, args: string[], writeProgress: (event: ProgressEvent) => void): Promise<ApiResult<JsonValue>> => {
 	if (args.includes("--rollback")) {
 		const rolledBack = await rollbackRelease(runtime);
 		return rolledBack.ok ? apiOk({ ...rolledBack.value, rolledBack: true }) : rolledBack;
 	}
 	const request = readServerRequest(args);
 	if (request === null) return apiFail(ERROR_CODE_USAGE, messagesFor(runtime.language).factory.usage());
+	// The join code is resolved first, with the person still at the keyboard: asked hidden, read from standard input, or taken from the
+	// argument with a warning. A refused or missing code stops the install before anything is changed.
+	const step = readProvisionRequest(args);
+	let joinCode: string | null = null;
+	if (step?.kind === "join") {
+		const code = await joinCodeFrom(runtime, step.code, writeProgress);
+		if (!code.ok) return code;
+		joinCode = code.value;
+	}
 	// The mark is checked before anything is installed: a refused mark leaves the machine as it was.
 	const plan = await planServerMark(runtime, layoutOf(runtime), request);
 	if (!plan.ok) return plan;
@@ -84,14 +113,13 @@ const runInstall = async (runtime: RuntimePorts, args: string[]): Promise<ApiRes
 	// in place and the autostart is set: a step that cannot finish leaves the install done, and repeating the command does it again without
 	// duplicating anything. A server whose database is not up yet is `pending`, not an error.
 	const layout = layoutOf(runtime);
-	const step = readProvisionRequest(args);
 	let provisioning: Record<string, JsonValue> = {};
 	if (step?.kind === "owner") {
 		const done = await provisionServer(runtime, layout, step);
 		if (!done.ok) return done;
 		provisioning = { provisioning: done.value };
-	} else if (step?.kind === "join") {
-		const done = await joinServer(runtime, layout, step.code);
+	} else if (step?.kind === "join" && joinCode !== null) {
+		const done = await joinServer(runtime, layout, joinCode);
 		if (!done.ok) return done;
 		provisioning = { join: done.value };
 	}
@@ -104,7 +132,7 @@ export const runFactoryCommand = async (
 	writeProgress: (event: ProgressEvent) => void,
 ): Promise<ApiResult<JsonValue>> => {
 	switch (action) {
-		case "install": return await runInstall(runtime, args);
+		case "install": return await runInstall(runtime, args, writeProgress);
 		case "machine": return await addMachine(runtime, layoutOf(runtime), args[1]!);
 		case "start": return await startFactory(runtime);
 		case "stop": return await stopExecutor(runtime, args.includes("--kill-agents"), writeProgress);

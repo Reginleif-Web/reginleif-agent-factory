@@ -66,7 +66,7 @@ export const en = {
 		refused: (): string => "The registry API refused the request.",
 	},
 	factory: {
-		usage: (): string => "Usage: raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <absolute path> [--env AF_NAME=value ...] [--owner-name <name>] [--telegram-user-id <id>] | --no-server | --join <code>]; machine add <name>; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
+		usage: (): string => "Usage: raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <absolute path> [--env AF_NAME=value ...] [--owner-name <name>] [--telegram-user-id <id>] | --no-server | --join [<code>]]; machine add <name>; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
 		notInstalled: (): string => "No factory release is installed. Run raf factory install first.",
 		gitFailed: (detail: string): string => `Could not read the Rig repository: ${detail}`,
 		installFailed: (detail: string): string => `Installing the factory release failed: ${detail}`,
@@ -93,6 +93,14 @@ export const en = {
 			machineAddFailed: (detail: string): string => `Adding the machine failed: ${detail}`,
 			machineNotServer: (): string => "This machine is not the server: run raf factory install --server first (machines are added on the server).",
 			ownerNameMissing: (): string => "No owner name: give --owner-name <name> (the account name of this user could not be read).",
+			ownerNameInvalid: (name: string): string => `The owner name "${name}" is not allowed: 1 to 64 characters (Latin letters, digits, space, dot, underscore, hyphen), starting with a letter or digit. Give another with --owner-name <name>.`,
+			ownerNamePrompt: (): string => "Name of the server's owner",
+			ownerNameRetryPrompt: (): string => "Name of the server's owner (Latin letters, digits, space, . _ -; up to 64 characters)",
+			ownerNameCancelled: (): string => "No owner name was entered: the server setup stopped.",
+			joinCodePrompt: (): string => "Join code (input hidden)",
+			joinCodeMissing: (): string => "No join code: type it at the prompt, or pipe it on standard input (raf factory install --join < file).",
+			joinCodeCancelled: (): string => "No join code was entered: the install stopped.",
+			secretInArguments: (flag: string): string => `The value of ${flag} is now in the command's arguments, so in the shell history and the process list. Next time run ${flag} without a value and type the code at the prompt.`,
 	},
 	session: {
 		usage: (): string => "Usage: raf session <subcommand> [arguments]",

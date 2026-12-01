@@ -169,12 +169,15 @@ a new machine proves it belongs: `owners` and `workers` have no row until someth
 - **The first owner and the server's own worker** are made by `raf factory install --server [--owner-name <name>] [--telegram-user-id <id>]`
   on the server, not through the API (nothing can authenticate before the first owner exists). It writes the owner row, one `owner`
   token (printed once) and the server machine's worker row with its `worker` token, which goes to the worker's credential store and is
-  never printed. Repeating it creates nothing a second time and prints no second owner token.
+  never printed. Repeating it creates nothing a second time and prints no second owner token. If the database is not up yet the
+  supervisor finishes it later and keeps the owner token in the credential store for `raf factory status` to show once
+  (deployment.md "Setting up the server and joining machines").
 - **Each further machine** is added on the server with `raf factory machine add <name>`: a worker row with no machine (`disabled`) and a
   join code, printed once, valid for one hour and good once. The row keeps only the code's sha-256, its end, whether it was used and the
   owner who made it (`workers.join_code_hash`, `join_code_expires_at`, `join_code_used_at`, `join_created_by`; the list of workers shows
   the end and the use, never the hash). The same name again gives the same row a new code and the old code stops working.
-- **On the new machine** `raf factory install --join <code>` calls `POST /workers/join`. The code is spent in the one write that binds
+- **On the new machine** `raf factory install --join` (the code typed hidden, or on standard input; `--join <code>` still works but warns
+  that the code is in the shell history) calls `POST /workers/join`. The code is spent in the one write that binds
   the machine, so a join that is refused (the one-machine rule `queue_isolation_required` included, D28) spends nothing, and two joins
   with one code bind one machine. The worker token it returns is written to the credential store and nowhere else. The machine's
   certificate id (the `<id>` of `spiffe://agent-factory/worker/<id>`, [deployment.md](deployment.md) "TLS proxy") is read from its

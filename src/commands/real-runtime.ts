@@ -23,6 +23,7 @@ import { readStoredLanguage } from "../state.js";
 import { PROCESS_SUCCESS_EXIT_CODE } from "../ports.js";
 import { runProcess, spawnDetached } from "./process-runner.js";
 import { countGroupMembers, groupMemberPids, PROCESS_TABLE_ARGUMENTS } from "./run-members.js";
+import { createTerminal } from "./terminal.js";
 import { confineToKillOnCloseJob, jobMembersOtherThanSelf, terminateJobMembersOtherThanSelf } from "./windows-job.js";
 import { parseVersion, VERSION_PATHS } from "../version-manifest.js";
 
@@ -93,6 +94,7 @@ export const createRealRuntime = async (options: RealRuntimeOptions = {}): Promi
 		process: processPorts,
 		environment: { get: (name) => process.env[name], entries: () => Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)) },
 		stdin: { read: async () => await Bun.stdin.text() },
+		terminal: createTerminal(),
 		lock: {
 			fs: fileSystem,
 			dataRoot,

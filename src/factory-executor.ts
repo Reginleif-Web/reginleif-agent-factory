@@ -5,6 +5,7 @@ import { atomicWrite, joinPath } from "./file-system.js";
 import { messagesFor } from "./messages.js";
 import { apiFail, apiOk, FACTORY_IO, FACTORY_LAUNCH, FACTORY_NOT_INSTALLED, FACTORY_CORRUPT, FACTORY_STOP, PROGRESS_CODE_FACTORY_KILLING } from "./output.js";
 import { autostartStatus } from "./factory-autostart.js";
+import { readPendingSetup, takeOwnerToken } from "./factory-provision.js";
 import { layoutOf, readPointer, releaseDirOf, verifyRelease } from "./factory-release.js";
 import type { FactoryLayout, HostProcessName, Pointer, ProcessFiles } from "./factory-release.js";
 import { missingSecrets, readServerConfig } from "./factory-server.js";
@@ -299,6 +300,23 @@ const supervisorReport = async (runtime: RuntimePorts, layout: FactoryLayout): P
 	return { ...report, phase, waiting: list(state?.waiting), gaveUp: list(state?.gaveUp) };
 };
 
+// The server setup that `install --server` left for the supervisor (src/factory-provision.ts), as the supervisor reports it, and the owner
+// token it kept: shown here once and then gone from the credential store (the one place it is ever shown). Only a machine that has a
+// pending setup, a kept token, or the server mark has a `setup` entry.
+const setupReport = async (runtime: RuntimePorts, layout: FactoryLayout, isServer: boolean): Promise<JsonValue | null> => {
+	const pending = await readPendingSetup(runtime, layout);
+	const token = await takeOwnerToken(runtime, layout);
+	if (!isServer && pending.kind === "absent" && token.kind === "none") return null;
+	const state = await readJson(runtime, layout.supervisorState);
+	return {
+		pending: pending.kind !== "absent",
+		supervisor: typeof state?.setup === "string" ? state.setup : null,
+		error: typeof state?.setupError === "string" ? state.setupError : null,
+		ownerToken: token.kind === "shown" ? token.token : null,
+		...(token.kind === "error" ? { ownerTokenError: token.reason } : {}),
+	};
+};
+
 export const executorStatus = async (runtime: RuntimePorts): Promise<ApiResult<JsonValue>> => {
 	const layout = layoutOf(runtime);
 	const pointer = await readPointer(runtime, layout);
@@ -309,6 +327,7 @@ export const executorStatus = async (runtime: RuntimePorts): Promise<ApiResult<J
 	// The server's two processes are reported where the machine is a server, or where one of them is still running (a removed server.json
 	// must not hide a live process).
 	const showServer = server.kind === "ok" || reports.api.running || reports.control.running;
+	const setup = await setupReport(runtime, layout, server.kind === "ok");
 	return apiOk({
 		// The machine's role: `server` where server.json is valid, `invalid` where it is there and refused, else `worker`.
 		role: server.kind === "ok" ? "server" : server.kind === "invalid" ? "invalid" : "worker",
@@ -316,6 +335,7 @@ export const executorStatus = async (runtime: RuntimePorts): Promise<ApiResult<J
 		supervisor: await supervisorReport(runtime, layout),
 		...(showServer ? { api: reports.api, control: reports.control } : {}),
 		...(server.kind === "invalid" ? { server: { problem: server.problem } } : {}),
+		...(setup === null ? {} : { setup }),
 		release: { commit: pointer?.commit ?? null, previous: pointer?.previous ?? null, intact },
 		autostart: await autostartStatus(runtime),
 		executions: await countExecutions(runtime, layout),

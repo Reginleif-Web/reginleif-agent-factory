@@ -1,9 +1,10 @@
 # The worker's window onto the Windows credential store (Credential Manager). Called by worker/credentials.ts, one action per run:
 #   credential-store.ps1 read  <target>   writes the secret as base64 to stdout; exit 3 when there is none
 #   credential-store.ps1 write <target>   takes the secret as base64 on stdin
+#   credential-store.ps1 discard <target>   drops the credential; exit 3 when there is none (a secret handed over once: the owner token)
 # The secret never travels on a command line or in the environment. A generic credential of the current user, local machine only.
 param(
-	[Parameter(Mandatory = $true)][ValidateSet('read', 'write')][string]$Action,
+	[Parameter(Mandatory = $true)][ValidateSet('read', 'write', 'discard')][string]$Action,
 	[Parameter(Mandatory = $true)][string]$Target
 )
 $ErrorActionPreference = 'Stop'
@@ -21,7 +22,13 @@ $source = @(
 	'  }',
 	'  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CredReadW(string target, uint type, uint flags, out IntPtr cred);',
 	'  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CredWriteW(ref CREDENTIAL cred, uint flags);',
+	'  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CredDeleteW(string target, uint type, uint flags);',
 	'  [DllImport("advapi32.dll")] static extern void CredFree(IntPtr buffer);',
+	'  public static bool Discard(string target) {',
+	'    if (CredDeleteW(target, 1, 0)) return true;',
+	'    if (Marshal.GetLastWin32Error() == 1168) return false;',
+	'    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());',
+	'  }',
 	'  public static byte[] Read(string target) {',
 	'    IntPtr ptr;',
 	'    if (!CredReadW(target, 1, 0, out ptr)) { if (Marshal.GetLastWin32Error() == 1168) return null; throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }',
@@ -46,6 +53,10 @@ if ($Action -eq 'read') {
 	if ($null -eq $blob) { exit 3 }
 	[Console]::Out.Write([Convert]::ToBase64String($blob))
 	exit 0
+}
+if ($Action -eq 'discard') {
+	if ([AfCred]::Discard($Target)) { exit 0 }
+	exit 3
 }
 $text = [Console]::In.ReadToEnd().Trim()
 [AfCred]::Write($Target, [Convert]::FromBase64String($text))

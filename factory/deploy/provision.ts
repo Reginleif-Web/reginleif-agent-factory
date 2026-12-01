@@ -1,6 +1,13 @@
 // The server-side steps of setting up a factory (owner's decision of 1 Dec; deployment.md "Setting up the server and joining machines"):
 //   node factory/deploy/provision.ts server --factory-root <root> (--owner-name <name> | --default-owner-name <name>) [--telegram-user-id <id>]
 //        the first owner and its owner token, and this machine's worker row and worker token. `raf factory install --server` runs it.
+//        With `--keep-owner-token` (the supervisor finishing a pending setup, with no person to read the answer) the owner token is not printed:
+//        it goes to the credential store as `owner-token-pending`, and the marker `<root>/owner-token.pending` is written first.
+//   node factory/deploy/provision.ts owner-exists
+//        whether the server has an owner: {"exists": true|false}. `raf factory install --server` asks it before it asks for a name.
+//   node factory/deploy/provision.ts owner-token-take --factory-root <root>
+//        the owner token kept by `--keep-owner-token`, once: it is dropped from the store, and printed as {"token": "..."} only when this
+//        call is the one that dropped it. `raf factory status` runs it. Exit 5 when none is kept.
 //   node factory/deploy/provision.ts machine-add --name <name>
 //        a worker row for a machine that is not there yet and its one-time join code. `raf factory machine add <name>` runs it.
 // It runs on the server with the API's own database account (`af_api`, read from the secrets directory like the API process does): nothing
@@ -9,10 +16,11 @@
 //
 // Secrets: the owner token and the join code are written to standard output once, as the one JSON line, for the command that ran this to
 // show; nothing else prints them, and nothing is logged. The server machine's own worker token goes to the credential store the worker reads
-// (worker/credentials.ts) and nowhere else: not to standard output, not to a file, not to the environment.
+// (worker/credentials.ts) and nowhere else: not to standard output, not to a file, not to the environment. The one exception is the owner
+// token of `--keep-owner-token`: it goes to that store too, under its own name, until `owner-token-take` hands it over once.
 // Exit status: 0 done; 2 a wrong command line; 3 the database cannot be reached or is not set up yet (nothing was written; run it again once
-// the stack is up and migrated); 4 refused (the reason is a code on standard error); 1 anything else.
-import { readFile } from "node:fs/promises";
+// the stack is up and migrated); 4 refused (the reason is a code on standard error); 5 `owner-token-take` found no token; 1 anything else.
+import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -20,12 +28,14 @@ import { loadApiConfig } from "../api/main.ts";
 import { addMachine, ProvisioningRefused, provisionServer, type MachineAdded, type ServerSetup } from "../api/provisioning.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { workerCertificateId } from "../worker/certificate-id.ts";
-import { CREDENTIAL_API_TOKEN, CREDENTIAL_CERTIFICATE, powershellRunner, windowsCredentials, type WritableCredentialStore } from "../worker/credentials.ts";
+import { CREDENTIAL_API_TOKEN, CREDENTIAL_CERTIFICATE, CREDENTIAL_OWNER_TOKEN, powershellRunner, windowsCredentials, type ErasableCredentialStore } from "../worker/credentials.ts";
 import { parseCliArgs, reportCliFailure, UsageError } from "./cli-args.ts";
+import { ownerTokenFlagOf } from "./process-contract.ts";
 
 export const EXIT_DATABASE = 3;
 export const EXIT_REFUSED = 4;
-const USAGE = "usage: node factory/deploy/provision.ts server --factory-root <root> (--owner-name <name> | --default-owner-name <name>) [--telegram-user-id <id>] | machine-add --name <name>";
+export const EXIT_NO_TOKEN = 5;
+const USAGE = "usage: node factory/deploy/provision.ts server --factory-root <root> (--owner-name <name> | --default-owner-name <name>) [--telegram-user-id <id>] [--keep-owner-token] | owner-exists | owner-token-take --factory-root <root> | machine-add --name <name>";
 const DEFAULT_WORKER_NAME = "server";
 const DEFAULT_CREDENTIAL_PREFIX = "AgentFactory";
 
@@ -34,8 +44,10 @@ export interface ProvisionDeps {
 	/** The repository over the API's database account, and how to close it. Throws when the database cannot be reached. */
 	readonly openRepo: (env: Readonly<Record<string, string | undefined>>) => Promise<{ repo: Repo; close: () => Promise<void> }>;
 	/** The credential store of this machine's worker, from the `credentials` block of its `worker.json` (or the defaults). */
-	readonly credentials: (settings: { prefix: string; scriptPath: string | null }) => WritableCredentialStore;
+	readonly credentials: (settings: { prefix: string; scriptPath: string | null }) => ErasableCredentialStore;
 	readonly readText: (path: string) => Promise<string | null>;
+	/** Writes a file that holds no secret (the owner-token marker). */
+	readonly writeText: (path: string, text: string) => Promise<void>;
 	readonly platform: string;
 	readonly now: () => Date;
 	readonly out: (line: string) => void;
@@ -66,8 +78,9 @@ export const readMachineFacts = async (deps: ProvisionDeps, factoryRoot: string)
 	};
 };
 
-const serverLine = (setup: ServerSetup, tokenStored: boolean, certificateId: string | null): string => JSON.stringify({
-	owner: { id: setup.owner.id, name: setup.owner.name, created: setup.owner.created, token: setup.owner.token?.secret ?? null },
+// With `kept` the owner token is in the credential store, not in this line: `tokenKept` says so, `token` is null.
+const serverLine = (setup: ServerSetup, tokenStored: boolean, certificateId: string | null, kept: boolean): string => JSON.stringify({
+	owner: { id: setup.owner.id, name: setup.owner.name, created: setup.owner.created, token: kept ? null : setup.owner.token?.secret ?? null, tokenKept: kept && setup.owner.token !== null },
 	worker: { id: setup.worker.id, name: setup.worker.name, created: setup.worker.created, tokenStored, certificateId },
 });
 
@@ -78,7 +91,8 @@ export const runProvision = async (argv: readonly string[], deps: ProvisionDeps)
 	let opened: Awaited<ReturnType<ProvisionDeps["openRepo"]>> | undefined;
 	try {
 		if (command === "server") {
-			const { values } = parseCliArgs(rest, { flags: { "--factory-root": "value", "--owner-name": "value", "--default-owner-name": "value", "--telegram-user-id": "value" }, required: ["--factory-root"] });
+			const { values, present } = parseCliArgs(rest, { flags: { "--factory-root": "value", "--owner-name": "value", "--default-owner-name": "value", "--telegram-user-id": "value", "--keep-owner-token": "boolean" }, required: ["--factory-root"] });
+			const keep = present.has("--keep-owner-token");
 			// `--owner-name` is the owner's name as given; `--default-owner-name` is a guess (the account name) that is used only when the server has no owner yet.
 			if ((values["--owner-name"] === undefined) === (values["--default-owner-name"] === undefined)) throw new UsageError("give exactly one of --owner-name and --default-owner-name");
 			const ownerName = (values["--owner-name"] ?? values["--default-owner-name"])!;
@@ -93,6 +107,11 @@ export const runProvision = async (argv: readonly string[], deps: ProvisionDeps)
 			const setup = await provisionServer(opened.repo, {
 				ownerName, ownerNameGiven: values["--owner-name"] !== undefined, telegramUserId: telegram === undefined ? undefined : BigInt(telegram),
 				workerName: facts.name, platform: facts.platform, certificateId, issueWorkerToken: !hasToken,
+				// The marker first: a marker with no token behind it is dropped by `owner-token-take`, a token with no marker would never be looked for.
+				keepOwnerToken: keep ? async (secret) => {
+					await deps.writeText(ownerTokenFlagOf(values["--factory-root"]!), "1\n");
+					await store.write(CREDENTIAL_OWNER_TOKEN, secret);
+				} : undefined,
 			});
 			if (setup.worker.token !== null) {
 				try { await store.write(CREDENTIAL_API_TOKEN, setup.worker.token.secret); }
@@ -102,7 +121,23 @@ export const runProvision = async (argv: readonly string[], deps: ProvisionDeps)
 					return 1;
 				}
 			}
-			deps.out(serverLine(setup, setup.worker.token !== null || hasToken, certificateId));
+			deps.out(serverLine(setup, setup.worker.token !== null || hasToken, certificateId, keep));
+			return 0;
+		}
+		if (command === "owner-exists") {
+			parseCliArgs(rest, { flags: {} });
+			opened = await open(deps);
+			deps.out(JSON.stringify({ exists: (await opened.repo.owners.firstActive()) !== undefined }));
+			return 0;
+		}
+		if (command === "owner-token-take") {
+			const { values } = parseCliArgs(rest, { flags: { "--factory-root": "value" }, required: ["--factory-root"] });
+			const store = deps.credentials((await readMachineFacts(deps, values["--factory-root"]!)).credentials);
+			const token = await store.read(CREDENTIAL_OWNER_TOKEN);
+			// Dropped before it is printed, and only the call whose drop succeeded prints: two statuses at once show it once, and a store
+			// that cannot drop it shows nothing (the token stays for the next look).
+			if (token === null || !(await store.discard(CREDENTIAL_OWNER_TOKEN))) { deps.err("no owner token is kept\n"); return EXIT_NO_TOKEN; }
+			deps.out(JSON.stringify({ token }));
 			return 0;
 		}
 		if (command === "machine-add") {
@@ -146,6 +181,7 @@ const realDeps = (): ProvisionDeps => ({
 	},
 	credentials: ({ prefix, scriptPath }) => windowsCredentials({ prefix, run: powershellRunner(scriptPath ?? fileURLToPath(new URL("../worker/credential-store.ps1", import.meta.url))) }),
 	readText: async (path) => { try { return await readFile(path, "utf8"); } catch { return null; } },
+	writeText: (path, text) => writeFile(path, text, "utf8"),
 	platform: process.platform,
 	now: () => new Date(),
 	out: (line) => { process.stdout.write(`${line}\n`); },

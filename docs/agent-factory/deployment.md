@@ -272,7 +272,8 @@ that is not valid starts nothing, not even the worker. The passwords stay in the
   by itself before it kills that process's tree by pid and creation time; running agents are left alone unless `--kill-agents`.
   It also stops an API or Control Worker that is still running after `server.json` was removed.
 - `raf factory status` shows the machine's `role` (`worker`, `server`, or `invalid` for a file that is refused), adds `api` and
-  `control` (running, pid, commit, start time) beside `executor`, and the `supervisor` ("Supervisor" below); `restartNeeded` is true
+  `control` (running, pid, commit, start time) beside `executor`, the `supervisor` ("Supervisor" below) and, on a server or where a
+  setup is pending, `setup` (`pending`, `supervisor`, `error` and `ownerToken`, shown once: "A pending setup" below); `restartNeeded` is true
   when any running process runs an older release than `current.json`. An invalid `server.json` shows as `server.problem`.
 - `raf factory diagnose` adds the check `server`: valid file, secret files present.
 - Autostart is still the one Scheduled Task (Linux: the one systemd user unit) that runs `raf factory start` at logon. `start` now
@@ -287,10 +288,14 @@ a worker row, so no token could be issued. Three commands do it, none of them wi
 - **The server.** `raf factory install --server --secrets-dir <absolute path of $secrets> [--owner-name <name>] [--telegram-user-id <id>]`
   marks the machine (above) and then runs the release's `factory/deploy/provision.ts` with the settings of `server.json`, as the API's own
   database account. It creates the owner row and its `owner` token, and this machine as the first worker with its `worker` token, and answers
-  with `provisioning`: `status` (`done`, or `pending` when the database is not up or not migrated yet: start the stack and run the same
-  command again), the owner (`name`, `created`, and `token`, the owner token, **shown once, on this answer only**) and the worker (`id`,
-  `tokenStored`). Without `--owner-name` the account name of whoever runs the command is the default, and a server that already has an
-  owner keeps it; a name is 1 to 64 letters, digits, spaces, `.`, `_` or `-`. The worker token goes to the Windows credential store the
+  with `provisioning`: `status` (`done`, or `pending` when the database is not up or not migrated yet, see "A pending setup" below), the
+  owner (`name`, `created`, and `token`, the owner token, **shown once, on this answer only**) and the worker (`id`, `tokenStored`).
+  **The owner's name is asked.** Without `--owner-name`, a server that has no owner yet asks for it on a terminal, with the account name
+  of whoever runs the command as the default (an empty line takes it; an invalid name is asked again, three times at most); with no
+  terminal it takes the account name without asking. A server that already has an owner keeps it and asks nothing (Rig asks the
+  database first with `provision.ts owner-exists`; with the database down it cannot know and asks, so a reinstall of an existing
+  server with the database stopped may ask once). A name given or typed is checked by the database's rule before anything is written;
+  a name is 1 to 64 letters, digits, spaces, `.`, `_` or `-`. The worker token goes to the Windows credential store the
   worker reads (`worker-token`, from the `credentials` block of `worker.json`; the default prefix when the file is not there yet) and
   nowhere else. A certificate in that store (`worker-certificate`) has its id recorded on the row. Repeating the command creates no
   second owner or row and prints no second owner token; a machine whose store lost the worker token gets a new token on the same row.
@@ -301,7 +306,11 @@ a worker row, so no token could be issued. Three commands do it, none of them wi
   It acts as the first active owner and needs the server mark and a reachable database.
 - **The new machine.** First its own `worker.json` (the API address, machine id and name, `credentials`) and, when it has a Temporal
   certificate setting, its worker certificate in the credential store ([TLS proxy](#tls-proxy), "Certificates"); then
-  `raf factory install --join <code>`. Rig hands the code to the release's `factory/deploy/join.ts` on its standard input, never as an
+  `raf factory install --join`. **The code is a secret and is not an argument:** `--join` with no value asks for it with hidden input
+  (nothing is echoed, not even stars) on a terminal, and reads the first line of standard input when there is no terminal
+  (`raf factory install --join < code.txt`); it is asked before anything is installed, so a missing or abandoned code changes nothing.
+  `--join <code>` still works for scripts, with a one-line warning (the progress event `secret-in-arguments`) that the code is now in
+  the shell history and the process list. Rig hands the code to the release's `factory/deploy/join.ts` on its standard input, never as an
   argument of that process. The script sends the code with the machine's registration data and the certificate id to `POST /workers/join`,
   and writes the worker token it gets to the credential store. The first join binds the machine (the one-machine rule applies:
   until the queue gateway is declared a second machine is refused `queue_isolation_required` and its code stays good). Repeating the
@@ -311,8 +320,31 @@ a worker row, so no token could be issued. Three commands do it, none of them wi
 A secret is shown only in the answer of the command that made it (the owner token, the join code) and is never in a log, a
 file, an environment or a command line of a child process; the join code reaches the machine on standard input and the worker token
 goes straight to the credential store. If that store cannot keep a token the join is lost with the code (the message says so): add the
-machine again. `factory/tests/machine-join.test.ts` runs the whole flow on a disposable database and the real API, and
-`tests/factory-join.test.ts` the Rig commands over scripted scripts.
+machine again. The rule behind it is that **a secret must not appear in process arguments or shell history**: every `raf` option named
+like a secret (token, password, code, key, secret, credential, join) takes its value hidden or from standard input
+(`FACTORY_SECRET_FLAGS` in `src/commands/factory.ts`; today `--join` is the only one, the others `raf` takes are paths, names and
+ids, and `--env` already refuses a setting named like a secret), and `tests/secret-arguments.test.ts` fails when a new option named
+like a secret is read from the command line without that path or without a written reason that it holds none.
+
+**A pending setup.** When the database is not up (or not migrated) when `install --server` runs, the install stays done and the answer
+says `provisioning.status` `pending` and `completion` `supervisor`: the setup (the owner's name, as given or as asked, and the Telegram
+id) is written to `<factory root>/setup-pending.json`, which holds no secret. The supervisor ("Supervisor" below) finishes it on its
+own, without anyone at the keyboard: once `docker info` answers and the PostgreSQL container is healthy (whatever Temporal is doing),
+it runs the same `provision.ts server` with `--keep-owner-token`, looking again after 2 s, then 4, 8, 16, never more than 30 s apart,
+for at most 30 minutes (the numbers of the dependencies). The worker token goes to the credential store as always. The owner token
+cannot be printed (no one is there to read it) and must not sit in a plain file, so the script keeps it in the **Windows credential
+store**, the one `worker/credentials.ts` uses, as `owner-token-pending` under the `credentials` prefix of `worker.json`; the marker
+`<factory root>/owner-token.pending` (no secret) is written before it, and the store write is part of the database transaction, so a
+store that cannot keep the token rolls the owner back and the supervisor tries again. `raf factory status` is where the owner gets it:
+`setup.ownerToken` shows the token **exactly once**: the status asks the script `owner-token-take`, which drops the credential and
+prints it only when that call's drop succeeded (two statuses at once show it once; a store that cannot drop it shows nothing and the
+token stays for the next look), and Rig then removes the marker. If the owner never runs `status` the token stays in the credential
+store, protected by the user's Windows account: it is in no log, no file of Rig and no argument or environment. A refused setup (a
+taken Telegram id, a bad name) is `setup.supervisor` `failed` with the reason in `setup.error` and is not repeated; running
+`install --server` again writes a new request. A database that does not come within the 30 minutes is `gave-up`, and `raf factory
+start` tries again. `setup.pending` is true while the file is there. `factory/tests/machine-join.test.ts` runs the whole flow on a disposable database and the real API, and
+`tests/factory-join.test.ts` the Rig commands over scripted scripts; `tests/factory-setup.test.ts` the hidden code, the name question,
+the supervisor finishing a pending setup (fake clock) and the owner token shown once.
 
 ### Supervisor
 
@@ -344,6 +376,9 @@ processes, with the same three files (`supervisor.json` with pid and creation ti
   looked at again just before each start. `raf factory start` removes the file, so a start brings back what a stop took down.
 - **`stop` ends the supervisor first**, then the processes in the order above, so nothing it stops is started again; the supervisor
   leaves the processes alone when it ends, and so every agent: agents are killed only with `--kill-agents`, as before.
+- **A pending server setup** (above, "A pending setup") is one more thing it does at each look, never waiting: it is tried at the
+  pace of the dependencies' backoff and only once PostgreSQL answers, also while the processes are still waiting for Temporal.
+  `supervisor-report.json` carries `setup` (`none`, `pending`, `done`, `failed`, `gave-up`) and `setupError`, which `status` shows.
 - **If the supervisor itself is gone** (killed, or the machine went down) `status` shows `supervisor.phase` `lost`; autostart at the
   next logon, or `raf factory start`, starts it again.
 

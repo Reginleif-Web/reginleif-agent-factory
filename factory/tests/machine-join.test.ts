@@ -18,10 +18,11 @@ import { migrate } from '../db/migrate.ts';
 import { createRepo, type Repo } from '../db/repo/index.ts';
 import { runJoin, type JoinDeps } from '../deploy/join.ts';
 import { issueCa, issueWorker, WORKER_URI_PREFIX as CERTS_PREFIX } from '../deploy/proxy/certs.ts';
+import { ownerTokenFlagOf } from '../deploy/process-contract.ts';
 import { runProvision, type ProvisionDeps } from '../deploy/provision.ts';
 import { createLogger } from '../lib/log.ts';
 import { WORKER_URI_PREFIX, workerCertificateId } from '../worker/certificate-id.ts';
-import { CREDENTIAL_API_TOKEN, CREDENTIAL_CERTIFICATE, memoryCredentials, type WritableCredentialStore } from '../worker/credentials.ts';
+import { CREDENTIAL_API_TOKEN, CREDENTIAL_CERTIFICATE, CREDENTIAL_OWNER_TOKEN, memoryCredentials, type ErasableCredentialStore, type WritableCredentialStore } from '../worker/credentials.ts';
 import { connectBench, databaseBench } from './database-bench.ts';
 
 type Json = Record<string, any>;
@@ -53,12 +54,13 @@ const files = new Map<string, string>();
 const output = { out: [] as string[], err: [] as string[] };
 // Everything either command wrote to standard error over the whole file: one of the sinks the last test searches for secrets.
 const everyError: string[] = [];
-const provisionDeps = (store: WritableCredentialStore): ProvisionDeps => ({
+const provisionDeps = (store: ErasableCredentialStore): ProvisionDeps => ({
 	env: {}, openRepo: async () => ({ repo, close: async () => undefined }), credentials: () => store,
-	readText: async (path) => files.get(path.replaceAll('\\', '/')) ?? null, platform: 'win32', now: () => clock,
+	readText: async (path) => files.get(path.replaceAll('\\', '/')) ?? null, writeText: async (path, text) => { files.set(path.replaceAll('\\', '/'), text); },
+	platform: 'win32', now: () => clock,
 	out: (line) => output.out.push(line), err: (text) => { output.err.push(text); everyError.push(text); },
 });
-const provision = async (store: WritableCredentialStore, args: string[]): Promise<{ code: number; value: Json }> => {
+const provision = async (store: ErasableCredentialStore, args: string[]): Promise<{ code: number; value: Json }> => {
 	output.out.length = 0; output.err.length = 0;
 	const code = await runProvision(args, provisionDeps(store));
 	const value = output.out[0] === undefined ? {} : JSON.parse(output.out[0]) as Json;
@@ -377,6 +379,73 @@ describe('a code that is not good', () => {
 		const result = await join(broken, ROOT('lost'), code);
 		assert.equal(result.code, 1);
 		assert.match(result.err, /the store is locked/u);
+	});
+});
+
+// The supervisor finishes a pending setup with nobody to read its answer (owner's decision of 1 Dec): the new owner's token goes to the
+// credential store and a marker, and `owner-token-take` (run by `raf factory status`) hands it over once.
+describe('the owner token kept for a person who is not there', () => {
+	const flagPath = `${ownerTokenFlagOf(ROOT('keeper'))}`.replaceAll('\\', '/');
+	before(() => { files.set(`${ROOT('keeper')}/worker.json`.replaceAll('\\', '/'), workerJson('keeper', 'keeper-machine', alone.base, false)); });
+	const withNoOwner = async <T>(body: () => Promise<T>): Promise<T> => {
+		await admin`UPDATE owners SET disabled_at = now()`;
+		try { return await body(); } finally { await admin`UPDATE owners SET disabled_at = NULL`; }
+	};
+
+	it('owner-exists says whether the server has an owner', async () => {
+		assert.equal((await provision(memoryCredentials(), ['owner-exists'])).value.exists, true);
+		await withNoOwner(async () => assert.equal((await provision(memoryCredentials(), ['owner-exists'])).value.exists, false));
+		assert.equal((await provision(memoryCredentials(), ['owner-exists', '--bogus'])).code, 2);
+	});
+
+	it('--keep-owner-token puts the new owner token in the store and the marker, never in the output, and owner-token-take hands it over once', async () => {
+		const store = memoryCredentials();
+		const made = await withNoOwner(() => provision(store, ['server', '--factory-root', ROOT('keeper'), '--default-owner-name', 'Grace', '--keep-owner-token']));
+		assert.equal(made.code, 0, output.err.join(''));
+		assert.deepEqual([made.value.owner.name, made.value.owner.created, made.value.owner.token, made.value.owner.tokenKept], ['Grace', true, null, true]);
+		const kept = await store.read(CREDENTIAL_OWNER_TOKEN);
+		assert.match(kept ?? '', /^afk_[0-9a-f]{12}_/u);
+		keep(kept);
+		assert.ok(!output.out.join('').includes(kept!), 'the kept token is not in the command output');
+		assert.equal(files.get(flagPath), '1\n', 'the marker is written');
+		assert.equal((await call(alone.base, 'GET', '/tokens', kept)).status, 200, 'it is a working owner token');
+
+		const taken = await provision(store, ['owner-token-take', '--factory-root', ROOT('keeper')]);
+		assert.deepEqual([taken.code, taken.value.token], [0, kept]);
+		assert.equal(await store.read(CREDENTIAL_OWNER_TOKEN), null, 'it is gone from the store once shown');
+		const again = await provision(store, ['owner-token-take', '--factory-root', ROOT('keeper')]);
+		assert.deepEqual([again.code, again.value], [5, {}]);
+	});
+
+	it('without --keep-owner-token the token is printed as before and nothing is kept', async () => {
+		const store = memoryCredentials();
+		const made = await withNoOwner(() => provision(store, ['server', '--factory-root', ROOT('keeper'), '--default-owner-name', 'Judy']));
+		assert.equal(made.code, 0, output.err.join(''));
+		keep(made.value.owner.token);
+		assert.match(made.value.owner.token, /^afk_/u);
+		assert.equal(made.value.owner.tokenKept, false);
+		assert.equal(await store.read(CREDENTIAL_OWNER_TOKEN), null);
+	});
+
+	it('a store that cannot keep the token rolls the owner back: no owner nobody has a token for', async () => {
+		const base = memoryCredentials();
+		const broken: ErasableCredentialStore = { ...base, write: async (name) => { if (name === CREDENTIAL_OWNER_TOKEN) throw new Error('the store is locked'); } };
+		const made = await withNoOwner(() => provision(broken, ['server', '--factory-root', ROOT('keeper'), '--default-owner-name', 'Heidi', '--keep-owner-token']));
+		assert.equal(made.code, 1);
+		assert.match(output.err.join(''), /the store is locked/u);
+		assert.equal((await admin`SELECT count(*)::int AS n FROM owners WHERE name = 'Heidi'`)[0]!.n, 0);
+	});
+
+	it('of two takers racing for the token only the one whose drop succeeded shows it', async () => {
+		const base = memoryCredentials({ [CREDENTIAL_OWNER_TOKEN]: 'afk_000000000000_RACECANARYRACECANARY' });
+		const lost: ErasableCredentialStore = { ...base, discard: async () => false };
+		const result = await provision(lost, ['owner-token-take', '--factory-root', ROOT('keeper')]);
+		assert.deepEqual([result.code, result.value], [5, {}]);
+		const failing: ErasableCredentialStore = { ...base, discard: async () => { throw new Error('the store is locked'); } };
+		const failed = await provision(failing, ['owner-token-take', '--factory-root', ROOT('keeper')]);
+		assert.equal(failed.code, 1);
+		assert.deepEqual(failed.value, {});
+		assert.equal(await base.read(CREDENTIAL_OWNER_TOKEN), 'afk_000000000000_RACECANARYRACECANARY', 'a token that could not be dropped stays for the next look');
 	});
 });
 

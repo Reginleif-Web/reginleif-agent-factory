@@ -83,6 +83,9 @@ export const renderProgress = (event: ProgressEvent): string => JSON.stringify({
 // The command waits for the rig lock; probe failures carry the owner PID, error, and localized message.
 export const PROGRESS_CODE_LOCK_WAITING = "lock-waiting";
 
+// A secret was given as a command-line argument, so it is in the shell history and the process list; data: {flag, message}. The value is never in it.
+export const PROGRESS_CODE_SECRET_IN_ARGUMENTS = "secret-in-arguments";
+
 // `rig update` relays one text line of its child step (`update-step apply|check`, internal protocol); data: {step, line}.
 export const PROGRESS_CODE_UPDATE_STEP_OUTPUT = "update-step-output";
 

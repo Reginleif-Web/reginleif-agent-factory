@@ -65,6 +65,15 @@ export type RuntimePorts = {
 	// Reads of the process environment (CODEX_HOME and the like); commands never touch process.env directly.
 	environment: { get(name: string): string | undefined; entries(): Record<string, string> };
 	stdin: { read(): Promise<string> };
+	// A person at the keyboard, for the few questions a command may ask (a secret that must not be an argument, a name). Prompts go to
+	// standard error so standard output stays the one JSON answer. `interactive` is true only when standard input and standard error are
+	// both terminals; without it a command takes what it needs from standard input or a default and never waits for a person.
+	terminal: {
+		interactive(): boolean;
+		// The typed line, or null when the person gave up (Ctrl+C, end of input). `hidden`: nothing typed is shown, not even as stars.
+		// `defaultValue` is offered in the prompt and is the answer to an empty line.
+		ask(question: string, options?: { hidden?: boolean; defaultValue?: string }): Promise<string | null>;
+	};
 	lock: LockDependencies;
 	home: string;
 	// The data folder of this run: `<home>/.raf`, or the old `<home>/.agent-rig` while only that exists (see data-home.ts).

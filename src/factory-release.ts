@@ -53,6 +53,12 @@ export type FactoryLayout = {
 	supervisor: ProcessFiles;
 	supervisorState: string;
 	processLock: string;
+	// A server setup (owner and this machine's worker) that `install --server` could not finish because the database was not up: what it
+	// would have run with, for the supervisor to finish (src/factory-provision.ts). No secret in it.
+	setupPending: string;
+	// The marker that an owner token waits in the credential store for `raf factory status` to show once; no secret in it (the name is the
+	// factory's, factory/deploy/process-contract.ts, and tests/factory-process-contract.test.ts compares the two).
+	ownerTokenFlag: string;
 };
 
 export type Pointer = { commit: string; previous: string | null };
@@ -77,6 +83,8 @@ export const layoutOf = (runtime: RuntimePorts): FactoryLayout => {
 		supervisor: filesOf("supervisor"),
 		supervisorState: joinPath(root, "supervisor-report.json"),
 		processLock: joinPath(root, "processes.lock"),
+		setupPending: joinPath(root, "setup-pending.json"),
+		ownerTokenFlag: joinPath(root, "owner-token.pending"),
 	};
 };
 

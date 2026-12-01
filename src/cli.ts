@@ -61,7 +61,7 @@ const USAGE: string[] = [
 	"raf exec status <id> [--from <byte offset> [--wait <ms>]]",
 	"raf exec stop <id>",
 	"raf exec list",
-	"raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <path> [--env AF_NAME=value ...] [--owner-name <name>] [--telegram-user-id <id>] | --no-server | --join <code>]",
+	"raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <path> [--env AF_NAME=value ...] [--owner-name <name>] [--telegram-user-id <id>] | --no-server | --join [<code>]]",
 	"raf factory machine add <name>",
 	"raf factory start",
 	"raf factory stop [--kill-agents]",

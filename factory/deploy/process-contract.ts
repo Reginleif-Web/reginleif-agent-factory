@@ -16,6 +16,13 @@ export const identityFileOf = (root: string, name: HostProcess): string => join(
 /** The last bytes of the process's stderr, kept by Rig while it watches the start. */
 export const stderrFileOf = (root: string, name: HostProcess): string => join(root, `${name}.stderr`);
 
+/**
+ * The marker that an owner token is waiting in the credential store: written by `deploy/provision.ts` before it stores the token, removed by
+ * Rig (`raf factory status`) once it showed the token. It holds no secret; Rig looks for it instead of asking the store at every status.
+ */
+export const OWNER_TOKEN_FLAG_FILE = "owner-token.pending";
+export const ownerTokenFlagOf = (root: string): string => join(root, OWNER_TOKEN_FLAG_FILE);
+
 /** How often a process looks for its stop file. The stop contract allows 10 s; a look every second is a tenth of it and costs one stat. */
 export const STOP_FILE_POLL_MS = 1000;
 

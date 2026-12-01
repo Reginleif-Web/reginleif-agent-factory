@@ -13,7 +13,17 @@ export interface WritableCredentialStore extends CredentialStore {
 	write(name: string, secret: string): Promise<void>;
 }
 
+/**
+ * A store that can also drop a secret it holds: only for a secret that is handed over once (the owner token that `install --server` made
+ * while no person was there to read it). `discard` answers true when this call dropped it and false when there was none, so of two
+ * readers racing for the same secret only the one whose `discard` answered true may show it.
+ */
+export interface ErasableCredentialStore extends WritableCredentialStore {
+	discard(name: string): Promise<boolean>;
+}
+
 /** Names of the secrets the executor itself uses. Git credentials are `git:<host>`. */
+export const CREDENTIAL_OWNER_TOKEN = "owner-token-pending";
 export const CREDENTIAL_API_TOKEN = "worker-token";
 export const CREDENTIAL_CERTIFICATE = "worker-certificate";
 export const CREDENTIAL_KEY = "worker-key";
@@ -42,13 +52,14 @@ export async function readGitCredential(store: CredentialStore, remoteUrl: strin
 /** A credential holds at most 2560 bytes (CRED_MAX_CREDENTIAL_BLOB_SIZE); a certificate and an ECDSA key are far below it. */
 export const MAX_SECRET_BYTES = 2560;
 
-export function memoryCredentials(entries: Readonly<Record<string, string>> = {}): WritableCredentialStore {
+export function memoryCredentials(entries: Readonly<Record<string, string>> = {}): ErasableCredentialStore {
 	const map = new Map(Object.entries(entries));
 	return {
 		read: async (name) => map.get(name) ?? null,
 		write: async (name, secret) => {
 			map.set(name, secret);
 		},
+		discard: async (name) => map.delete(name),
 	};
 }
 
@@ -67,7 +78,7 @@ export const powershellRunner = (scriptPath: string, powershell = "powershell.ex
 	});
 
 /** The Windows credential store: generic credentials `<prefix>/<name>` of the current user. */
-export function windowsCredentials(options: { readonly prefix: string; readonly run: ScriptRunner }): WritableCredentialStore {
+export function windowsCredentials(options: { readonly prefix: string; readonly run: ScriptRunner }): ErasableCredentialStore {
 	const target = (name: string): string => {
 		if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(name)) throw new Error("a credential name is a plain name");
 		return `${options.prefix}/${name}`;
@@ -85,6 +96,13 @@ export function windowsCredentials(options: { readonly prefix: string; readonly 
 			if (bytes.length > MAX_SECRET_BYTES) throw new Error(`a credential holds at most ${MAX_SECRET_BYTES} bytes`);
 			const result = await options.run(["write", target(name)], bytes.toString("base64"));
 			if (result.code !== 0) throw new Error(`the credential store cannot be written (exit ${result.code}): ${result.stderr.trim().slice(0, 300)}`);
+		},
+		// Exit 3 is "there is no such credential" (the same code `read` uses): another reader dropped it first.
+		discard: async (name) => {
+			const result = await options.run(["discard", target(name)], null);
+			if (result.code === 3) return false;
+			if (result.code !== 0) throw new Error(`the credential store cannot be changed (exit ${result.code}): ${result.stderr.trim().slice(0, 300)}`);
+			return true;
 		},
 	};
 }

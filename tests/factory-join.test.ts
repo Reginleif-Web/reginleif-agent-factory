@@ -87,21 +87,22 @@ describe("install --server sets up the first owner and this machine's worker", (
 	test("without a name the account name is a default that never makes a second owner; the owner token is shown only when one was made", async () => {
 		const world = createFactoryWorld();
 		world.harness.environment.set("USERNAME", "mikhail");
-		const { runtime, calls } = scripted(world, { provision: () => serverAnswer(false) });
+		const { runtime, calls } = scripted(world, { provision: (args) => (args[1] === "owner-exists" ? { exitCode: 0, stdout: `${JSON.stringify({ exists: true })}\n` } : serverAnswer(false)) });
 		const outcome = await run(runtime, ["install", "--server", "--secrets-dir", SECRETS_DIR]);
 		expect(outcome.code).toBe(0);
-		expect(calls[0]!.args.slice(1)).toEqual(["server", "--factory-root", WORLD_ROOT, "--default-owner-name", "mikhail"]);
+		expect(calls.map((call) => call.args[1])).toEqual(["owner-exists", "server"]);
+		expect(calls[1]!.args.slice(1)).toEqual(["server", "--factory-root", WORLD_ROOT, "--default-owner-name", "mikhail"]);
 		expect(outcome.value).toMatchObject({ provisioning: { owner: { created: false, token: null } } });
 	});
 
 	test("with no name and no account name the install stops before anything is written to the database", async () => {
 		const world = createFactoryWorld();
 		world.harness.environment.delete("USERNAME");
-		const { runtime, calls } = scripted(world, {});
+		const { runtime, calls } = scripted(world, { provision: () => ({ exitCode: 0, stdout: `${JSON.stringify({ exists: false })}\n` }) });
 		const outcome = await run(runtime, ["install", "--server", "--secrets-dir", SECRETS_DIR]);
 		expect(outcome.code).not.toBe(0);
 		expect(outcome.value).toMatchObject({ error: { code: "factory-provision" } });
-		expect(calls).toHaveLength(0);
+		expect(calls.filter((call) => call.args[1] === "server")).toHaveLength(0);
 	});
 
 	test("a database that is not up yet is pending, the install stays done, and the same command later finishes it", async () => {
@@ -217,7 +218,9 @@ describe("the arguments", () => {
 			["install", "--join", JOIN_CODE, "--server", "--secrets-dir", SECRETS_DIR],
 			["install", "--join", JOIN_CODE, "--rollback"],
 			["install", "--join", JOIN_CODE, "--owner-name", "Ada"],
-			["install", "--join"],
+			["install", "--join", JOIN_CODE, "extra"],
+			["install", "--join", JOIN_CODE, "--join", JOIN_CODE],
+			["install", "--join", "--server", "--secrets-dir", SECRETS_DIR],
 			["install", "--server", "--secrets-dir", SECRETS_DIR, "--telegram-user-id", "not-a-number"],
 			["install", "--telegram-user-id", "4242"],
 			["machine"], ["machine", "add"], ["machine", "remove", "laptop"], ["machine", "add", "a", "b"], ["machine", "add", "--name"],
@@ -237,6 +240,8 @@ describe("the arguments", () => {
 		expect(readProvisionRequest(["--server"])).toEqual({ kind: "owner", ownerName: null, telegramUserId: null });
 		expect(readProvisionRequest(["--no-server"])).toEqual({ kind: "none" });
 		expect(readProvisionRequest(["--join", "afj_x"])).toEqual({ kind: "join", code: "afj_x" });
+		expect(readProvisionRequest(["--join"])).toEqual({ kind: "join", code: null });
+		expect(readProvisionRequest(["--join", "--no-autostart"])).toEqual({ kind: "join", code: null });
 		expect(readProvisionRequest([])).toEqual({ kind: "none" });
 	});
 });

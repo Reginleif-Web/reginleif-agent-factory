@@ -7,6 +7,7 @@ import { apiFail, apiOk, FACTORY_LAUNCH, FACTORY_NOT_INSTALLED } from "./output.
 import { cliPath } from "./factory-autostart.js";
 import { isAlive, processesOf, readIdentity, removeFile, START_ORDER, startProcess, startProcesses, withProcessLock } from "./factory-executor.js";
 import type { StartOutcome } from "./factory-executor.js";
+import { completePendingSetup, readPendingSetup } from "./factory-provision.js";
 import { readPointer, layoutOf } from "./factory-release.js";
 import type { FactoryLayout, HostProcessName } from "./factory-release.js";
 import { readServerConfig } from "./factory-server.js";
@@ -24,7 +25,10 @@ import type { ServerConfigState } from "./factory-server.js";
 //  - the supervisor's own stop file ends it; it leaves the processes (and so every agent) running;
 //  - nothing is started before the dependencies are ready: Docker answers and the PostgreSQL and Temporal containers are healthy;
 //  - a process that fails to start, or ends before STABLE_MS, counts as a failure; after CRASH_LIMIT failures in a row it is given up
-//    on (status shows `gaveUp`), and only a new `raf factory start` tries it again.
+//    on (status shows `gaveUp`), and only a new `raf factory start` tries it again;
+//  - a server setup that `install --server` left pending (the database was not up: `setup-pending.json`) is finished here once PostgreSQL
+//    answers, looking again after the same doubling pause as for the dependencies and giving up after the same limit. The owner token it
+//    makes is kept in the credential store for `raf factory status` to show once; nothing secret passes through this process.
 
 // How often the supervisor looks at the processes. A crash is noticed within this; one `stat` and one process-table read per process.
 export const SUPERVISOR_POLL_MS = 5000;
@@ -52,6 +56,9 @@ export const POSTGRES_CONTAINER = "agent-factory-postgres-1";
 export const TEMPORAL_CONTAINER = "agent-factory-temporal-1";
 
 export type SupervisorPhase = "starting" | "running" | "waiting-dependencies" | "stopped" | "gave-up" | "dependencies-unavailable";
+// The pending server setup: `none` (nothing pending), `pending` (waiting for the database), `done`, `failed` (refused or broken: only a new
+// `install --server` changes it), `gave-up` (the database never came within DEPENDENCY_LIMIT_MS: a new `raf factory start` tries again).
+export type SetupState = "none" | "pending" | "done" | "failed" | "gave-up";
 
 type Tracker = { failures: number; nextAt: number; upSince: number | null; gaveUp: boolean; starts: number; lastError: string | null };
 
@@ -83,6 +90,8 @@ export const superviseFactory = async (runtime: RuntimePorts): Promise<number> =
 	};
 	const now = (): number => runtime.clock.now().getTime();
 	const stopRequested = (): Promise<boolean> => exists(runtime, layout.supervisor.stop);
+	// `stamp` is the `writtenAt` of the setup being worked on: a new one is a new request and starts over.
+	const setup = { state: "none" as SetupState, error: null as string | null, stamp: null as string | null, began: 0, nextAt: 0, pause: DEPENDENCY_FIRST_MS };
 
 	// The state file is for `raf factory status`; it is rewritten only when something in it changed. A write that fails costs the report, not the work.
 	let lastPublished = "";
@@ -93,6 +102,8 @@ export const superviseFactory = async (runtime: RuntimePorts): Promise<number> =
 			gaveUp: (Object.keys(trackers) as HostProcessName[]).filter((name) => trackers[name].gaveUp),
 			starts: Object.fromEntries((Object.keys(trackers) as HostProcessName[]).map((name) => [name, trackers[name].starts])),
 			lastError: Object.fromEntries((Object.keys(trackers) as HostProcessName[]).filter((name) => trackers[name].lastError !== null).map((name) => [name, trackers[name].lastError])),
+			setup: setup.state,
+			setupError: setup.error,
 		};
 		const text = JSON.stringify(body);
 		if (text === lastPublished) return;
@@ -116,11 +127,42 @@ export const superviseFactory = async (runtime: RuntimePorts): Promise<number> =
 			const missing = await missingDependencies(runtime, server);
 			if (missing.length === 0) return "ready";
 			await publish("waiting-dependencies", missing);
+			// A database that is up is enough for the pending setup, whatever else the processes are still waiting for.
+			await stepSetup(server, missing);
 			if (now() - began >= DEPENDENCY_LIMIT_MS) { await publish("dependencies-unavailable", missing); return "timeout"; }
 			if (await stopRequested()) return "stop";
 			await runtime.clock.sleep(pause);
 			pause = Math.min(pause * 2, DEPENDENCY_MAX_MS);
 		}
+	};
+
+	// One step of the pending server setup, never waiting: not due yet, or the database not answering, only moves `nextAt`.
+	// `known`: the dependencies already found missing by the caller (the wait below), so they are not probed twice.
+	const stepSetup = async (server: ServerConfigState, known?: readonly string[]): Promise<void> => {
+		if (server.kind !== "ok") return;
+		const pending = await readPendingSetup(runtime, layout);
+		if (pending.kind === "absent") {
+			// Finished or withdrawn by a later `install --server`; `done` stays as the report of what this supervisor did.
+			if (setup.state !== "done") { setup.state = "none"; setup.error = null; }
+			return;
+		}
+		const stamp = pending.kind === "ok" ? pending.setup.writtenAt : "invalid";
+		if (setup.stamp !== stamp) Object.assign(setup, { state: "pending", error: null, stamp, began: now(), nextAt: 0, pause: DEPENDENCY_FIRST_MS });
+		if (pending.kind === "invalid") { setup.state = "failed"; setup.error = `setup-pending.json:${pending.problem}`; return; }
+		if (setup.state !== "pending" || now() < setup.nextAt) return;
+		const later = (reason: string | null): void => {
+			setup.error = reason;
+			setup.nextAt = now() + setup.pause;
+			setup.pause = Math.min(setup.pause * 2, DEPENDENCY_MAX_MS);
+		};
+		if (now() - setup.began >= DEPENDENCY_LIMIT_MS) { setup.state = "gave-up"; return; }
+		// Only the database matters for the setup (the API and the Control Worker are not asked for).
+		const missing = (known ?? await missingDependencies(runtime, server)).filter((name) => name === "docker" || name === "postgres");
+		if (missing.length > 0) { later(`waiting:${missing.join(",")}`); return; }
+		const attempt = await completePendingSetup(runtime, layout, pending.setup);
+		if (attempt.kind === "done") { setup.state = "done"; setup.error = null; }
+		else if (attempt.kind === "not-ready") later(attempt.reason);
+		else { setup.state = "failed"; setup.error = attempt.reason; }
 	};
 
 	await publish("starting");
@@ -175,6 +217,7 @@ export const superviseFactory = async (runtime: RuntimePorts): Promise<number> =
 					} else fail(name, tracker, started.error.message);
 				}
 			}
+			await stepSetup(server);
 			const everyGaveUp = processesOf(server).every((name) => trackers[name].gaveUp);
 			if (everyGaveUp) { await publish("gave-up"); return 1; }
 			await publish("running");

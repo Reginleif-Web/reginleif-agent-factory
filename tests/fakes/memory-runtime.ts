@@ -263,9 +263,16 @@ export type MemoryRuntimeHarness = {
 	sleeps: number[];
 	// Environment variables the fake `environment` port reports.
 	environment: Map<string, string>;
+	// The person at the keyboard: not there by default (`interactive` false, standard input empty). A test sets `stdinText`, or makes the
+	// terminal interactive and queues what the person types in `answers` (ENTER_KEY: just Enter, so the offered default); `asked` records
+	// each question with its flags, so a test can see that a secret was asked hidden.
+	terminal: { interactive: boolean; stdinText: string; answers: string[]; asked: Array<{ question: string; hidden: boolean; defaultValue: string | undefined }> };
 };
 
+export const ENTER_KEY = "\u0000enter";
+
 export const createMemoryRuntime = (platform: RuntimePorts["platform"] = "linux"): MemoryRuntimeHarness => {
+	const terminal: MemoryRuntimeHarness["terminal"] = { interactive: false, stdinText: "", answers: [], asked: [] };
 	const timeline: string[] = [];
 	const fs = new MemoryFileSystem(timeline);
 	const processCalls: Array<{ command: string; args: readonly string[]; options?: ProcessOptions }> = [];
@@ -355,7 +362,15 @@ export const createMemoryRuntime = (platform: RuntimePorts["platform"] = "linux"
 			isAvailable: async (command) => !unavailableCommands.has(command) && !unavailableCommands.has(command.replaceAll("\\", "/").split("/").pop() ?? command),
 		},
 		environment: { get: (name) => environment.get(name), entries: () => Object.fromEntries(environment) },
-		stdin: { read: async () => "" },
+		stdin: { read: async () => terminal.stdinText },
+		terminal: {
+			interactive: () => terminal.interactive,
+			ask: async (question, options) => {
+				terminal.asked.push({ question, hidden: options?.hidden === true, defaultValue: options?.defaultValue });
+				const next = terminal.answers.shift();
+				return next === undefined ? null : next === ENTER_KEY ? options?.defaultValue ?? "" : next;
+			},
+		},
 		lock: {
 			fs,
 			dataRoot: "/home/test/.raf",
@@ -395,7 +410,7 @@ export const createMemoryRuntime = (platform: RuntimePorts["platform"] = "linux"
 			return ok(undefined);
 		},
 	};
-	return { runtime, fs, processCalls, timeline, unavailableCommands, installedPlugins, sleeps, environment };
+	return { runtime, fs, processCalls, timeline, unavailableCommands, installedPlugins, sleeps, environment, terminal };
 };
 
 const SETTINGS_PATH = "/home/test/.claude/settings.json";

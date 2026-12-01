@@ -51,7 +51,7 @@ export const ru: Messages = {
 		refused: (): string => "API реестра отклонил запрос.",
 	},
 	factory: {
-		usage: (): string => "Использование: raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <абсолютный путь> [--env AF_NAME=value ...] [--owner-name <имя>] [--telegram-user-id <id>] | --no-server | --join <код>]; machine add <имя>; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
+		usage: (): string => "Использование: raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <абсолютный путь> [--env AF_NAME=value ...] [--owner-name <имя>] [--telegram-user-id <id>] | --no-server | --join [<код>]]; machine add <имя>; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
 		notInstalled: (): string => "Релиз фабрики не установлен. Сначала выполни raf factory install.",
 		gitFailed: (detail: string): string => `Не удалось прочитать репозиторий Rig: ${detail}`,
 		installFailed: (detail: string): string => `Установка релиза фабрики не удалась: ${detail}`,
@@ -78,6 +78,14 @@ export const ru: Messages = {
 			machineAddFailed: (detail: string): string => `Добавить машину не удалось: ${detail}`,
 			machineNotServer: (): string => "Эта машина не сервер: сначала выполни raf factory install --server (машины добавляют на сервере).",
 			ownerNameMissing: (): string => "Нет имени владельца: укажи --owner-name <имя> (имя учётной записи этого пользователя прочитать не удалось).",
+			ownerNameInvalid: (name: string): string => `Имя владельца «${name}» не подходит: от 1 до 64 знаков (латинские буквы, цифры, пробел, точка, подчёркивание, дефис), первый знак буква или цифра. Укажи другое через --owner-name <имя>.`,
+			ownerNamePrompt: (): string => "Имя владельца сервера",
+			ownerNameRetryPrompt: (): string => "Имя владельца сервера (латинские буквы, цифры, пробел, . _ -; до 64 знаков)",
+			ownerNameCancelled: (): string => "Имя владельца не введено: установка сервера остановлена.",
+			joinCodePrompt: (): string => "Код присоединения (ввод скрыт)",
+			joinCodeMissing: (): string => "Нет кода присоединения: введи его по запросу или передай в стандартный ввод (raf factory install --join < файл).",
+			joinCodeCancelled: (): string => "Код присоединения не введён: установка остановлена.",
+			secretInArguments: (flag: string): string => `Значение ${flag} попало в аргументы команды, а значит в историю оболочки и список процессов. В следующий раз запусти ${flag} без значения и введи код по запросу.`,
 	},
 	session: {
 		usage: (): string => "Использование: raf session <subcommand> [arguments]",

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { API_ENTRY, CONTROL_ENTRY, EXECUTOR_ENTRY } from "../src/factory-executor.js";
 import { HOST_PROCESS_NAMES, layoutOf } from "../src/factory-release.js";
 import { createFactoryWorld, WORLD_ROOT } from "./fakes/factory-world.js";
-import { HOST_PROCESSES, identityFileOf, stderrFileOf, stopFileOf } from "../factory/deploy/process-contract.js";
+import { HOST_PROCESSES, identityFileOf, ownerTokenFlagOf, stderrFileOf, stopFileOf } from "../factory/deploy/process-contract.js";
 
 // Rig (src/factory-release.ts) and the factory's host processes (factory/deploy/process-contract.ts) are two packages that agree on
 // file names under the factory root: Rig writes `<name>.stop`, the process looks for it. This is the one place that compares the two.
@@ -21,6 +21,11 @@ describe("Rig and the factory name the same files for the same processes", () =>
 		for (const name of HOST_PROCESSES) {
 			expect(layout.processes[name]).toEqual({ identity: identityFileOf(WORLD_ROOT, name).replaceAll("\\", "/"), stop: stopFileOf(WORLD_ROOT, name).replaceAll("\\", "/"), stderr: stderrFileOf(WORLD_ROOT, name).replaceAll("\\", "/") });
 		}
+	});
+
+	test("the owner-token marker is the same file for the script that writes it and the status that looks for it", () => {
+		const layout = layoutOf(createFactoryWorld().runtime);
+		expect(layout.ownerTokenFlag).toBe(ownerTokenFlagOf(WORLD_ROOT).replaceAll("\\", "/"));
 	});
 
 	test("each process entry Rig starts exists in the factory, under the release folder layout", () => {
