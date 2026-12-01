@@ -2,11 +2,12 @@
 // Worker, the Machine Worker and the workflows. Timeouts are settings `act.<Name>.<kind>`; the value is a number of
 // seconds (the unit of the other timing settings such as `stop.orderSeconds`, database.md settings row). No default is
 // set here: numbers are fixed in the measuring phase, an absent setting is an error, not a guess.
+import { machineGpuQueue, machineQueue } from "../contracts/machine-queue.ts";
 import type { SettingsReader } from "../db/repo/settings.ts";
 
 /** S start-to-close, Q schedule-to-start, H heartbeat, C schedule-to-close (temporal.md). */
 export type TimeoutKind = "S" | "Q" | "H" | "C";
-/** `local`: proxyLocalActivities in the Control Worker (D28). `machine`: queue `machine-<id>`. `gpu`: `machine-<id>-gpu`. */
+/** `local`: proxyLocalActivities in the Control Worker (D28). `machine`: queue `machine-<id>`. `gpu`: `machine-<id>-gpu` (`<id>` is the worker row's id, contracts/machine-queue.ts). */
 export type ActivityPlace = "local" | "machine" | "gpu";
 
 /** An activity's definition with its place as a literal type, so code switching on `place` is checked by the compiler. */
@@ -77,8 +78,8 @@ export const invalidTimeoutKeys = (snapshot: Readonly<Record<string, unknown>>):
 
 export interface ActivityCatalog {
 	readonly def: (name: ActivityName) => ActivityDef;
-	/** Task queue for a machine activity; `local` activities have none (no activity task exists). */
-	readonly queue: (name: ActivityName, machineId: string) => string | undefined;
+	/** Task queue for a machine activity, by the id of the machine's `workers` row (contracts/machine-queue.ts); `local` activities have none (no activity task exists). */
+	readonly queue: (name: ActivityName, workerId: string) => string | undefined;
 	/** Timeouts in seconds, one entry per kind of the activity's row. */
 	readonly timeouts: (name: ActivityName) => Partial<Record<TimeoutKind, number>>;
 	/** Names of the `local` activities: what the Control Worker registers and `proxyLocalActivities` may call. */
@@ -99,9 +100,9 @@ export const createActivityCatalog = (snapshot: Readonly<Record<string, unknown>
 	};
 	return {
 		def: (name) => ACTIVITIES[name],
-		queue: (name, machineId) => {
+		queue: (name, workerId) => {
 			const { place } = ACTIVITIES[name];
-			return place === "local" ? undefined : place === "gpu" ? `machine-${machineId}-gpu` : `machine-${machineId}`;
+			return place === "local" ? undefined : place === "gpu" ? machineGpuQueue(workerId) : machineQueue(workerId);
 		},
 		timeouts,
 		localNames: () => (Object.keys(ACTIVITIES) as ActivityName[]).filter((name) => ACTIVITIES[name].place === "local"),

@@ -5,8 +5,9 @@
 // Secrets: nothing here is read from the parent environment. `spec.env` holds constants of this module, `spec.envAllow` is
 // empty (so the agent sees only the runner's base allowlist), the task text goes in a file and not on the command line, and
 // the owner's login stays in the owner's own Claude folder, which the adapter never reads, stores or passes on.
-import { createHash } from "node:crypto";
 import * as path from "node:path";
+
+import { sessionIdOf } from "../../contracts/session-id.ts";
 
 import type { RunRole } from "../api.ts";
 import type { LaunchSpec } from "../runner-boundary.ts";
@@ -42,12 +43,8 @@ export const AGENT_ENV: Readonly<Record<string, string>> = {
 /** Names copied from the runner's environment on top of its base allowlist: none, so a secret in the parent never reaches the agent. */
 export const AGENT_ENV_ALLOW: readonly string[] = [];
 
-/** A session id is a UUID; one execution always has the same one, so a retry of the call can never open a second session. */
-export function sessionIdOf(executionId: string): string {
-	const hex = createHash("sha256").update(`agent-factory:${executionId}`).digest("hex");
-	const variant = ((Number.parseInt(hex.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, "0");
-	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
-}
+/** A session id is a UUID; one execution always has the same one, so a retry of the call can never open a second session (the server writes the same value, contracts/session-id.ts). */
+export { sessionIdOf };
 
 /** What the final message of each role holds; the same JSON for every provider (the Codex adapter's task document uses it too). */
 export const REPORT_SHAPES: Record<RunRole, string> = {

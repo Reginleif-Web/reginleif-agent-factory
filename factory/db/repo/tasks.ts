@@ -85,11 +85,12 @@ export const taskRepo = (db: PostgresJsDatabase<any>) => ({
 		];
 	},
 	// The worktrees of a task a cleanup order still has to remove (database.md "Cleanup on command"): the workspace rows that are not
-	// cleaned yet, each with the machine of the worker that holds it. A row with no path or no machine has nothing the worker could remove.
-	cleanupWorktrees: async (taskId: string): Promise<{ id: string; worktreePath: string; machineId: string }[]> => {
-		const rows = await db.select({ id: workspaces.id, worktreePath: workspaces.worktreePath, state: workspaces.state, machineId: workers.machineId })
+	// cleaned yet, each with the worker row of the machine that holds it (the id the machine's queue is named by, contracts/machine-queue.ts).
+	// A row with no path, or a worker that never registered a machine, has nothing a worker could remove.
+	cleanupWorktrees: async (taskId: string): Promise<{ id: string; worktreePath: string; workerId: string }[]> => {
+		const rows = await db.select({ id: workspaces.id, worktreePath: workspaces.worktreePath, state: workspaces.state, workerId: workers.id, machineId: workers.machineId })
 			.from(workspaces).innerJoin(workers, eq(workers.id, workspaces.workerId)).where(eq(workspaces.taskId, taskId)).orderBy(asc(workspaces.createdAt), asc(workspaces.id));
-		return rows.filter((row) => row.state !== "cleaned" && row.worktreePath !== null && row.machineId !== null).map((row) => ({ id: row.id, worktreePath: row.worktreePath!, machineId: row.machineId! }));
+		return rows.filter((row) => row.state !== "cleaned" && row.worktreePath !== null && row.machineId !== null).map((row) => ({ id: row.id, worktreePath: row.worktreePath!, workerId: row.workerId }));
 	},
 	// What the worker answered for the worktree: `cleaned` (removed) or `kept` (it holds unpublished work). Only a worktree not cleaned yet moves.
 	markWorktree: async (id: string, state: "cleaned" | "kept", at: Date = new Date()): Promise<void> => {

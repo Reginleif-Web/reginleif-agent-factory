@@ -12,6 +12,7 @@ import postgres from "postgres";
 
 import { createCleanupEffect } from "../control/cleanup-effect.ts";
 import { createMachineOrders } from "../control/machine-orders.ts";
+import { machineQueue } from "../contracts/machine-queue.ts";
 import { createOutboxRelay, type RelayRepo, type RelayTimers } from "../control/outbox-relay.ts";
 import { CONTRACT_VERSION } from "../contracts/machine-activities.ts";
 import { migrate } from "../db/migrate.ts";
@@ -76,7 +77,7 @@ describe("a cleanup order reaches CleanupWorkspace", () => {
 			effects: { stopRun: async () => undefined, cleanup: createCleanupEffect({ tasks: control.tasks, orders: createMachineOrders(tmp.client, control.settings) }) },
 		});
 		const machineWorker = await Worker.create({
-			connection: tmp.nativeConnection, taskQueue: `machine-${MACHINE}`,
+			connection: tmp.nativeConnection, taskQueue: machineQueue(workerId),
 			activities: { CleanupWorkspace: async (input: { worktreePath: string }) => { cleanupCalls.push(input.worktreePath); try { return await acts.CleanupWorkspace(input); } catch (error) { throw asTemporalFailure(error); } } },
 		});
 		const controlWorker = await Worker.create({ connection: tmp.nativeConnection, taskQueue: "control", workflowBundle: bundle, activities: {}, enableNonLocalActivities: false });

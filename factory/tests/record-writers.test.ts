@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { RecordRun, type RecordRunInput } from "../control/activities/record-run.ts";
+import { sessionIdOf } from "../contracts/session-id.ts";
 import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { connectBench, databaseBench } from "./database-bench.ts";
@@ -133,12 +134,12 @@ interface Site {
 const SITES: readonly Site[] = [
 	{
 		site: "task_runs.worker_id: the machine of a run",
-		reader: "db/repo/workers.ts machineOfExecution (the stop order's queue), api/run-brief.ts runOfMachine (the brief)",
+		reader: "db/repo/workers.ts workerOfExecution (the stop order's queue), api/run-brief.ts runOfMachine (the brief)",
 		writer: "control/activities/record-run.ts RecordRun (workerId)",
 		check: async () => {
 			const execution = randomUUID();
 			await record(execution, {});
-			assert.equal(await repo.workers.machineOfExecution(execution), MACHINE_NAME);
+			assert.equal(await repo.workers.workerOfExecution(execution), machine, "the stop order goes to the queue of the worker row the run was given to");
 			assert.equal((await runOf(execution)).workerId, machine);
 		},
 	},
@@ -152,7 +153,7 @@ const SITES: readonly Site[] = [
 			await record(execution, { workspace: { repository: REPO_URL, baseCommit: "base-1", worktreePath } });
 			const trees = (await repo.tasks.cleanupWorktrees(task!)).filter((tree) => tree.worktreePath === worktreePath);
 			assert.equal(trees.length, 1, "the cleanup order finds the worktree");
-			assert.equal(trees[0]!.machineId, MACHINE_NAME, "and the machine that holds it");
+			assert.equal(trees[0]!.workerId, machine, "and the worker row of the machine that holds it (the id its queue is named by)");
 			assert.ok((await repo.tasks.cleanupItems(task!)).some((item) => item.kind === "worktree" && item.ref === trees[0]!.id), "the dry run lists it");
 			const row = (await admin`SELECT repository, base_commit, branch, state FROM workspaces WHERE id = ${trees[0]!.id}`)[0]!;
 			assert.deepEqual([row.repository, row.base_commit, row.branch, row.state], [REPO_URL, "base-1", `task/${task}`, "prepared"]);
@@ -205,6 +206,19 @@ const SITES: readonly Site[] = [
 			assert.ok(!(await repo.rightsSuspensions.stopTargets()).live.some((row) => row.agentId === liveAgent), "an ended run is not");
 			await record(execution, { agentId: liveAgent, status: "finished" }, new Date(LATER.getTime() + 60_000));
 			assert.equal((await runOf(execution)).finishedAt?.toISOString(), LATER.toISOString(), "the first end stays");
+		},
+	},
+	{
+		site: "task_runs.participant, role_assignment_id, profile_rights, session_id: what a right that ends needs to find the run",
+		reader: "db/repo/rights.ts and migration 0007 af_0007_enqueue_stops (a right that ends stops the live runs whose profile holds it), api/handlers/rights.ts (the owner's revocation), api/run-brief.ts (the brief), db/repo/task-reads.ts runsForSession",
+		writer: "control/activities/record-run.ts RecordRun (profileOf, on the call that creates the row); tests/rights-run-profile.test.ts runs the whole chain with a real grant",
+		check: async () => {
+			const execution = randomUUID();
+			await record(execution, {});
+			const row = await runOf(execution);
+			assert.equal(row.participant, "implementer");
+			assert.ok(Array.isArray(row.profileRights), "the profile is a list, empty when the run holds no right (null means no profile)");
+			assert.equal(row.sessionId, sessionIdOf(execution), "a Claude run's session is the one the adapter starts it with");
 		},
 	},
 	{

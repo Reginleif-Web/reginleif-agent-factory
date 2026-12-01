@@ -3,7 +3,10 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agents } from "../../db/schema/agents.ts";
 import { planBranch, taskBranch } from "../../contracts/branches.ts";
+import { sessionIdOf } from "../../contracts/session-id.ts";
+import { createRepo } from "../../db/repo/index.ts";
 import { taskRuns, workspaces } from "../../db/schema/runs.ts";
+import { runProfile } from "../../rights/run-profile.ts";
 
 // RecordRun (temporal.md "Run rows"): the one production write of a task_runs row. The reviewer pick (RequestReview, D20)
 // reads the implementers from these rows, so a run the workflow starts is recorded when its execution id is committed, and a
@@ -15,6 +18,9 @@ import { taskRuns, workspaces } from "../../db/schema/runs.ts";
 // the row, not the events). The assignment is written once: a later call for the same execution fills it only while it is still
 // null and never moves a run to another machine. A reviewer run has no attempt number (the column is nullable and the unique key
 // over (task, attempt) lets several NULLs through).
+//
+// The call that creates the row also writes what a right that ends needs to find the run (`profileOf` below): `participant`,
+// `role_assignment_id`, `profile_rights` and, for a Claude run, `session_id`.
 //
 // It is also the one production write of a `workspaces` row. PrepareWorkspace makes the worktree on the machine and returns its path; the
 // workflow names that result in a RecordRun call (`workspace`) before the agent starts, and the row is the record a cleanup order reads
@@ -90,34 +96,72 @@ const recordWorkspace = async (db: PostgresJsDatabase<any>, input: RecordRunInpu
 	});
 };
 
+/**
+ * What the run row holds so that a right which ends can find the run (database.md `task_runs`, "Where a right can live"), written once
+ * with the row, when the run is assigned, and never edited (the database refuses a change of the profile):
+ *  - `participant`: the participant the run works as. The plan does not name participants yet, so a run is its role's participant
+ *    ("implementer", "planner", "reviewer"): stable across the attempts of a task, which is what a grant needs to pass to the next
+ *    attempt (governance.md G17, the participant is the plan's name "stable across attempts");
+ *  - `role_assignment_id`: the open assignment of that participant in the task ("a run takes the row of its participant when it starts"),
+ *    null while the chief engineer has given no role;
+ *  - `profile_rights`: the rights the run starts with, each with its source (`role`, a grant id or a permission record id): the same
+ *    profile the brief hands to the machine (rights/run-profile.ts), so the migration's stop order for an ending right and the owner's
+ *    revocation find exactly the runs that hold it;
+ *  - `session_id`: the Claude session the run starts (the one the adapter passes to `claude -p`); a Codex job's session is not known
+ *    before the job ran, so it stays null.
+ * The chief engineer's run holds none of it (it is no participant of a task's plan and holds no profile).
+ */
+const profileOf = async (db: PostgresJsDatabase<any>, input: RecordRunInput) => {
+	if (input.role === "chief_engineer") return {};
+	const repo = createRepo(db);
+	const participant = input.participant ?? input.role;
+	const task = await repo.tasks.get(input.taskId);
+	const project = task?.projectId ? await repo.projects.get(task.projectId) : undefined;
+	const worker = input.workerId ? await repo.workers.get(input.workerId) : undefined;
+	const agent = input.agentId ? await repo.agents.get(input.agentId) : undefined;
+	const assignment = (await repo.roleAssignments.listForTask(input.taskId)).find((row) => row.participant === participant);
+	const profile = await runProfile(repo, {
+		agentId: input.agentId, taskId: input.taskId, participant, projectId: task?.projectId ?? null,
+		repository: project?.repositoryUrl ?? null, machineId: worker?.machineId ?? null,
+	});
+	return { participant, roleAssignmentId: assignment?.id ?? null, profileRights: profile, sessionId: agent?.provider === "claude" ? sessionIdOf(input.executionId) : null };
+};
+
 export const RecordRun = async (db: PostgresJsDatabase<any>, input: RecordRunInput, now: Date): Promise<{ readonly recorded: boolean }> => {
 	if (input.limitWaitSeconds !== undefined && input.agentId !== null) await recordLimitGate(db, input.agentId, input.limitWaitSeconds, now);
 	const started = input.status === "created" ? null : now;
 	const ended = ENDED.has(input.status) ? now : null;
-	const rows = await db.insert(taskRuns).values({
-		id: randomUUID(),
-		taskId: input.taskId,
-		executionId: input.executionId,
-		role: input.role,
-		...(input.participant === undefined ? {} : { participant: input.participant }),
-		agentId: input.agentId,
-		workerId: input.workerId ?? null,
-		attemptNumber: input.attemptNumber,
-		status: input.status,
-		startedAt: started,
-		finishedAt: ended,
-		errorCode: input.errorCode ?? null,
-		errorMessage: input.errorMessage ?? null,
-	}).onConflictDoNothing({ target: taskRuns.executionId }).returning({ id: taskRuns.id });
-	if (rows.length === 0) {
-		await db.update(taskRuns).set({
-			status: input.status, errorCode: input.errorCode ?? null, errorMessage: input.errorMessage ?? null,
-			workerId: sql`coalesce(${taskRuns.workerId}, ${input.workerId ?? null}::uuid)`,
-			...(started === null ? {} : { startedAt: sql`coalesce(${taskRuns.startedAt}, ${started.toISOString()}::timestamptz)` }),
-			...(ended === null ? {} : { finishedAt: sql`coalesce(${taskRuns.finishedAt}, ${ended.toISOString()}::timestamptz)` }),
-			updatedAt: sql`now()`, rowVersion: sql`${taskRuns.rowVersion} + 1`,
-		}).where(eq(taskRuns.executionId, input.executionId));
-	}
+	const rows = await db.transaction(async (tx) => {
+		// Only the call that creates the row works out the profile: a later call finds the row and writes none of it.
+		const known = (await tx.select({ id: taskRuns.id }).from(taskRuns).where(eq(taskRuns.executionId, input.executionId)).limit(1)).length > 0;
+		const profile = known ? {} : await profileOf(tx, input);
+		const inserted = await tx.insert(taskRuns).values({
+			id: randomUUID(),
+			taskId: input.taskId,
+			executionId: input.executionId,
+			role: input.role,
+			...(input.participant === undefined ? {} : { participant: input.participant }),
+			...profile,
+			agentId: input.agentId,
+			workerId: input.workerId ?? null,
+			attemptNumber: input.attemptNumber,
+			status: input.status,
+			startedAt: started,
+			finishedAt: ended,
+			errorCode: input.errorCode ?? null,
+			errorMessage: input.errorMessage ?? null,
+		}).onConflictDoNothing({ target: taskRuns.executionId }).returning({ id: taskRuns.id });
+		if (inserted.length === 0) {
+			await tx.update(taskRuns).set({
+				status: input.status, errorCode: input.errorCode ?? null, errorMessage: input.errorMessage ?? null,
+				workerId: sql`coalesce(${taskRuns.workerId}, ${input.workerId ?? null}::uuid)`,
+				...(started === null ? {} : { startedAt: sql`coalesce(${taskRuns.startedAt}, ${started.toISOString()}::timestamptz)` }),
+				...(ended === null ? {} : { finishedAt: sql`coalesce(${taskRuns.finishedAt}, ${ended.toISOString()}::timestamptz)` }),
+				updatedAt: sql`now()`, rowVersion: sql`${taskRuns.rowVersion} + 1`,
+			}).where(eq(taskRuns.executionId, input.executionId));
+		}
+		return inserted;
+	});
 	if (input.workspace !== undefined) await recordWorkspace(db, input, input.workspace, now);
 	// The agent no longer writes in the worktree once its run ended; the worktree stays until a cleanup order (database.md "Cleanup on command").
 	if (ended !== null) {

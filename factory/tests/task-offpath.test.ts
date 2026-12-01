@@ -492,7 +492,7 @@ describe("block at the end of a run while a pause is requested", () => {
 });
 
 describe("role-rights: the workflow gives runs no role; only the chief engineer's assignment does", () => {
-	test("the recorded runs hold no role, and a role right reaches the assigned participant only", async () => {
+	test("the recorded runs work as the participant of their role and hold no role assignment, and a role right reaches the assigned participant only", async () => {
 		await limits({});
 		const h = await harness();
 		approvedRun(h);
@@ -502,7 +502,8 @@ describe("role-rights: the workflow gives runs no role; only the chief engineer'
 		});
 		const repo = controlRepo;
 		const runs = await migratorClient`SELECT role, participant FROM task_runs WHERE task_id = ${h.taskId}`;
-		assert.ok(runs.length > 0 && runs.every((r) => (r.role === "planner" || r.role === "implementer" || r.role === "reviewer") && r.participant === null));
+		// The plan names no participants yet, so RecordRun names a run's participant after its role (control/activities/record-run.ts): the name a grant is kept under for the next attempt.
+		assert.ok(runs.length > 0 && runs.every((r) => (r.role === "planner" || r.role === "implementer" || r.role === "reviewer") && r.participant === r.role));
 		assert.equal((await migratorClient`SELECT 1 FROM role_assignments WHERE task_id = ${h.taskId}`).length, 0, "the workflow assigns no role");
 		assert.equal(await repo.transaction((tx) => roleForParticipant(tx, h.taskId, "builder")), undefined);
 

@@ -96,13 +96,12 @@ export const folderBypass = (executionsRoot: string): StopRunEffectDeps["bypass"
 };
 
 /**
- * The Temporal way of production: the machine of the run is read from PostgreSQL (the run's worker), StopExecution goes to its
- * queue, and a confirmed answer is written as the order's one audit row (the same row the worker's heartbeat result writes).
+ * The Temporal way of production: the worker of the run is read from PostgreSQL, StopExecution goes to its queue (contracts/machine-queue.ts), and a confirmed answer is written as the order's one audit row (the same row the worker's heartbeat result writes).
  */
 export const temporalStop = (repo: Pick<Repo, "workers">, orders: MachineOrders): Pick<StopRunEffectDeps, "dispatch" | "confirm"> => ({
 	dispatch: async (order) => {
-		const machineId = await repo.workers.machineOfExecution(order.executionId);
-		return machineId === undefined ? undefined : orders.stopExecution(machineId, order.orderId, order.executionId);
+		const workerId = await repo.workers.workerOfExecution(order.executionId);
+		return workerId === undefined ? undefined : orders.stopExecution(workerId, order.orderId, order.executionId);
 	},
 	confirm: async (order) => {
 		await repo.workers.confirmStop(order, { path: "temporal", workerId: null, actor: { id: randomUUID(), actorId: null, requestId: null, principal: null } });

@@ -3,7 +3,7 @@ import { planBranch, taskBranch } from '../contracts/branches.ts';
 import { briefCheckSchema, runBriefSchema, type RunBrief } from '../contracts/schemas/run-brief.ts';
 import type { Repo } from '../db/repo/index.ts';
 import { refuseSecrets } from '../lib/secret-scan.ts';
-import { runRights } from '../rights/run-profile.ts';
+import { briefRights } from '../rights/run-profile.ts';
 import { inputSection } from '../contracts/run-inputs.ts';
 
 // The brief of one execution (api.md, `GET /runs/{execution_id}/brief`): everything the machine needs to carry a run out, taken
@@ -21,7 +21,9 @@ import { inputSection } from '../contracts/run-inputs.ts';
 //                               `incomplete` (409), never a prompt that tells the run to act on material it does not have
 //   provider, model             `agents.provider`, and `model` of `agents.configuration` (a name, never a credential; an agent
 //                               with none has no model to run on, so the brief is incomplete: no default model is invented)
-//   rights, extraNetworkHosts   rights/run-profile.ts: role, active permission records, live grants (permission-by-record)
+//   rights, extraNetworkHosts   the profile stored on the run when RecordRun assigned it (`task_runs.profile_rights`, so a right that ends
+//                               stops the run that holds it); a run with none gets rights/run-profile.ts as they are now: role, active
+//                               permission records, live grants (permission-by-record)
 //   maxSeconds                  `max_run_seconds` of the project's effective execution policy (none set: incomplete)
 //   checks                      `settings.checks` of the project (the owner's own record of the commands to run)
 //   branch                      contracts/branches.ts
@@ -169,7 +171,7 @@ export async function buildRunBrief(tx: Store, input: { executionId: string; wor
   const prompt = [text, ...inputs.sections].join('\n\n');
 
   const machine = await tx.workers.get(input.workerId);
-  const rights = await runRights(tx, {
+  const rights = await briefRights(tx, run.profileRights, {
     agentId: run.agentId, taskId: task.id, participant: run.participant, projectId: task.projectId,
     repository: project?.repositoryUrl ?? null, machineId: machine?.machineId ?? null,
   });

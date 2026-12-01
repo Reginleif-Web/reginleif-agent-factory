@@ -15,6 +15,7 @@ import { allTimeoutKeys } from "../control/activity-catalog.ts";
 import { createControlActivities, type ControlActivities } from "../control/activities/index.ts";
 import { createCleanupEffect } from "../control/cleanup-effect.ts";
 import { createMachineOrders } from "../control/machine-orders.ts";
+import { machineQueue } from "../contracts/machine-queue.ts";
 import { CONTROL_QUEUE, taskWorkflowId } from "../control/workflow-client.ts";
 import { ActivityError, MACHINE_ACTIVITY_NAMES, SAMPLE_OUTPUTS } from "../contracts/machine-activities.ts";
 import { migrate } from "../db/migrate.ts";
@@ -40,7 +41,7 @@ const ids = (n: number): string => `2b000000-0000-7000-8000-${String(n).padStart
 const project = ids(2);
 const implementerAgent = ids(3);
 const reviewerAgent = ids(4);
-/** The text name of the machine: the queue the cleanup order is sent to is `machine-<machine_id>` (control/machine-orders.ts). */
+/** The machine's own text name: it registers with it; the queue is named by the worker row's id, never by this (contracts/machine-queue.ts). */
 const MACHINE_NAME = "workspace-record-machine";
 const REPO_URL = "https://example.invalid/workspace-record.git";
 const PLAN_PATH = "/worktrees/plan-run";
@@ -89,13 +90,11 @@ const withMachines = async <T>(fakes: MachineFakes, cleanupCalls: string[], body
 			}
 		};
 	}
-	const machine = await Worker.create({ connection: env.nativeConnection, taskQueue: fakes.PrepareWorkspace.queue!, activities });
-	// The queue of the cleanup order: the machine's text name, where the real executor listens (worker/executor.ts).
-	const orders = await Worker.create({
-		connection: env.nativeConnection, taskQueue: `machine-${MACHINE_NAME}`,
-		activities: { CleanupWorkspace: async (input: { worktreePath: string }) => { cleanupCalls.push(input.worktreePath); return { status: "removed" as const }; } },
-	});
-	return control.runUntil(machine.runUntil(orders.runUntil(body())));
+	// One queue per machine, the one the workflow routes to and the cleanup order is sent to (contracts/machine-queue.ts): the cleanup
+	// activity is served on it with the others, as the real executor does (worker/executor.ts).
+	activities.CleanupWorkspace = async (input) => { cleanupCalls.push((input as { worktreePath: string }).worktreePath); return { status: "removed" as const }; };
+	const machine = await Worker.create({ connection: env.nativeConnection, taskQueue: machineQueue(MACHINE_WORKER_ID), activities });
+	return control.runUntil(machine.runUntil(body()));
 };
 
 const until = async (handle: WorkflowHandle, label: string, done: (state: TaskState) => boolean): Promise<TaskState> => {
