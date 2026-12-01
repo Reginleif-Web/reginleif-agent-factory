@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { routes, type Route } from '../contracts/routes.ts';
 import { databaseUnavailable, RepositoryNotFoundError, StaleVersionError } from '../db/repo/errors.ts';
 import { createLogger, type Logger } from '../lib/log.ts';
+import { SecretRefusedError } from '../lib/secret-scan.ts';
 import { BadCursorError } from './cursor.ts';
 import { ConfirmationSettingError } from './second-press.ts';
 
@@ -193,6 +194,9 @@ export function createApiServer(deps: Dependencies) {
       else if (error instanceof BadCursorError) await problem(400, 'bad_cursor', 'Invalid cursor');
       else if (error instanceof StaleVersionError) await problem(409, 'version_conflict', 'If-Match does not match row_version', error.currentVersion === undefined ? {} : { current_row_version: Number(error.currentVersion) });
       else if (error instanceof RepositoryNotFoundError) await problem(404, 'not_found', 'Resource not found');
+      // history.md rule (b): a write of the registry or the audit whose text holds a secret is refused by the repository, whichever
+      // handler made it; the answer names no text (the same 422 as the history routes).
+      else if (error instanceof SecretRefusedError) await problem(422, 'secret_detected', 'The text matches a secret pattern');
       else if (error instanceof ConfirmationSettingError) await problem(503, 'unavailable', 'Confirmation setting unavailable');
       else if (databaseUnavailable(error)) await problem(503, 'unavailable', 'Database unavailable', { retry_after: 1 }, { 'Retry-After': '1' });
       else await problem(500, 'internal', 'Request failed');

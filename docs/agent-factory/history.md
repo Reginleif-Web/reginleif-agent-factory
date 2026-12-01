@@ -141,9 +141,16 @@ Calls made in the build, open to veto. The tables and grants are in [database.md
 - **Immutability (H4).** A trigger refuses `UPDATE`, `DELETE` and `TRUNCATE` on the three tables for every role, the schema
   owner included. The one exception is the erase function, which sets a transaction-local setting naming the row; the
   trigger then allows a change that blanks the text and sets the tombstone, and nothing else.
-- **Secret scan and size cap (b, c).** `F/lib/secret-scan.ts` is the one list of patterns; the registry and the audit take
-  it when their own write paths are next touched (they have no scan today). A refusal names the pattern, never the text,
-  and leaves one audit row (`history.write`, `chronicle.write`, outcome `denied`). The cap is the setting
+- **Secret scan and size cap (b, c).** `F/lib/secret-scan.ts` is the one list of patterns. The history takes it in
+  `F/history/service.ts`; the registry and the audit take it at their own write layer, the repositories
+  (`F/db/repo/registry.ts`, `F/db/repo/audit.ts`), so no handler can skip it. What is scanned there is the free text of the
+  write, every string of a text or json column, object keys included: the audit's `details`; the registry's `problem`,
+  `decision`, `exceptions_text`, `grounds`, `consequences`, `question`, `options`, `summary`, `tags` and `evidence` of a
+  record, the `clauses` and `conflict_report` of a regulation version, the `problem`, `poll_question` and `poll_options` of an
+  inquiry, the `difference` of an inquiry result; identifiers, enumerations, references and times are not text. A hit refuses the
+  write whole (`SecretRefusedError`), and the API answers `422 secret_detected` with no text, as it does for the history. A
+  refusal names the pattern, never the text,
+  and, on the history routes, leaves one audit row (`history.write`, `chronicle.write`, outcome `denied`). The cap is the setting
   `history.maxEntryBytes`, counted in bytes, default 8192 while the owner has not set it (the documents give no
   number); once set, a trigger holds it for every writer of the two tables, as `registry.clauseMaxBytes` does.
 - **Read and write route.** `GET /history/events`, `GET /history/chronicle` (owner, reader, registry), `POST
@@ -157,8 +164,13 @@ Calls made in the build, open to veto. The tables and grants are in [database.md
   transaction with an audit row `history.erase`.
 - **Restore.** `F/history/erase-list.ts` reads the list and applies it with `af_history_blank` (the schema owner only),
   idempotently, keeping an entry whose row the loaded backup does not hold. The list to apply is the newest one, not the
-  one inside an old backup: wiring that choice into the restore command is part of the restore tooling
-  ([recovery.md](recovery.md)).
+  one inside an old backup. The list only grows (the erase function appends, nothing deletes), so the newest list is the union
+  of the list inside the restored dump, the list that every finished backup of the same directory carries in its manifest
+  (`eraseList`: ids, reasons, who erased; no text), and the list of the live stack being replaced. The restore command and the
+  restore check both finish through one function, `completeRestore` (`F/deploy/backup/restore-check.ts`), which cannot succeed
+  without the list applied and proven (no listed row readable); a list that cannot be read or applied fails the restore and
+  removes the new project ([recovery.md](recovery.md), "Erased text and a restore"). Text erased after the newest backup,
+  with the live database also gone, is in no list: the owner takes a backup right after an erasure.
 
 ## Proving checks
 
@@ -171,11 +183,12 @@ Each is a test that fails on the old code. Names are the files in `F/tests/`.
 | `history-secret-scan` (`secret-scan-unit`, `history-service-unit`, `history-api`) | every pattern finds its sample, ordinary text passes, a secret is refused with 422 on both write routes, leaves no row and no spent idempotency key, one audit row without the text |
 | `history-size-cap` (`history-service-unit`, `history-api`, `m0012-history`) | a text above the cap is refused whole, counted in bytes, at the default, at the owner's setting, and in the database for every writer |
 | `history-erase` (`history-api`, `m0012-history`) | only `secret` and `personal_data`; the second press; text blanked and nothing of it readable; tombstone, erase event, erase-list row and audit row; a source reference and an unknown row refused; the function is granted to `af_api` alone; the list re-applies on a restore |
+| `history-erase-restore` (`restore-erase`) | a restore from a backup older than an erasure leaves the text blank with its tombstone, with the live stack and with only a newer backup beside it; a list that cannot be read or applied fails the restore and removes the new project; the restore check applies the same list |
+| `registry-audit-secret-scan` (`secret-scan-writers`) | the audit and every registry writer refuse a secret in text, json, array and key, write nothing, and the API answers `422 secret_detected` |
 | `history-read-route` (`history-api`) | the roles of each route, the initiator taken from the token, every chronicle entry marked as opinion, one cursor per space |
 | `history-isolation` (`history-guard`, `m0012-history`) | no registry search table holds history text; the registry, rights, control, relay and workflow code never import the history |
 
-Not built here: the counter of rows and bytes per space is the repository's `counters()` and has no route yet; the shared
-scan is not yet called by the registry and audit writers; the restore command does not yet call the erase list.
+Not built here: the counter of rows and bytes per space is the repository's `counters()` and has no route yet.
 
 ## Phase
 

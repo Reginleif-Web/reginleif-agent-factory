@@ -26189,7 +26189,8 @@
             "description": "Error",
             "x-error-codes": [
               "validation_failed",
-              "registry_scope_required"
+              "registry_scope_required",
+              "secret_detected"
             ],
             "content": {
               "application/problem+json": {
@@ -26935,7 +26936,8 @@
           "422": {
             "description": "Error",
             "x-error-codes": [
-              "validation_failed"
+              "validation_failed",
+              "secret_detected"
             ],
             "content": {
               "application/problem+json": {
@@ -29251,7 +29253,8 @@
             "x-error-codes": [
               "validation_failed",
               "registry_scope_required",
-              "evidence_missing"
+              "evidence_missing",
+              "secret_detected"
             ],
             "content": {
               "application/problem+json": {
@@ -32486,7 +32489,8 @@
             "x-error-codes": [
               "validation_failed",
               "registry_scope_required",
-              "evidence_missing"
+              "evidence_missing",
+              "secret_detected"
             ],
             "content": {
               "application/problem+json": {
@@ -32706,7 +32710,8 @@
           "422": {
             "description": "Error",
             "x-error-codes": [
-              "validation_failed"
+              "validation_failed",
+              "secret_detected"
             ],
             "content": {
               "application/problem+json": {
@@ -33358,7 +33363,8 @@
           "422": {
             "description": "Error",
             "x-error-codes": [
-              "validation_failed"
+              "validation_failed",
+              "secret_detected"
             ],
             "content": {
               "application/problem+json": {
@@ -34877,7 +34883,8 @@
           "422": {
             "description": "Error",
             "x-error-codes": [
-              "validation_failed"
+              "validation_failed",
+              "secret_detected"
             ],
             "content": {
               "application/problem+json": {

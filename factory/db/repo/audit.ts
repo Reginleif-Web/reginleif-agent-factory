@@ -1,6 +1,9 @@
 import { and, asc, eq, gt, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { refuseSecrets } from "../../lib/secret-scan.ts";
 import { auditLog } from "../schema/audit-log.ts";
+
+export const AUDIT_FREE_TEXT = ["details"] as const;
 
 type AuditInsert = typeof auditLog.$inferInsert;
 type AuditRow = typeof auditLog.$inferSelect;
@@ -15,9 +18,14 @@ export const principalOf = (identity: { id: string; role: string | null } | null
 export interface AuditFilter { actorId?: string; action?: string; targetId?: string; limit?: number; after?: { commitXid: string; seq: bigint }; below: string }
 
 export const auditRepo = (db: PostgresJsDatabase<any>) => ({
-	append: async ({ principal, ...input }: AuditInput): Promise<AuditRow> => (await db.insert(auditLog).values({
-		...input, tokenId: principal?.kind === "token" ? principal.id : null, deviceSessionId: principal?.kind === "device_session" ? principal.id : null,
-	}).returning())[0]!,
+	// history.md rule (b): the audit takes the same secret scan as the history. `details` is the only free text of a row (the other
+	// columns are ids, enumerations and a hash); a secret in it refuses the write whole.
+	append: async ({ principal, ...input }: AuditInput): Promise<AuditRow> => {
+		refuseSecrets(input, AUDIT_FREE_TEXT);
+		return (await db.insert(auditLog).values({
+			...input, tokenId: principal?.kind === "token" ? principal.id : null, deviceSessionId: principal?.kind === "device_session" ? principal.id : null,
+		}).returning())[0]!;
+	},
 	// xids are cluster-wide: an open transaction in another database holds this value down, so it is read per call, not fixed.
 	snapshotXmin: async (): Promise<string> => (await db.execute<{ xmin: string }>(sql`SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS xmin`))[0]!.xmin,
 	list: async ({ actorId, action, targetId, limit, after, below }: AuditFilter): Promise<AuditRow[]> => {

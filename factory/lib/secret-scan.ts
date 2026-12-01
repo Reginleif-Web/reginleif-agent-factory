@@ -1,7 +1,7 @@
 // The secret scan of history.md rule (b): the one list of patterns that every writer of free text in the factory database
-// uses (the history and the chronicle now; the registry and the audit are named by the same sentence of history.md and
-// take this function when their own write paths are touched). A hit refuses the write; the answer names the pattern, never
-// the matched text, so a refusal cannot leak what it refused.
+// uses: the history and the chronicle (history/service.ts), the registry and the audit (their repositories, through
+// refuseSecrets). A hit refuses the write; the answer names the pattern, never the matched text, so a refusal cannot leak
+// what it refused.
 //
 // Honest limit (security.md T12): a secret that matches no pattern is not found. The emergency erase (history.md) exists for
 // the one that got through.
@@ -51,4 +51,44 @@ export const findSecret = (text: string): string | null => {
 	for (const { name, pattern } of KNOWN) if (pattern.test(text)) return name;
 	for (const match of text.matchAll(RANDOM_RUN)) if (looksRandom(match[0])) return "random_token";
 	return null;
+};
+
+// The same scan over a value of a text or json column: every string in it, object keys included (a key is free text too).
+// Numbers, booleans, null and dates hold no secret text.
+export const findSecretIn = (value: unknown): string | null => {
+	if (typeof value === "string") return findSecret(value);
+	if (Array.isArray(value)) {
+		for (const item of value) {
+			const found = findSecretIn(item);
+			if (found) return found;
+		}
+		return null;
+	}
+	if (typeof value === "object" && value !== null && !(value instanceof Date)) {
+		for (const [key, item] of Object.entries(value)) {
+			const found = findSecret(key) ?? findSecretIn(item);
+			if (found) return found;
+		}
+	}
+	return null;
+};
+
+// history.md rule (b): "The same scan and the same list of patterns serve the registry and the audit." The write layer of those
+// two (db/repo/registry.ts, db/repo/audit.ts) calls this before it writes: a hit refuses the write whole, and the error names
+// the pattern, never the text. The API answers it with 422 `secret_detected`, as it does for the history.
+export class SecretRefusedError extends Error {
+	readonly pattern: string;
+	constructor(pattern: string) {
+		super(`The text matches the secret pattern ${pattern}`);
+		this.name = "SecretRefusedError";
+		this.pattern = pattern;
+	}
+}
+
+// The listed fields of `input` are the free text of the write; a field that is not in the object is not scanned.
+export const refuseSecrets = (input: object, fields: readonly string[]): void => {
+	for (const field of fields) {
+		const found = findSecretIn((input as Record<string, unknown>)[field]);
+		if (found) throw new SecretRefusedError(found);
+	}
 };

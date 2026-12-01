@@ -18,16 +18,17 @@ const ROLES = ["af_migrator", "af_api", "af_control", "af_backup", "af_reader"] 
 
 // What each account tries; the answer of each statement is "ok:<output>" or "denied", so two servers can be compared.
 const PROBES: Record<(typeof ROLES)[number], string[]> = {
-	af_migrator: ["SELECT count(*) FROM parent;", "CREATE TABLE probe_m (id int); DROP TABLE probe_m;", "SELECT count(*) FROM pg_extension WHERE extname = 'vector';"],
-	af_api: ["SELECT count(*) FROM parent;", "INSERT INTO parent VALUES (900, 'api'); DELETE FROM parent WHERE id = 900;", "SELECT count(*) FROM child;", "CREATE TABLE probe_a (id int);"],
-	af_control: ["SELECT count(*) FROM child;", "SELECT count(*) FROM parent;", "UPDATE child SET parent_id = parent_id WHERE id = 1;"],
-	af_backup: ["SELECT count(*) FROM parent;", "SELECT count(*) FROM items;", "INSERT INTO parent VALUES (901, 'x');"],
-	af_reader: ["SELECT count(*) FROM parent;", "SELECT count(*) FROM child;", "SET default_transaction_read_only = off; INSERT INTO parent VALUES (902, 'x');"],
+	af_migrator: ["SELECT count(*) FROM parent WHERE id < 900;", "CREATE TABLE probe_m (id int); DROP TABLE probe_m;", "SELECT count(*) FROM pg_extension WHERE extname = 'vector';"],
+	af_api: ["SELECT count(*) FROM parent WHERE id < 900;", "INSERT INTO parent VALUES (900, 'api'); DELETE FROM parent WHERE id = 900;", "SELECT count(*) FROM child;", "CREATE TABLE probe_a (id int);"],
+	af_control: ["SELECT count(*) FROM child;", "SELECT count(*) FROM parent WHERE id < 900;", "UPDATE child SET parent_id = parent_id WHERE id = 1;"],
+	af_backup: ["SELECT count(*) FROM parent WHERE id < 900;", "SELECT count(*) FROM items;", "INSERT INTO parent VALUES (901, 'x');"],
+	af_reader: ["SELECT count(*) FROM parent WHERE id < 900;", "SELECT count(*) FROM child;", "SET default_transaction_read_only = off; INSERT INTO parent VALUES (902, 'x');"],
 };
 
 const behaviour = async (container: string): Promise<Record<string, string[]>> => {
 	// The accounts are probed side by side (each account's statements stay in order): the probes of different accounts touch
-	// different rows (ids 900, 901, 902) or only read, so they do not depend on each other.
+	// different rows (ids 900, 901, 902) or only read; a count of `parent` leaves those ids out, because the insert of id 900 by
+	// af_api is visible to a count that runs between its INSERT and its DELETE (a race that showed 31 instead of 30).
 	const perRole = await Promise.all(
 		ROLES.map(async (role) => {
 			const answers: string[] = [];

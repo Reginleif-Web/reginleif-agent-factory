@@ -897,6 +897,10 @@ a backup of a migrated database is proven table by table. A backup with a `tempo
 each Temporal database: its dump and checksum by content, the restore into the scratch server's empty Temporal
 databases (as `af_temporal`, with the owner of every object checked), and the row counts.
 
+The check applies the newest emergency-erase list to the restored database, with the same function as `restore.ts`, and fails
+when a listed row stays readable or a manifest beside the one checked carries a list that cannot be read (`recovery.md`,
+"Erased text and a restore"); it asks no live stack.
+
 The check does not prove artifact checksums (a backup holds no artifact files yet, see `database.md`) and does not run
 the reconciliation with Temporal (it needs a running Temporal server; it is an operator step in `recovery.md`).
 

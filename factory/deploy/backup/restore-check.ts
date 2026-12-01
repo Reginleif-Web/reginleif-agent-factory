@@ -26,8 +26,9 @@ import { applyTemporalSql } from "../bootstrap-temporal.ts";
 import { TEMPORAL_DATABASES, TEMPORAL_ROLE } from "../init-postconditions.ts";
 import { migrate } from "../../db/migrate.ts";
 import { MANIFEST_FORMAT, streamDump, type DumpFile, type Manifest } from "./backup.ts";
-import { DATABASE, FOREIGN_KEYS_SQL, ROW_COUNTS_SQL, execArgs, freePort, newRunId, psql, removeOwned, runChecked, startStack, type ForeignKey } from "../lib.ts";
+import { DATABASE, FOREIGN_KEYS_SQL, ROW_COUNTS_SQL, execArgs, findContainer, freePort, newRunId, psql, removeOwned, runChecked, startStack, type ForeignKey } from "../lib.ts";
 import { OwnedDir } from "../owned.ts";
+import { ERASE_LIST_JSON_SQL, ERASE_LIST_PRESENT_SQL, HISTORY_PRESENT_SQL, blankErasuresSql, mergeErasures, parseListedErasures, unblankedErasuresSql, type ListedErasure } from "../../history/erase-list.ts";
 
 // The names a finished backup has (backup.ts): <stamp>-<8 hex>. Only the final manifest counts; a `.partial` is not one.
 export const MANIFEST_NAME = /^af-\d{8}T\d{6}Z-[0-9a-f]{8}\.manifest\.json$/;
@@ -119,10 +120,17 @@ export const manifestProblems = (value: unknown): string[] => {
 			});
 		}
 	}
+	if (value.eraseList !== undefined) {
+		try {
+			parseListedErasures(value.eraseList);
+		} catch (error) {
+			problems.push(error instanceof Error ? error.message : String(error));
+		}
+	}
 	return problems;
 };
 
-const dumpProblems = (label: string, dump: unknown, namePattern: RegExp, nameText: string): string[] => {
+const dumpProblems =(label: string, dump: unknown, namePattern: RegExp, nameText: string): string[] => {
 	if (!isObject(dump)) return [`${label} is missing`];
 	const problems: string[] = [];
 	if (typeof dump.file !== "string" || !namePattern.test(dump.file)) problems.push(`${label}.file is not an ${nameText} file name`);
@@ -293,6 +301,103 @@ export const restoreTemporalDumps = async (container: string, dumps: readonly Te
 	return "";
 };
 
+// ---- The emergency-erase list (history.md "Emergency erase" and "Restore") ----
+//
+// Text the owner erased must not become readable again by any path that writes history rows back from outside the live database.
+// Those paths are the restore command and the restore check; both finish through completeRestore below, which cannot return without
+// the newest erasure list applied. The newest list is the union of three sources (the list only grows: the erasure function appends,
+// nothing deletes), so the union is the newest list:
+//   1. the list inside the dump being restored (read from the restored database itself),
+//   2. the list that every finished backup of the same directory carries in its manifest (`eraseList`): a restore of an old backup
+//      is blanked by the lists of the newer backups beside it,
+//   3. the list of the live database being replaced, read when its stack is reachable (an erasure made after the newest backup
+//      exists nowhere else).
+// What no source holds cannot be applied: an erasure made after the newest backup, with the live database lost, is not known to any
+// backup (docs/agent-factory/recovery.md says so and tells the owner to take a backup right after an erasure).
+
+export interface LiveSource {
+	readonly project: string;
+	// true: a live stack that cannot be read stops the restore; false: it is a note in the result.
+	readonly required: boolean;
+}
+
+export interface ErasureSources {
+	readonly entries: readonly ListedErasure[];
+	// A source that exists but cannot be read: the restore must stop (a list that cannot be read is never "empty").
+	readonly problems: readonly string[];
+	readonly notes: readonly string[];
+}
+
+const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+export const collectErasures = async (manifestPath: string, live?: LiveSource): Promise<ErasureSources> => {
+	const lists: ListedErasure[][] = [];
+	const problems: string[] = [];
+	const notes: string[] = [];
+	const directory = dirname(resolve(manifestPath));
+	for (const name of (await readdir(directory)).filter((entry) => MANIFEST_NAME.test(entry)).sort()) {
+		try {
+			const manifest = JSON.parse(await readFile(join(directory, name), "utf8")) as { eraseList?: unknown };
+			if (manifest.eraseList !== undefined) lists.push(parseListedErasures(manifest.eraseList));
+		} catch (error) {
+			problems.push(`the erasure list of ${name} cannot be read (${reason(error)}); a restore does not run without the newest erasure list: repair or move that backup`);
+		}
+	}
+	if (live) {
+		let container: string | undefined;
+		try {
+			container = await findContainer(live.project);
+		} catch (error) {
+			if (live.required) problems.push(`the erasure list of the live database cannot be read: ${reason(error)}`);
+			else notes.push(`the erasure list of the live database ${live.project} was not read (${reason(error)}): an erasure made after the newest backup in the directory is not applied`);
+		}
+		if (container) {
+			try {
+				if ((await psql(container, "af_backup", ERASE_LIST_PRESENT_SQL)) === "t") lists.push(parseListedErasures(JSON.parse(await psql(container, "af_backup", ERASE_LIST_JSON_SQL))));
+			} catch (error) {
+				problems.push(`the erasure list of the live database ${live.project} cannot be read: ${reason(error)}`);
+			}
+		}
+	}
+	return { entries: mergeErasures(...lists), problems, notes };
+};
+
+// Blanks again, in the restored database, every row of the union of `entries` and the restored database's own list, and proves it:
+// no listed row may stay readable. Returns the problems (empty: applied and proven). A server older than the history tables
+// holds no history text, so there is nothing to blank.
+export const applyErasures = async (container: string, entries: readonly ListedErasure[]): Promise<string[]> => {
+	try {
+		if ((await psql(container, "af_bootstrap", HISTORY_PRESENT_SQL)) !== "t") return [];
+		const own = (await psql(container, "af_bootstrap", ERASE_LIST_PRESENT_SQL)) === "t" ? parseListedErasures(JSON.parse(await psql(container, "af_bootstrap", ERASE_LIST_JSON_SQL))) : [];
+		const all = mergeErasures(entries, own);
+		if (all.length === 0) return [];
+		await psql(container, "af_bootstrap", blankErasuresSql(all));
+		const readable = await psql(container, "af_bootstrap", unblankedErasuresSql(all));
+		return readable === "0" ? [] : [`the erasure list was applied but ${readable} listed rows are still readable`];
+	} catch (error) {
+		return [`the erasure list could not be applied: ${reason(error)}`];
+	}
+};
+
+// The one pipeline that writes a backup back into an empty server, shared by the restore command and the restore check: the dump,
+// the Temporal dumps, the database-level rights, the comparison with the manifest, and then the newest erasure list. It resolves
+// with the problems and cannot report success without the list applied and proven (the list comes in `erasures`, a value
+// collectErasures made; one that holds a problem stops the restore here too). The comparison runs before the list: applying it adds
+// list rows the backup did not have, so the row counts are only comparable before.
+export const completeRestore = async (container: string, verified: VerifiedBackup, erasures: ErasureSources, hooks: RestoreDumpHooks = {}): Promise<{ problems: string[]; loaded: boolean }> => {
+	if (erasures.problems.length > 0) return { problems: [...erasures.problems], loaded: false };
+	const restoreError = await restoreDump(container, verified.dumpPath, verified.manifest.dump, hooks);
+	if (restoreError) return { problems: [restoreError], loaded: false };
+	// The Temporal databases the backup holds go into the empty ones the new server's init made (owned by af_temporal), restored as af_temporal.
+	const temporalError = await restoreTemporalDumps(container, verified.temporalDumps, hooks);
+	if (temporalError) return { problems: [temporalError], loaded: false };
+	await applyDatabaseGrants(container);
+	// `loaded`: the database holds the backup, so the caller may go on with what needs it (the restore check migrates it).
+	const problems = await compareRestored(container, verified.manifest);
+	problems.push(...(await applyErasures(container, erasures.entries)));
+	return { problems, loaded: true };
+};
+
 const keyOf = (fk: ForeignKey): string => `${fk.table}|${fk.name}|${fk.definition}`;
 
 // Row counts of one database against the manifest's; `label` prefixes each problem ("" for the application database).
@@ -417,19 +522,18 @@ export const restoreCheck = async (options: RestoreCheckOptions): Promise<Restor
 		if (/^manifest (missing|is )/.test(message) || message.startsWith("dump file missing")) throw error;
 		return { ok: false, problems: message.split("; ") };
 	}
-	const { manifest, dumpPath, temporalDumps } = verified;
+	// The same newest erasure list as the real restore applies (the lists of the backups beside this one; no live stack is asked: the
+	// check proves the backup, and a scratch server is not the place that replaces a live database).
+	const erasures = await collectErasures(options.manifestPath);
+	if (erasures.problems.length > 0) return { ok: false, problems: [...erasures.problems] };
 
 	// A server the caller passes in is theirs to close; otherwise this check starts its own and removes it.
 	let own: ScratchServer | undefined;
 	try {
 		const scratch = options.scratch ?? (own = await startScratch(options.prefix ?? "af-restore-check", options.composeFiles ?? []));
 		await scratch.prepare();
-		const restoreError = await restoreDump(scratch.container, dumpPath, manifest.dump, options.hooks);
-		if (restoreError) return { ok: false, problems: [restoreError] };
-		const temporalError = await restoreTemporalDumps(scratch.container, temporalDumps, options.hooks);
-		if (temporalError) return { ok: false, problems: [temporalError] };
-		await applyDatabaseGrants(scratch.container);
-		const problems = await compareRestored(scratch.container, manifest);
+		const { problems, loaded } = await completeRestore(scratch.container, verified, erasures, options.hooks);
+		if (!loaded) return { ok: false, problems };
 		// The migrations to head, as the live system runs them (db/migrate.ts as af_migrator over TCP): a restored history that
 		// does not match the migration files on disk (a changed, missing or out of order migration) fails here, and what the
 		// backup was missing is applied and listed. Run after the comparison: it changes the restored data.
