@@ -20,6 +20,7 @@ import { stateQuery } from "../workflows/task.ts";
 import type { HandledOutcome, TaskState, UpdateKind } from "../workflows/task-state.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
+import { settleWithin } from "./temporal/settle.ts";
 import { controlBundle, sendUpdate } from "./temporal/task-stub.ts";
 
 const benchPromise = createDatabaseBench(import.meta.url);
@@ -58,13 +59,15 @@ const controlActivities = (outage: Outage) => {
 	return { ...real, RecordDecisionOutcome, PersistTaskEvent };
 };
 
+/**
+ * The longest operation here is a decision waiting out five failed outcome writes: a 7 s pace (the timeout settings of `before`) backed
+ * off 1, 2, 4, 8, 16 paces; twice that is the bound, so a work that never settles fails instead of hanging.
+ */
+const SETTLE_BUDGET_MS = 2 * 7_000 * (1 + 2 + 4 + 8 + 16);
+
 /** Awaits `work` while the fake clock moves: the workflow's pace timers pass without wall-clock time, and a failing `work` is returned, not thrown. */
-const settled = async <T>(work: Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> => {
-	let done = false;
-	const watched = work.then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, error })).finally(() => { done = true; });
-	while (!done) await env.sleep(1_100);
-	return watched;
-};
+const settled = <T>(work: Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> =>
+	settleWithin(env, work, { budgetMs: SETTLE_BUDGET_MS, stepMs: 1_100, label: "the decision" });
 
 const taskRow = async (taskId: string) => (await migratorClient<{ status: string; current_revision: number }[]>`SELECT status, current_revision FROM tasks WHERE id = ${taskId}`)[0]!;
 const decisionState = async (decisionId: string) => (await migratorClient<{ delivery_state: string }[]>`SELECT delivery_state FROM task_decisions WHERE id = ${decisionId}`)[0]!.delivery_state;

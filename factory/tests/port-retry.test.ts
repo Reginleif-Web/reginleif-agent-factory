@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { PORT_ATTEMPTS, upOnFreePort, type PortHolder } from "./port-retry.ts";
+import { PORT_ATTEMPTS, upOnFreePort, type PortHolder } from "../deploy/port-retry.ts";
 
 const TAKEN = "Error response from daemon: failed to set up container networking: driver failed programming external connectivity on endpoint x: failed to bind host port for 127.0.0.1:59464:172.28.0.2:5432/tcp: address already in use";
 
@@ -35,6 +35,22 @@ describe("upOnFreePort", () => {
 		assert.deepEqual(used, [1000, 2000, 2001]);
 		assert.deepEqual(log, ["clear 0123456789ab", "clear 0123456789ab"]);
 		assert.equal(holder.port, 2001);
+	});
+
+	it("picks every holder of the stack again, so a second published port is not left on the taken one", async () => {
+		const { log, holder, deps } = setup();
+		const second: PortHolder = { port: 1500, runId: "0123456789ab" };
+		const used: number[][] = [];
+		await upOnFreePort(
+			[holder, second],
+			async () => {
+				used.push([holder.port, second.port]);
+				if (used.length < 2) throw new Error(TAKEN);
+			},
+			deps,
+		);
+		assert.deepEqual(used, [[1000, 1500], [2000, 2001]]);
+		assert.deepEqual(log, ["clear 0123456789ab"]);
 	});
 
 	it("does not retry a failure that is not about the port", async () => {

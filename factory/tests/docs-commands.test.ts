@@ -10,7 +10,8 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
-import { freePort, runChecked, stackArgs, stackEnv } from "../deploy/lib.ts";
+import { runChecked, stackArgs, stackEnv } from "../deploy/lib.ts";
+import { ANY_PORT } from "../deploy/port-retry.ts";
 import { adaptCommand, commandsOf, docText, docUrl, gateDefinition, importClosure, outsideQuotes, proofDefinition, restrictDir, runPs, scriptsOfDocs } from "./doc-lib.ts";
 import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { Cleanups, newSecretsDir, trackedProject } from "./helpers.ts";
@@ -184,7 +185,7 @@ describe("docs: commands", () => {
 		try {
 			const { project, runId } = trackedProject(cleanups);
 			const secretsDir = await newSecretsDir(cleanups);
-			const port = await freePort();
+			const port = ANY_PORT; // the stack is only created, and nothing connects to its port
 			const options = { project, runId, secretsDir, port, composeFiles: TEST_COMPOSE_FILES };
 			await runChecked("docker", stackArgs(options, "create", "postgres"), { env: stackEnv(options) });
 			await runContainer(runId, "--rm", "-v", `${project}_pgdata:/d`, "-e", "S=sentinel-of-the-copy", "alpine", "sh", "-c", "echo $S > /d/SENTINEL");

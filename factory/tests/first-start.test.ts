@@ -15,7 +15,8 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { findContainer, freePort, ownedComposeArgs, ownedResources, run, runChecked, stackEnv, waitHealthy } from "../deploy/lib.ts";
+import { ANY_PORT } from "../deploy/port-retry.ts";
+import { findContainer, ownedComposeArgs, ownedResources, run, runChecked, stackEnv, waitHealthy } from "../deploy/lib.ts";
 import { SECRET_NAMES } from "../deploy/setup-secrets.ts";
 import { Cleanups, newSecretsDir, trackedProject } from "./helpers.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
@@ -100,7 +101,7 @@ describe("first start", () => {
 		cleanups.add(() => disposeScratch(scratchDir));
 		const scratch = scratchDir.path;
 		const secretsDir = await newSecretsDir(cleanups);
-		const port = await freePort();
+		const port = ANY_PORT; // docker binds a free port when the container starts; the test never connects to it
 		const { project, runId } = trackedProject(cleanups);
 		const env = stackEnv({ project, secretsDir, port, runId });
 

@@ -5,7 +5,8 @@
 // proof on an earlier line would not stop the command after it.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { freePort, runChecked, stackArgs, stackEnv } from "../deploy/lib.ts";
+import { runChecked, stackArgs, stackEnv } from "../deploy/lib.ts";
+import { ANY_PORT } from "../deploy/port-retry.ts";
 import type { OwnedDir } from "../deploy/owned.ts";
 import { adaptCommand, commandsOf, docText, gateDefinition, isMountSite, proofBefore, proofDefinition, projectOfSite, restrictDir, runPs } from "./doc-lib.ts";
 import { TEST_COMPOSE_FILES } from "./compose-files.ts";
@@ -87,7 +88,7 @@ describe("volume identity: the doc proves the data volume before it acts on it",
 		try {
 			const { project, runId } = trackedProject(cleanups);
 			const secretsDir = await newSecretsDir(cleanups);
-			const port = await freePort();
+			const port = ANY_PORT; // nothing connects to the port
 			const absent = await runPs([`& $proveVolume '${project}'`], { prelude: [definition] });
 			assert.equal(absent.code, 0, absent.stderr);
 
@@ -129,7 +130,7 @@ describe("volume identity: the doc proves the data volume before it acts on it",
 				try {
 					const { project, runId } = trackedProject(cleanups);
 					const secretsDir = await newSecretsDir(cleanups);
-					const port = await freePort();
+					const port = ANY_PORT; // nothing connects to the port
 					cleanups.add(() => disposeScratch(work));
 					work = await makeScratch("af-volid-");
 					// Protected, so that a gate on the same line passes and only the volume proof can stop the line.

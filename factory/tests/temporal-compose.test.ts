@@ -15,7 +15,8 @@ import net from "node:net";
 import { after, before, describe, it } from "node:test";
 import { Client, Connection } from "@temporalio/client";
 import { bundleWorkflowCode, NativeConnection, Worker, type WorkflowBundle } from "@temporalio/worker";
-import { freePort, realClock, run, runChecked, stackArgs, stackEnv, waitHealthy } from "../deploy/lib.ts";
+import { claimPort, upOnFreePort, type PortHolder } from "../deploy/port-retry.ts";
+import { realClock, run, runChecked, stackArgs, stackEnv, waitHealthy } from "../deploy/lib.ts";
 import { Cleanups, newBenchStackInfo } from "./helpers.ts";
 import { workflowsPathOf } from "./temporal/bench.ts";
 import { echoActivities } from "./temporal/echo-activities.ts";
@@ -114,13 +115,20 @@ describe("temporal compose services", { concurrency: false }, () => {
 
 	before(async () => {
 		info = await newBenchStackInfo(cleanups);
-		temporalPort = await freePort();
-		address = `127.0.0.1:${temporalPort}`;
-		env = { ...stackEnv(info), AF_TEMPORAL_PORT: String(temporalPort) };
+		const temporal: PortHolder = { port: await claimPort(), runId: info.runId };
+		const setEnv = (): void => {
+			env = { ...stackEnv(info), AF_TEMPORAL_PORT: String(temporal.port) };
+		};
+		setEnv();
 		bundle = await bundleWorkflowCode({ workflowsPath: workflowsPathOf(new URL("./temporal/echo-workflow.ts", import.meta.url).href) });
 		secret = (await readFile(join(info.secretsDir, "af_temporal"), "utf8")).trim();
 		try {
-			await cleanups.track(composeChecked("up", "-d", "temporal"));
+			await upOnFreePort([info, temporal], () => {
+				setEnv();
+				return cleanups.track(composeChecked("up", "-d", "temporal"));
+			});
+			temporalPort = temporal.port;
+			address = `127.0.0.1:${temporalPort}`;
 		} catch (error) {
 			// A failed schema step explains itself in its own log; the compose error only names the exit code.
 			const log = await compose("logs", "--no-color", "temporal-setup", "temporal");

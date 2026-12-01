@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { backup, type BackupResult } from "../deploy/backup/backup.ts";
 import { restore } from "../deploy/backup/restore.ts";
-import { freePort, findContainer, psql, PsqlSession, tryPsql } from "../deploy/lib.ts";
+import { findContainer, psql, PsqlSession, tryPsql } from "../deploy/lib.ts";
 import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { Cleanups, createTestStack, leftovers, trackedProject, type TestStack } from "./helpers.ts";
 import { createNetwork } from "./owned-docker.ts";
@@ -22,7 +22,6 @@ describe("recovery into a new project", () => {
 	let before_: Record<string, string[]>;
 	let newRun = "";
 	let newProject = "";
-	let newPort = 0;
 	const cleanups = new Cleanups();
 
 	before(async () => {
@@ -47,7 +46,6 @@ describe("recovery into a new project", () => {
 		before_ = await behaviour(c);
 		backupResult = await backup({ project: old.project, target: join(work, "backups") });
 		// The new project is registered for removal before it exists (its name only; removal of nothing is a no-op).
-		newPort = await freePort();
 		({ runId: newRun } = trackedProject(cleanups));
 	});
 	after(async () => {
@@ -100,7 +98,7 @@ describe("recovery into a new project", () => {
 	});
 
 	it("restores into a new project, verified, and every account behaves as before", async () => {
-		const result = await restore({ manifestPath: backupResult.manifestPath, secretsDir: old.secretsDir, port: newPort, runId: newRun, composeFiles: TEST_COMPOSE_FILES });
+		const result = await restore({ manifestPath: backupResult.manifestPath, secretsDir: old.secretsDir, runId: newRun, composeFiles: TEST_COMPOSE_FILES });
 		assert.deepEqual(result.problems, []);
 		assert.equal(result.ok, true);
 		// The name is generated from the run id; nobody can point the command at an existing project.

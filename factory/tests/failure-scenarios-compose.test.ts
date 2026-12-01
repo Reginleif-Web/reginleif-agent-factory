@@ -23,7 +23,8 @@ import { createOutboxRelay, type RelayRepo } from "../control/outbox-relay.ts";
 import { CONTROL_QUEUE, createWorkflowClient, taskWorkflowId } from "../control/workflow-client.ts";
 import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
-import { freePort, realClock, runChecked, stackArgs, stackEnv, waitHealthy, findContainer } from "../deploy/lib.ts";
+import { claimPort, upOnFreePort, type PortHolder } from "../deploy/port-retry.ts";
+import { realClock, runChecked, stackArgs, stackEnv, waitHealthy, findContainer } from "../deploy/lib.ts";
 import { stateQuery } from "../workflows/task.ts";
 import { stableId } from "../workflows/stable-id.ts";
 import type { TaskState } from "../workflows/task-state.ts";
@@ -302,15 +303,14 @@ describe("failure scenarios on the real stack", { concurrency: false }, () => {
 
 	before(async () => {
 		info = await newBenchStackInfo(cleanups);
-		const port = await freePort();
-		const address = `127.0.0.1:${port}`;
-		serverAddress = address;
-		const env = { ...stackEnv(info), AF_TEMPORAL_PORT: String(port) };
+		const temporal: PortHolder = { port: await claimPort(), runId: info.runId };
 		try {
-			await cleanups.track(runChecked("docker", stackArgs(info, "up", "-d", "temporal"), { env }));
+			await upOnFreePort([info, temporal], () => cleanups.track(runChecked("docker", stackArgs(info, "up", "-d", "temporal"), { env: { ...stackEnv(info), AF_TEMPORAL_PORT: String(temporal.port) } })));
 		} catch (error) {
 			throw new Error(`the Temporal stack did not start: ${(error as Error).message}`);
 		}
+		const address = `127.0.0.1:${temporal.port}`;
+		serverAddress = address;
 		const server = (await runChecked("docker", ["ps", "-q", "--filter", `label=com.docker.compose.project=${info.project}`, "--filter", "label=com.docker.compose.service=temporal"])).split(/\s+/).filter(Boolean);
 		assert.equal(server.length, 1, "one temporal container expected");
 		temporalContainer = server[0] as string;
