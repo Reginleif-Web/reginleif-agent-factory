@@ -1,6 +1,7 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { Repo } from "../../db/repo/index.ts";
 import { routingReadRepo } from "../../db/repo/routing-reads.ts";
+import { AskChiefEngineer, type AskChiefEngineerInput, type AskChiefEngineerWiring } from "./chief-engineer.ts";
 import { MachineLiveness, type MachineLivenessInput } from "./machine-liveness.ts";
 import { LoadSettings } from "./load-settings.ts";
 import { NotifyUser, type NotifyUserInput } from "./notify-user.ts";
@@ -26,7 +27,7 @@ export { DecisionNotFoundError, isRefusalCode, refusalCodes, TASK_CLOSED, type R
 // The local activities bound to a repo and a database (connected as af_control), keyed by their ActivityCatalog names. Each
 // takes one argument, as Temporal passes it. Timeouts come from the settings `act.<Name>.*` through the ActivityCatalog.
 // NotifyUser takes the time here, outside the workflow: the workflow code has no clock it may pass on.
-export const createControlActivities = (repo: Repo, db: PostgresJsDatabase<any>) => ({
+export const createControlActivities = (repo: Repo, db: PostgresJsDatabase<any>, chiefEngineer?: AskChiefEngineerWiring) => ({
 	ReadDecision: (input: ReadDecisionInput) => ReadDecision(repo, input),
 	RecordDecisionOutcome: (input: RecordDecisionOutcomeInput) => RecordDecisionOutcome(repo, input),
 	PersistTaskEvent: (event: PersistTaskEventInput) => PersistTaskEvent(repo.taskEvents, event),
@@ -51,6 +52,9 @@ export const createControlActivities = (repo: Repo, db: PostgresJsDatabase<any>)
 	// The planner run's decomposition proposals (temporal.md "Planning"): children inside the limits, the rest left open. The
 	// outcomes are JSON-plain (strings, booleans, null).
 	CreateChildTasks: (input: CreateChildTasksInput) => CreateChildTasks(db, input),
+	// The chief engineer's answer to a right request, one bounded step per call (D28). Without the wiring (no adapter in this process)
+	// the engineer is unavailable: the request waits and nobody is told.
+	AskChiefEngineer: (input: AskChiefEngineerInput) => AskChiefEngineer(repo, db, chiefEngineer, input, new Date()),
 });
 
 export type ControlActivities = ReturnType<typeof createControlActivities>;

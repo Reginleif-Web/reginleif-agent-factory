@@ -40,6 +40,8 @@ export const ACTIVITIES = {
 	AskQuestionGate: local(),
 	ChooseBlockHandler: local(["S"]),
 	CaptureRegulationVersion: local(),
+	// Package 7 (phase 4): one bounded step of the chief engineer's answer to a right request (governance.md "The chief engineer").
+	AskChiefEngineer: local(),
 	PrepareWorkspace: machine(["S", "Q", "C"]),
 	InspectWorkspace: machine(["S", "Q"]),
 	StartAgentExecution: machine(["S", "Q", "C"]),
