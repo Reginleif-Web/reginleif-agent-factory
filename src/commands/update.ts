@@ -16,6 +16,7 @@ import type { LockOwner } from "../lock.js";
 import type { Messages } from "../messages.js";
 import type { RuntimePorts } from "../ports.js";
 
+import { isAlwaysOn } from "../feature.js";
 import { appendEvent, trimEvents } from "../events.js";
 import { loadFeatures } from "../feature-graph.js";
 import { messagesFor } from "../messages.js";
@@ -60,7 +61,7 @@ export const updateRig = async (
 	const done = (outcome: UpdateOutcome): ApiResult<UpdateData> => apiOk({ mode, outcome });
 	const finished = (result: Result<UpdateOutcome>): ApiResult<UpdateData> => result.ok ? done(result.value) : apiFail(UPDATE_ERROR_FAILED, result.error);
 	const operation = async (): Promise<Result<UpdateOutcome>> => {
-		const state = await readRigStateFile(runtime.fs, runtime.home, messagesFor(runtime.language));
+		const state = await readRigStateFile(runtime.fs, runtime.dataRoot, messagesFor(runtime.language));
 		if (!state.ok) return state;
 		const environmentFailures: Pair[] = [];
 		const ports = makeUpdatePorts(runtime, state.value.paths, pendingOnly, writeProgress, environmentFailures);
@@ -72,7 +73,7 @@ export const updateRig = async (
 		if (pendingOnly) return ok("checked");
 		const trimmed = await trimEvents({
 			fs: runtime.fs,
-			home: runtime.home,
+			dataRoot: runtime.dataRoot,
 			now: () => runtime.clock.nowText(),
 			createId: () => runtime.ids.next(),
 			messages: messagesFor(runtime.language),
@@ -125,7 +126,7 @@ const reportStepError = (runtime: RuntimePorts, message: string, writeLine: (lin
 
 const parentHoldsLock = async (runtime: RuntimePorts, parent: LockOwner): Promise<Result<void>> => {
 	const messages = messagesFor(runtime.language);
-	const lockPath = runtime.lock.lockPath ?? joinPath(runtime.home, ".agent-rig", "rig.lock");
+	const lockPath = runtime.lock.lockPath ?? joinPath(runtime.dataRoot, "rig.lock");
 	let owner: unknown;
 	try {
 		owner = JSON.parse(await runtime.fs.readText(lockPath));
@@ -153,7 +154,7 @@ const applyInstalledPrograms = async (
 	const features = await loadFeatures(runtime.fs, state.value.paths.repo, messagesFor(runtime.language));
 	if (!features.ok) return features;
 	const enabled = features.value
-		.filter((feature) => feature.name === "base" || state.value.features[feature.name] === true)
+		.filter((feature) => isAlwaysOn(feature) || state.value.features[feature.name] === true)
 		.map((feature) => feature.name);
 	// Programs that need no root are installed here, so a good update is not rolled back for a missing tool.
 	const programs = await installMissingPrograms(runtime, features.value, new Set(enabled), writeProgress);
@@ -195,7 +196,7 @@ const forgetBadPairs = async (runtime: RuntimePorts, pairs: readonly Pair[]): Pr
 	const state = await readState(runtime);
 	if (!state.ok) return state;
 	const badPairs = state.value.badPairs.filter((bad) => !pairs.some((pair) => pair.rig === bad.repo && pair.hub === bad.hub));
-	return writeRigStateFile(runtime.fs, runtime.home, { ...state.value, badPairs }, messagesFor(runtime.language));
+	return writeRigStateFile(runtime.fs, runtime.dataRoot, { ...state.value, badPairs }, messagesFor(runtime.language));
 };
 
 const makeUpdatePorts = (
@@ -337,7 +338,7 @@ const writeUpdateState = async (runtime: RuntimePorts, updateState: UpdateState)
 		pendingHubRestart: updateState.pending === null ? null : JSON.stringify(updateState.pending),
 		records,
 	};
-	return writeRigStateFile(runtime.fs, runtime.home, next, messagesFor(runtime.language));
+	return writeRigStateFile(runtime.fs, runtime.dataRoot, next, messagesFor(runtime.language));
 };
 
 const parseStoredUpdateState = (text: string | undefined, messages: Messages): Result<PersistedUpdateState | null> => {
@@ -369,8 +370,8 @@ const parsePending = (text: string | null, messages: Messages): Result<PendingRe
 
 const readHubSignals = async (runtime: RuntimePorts): Promise<Result<HubFiles>> => {
 	const [restartingText, readyText] = await Promise.all([
-		readOptional(runtime, pathJoin(runtime.home, ".agent-rig", HUB_RESTARTING_FILE)),
-		readOptional(runtime, pathJoin(runtime.home, ".agent-rig", HUB_READY_FILE)),
+		readOptional(runtime, pathJoin(runtime.dataRoot, HUB_RESTARTING_FILE)),
+		readOptional(runtime, pathJoin(runtime.dataRoot, HUB_READY_FILE)),
 	]);
 	if (!restartingText.ok) return restartingText;
 	if (!readyText.ok) return readyText;
@@ -383,7 +384,7 @@ const emitUpdateEvent = async (runtime: RuntimePorts, event: UpdateEvent): Promi
 	// The log is not read on this path: a crash after the append is settled by isDelivered on the next run.
 	const appended = await appendEvent({
 		fs: runtime.fs,
-		home: runtime.home,
+		dataRoot: runtime.dataRoot,
 		now: () => event.time,
 		messages: messagesFor(runtime.language),
 		createId: () => event.id,
@@ -393,7 +394,7 @@ const emitUpdateEvent = async (runtime: RuntimePorts, event: UpdateEvent): Promi
 
 // Called only by resolvePendingEvent after a crash, so the events file is read only on recovery.
 const isDelivered = async (runtime: RuntimePorts, eventId: string): Promise<Result<boolean>> => {
-	const text = await readOptional(runtime, pathJoin(runtime.home, ".agent-rig", EVENTS_FILE));
+	const text = await readOptional(runtime, pathJoin(runtime.dataRoot, EVENTS_FILE));
 	if (!text.ok) return text;
 	if (text.value === null) return ok(false);
 	return ok(text.value.split("\n").some((line) => isEventWithId(line, eventId)));
@@ -413,7 +414,7 @@ const isEventWithId = (line: string, eventId: string): boolean => {
 const currentHead = (runtime: RuntimePorts, repository: RepositoryName, paths: RigState["paths"]): Promise<Result<string>> => createRealGitAdapter(runtime.process, paths, messagesFor(runtime.language)).head(repository);
 
 const readState = async (runtime: RuntimePorts): Promise<Result<RigState>> => {
-	return readRigStateFile(runtime.fs, runtime.home, messagesFor(runtime.language));
+	return readRigStateFile(runtime.fs, runtime.dataRoot, messagesFor(runtime.language));
 };
 
 const readOptional = async (runtime: RuntimePorts, path: string): Promise<Result<string | null>> => {

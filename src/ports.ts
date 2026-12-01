@@ -65,6 +65,8 @@ export type RuntimePorts = {
 	stdin: { read(): Promise<string> };
 	lock: LockDependencies;
 	home: string;
+	// The data folder of this run: `<home>/.raf`, or the old `<home>/.agent-rig` while only that exists (see data-home.ts).
+	dataRoot: string;
 	currentDirectory: string;
 	resolvePath(...parts: string[]): string;
 	executablePath: string;

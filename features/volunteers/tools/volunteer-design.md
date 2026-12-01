@@ -36,7 +36,7 @@ Claude → subagent volunteer (Haiku, modeled on agents/codex.md)
 | One model answers at a time, switched only on an error or an exhausted quota (the choice is made from the current models list, see the cache row) | switching models between steps is a quality risk |
 | When all free models are exhausted the job ends with a reason; Claude reports it and hands the job to Codex | |
 | Permissions like Codex: read-only / write, writing only in `cwd`, no commits or pushes | |
-| Work is allowed only in folders from the allowlist (`~/.agent-rig/volunteer-projects.json`); other folders, including `~/.claude`, are not in it until the user adds them | the user decides which code goes to free providers |
+| Work is allowed only in folders from the allowlist (`~/.raf/volunteer-projects.json`); other folders, including `~/.claude`, are not in it until the user adds them | the user decides which code goes to free providers |
 | The script uses only providers with a key: OpenRouter, Groq, Z.ai, Requesty (the `ALLOWED_PROVIDERS` list in `volunteer-models.py`). Providers without a key (Pollinations, OVHcloud, Kilo, LLM7) are not used, nor is Gemini: its adapter does not support tools. The user sets up the keys of the needed providers | with keyless providers it is unknown who stores the requests |
 | OpenCode is installed with autoupdate off (`"autoupdate": false`) | the version the probes were checked on must not change by itself |
 | Keys are stored only in the freellmpool config, not in the environment of Claude sessions and not in Telegram | secrets must not reach subagents and the hub |
@@ -67,9 +67,9 @@ None.
 - `codex` — complex work (a tricky change, many linked files, a subtle bug), review of non-trivial results of
   volunteers and of important changes, a second attempt after a volunteer's failure.
 - A project outside the allowlist (`REFUSED:`) — straight to `codex`. The allowlist is in the local file
-  `~/.agent-rig/volunteer-projects.json`, format `{"allowed": ["<folder>"]}`; without it every folder is refused.
+  `~/.raf/volunteer-projects.json`, format `{"allowed": ["<folder>"]}`; without it every folder is refused.
 - Accounts: `start` and `reply` also refuse on a claude-swap account outside the `volunteers` list of
-  `~/.agent-rig/account-allowlist.json` (`{"codex": [1, 4], "volunteers": [1, 4]}`), through the shared
+  `~/.raf/account-allowlist.json` (`{"codex": [1, 4], "volunteers": [1, 4]}`), through the shared
   `base/tools/account-allowlist.py`; a `SessionStart` hook (`volunteer-run.py session-hint`) tells such a session not to
   launch the volunteer. No file or no `volunteers` key means no restriction.
 - A job ends as `done`, `question`, `blocked` or `malformed`. `question` — answer through `reply: <job>`; `blocked` —

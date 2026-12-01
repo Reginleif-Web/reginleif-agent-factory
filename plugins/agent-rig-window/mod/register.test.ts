@@ -6,7 +6,7 @@ import { expect, mock, test } from "claude-code/testing";
 
 const HOME = "/home/tester";
 const SESSION = "sess-1";
-const DIR = `${HOME}/.agent-rig/sessions/${SESSION}`;
+const DIR = `${HOME}/.raf/sessions/${SESSION}`;
 const POLL_MS = 1000;
 const WINDOW = 200_000;
 const TOKENS = 1234;

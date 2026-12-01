@@ -151,7 +151,7 @@ const categoryShown = (state: RigState, category: "codex" | "volunteers", answer
 	return isRecord(entry) && typeof entry.allowed === "boolean" ? ok(entry.allowed) : err(messages.info.allowlistBadCategory(category));
 };
 
-const sessionsDirectory = (runtime: RuntimePorts): string => joinPath(runtime.home, ".agent-rig", "sessions");
+const sessionsDirectory = (runtime: RuntimePorts): string => joinPath(runtime.dataRoot, "sessions");
 
 const sessionIdsWithRecords = async (runtime: RuntimePorts): Promise<string[]> => {
 	try {

@@ -204,8 +204,8 @@ applied once by its key. The hub learns the results of `api` polls from the same
 
 ### Registry and regulation
 
-Design: [governance.md](governance.md); tables: [database.md](database.md). The registry is off by default (G1); when it
-is off or unreachable, the routes answer `503 unavailable` and an agent asks as it does today. Ids are UUIDs; each record
+Design: [governance.md](governance.md); tables: [database.md](database.md). The registry is unconfigured by default (G1); when it
+is unconfigured or unreachable, the routes answer `503 unavailable` and an agent asks as it does today. Ids are UUIDs; each record
 also shows its number (`DEC-00042`), accepted in `GET /registry/records/{id}` as well. Paths are a call, open to veto.
 
 | Method and path | Role | Body and answer |

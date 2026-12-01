@@ -7,12 +7,12 @@ import { err, ok } from "../src/result.js";
 import { createMemoryRuntime, streamed } from "./fakes/memory-runtime.js";
 
 const HOME = "/home/test";
-const ROOT = `${HOME}/.agent-rig/exec`;
+const ROOT = `${HOME}/.raf/exec`;
 const NOW = "2026-10-30T00:00:00.000Z";
 const PID = 100;
 const seed = (platform: Parameters<typeof createMemoryRuntime>[0] = "linux") => {
 	const h = createMemoryRuntime(platform);
-	h.fs.seed(`${HOME}/.agent-rig/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: {}, records: {}, badPairs: [], pendingHubRestart: null }));
+	h.fs.seed(`${HOME}/.raf/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: {}, records: {}, badPairs: [], pendingHubRestart: null }));
 	h.fs.directories.add("/work");
 	h.runtime.lock.process.pid = PID;
 	h.runtime.process.createdAt = async () => ok({ [PID]: "born" });
@@ -32,12 +32,12 @@ describe("exec core", () => {
 		expect(await runExecCommand(h.runtime, "start", ["rig", "status"])).toMatchObject({ ok: false, error: { code: "usage" } });
 		expect(await runExecCommand(h.runtime, "start", ["rig", "--"])).toMatchObject({ ok: false, error: { code: "usage" } });
 		expect(h.fs.directories.has(`${ROOT}/event-1`)).toBe(false);
-		const started = await runExecCommand(h.runtime, "start", ["rig", "--", "feature", "x", "enable"]);
-		expect(started).toMatchObject({ ok: true, value: { id: "event-1", shell: "rig", pid: expect.any(Number), startedAt: NOW } });
+		const started = await runExecCommand(h.runtime, "start", ["raf", "--", "feature", "x", "enable"]);
+		expect(started).toMatchObject({ ok: true, value: { id: "event-1", shell: "raf", pid: expect.any(Number), startedAt: NOW } });
 		expect(started.ok && hasKey(started.value, "cwd")).toBe(false);
-		expect(JSON.parse(h.fs.files.get(`${ROOT}/event-1/record.json`) ?? "")).toEqual({ id: "event-1", shell: "rig", args: ["feature", "x", "enable"], startedAt: NOW });
+		expect(JSON.parse(h.fs.files.get(`${ROOT}/event-1/record.json`) ?? "")).toEqual({ id: "event-1", shell: "raf", args: ["feature", "x", "enable"], startedAt: NOW });
 		const listed = await listExecs(h.runtime);
-		expect(listed.ok && listed.value.runs).toEqual([{ id: "event-1", shell: "rig", args: ["feature", "x", "enable"], state: "running", startedAt: NOW }]);
+		expect(listed.ok && listed.value.runs).toEqual([{ id: "event-1", shell: "raf", args: ["feature", "x", "enable"], state: "running", startedAt: NOW }]);
 	});
 
 	test("the rig runner's child lacks the secret-bearing variables and keeps the rest", async () => {
@@ -64,9 +64,9 @@ describe("exec core", () => {
 			return streamed(0);
 		};
 		expect(await runExecRunner(h.runtime, "event-1", noBuild)).toBe(0);
-		expect(seen.call).toEqual({ argv: [h.runtime.executablePath, "/repo/src/cli.ts", "language"], cwd: `${HOME}/.agent-rig`, env: {} });
+		expect(seen.call).toEqual({ argv: [h.runtime.executablePath, "/repo/src/cli.ts", "language"], cwd: `${HOME}/.raf`, env: {} });
 		const done = await statusExec(h.runtime, "event-1", 0);
-		expect(done.ok && done.value).toMatchObject({ shell: "rig", args: ["language"], state: "ended", end: { kind: "exit", code: 0 }, result: { language: "en" }, log: { text: "{\"progress\":1}\n" } });
+		expect(done.ok && done.value).toMatchObject({ shell: "raf", args: ["language"], state: "ended", end: { kind: "exit", code: 0 }, result: { language: "en" }, log: { text: "{\"progress\":1}\n" } });
 		expect(done.ok && JSON.stringify(done.value)).not.toContain("reason");
 	});
 

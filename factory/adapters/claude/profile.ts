@@ -49,7 +49,7 @@ export interface ClaudeProfile {
 	readonly writeDirs: readonly string[];
 	/** The run may read files here: its worktree and the folder of its task text. */
 	readonly readDirs: readonly string[];
-	/** Path fragments no command may name (the executions root, the owner's rig and Claude folders). Matched case-insensitively. */
+	/** Path fragments no command may name (the executions root, the owner's raf and Claude folders). Matched case-insensitively. */
 	readonly protectedText: readonly string[];
 	readonly networkHosts: readonly string[];
 	/** Rights this profile was built from (`task_runs.profile_rights`). */

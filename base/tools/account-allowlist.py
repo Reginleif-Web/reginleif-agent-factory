@@ -1,6 +1,6 @@
 """Per-category allowlist of claude-swap (cswap) account numbers; loaded by path by the agent run launchers.
 
-Config: ~/.agent-rig/account-allowlist.json, `{"codex": [1, 4], "volunteers": [1, 4]}`.
+Config: ~/.raf/account-allowlist.json, `{"codex": [1, 4], "volunteers": [1, 4]}`.
   - no file, or a category key missing: that category is unrestricted
   - a category list present: the session's cswap account number must be in it
 Account of the session:
@@ -25,11 +25,19 @@ PROFILE_NAME = re.compile(r"^([0-9]+)-")
 SEQUENCE_PARTS = (".claude-swap-backup", "sequence.json")
 MAIN_PROFILE = ".claude"
 CATEGORIES = ("codex", "volunteers")
-CONFIG_DISPLAY = "~/.agent-rig/account-allowlist.json"
+CONFIG_DISPLAY = "~/.raf/account-allowlist.json"
+
+
+def data_dir_name(home):
+    """The data folder of raf: ~/.raf; the old ~/.agent-rig while only that exists (before `raf install` moves it)."""
+    home = Path(home)
+    if not (home / ".raf").exists() and (home / ".agent-rig").exists():
+        return ".agent-rig"
+    return ".raf"
 
 
 def config_path(home):
-    return Path(home) / ".agent-rig" / "account-allowlist.json"
+    return Path(home) / data_dir_name(home) / "account-allowlist.json"
 
 
 def _read_sequence(home):

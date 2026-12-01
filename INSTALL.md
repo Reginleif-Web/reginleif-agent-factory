@@ -1,11 +1,11 @@
-# Installing rig on a server
+# Installing raf on a server
 
 This file is read by an AI agent on the server. The human installs Claude Code and starts the agent. After that the agent works alone and, once, gives the human a short list of actions that only the human can do.
 The human enters tokens, passwords and login codes only in a terminal or in a browser. They are never pasted into the chat with the agent.
 
 Target system: Ubuntu 24.04 (other Linux systems with `apt` work too, the package names are the same).
 
-What rig is: the `rig` program assembles the rules, hooks and plugins of Claude Code and Codex from a set of features and updates them by cron every hour. Details are in `README.md`.
+What raf is (Rig is the factory, installed together; the server parts are optional, and `rig` still works as an alias of `raf`): the `raf` program assembles the rules, hooks and plugins of Claude Code and Codex from a set of features and updates them by cron every hour. Details are in `README.md`.
 
 ## What the human does
 
@@ -13,7 +13,7 @@ What rig is: the `rig` program assembles the rules, hooks and plugins of Claude 
    `adduser rig && usermod -aG sudo rig && su - rig`
 2. Install Claude Code on the `stable` channel:
    `sudo apt-get update && sudo apt-get install -y curl ca-certificates && curl -fsSL https://claude.ai/install.sh | bash -s stable`
-   The default channel (`latest`) may bring an unstable version. If the installer did not write `autoUpdatesChannel`, `rig install` writes `stable` itself.
+   The default channel (`latest`) may bring an unstable version. If the installer did not write `autoUpdatesChannel`, `raf install` writes `stable` itself.
 3. Run `~/.local/bin/claude`, sign in through the link in the browser, and write to the agent (any language works):
    `Deploy this here: https://github.com/OcelotJungle/agent-rig`
 
@@ -43,11 +43,11 @@ The `managed-settings.json` file allows only the `telegram-hub` plugin from chan
 
 Why each package is needed:
 
-- `git`: rig clones and updates two repositories, reads versions, installs plugin marketplaces. `rig check` verifies it is present.
-- `python3`: the hooks of the features `base`, `reflection`, `codex` run through python; `rig check` requires the `python3` interpreter.
-- `bash`: the feature `base` checks it; `rig check` runs `base/hooks/project-tmp.sh`.
-- `cron`: on a server `rig install` puts entries into `crontab` and stops without it. On Linux `rig check` verifies it is present.
-- `tmux`: on a server without a display `rig session run` (and so the hub's session start from a topic) starts Claude in a detached tmux; without `tmux` it fails with `launch-unavailable`. On Linux `rig check` verifies it is present.
+- `git`: rig clones and updates two repositories, reads versions, installs plugin marketplaces. `raf check` verifies it is present.
+- `python3`: the hooks of the features `base`, `reflection`, `codex` run through python; `raf check` requires the `python3` interpreter.
+- `bash`: the feature `base` checks it; `raf check` runs `base/hooks/project-tmp.sh`.
+- `cron`: on a server `raf install` puts entries into `crontab` and stops without it. On Linux `raf check` verifies it is present.
+- `tmux`: on a server without a display `raf session run` (and so the hub's session start from a topic) starts Claude in a detached tmux; without `tmux` it fails with `launch-unavailable`. On Linux `raf check` verifies it is present.
 - `unzip`, `curl`, `ca-certificates`: the Bun installer and HTTPS downloads.
 - `nodejs`: Codex installed through Bun starts as `#!/usr/bin/env node`; without `node` the `codex` command does not work (`/usr/bin/env: 'node': No such file or directory`). Version 18 from the Ubuntu 24.04 repository is enough.
 
@@ -63,13 +63,13 @@ Commands:
 
 `export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"`
 
-The last command works only in the current shell. Rig writes PATH into cron at install time, so run `rig install` (step 6) from a shell where `claude`, `bun` and `~/.local/bin` are already in PATH.
+The last command works only in the current shell. Rig writes PATH into cron at install time, so run `raf install` (step 6) from a shell where `claude`, `bun` and `~/.local/bin` are already in PATH.
 
 Success criterion: `command -v claude` prints the path to `claude`. If it does not, Claude Code is not installed or is outside PATH: ask the human to repeat the second step of the human's list.
 
 ### Step 3. Bun
 
-Bun is needed before `rig`: `rig` runs as `bun run …/src/cli.ts`. Install:
+Bun is needed before `raf`: `raf` runs as `bun run …/src/cli.ts`. Install:
 
 `curl -fsSL https://bun.com/install | bash`
 
@@ -77,33 +77,33 @@ The installer puts Bun into `~/.bun/bin`. You do not need to install the depende
 
 Success criterion: `bun --version` prints a version.
 
-### Step 4. Clone rig
+### Step 4. Clone raf
 
-`git clone https://github.com/OcelotJungle/agent-rig.git "$HOME/.agent-rig/repo"`
+`git clone https://github.com/OcelotJungle/agent-rig.git "$HOME/.raf/repo"`
 
-Success criterion: the file `~/.agent-rig/repo/src/cli.ts` exists.
+Success criterion: the file `~/.raf/repo/src/cli.ts` exists.
 
 ### Step 5. Clone the hub
 
-Clone the hub before `rig install`: rig connects the `telegram-hub` plugin from this directory.
+Clone the hub before `raf install`: rig connects the `telegram-hub` plugin from this directory.
 
-`git clone https://github.com/OcelotJungle/claude-telegram-hub.git "$HOME/.agent-rig/hub"`
+`git clone https://github.com/OcelotJungle/claude-telegram-hub.git "$HOME/.raf/hub"`
 
-Success criterion: the directory `~/.agent-rig/hub/.git` exists.
+Success criterion: the directory `~/.raf/hub/.git` exists.
 
-### Step 6. Install rig
+### Step 6. Install raf
 
-The `rig` command does not exist yet, so the first time run it through Bun:
+The `raf` command does not exist yet, so the first time run it through Bun:
 
-`bun run "$HOME/.agent-rig/repo/src/cli.ts" install`
+`bun run "$HOME/.raf/repo/src/cli.ts" install`
 
-What the command does: applies the features that are enabled by default, installs missing programs (Codex through `bun add --global @openai/codex`, rtk from a GitHub release into `~/.local/bin`), installs Claude Code plugins, creates the command `~/.local/bin/rig` and two crontab entries. If `~/.claude/settings.json` has no `autoUpdatesChannel` key, it writes `stable` into it. `rig install` does not run `rig check` itself.
+What the command does: applies the features that are enabled by default, installs missing programs (Codex through `bun add --global @openai/codex`, rtk from a GitHub release into `~/.local/bin`), installs Claude Code plugins, creates the commands `~/.local/bin/raf` and `~/.local/bin/rig` (the alias) and two crontab entries. If `~/.claude/settings.json` has no `autoUpdatesChannel` key, it writes `stable` into it. `raf install` does not run `raf check` itself.
 
-If some system packages are missing, the command prints lines of the form `Install the system package <name>: <command>`. Run these commands and run `rig install` again: the install is repeatable.
+If some system packages are missing, the command prints lines of the form `Install the system package <name>: <command>`. Run these commands and run `raf install` again: the install is repeatable.
 
-If there is no `crontab`, the command prints "The crontab program was not found. Install the package with: sudo apt-get install cron". Install the package and run the install again. By this moment the `rig` command has already been created.
+If there is no `crontab`, the command prints "The crontab program was not found. Install the package with: sudo apt-get install cron". Install the package and run the install again. By this moment the `raf` command has already been created.
 
-Success criterion: the last line of the output is "rig installation on the server is complete.", exit code 0. Also check `command -v rig` (it must find `~/.local/bin/rig`) and `crontab -l`: it has two lines with the marks `# agent-rig-update-hourly` and `# agent-rig-update-pending`.
+Success criterion: the last line of the output is "rig installation on the server is complete.", exit code 0. Also check `command -v raf` (it must find `~/.local/bin/raf`; a `rig` alias is created next to it) and `crontab -l`: it has two lines with the marks `# agent-rig-update-hourly` and `# agent-rig-update-pending`.
 
 ### Step 7. Hub preparation
 
@@ -111,7 +111,7 @@ All hub files are in `~/.claude/channels/telegram-hub/`.
 
 **7.1. Directory.** `mkdir -p "$HOME/.claude/channels/telegram-hub"`. You do not need to install the hub dependencies by hand: before every start the service runs `bun install --frozen-lockfile` itself.
 
-**7.2. Starting sessions from a topic.** There is nothing to configure: the hub calls `rig session run`, and rig itself builds the Claude command and chooses the terminal (on this server, tmux). Do not create a `launch` section in `config.json`; the hub ignores it. `config.json` is created in step 9.2.
+**7.2. Starting sessions from a topic.** There is nothing to configure: the hub calls `raf session run`, and rig itself builds the Claude command and chooses the terminal (on this server, tmux). Do not create a `launch` section in `config.json`; the hub ignores it. `config.json` is created in step 9.2.
 
 Success criterion: `command -v tmux` finds the program.
 
@@ -134,7 +134,7 @@ codex login --device-auth
 6. Write me "done".
 
 The group title can be changed later. Do not send me tokens or codes.
-To change the language of rig and the Telegram bot (English or Russian): `rig language en|ru` in the terminal or `/rig language en|ru` in the bot's topic.
+To change the language of rig and the Telegram bot (English or Russian): `raf language en|ru` in the terminal or `/rig language en|ru` in the bot's topic.
 ```
 
 ### Step 9. Service and access
@@ -143,9 +143,9 @@ You do not read or print the token. Only check that it exists: `test -s "$HOME/.
 
 **9.1. Service.** From the hub directory:
 
-`cd "$HOME/.agent-rig/hub" && bash scripts/install-hub-service.sh`
+`cd "$HOME/.raf/hub" && bash scripts/install-hub-service.sh`
 
-The script writes the file `telegram-hub.service`, enables and starts the service and creates `~/.claude/channels/telegram-hub/service-managed`. The unit already has a PATH with `~/.local/bin` and `~/.bun/bin`, so `bun`, `claude` and `rig` are available to the hub; `tmux` is taken from `/usr/bin`. If the script prints `the user systemd bus did not appear in 30s`, ask the human to run `sudo apt-get install -y dbus-user-session`, log in again, and run the script again.
+The script writes the file `telegram-hub.service`, enables and starts the service and creates `~/.claude/channels/telegram-hub/service-managed`. The unit already has a PATH with `~/.local/bin` and `~/.bun/bin`, so `bun`, `claude` and `raf` are available to the hub; `tmux` is taken from `/usr/bin`. If the script prints `the user systemd bus did not appear in 30s`, ask the human to run `sudo apt-get install -y dbus-user-session`, log in again, and run the script again.
 
 Success criteria: `systemctl --user is-active telegram-hub.service` prints `active`, and `grep -q "polling Telegram as" ~/.claude/channels/telegram-hub/hub.log` finds the line. If instead there is `no TELEGRAM_BOT_TOKEN` or `bot token rejected`, the token was entered wrongly: ask the human to repeat the command with the token and run `systemctl --user restart telegram-hub.service`. If `getMe failed (Unable to connect...)`, `api.telegram.org` is not reachable from the server. If `getUpdates 409 Conflict`, someone else uses the same bot, usually the official telegram plugin. Diagnostics: `journalctl --user -u telegram-hub.service -n 50`.
 
@@ -165,19 +165,19 @@ If the log has `delivery to session … is blocked`, the bot has no right to wri
 
 ### Step 10. Check
 
-`rig check`
+`raf check`
 
-Run it only after step 9: while the `telegram-hub` service does not exist, `rig check` prints "The telegram-hub service is not running." and exits with code 1. This is not an install error of rig, it is the missing step 9.
+Run it only after step 9: while the `telegram-hub` service does not exist, `raf check` prints "The telegram-hub service is not running." and exits with code 1. This is not an install error of rig, it is the missing step 9.
 
-What it checks: the rig block in `~/.codex/AGENTS.md`, the file `~/.agent-rig/generated/CLAUDE.md`, both import lines in `~/.claude/CLAUDE.md`, parsing of `~/.claude/settings.json`, the presence of python and of the programs of enabled features (including `git`, and on Linux `cron` and `tmux`), running every hook with a test event (the exit code must be 0) and the work of the `telegram-hub` service, if the feature `telegram` is enabled.
+What it checks: the rig block in `~/.codex/AGENTS.md`, the file `~/.raf/generated/CLAUDE.md`, both import lines in `~/.claude/CLAUDE.md`, parsing of `~/.claude/settings.json`, the presence of python and of the programs of enabled features (including `git`, and on Linux `cron` and `tmux`), running every hook with a test event (the exit code must be 0) and the work of the `telegram-hub` service, if the feature `telegram` is enabled.
 
 Success criterion: the last line is "rig checks passed." and the exit code is 0.
 
 ### Step 11. Status
 
-`rig status`
+`raf status`
 
-Success criterion: there is a line `Mode: server`, `agent-rig:` and `hub:` show versions and full commit hashes in parentheses (or only the hash if the version is unknown), and features are listed as `Feature <name>: enabled` or `Feature <name>: disabled`. Lines `Error <type>: <text>` at the end mean errors from `~/.agent-rig/events.jsonl` recorded after the last successful update; older ones remain only in the file.
+Success criterion: there is a line `Mode: server`, `agent-rig:` and `hub:` show versions and full commit hashes in parentheses (or only the hash if the version is unknown), and features are listed as `Feature <name>: enabled` or `Feature <name>: disabled`. Lines `Error <type>: <text>` at the end mean errors from `~/.raf/events.jsonl` recorded after the last successful update; older ones remain only in the file.
 
 ### Step 12. Codex login
 
@@ -189,44 +189,44 @@ Success criterion: the command says the login is done, exit code 0. Without a lo
 
 Finish the install with one message, in the human's language. If all conditions from the section "The install is done when" are met:
 
-`Done: rig <version>, hub <version>, rig check passed. Write /rig status in the General topic of your group: the bot will answer.`
+`Done: rig <version>, hub <version>, raf check passed. Write /rig status in the General topic of your group: the bot will answer.`
 
 If something is not done, write instead a block `What is left for you to do:` and a numbered list. In each item say what happened, the exact command and where to run it. Do not list what you can finish yourself: finish it.
 
 Add this last line to either variant of the message:
 
 ```
-To change the language of rig and the Telegram bot (English or Russian): `rig language en|ru` in the terminal or `/rig language en|ru` in the bot's topic.
+To change the language of rig and the Telegram bot (English or Russian): `raf language en|ru` in the terminal or `/rig language en|ru` in the bot's topic.
 ```
 
 ## If a step fails
 
-A system package is missing. It shows as the line `Install the system package <name>: <command>` during `rig install` or `rig feature <name> enable`, and in `rig check` as the line "The system package <name> was not found. Run: <command>". Run the given command and repeat the step.
+A system package is missing. It shows as the line `Install the system package <name>: <command>` during `raf install` or `raf feature <name> enable`, and in `raf check` as the line "The system package <name> was not found. Run: <command>". Run the given command and repeat the step.
 
-A program is not found. `rig check` writes "The program <name> was not found; run rig install.". Run `rig install` again.
+A program is not found. `raf check` writes "The program <name> was not found; run raf install.". Run `raf install` again.
 
-`rig check` prints all problems as a list, one per line, not only the first. Fix all of them, run `rig check` again.
+`raf check` prints all problems as a list, one per line, not only the first. Fix all of them, run `raf check` again.
 
 A hook failed. The line "The hook <feature>/<event> exited with code …". Check that `python3` and `bash` are available in PATH.
 
-"The telegram-hub service is not running." This is expected until step 9 is done (`rig install` does not run the check, and only step 9 installs the service). If the step is done, see `systemctl --user status telegram-hub.service`, `journalctl --user -u telegram-hub.service -n 50` and `~/.claude/channels/telegram-hub/hub.log`; the reading of log lines (`no TELEGRAM_BOT_TOKEN`, `bot token rejected` and others) is given in step 9.1.
+"The telegram-hub service is not running." This is expected until step 9 is done (`raf install` does not run the check, and only step 9 installs the service). If the step is done, see `systemctl --user status telegram-hub.service`, `journalctl --user -u telegram-hub.service -n 50` and `~/.claude/channels/telegram-hub/hub.log`; the reading of log lines (`no TELEGRAM_BOT_TOKEN`, `bot token rejected` and others) is given in step 9.1.
 
 A rig error. Any error is printed as "rig error: …", exit code 1.
 
-A long rig command that must survive its caller (for example an update started from an agent's session) is run as `rig exec start rig -- update`; read the run with `rig exec status <id> --from 0 --wait 30000`. Run records are in `~/.agent-rig/exec`.
+A long rig command that must survive its caller (for example an update started from an agent's session) is run as `raf exec start raf -- update`; read the run with `raf exec status <id> --from 0 --wait 30000`. Run records are in `~/.raf/exec`.
 
 Where the logs and events are:
 
-- cron update log: `~/.agent-rig/update.log`;
-- rig events (updates, rollbacks, feature changes, errors): `~/.agent-rig/events.jsonl`;
-- state: `~/.agent-rig/state.json`.
+- cron update log: `~/.raf/update.log`;
+- rig events (updates, rollbacks, feature changes, errors): `~/.raf/events.jsonl`;
+- state: `~/.raf/state.json`.
 
-An update is skipped if one of the clones has local changes or local commits, or a clone is not on `main` (`git -C ~/.agent-rig/repo status`, the same for `~/.agent-rig/hub`); the clone is not touched. If the hub did not report readiness after an update, rig rolls both clones back 5-10 minutes after its restart (the limit is 5 minutes, the check runs by cron every 5 minutes). After a failed check rig rolls both clones back to the previous pair of commits and remembers the failed pair so as not to repeat it.
+An update is skipped if one of the clones has local changes or local commits, or a clone is not on `main` (`git -C ~/.raf/repo status`, the same for `~/.raf/hub`); the clone is not touched. If the hub did not report readiness after an update, rig rolls both clones back 5-10 minutes after its restart (the limit is 5 minutes, the check runs by cron every 5 minutes). After a failed check rig rolls both clones back to the previous pair of commits and remembers the failed pair so as not to repeat it.
 
 ## The install is done when
 
-1. `rig check` prints "rig checks passed." with exit code 0.
-2. `rig status` shows `Mode: server` and known commits for `agent-rig` and `hub`.
+1. `raf check` prints "rig checks passed." with exit code 0.
+2. `raf status` shows `Mode: server` and known commits for `agent-rig` and `hub`.
 3. `crontab -l` contains the entries `# agent-rig-update-hourly` and `# agent-rig-update-pending`.
 4. `systemctl --user is-active telegram-hub.service` prints `active`.
 5. `codex login status` says the login is done.

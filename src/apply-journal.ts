@@ -18,7 +18,7 @@ const PLUGIN_RECORD_PREFIX = "plugin:";
 export type JournalDependencies = {
 	fs: FileSystem;
 	assetFs: AssetFileSystem;
-	home: string;
+	dataRoot: string;
 	clock: { nowText(): string };
 	ids: { next(): string };
 	messages: Messages;
@@ -110,7 +110,7 @@ export const emitJournalEvents = async (
 		if (logged.value.includes(`"id":${JSON.stringify(event.id)}`)) continue;
 		const appended = await appendEvent({
 			fs: dependencies.fs,
-			home: dependencies.home,
+			dataRoot: dependencies.dataRoot,
 			now: () => dependencies.clock.nowText(),
 			createId: () => event.id,
 			messages: dependencies.messages,
@@ -146,7 +146,7 @@ const currentHash = async (
 
 const readLog = async (dependencies: JournalDependencies): Promise<Result<string>> => {
 	try {
-		return ok(await dependencies.fs.readText(joinPath(dependencies.home, ".agent-rig", EVENTS_FILE)));
+		return ok(await dependencies.fs.readText(joinPath(dependencies.dataRoot, EVENTS_FILE)));
 	} catch (error) {
 		return isMissing(error) ? ok("") : err(dependencies.messages.failure.eventLogReadFailed(errorText(error)));
 	}

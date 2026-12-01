@@ -1,5 +1,5 @@
-"""Records one Claude Code session in ~/.agent-rig/sessions/<session_id>.json and its processes in
-~/.agent-rig/sessions/<session_id>/processes/<pid>.json (one file per Claude process, so hooks never rewrite each other's facts).
+"""Records one Claude Code session in ~/.raf/sessions/<session_id>.json and its processes in
+~/.raf/sessions/<session_id>/processes/<pid>.json (one file per Claude process, so hooks never rewrite each other's facts).
 
 Run by the SessionStart and SessionEnd hooks as `python -I session_record.py start|end`, with the hook's JSON on stdin.
 `start` writes the session record (no process fields) and its own process file; the process is the CLAUDE_PID value when it
@@ -27,7 +27,7 @@ FILETIME_TICKS_PER_US = 10
 SECOND_US = 1000000
 CLAUDE_NAMES = ("claude.exe", "claude")
 EVENTS = ("start", "end")
-SESSIONS_DIR_PARTS = (".agent-rig", "sessions")
+SESSIONS_DIR_NAME = "sessions"
 PROCESSES_DIR_NAME = "processes"
 PROC_STAT_STARTTIME_INDEX = 19
 PROC_STAT_PPID_INDEX = 1
@@ -44,6 +44,14 @@ class Process:
     parent: int
     name: str
     created_us: int | None
+
+
+def data_dir_name(home):
+    """The data folder of raf: ~/.raf; the old ~/.agent-rig while only that exists (before `raf install` moves it)."""
+    home = Path(home)
+    if not (home / ".raf").exists() and (home / ".agent-rig").exists():
+        return ".agent-rig"
+    return ".raf"
 
 
 def session_id_valid(value):
@@ -248,7 +256,7 @@ def run_event(event, stdin_text, home, env, start_pid, load_table, now):
     data = parse_hook_input(stdin_text)
     if data is None or not session_id_valid(data.get("session_id")):
         return
-    sessions_dir = home.joinpath(*SESSIONS_DIR_PARTS)
+    sessions_dir = home / data_dir_name(home) / SESSIONS_DIR_NAME
     path = sessions_dir / f"{data['session_id']}.json"
     processes_dir = sessions_dir / data["session_id"] / PROCESSES_DIR_NAME
     if event == "end":

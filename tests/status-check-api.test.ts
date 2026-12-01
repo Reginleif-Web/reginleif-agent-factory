@@ -8,7 +8,7 @@ import { baseManifest, createMemoryRuntime, featureManifest, seedFeature } from 
 const HOME = "/home/test";
 const REPO = "/repo";
 const HUB = "/hub";
-const STATE_PATH = `${HOME}/.agent-rig/state.json`;
+const STATE_PATH = `${HOME}/.raf/state.json`;
 const RULE_BLOCK = "<!-- rig:begin -->\n<!-- rig:end -->\n";
 const SINGLE_LINE = 1;
 const SUCCESS_EXIT_CODE = 0;
@@ -23,8 +23,8 @@ const seedInstalled = (): ReturnType<typeof createMemoryRuntime> => {
 	const state = { mode: "dev", paths: { repo: REPO, hub: HUB }, features: { demo: false }, records: {}, badPairs: [], pendingHubRestart: null };
 	harness.fs.seed(STATE_PATH, `${JSON.stringify(state, null, 2)}\n`);
 	harness.fs.seed(`${HOME}/.codex/AGENTS.md`, RULE_BLOCK);
-	harness.fs.seed(`${HOME}/.agent-rig/generated/CLAUDE.md`, "");
-	harness.fs.seed(`${HOME}/.claude/CLAUDE.md`, "@../.codex/AGENTS.md\n@../.agent-rig/generated/CLAUDE.md\n");
+	harness.fs.seed(`${HOME}/.raf/generated/CLAUDE.md`, "");
+	harness.fs.seed(`${HOME}/.claude/CLAUDE.md`, "@../.codex/AGENTS.md\n@../.raf/generated/CLAUDE.md\n");
 	harness.fs.seed(`${HOME}/.claude/settings.json`, "{}\n");
 	return harness;
 };

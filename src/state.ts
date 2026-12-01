@@ -92,19 +92,19 @@ export const parseState = (text: string, messages: Messages): Result<RigState> =
 	return report.ok ? ok(report.value.state) : report;
 };
 
-export const readState = async (fs: FileSystem, home: string, messages: Messages): Promise<Result<RigState>> => {
+export const readState = async (fs: FileSystem, dataRoot: string, messages: Messages): Promise<Result<RigState>> => {
 	try {
-		return parseState(await fs.readText(joinPath(home, ".agent-rig", "state.json")), messages);
+		return parseState(await fs.readText(joinPath(dataRoot, "state.json")), messages);
 	} catch (error) {
 		return err(messages.failure.stateReadFailed(errorText(error)));
 	}
 };
 
 // null: there is no state.json (rig is not installed yet).
-export const readStateReport = async (fs: FileSystem, home: string, messages: Messages): Promise<Result<StateReport | null>> => {
+export const readStateReport = async (fs: FileSystem, dataRoot: string, messages: Messages): Promise<Result<StateReport | null>> => {
 	let text: string;
 	try {
-		text = await fs.readText(joinPath(home, ".agent-rig", "state.json"));
+		text = await fs.readText(joinPath(dataRoot, "state.json"));
 	} catch (error) {
 		return isMissingFile(error) ? ok(null) : err(messages.failure.stateReadFailed(errorText(error)));
 	}
@@ -113,14 +113,14 @@ export const readStateReport = async (fs: FileSystem, home: string, messages: Me
 
 // The language of everything rig prints: a missing, unreadable or invalid state.json, or an unsupported value in it,
 // means the default language; the command itself reports a broken state later.
-export const readStoredLanguage = async (fs: FileSystem, home: string): Promise<Language> => {
-	const state = await readState(fs, home, messagesFor(DEFAULT_LANGUAGE));
+export const readStoredLanguage = async (fs: FileSystem, dataRoot: string): Promise<Language> => {
+	const state = await readState(fs, dataRoot, messagesFor(DEFAULT_LANGUAGE));
 	return state.ok ? state.value.language ?? DEFAULT_LANGUAGE : DEFAULT_LANGUAGE;
 };
 
-export const writeState = async (fs: FileSystem, home: string, state: RigState, messages: Messages): Promise<Result<void>> => {
+export const writeState = async (fs: FileSystem, dataRoot: string, state: RigState, messages: Messages): Promise<Result<void>> => {
 	try {
-		const result = await atomicWrite(fs, joinPath(home, ".agent-rig", "state.json"), `${JSON.stringify(state, null, 2)}\n`, messages);
+		const result = await atomicWrite(fs, joinPath(dataRoot, "state.json"), `${JSON.stringify(state, null, 2)}\n`, messages);
 		return result.ok ? ok(undefined) : err(result.error);
 	} catch (error) {
 		return err(messages.failure.stateWriteFailed(errorText(error)));

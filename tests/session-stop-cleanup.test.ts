@@ -11,7 +11,7 @@ import { apiOk } from "../src/output.js";
 import { ok } from "../src/result.js";
 import { createMemoryRuntime, FAKE_OWNER_CREATED } from "./fakes/memory-runtime.js";
 
-const ROOT = "/home/test/.agent-rig/sessions";
+const ROOT = "/home/test/.raf/sessions";
 const CREATED = "creation";
 const SESSION: SessionRecord = { id: "abc", cwd: null, transcriptPath: null, startedAt: "start", processes: [{ pid: 42, pidCreated: CREATED, startedAt: "start" }] };
 const RAW = { session_id: "abc", cwd: null, transcript_path: null, started_at: "start" };

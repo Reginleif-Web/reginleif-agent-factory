@@ -13,7 +13,7 @@ import { ok } from "../src/result.js";
 import { baseManifest, createMemoryRuntime, FAKE_OWNER_CREATED, seedFeature, seedHubManifest } from "./fakes/memory-runtime.js";
 
 const ID = "11111111-1111-1111-1111-111111111111";
-const ROOT = "/home/test/.agent-rig";
+const ROOT = "/home/test/.raf";
 const CREATED = "2026-01-01";
 // The two-second failure-detection grace documented for session launches.
 const LAUNCH_GRACE_MS = 2000;

@@ -10,7 +10,7 @@ const absolute = z.string().min(1).refine((value) => path.isAbsolute(value), "mu
 export const ClaudeSettingsSchema = z.object({
 	/** The unmodified `claude` program of the owner's own login. */
 	claudePath: absolute,
-	/** The `rig` command (`rig exec` runs the factory runner). */
+	/** The `raf` command (`raf exec` runs the factory runner). */
 	rigPath: absolute,
 	/** `git`: an absolute path, or `git` itself where the machine settings leave it to the PATH of the worker. */
 	gitPath: z.string().min(1).default("git"),
@@ -22,9 +22,9 @@ export const ClaudeSettingsSchema = z.object({
 	nodePath: absolute.default(process.execPath),
 	/** The hook program (permission-hook.ts of the installed release). */
 	hookScriptPath: absolute,
-	/** `~/.agent-rig/factory/executions`: the disk check looks at its volume, and no command may name it. */
+	/** `~/.raf/factory/executions`: the disk check looks at its volume, and no command may name it. */
 	executionsRoot: absolute,
-	/** Other folders no command may name (the owner's rig home, the Claude configuration folder). */
+	/** Other folders no command may name (the owner's raf home, the Claude configuration folder). */
 	protectedPaths: z.array(z.string().min(1)).default([]),
 	minGitVersion: z.string().default("2.30.0"),
 	/** `disk.minFreeGb`. */

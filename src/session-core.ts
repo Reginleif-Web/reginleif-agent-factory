@@ -44,7 +44,7 @@ export const transcriptHeadCwd = (head: string): string | null => {
 };
 const nullableString = (v: unknown): v is string | null => v === null || typeof v === "string";
 const missing = (e: unknown): boolean => object(e) && (e.code === "ENOENT" || e.code === "ENOTDIR");
-const root = (r: RuntimePorts): string => joinPath(r.home, ".agent-rig", "sessions");
+const root = (r: RuntimePorts): string => joinPath(r.dataRoot, "sessions");
 const folder = (r: RuntimePorts, id: string): string => joinPath(root(r), id);
 const PROCESSES_DIR = "processes";
 const USAGE_FILE = "usage.json";

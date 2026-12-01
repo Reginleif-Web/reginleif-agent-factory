@@ -61,7 +61,10 @@ export type FeatureManifest = {
 	description: string;
 	/** Texts in the other languages, keyed by language. A missing language falls back to the English text. */
 	translations?: Partial<Record<TranslatedLanguage, { description: string }>>;
+	/** Still required in every manifest: the previous release reads new manifests during `raf update`. A feature that is `alwaysOn` has no switch, so this value is not read for it. */
 	enabledByDefault: boolean;
+	/** The feature is part of every install and cannot be switched off (like `base`); a missing value means it can. */
+	alwaysOn?: boolean;
 	platforms: Platform[];
 	dependencies: string[];
 	rules: RuleChunk[];
@@ -142,7 +145,11 @@ const hasValidLists = (value: Record<string, unknown>): boolean => {
 
 const isFeatureManifest = (value: unknown): value is FeatureManifest => isObject(value) &&
 	isString(value.name) && /^[a-z0-9][a-z0-9-]*$/.test(value.name) && isString(value.description) &&
-	(value.translations === undefined || isTranslatedTexts(value.translations, "description")) && typeof value.enabledByDefault === "boolean" && hasValidLists(value);
+	(value.translations === undefined || isTranslatedTexts(value.translations, "description")) && typeof value.enabledByDefault === "boolean" &&
+	(value.alwaysOn === undefined || typeof value.alwaysOn === "boolean") && hasValidLists(value);
+
+// The features that no state switches: `base` and every feature whose manifest says `alwaysOn`.
+export const isAlwaysOn = (feature: { name: string; alwaysOn?: boolean }): boolean => feature.name === "base" || feature.alwaysOn === true;
 
 export const validateFeature = (value: unknown, messages: Messages): Result<FeatureManifest> => {
 	const name = isObject(value) && isString(value.name) ? value.name : "<unknown>";

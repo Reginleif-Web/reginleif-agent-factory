@@ -25,11 +25,11 @@ test("run returns a supervised startup before Claude can run its registration ho
   const h = createMemoryRuntime();
   const id = "11111111-1111-1111-1111-111111111111";
   h.fs.directories.add("/work");
-  h.fs.seed(`${h.runtime.home}/.agent-rig/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: { telegram: true }, records: {}, badPairs: [], pendingHubRestart: null }));
+  h.fs.seed(`${h.runtime.home}/.raf/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: { telegram: true }, records: {}, badPairs: [], pendingHubRestart: null }));
   seedFeature(h.fs, "/repo", { ...baseManifest(), name: "telegram", plugins: ["telegram-hub"] });
   seedHubManifest(h.fs, "/hub", "telegram-hub");
   for (const file of ["/hub/terminal/main.mjs", "/hub/terminal/node_modules/node-pty/package.json", "/usr/bin/node", "/usr/bin/claude"]) h.fs.seed(file, "");
-  const record = `${h.runtime.home}/.agent-rig/terminals/${id}.json`;
+  const record = `${h.runtime.home}/.raf/terminals/${id}.json`;
   h.fs.seed(record, JSON.stringify({ session: id, generation: "previous-run", childPid: 123 }));
   const result = await runSession(h.runtime, { id, cwd: "/work", transcriptPath: "/transcript", startedAt: "2026-01-01", processes: [] }, "auto", "", async command => {
     expect(command[0]).toBe("/usr/bin/node");
@@ -43,7 +43,7 @@ test("Windows remote launches resolve an npm Claude shim instead of passing an u
   const h = createMemoryRuntime("windows");
   const id = "11111111-1111-1111-1111-111111111111";
   h.fs.directories.add("C:/work");
-  h.fs.seed(`${h.runtime.home}/.agent-rig/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: { telegram: true }, records: {}, badPairs: [], pendingHubRestart: null }));
+  h.fs.seed(`${h.runtime.home}/.raf/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: { telegram: true }, records: {}, badPairs: [], pendingHubRestart: null }));
   seedFeature(h.fs, "/repo", { ...baseManifest(), name: "telegram", plugins: ["telegram-hub"] });
   seedHubManifest(h.fs, "/hub", "telegram-hub");
   for (const file of ["/hub/terminal/main.mjs", "/hub/terminal/node_modules/node-pty/package.json", "C:/bin/node.exe", "C:/bin/claude.cmd"]) h.fs.seed(file, "");

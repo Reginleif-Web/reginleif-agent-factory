@@ -15,7 +15,7 @@ import { SESSION_POLL_MS } from "../src/session-core.js";
 import { createMemoryRuntime, FAKE_OWNER_CREATED } from "./fakes/memory-runtime.js";
 
 const ID = "11111111-1111-1111-1111-111111111111";
-const ROOT = "/home/test/.agent-rig";
+const ROOT = "/home/test/.raf";
 const DIRECTORY = `${ROOT}/sessions/${ID}`;
 const MARKER = `${DIRECTORY}/ending.json`;
 const GUARD = `${ROOT}/sessions/${ID}.ending.lock`;

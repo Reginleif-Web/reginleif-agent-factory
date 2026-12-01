@@ -42,7 +42,7 @@ class Home:
                         encoding="utf-8")
 
     def config(self, data):
-        path = self.root / ".agent-rig" / "account-allowlist.json"
+        path = self.root / ".raf" / "account-allowlist.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
 

@@ -9,7 +9,7 @@ Agent Factory keeps tasks, requirements, decisions and results, and runs them on
 restart of the PC, the server, an agent or the network loses nothing. Agents do the work; the owner keeps requirements,
 permissions, budget, publication and acceptance.
 
-Anti-goals: ordinary Rig needs no PostgreSQL, Temporal, Node or background process (the registry is off by default and
+Anti-goals: Rig is the factory and its server parts (PostgreSQL, Temporal, the factory server) are optional: a Rig without them is the same Rig, just without a server, with no Node and no background process (the registry is unconfigured by default and
 fails open, governance.md G1); agents never accept their own results; no second recovery scheduler next to Temporal; no
 success reported for a check that did not run.
 
@@ -18,8 +18,8 @@ success reported for a check that did not run.
 | # | Decision | Source |
 |---|---|---|
 | D1 | Temporal workers run on Node 24; Rig stays on Bun. Temporal supports Workers on Node and discourages other runtimes. | Owner |
-| D2 | Code lives in `factory/`, a separate package with its own dependencies and lockfile. Rig gets a thin feature, off by default. | Owner |
-| D3 | A running agent survives a restart of the local worker. Claude runs through `rig exec`; Codex has its own detached supervisor. | Owner; the Codex part is a call |
+| D2 | Code lives in `factory/`, a separate package with its own dependencies and lockfile. Rig gets a thin `factory` feature that is always on (no on/off switch); its hooks are silent while the factory is not configured. | Owner |
+| D3 | A running agent survives a restart of the local worker. Claude runs through `raf exec`; Codex has its own detached supervisor. | Owner; the Codex part is a call |
 | D4 | Agents on Windows are limited by permission profiles in the first version. This is a limit, not a wall (see security). | Owner |
 | D5 | Telegram goes through the hub on the PC. Buttons, confirmations and menu commands become a generic hub mechanism in the owner's fork. A second hub on the server comes later. | Owner |
 | D6 | No Linux server yet: the stack is built and tested in Docker on the PC first. | Owner |
@@ -52,7 +52,7 @@ success reported for a check that did not run.
 | D33 | One personal client for Android and Windows (Flutter) runs the factory through the API only; it parses messages and controls the Rig, and is not a client for language models. Telegram stays as the reserve channel. The web panel is not built. Details: [client.md](client.md). | Owner for platforms, personal use, the message source and the reserve channel; the rest are calls |
 | D34 | Physical work (robots, devices, a development programme, CAD and production) is part of the same task system, not a second factory; no production aim cancels independent physical safety. Details: [robotics.md](robotics.md). | Owner; the rest are calls |
 
-Rejected: a separate repository (Rig updates and rolls back only itself and the hub); code in the Rig core (ordinary Rig
+Rejected: a separate repository (Rig updates and rolls back only itself and the hub); code in the Rig core (a Rig without a server
 would pull Temporal and PostgreSQL); the worker's own child processes (an agent would die with the worker).
 
 ## Components
@@ -89,7 +89,7 @@ factory/
   rights/      rights check, roles, requests, grants, chief engineer activity
   personnel/   facts, score, incidents, protected conduct, measures, replacement (D32)
   worker/      local worker, workspaces, execution store
-  runner/      program that rig exec starts around one agent run
+  runner/      program that raf exec starts around one agent run
   adapters/    claude, codex, openai, comfyui, lmstudio
   telegram/    hub client
   client/      Flutter application for Android and Windows (D33)
@@ -106,10 +106,10 @@ this repository until hardware exists: `robotics/` is the server side only and n
 
 ## What changes in Rig
 
-1. `features/factory/feature.json`, disabled by default.
-2. A `rig factory` command: install, start, stop, status, diagnose. A core change (command union, parser, usage,
+1. `features/factory/feature.json`, always on: no on/off switch, every install carries the factory hooks. The hooks are silent when the factory is not configured (no server address or key): no output, exit 0, Claude Code's own permissions apply. A configured factory with an unreachable server: an ordinary session asks the owner; a factory-launched agent gets deny.
+2. A `raf factory` command: install, start, stop, status, diagnose. A core change (command union, parser, usage,
    dispatch, messages in two languages, output fixture), because features cannot add commands.
-3. A release installer: builds `~/.agent-rig/factory/releases/<commit>/` with its own `node_modules`, checks it, then
+3. A release installer: builds `~/.raf/factory/releases/<commit>/` with its own `node_modules`, checks it, then
    switches a `current` pointer. The previous release stays. Rollback switches the pointer back.
 4. Optional autostart on Windows (Scheduled Task at logon) and Linux (systemd user service). Off until set.
 5. A versioned JSON interface for `codex-run.py`, and a switch that turns off its internal restarts.
@@ -192,19 +192,19 @@ Task queues: `machine-<id>` for ordinary activities, `machine-<id>-gpu` with one
 so host affinity comes from the queue name, with a schedule-to-start timeout.
 
 An execution is identified by `execution_id`, created on the server before the activity is scheduled. The worker keeps
-`~/.agent-rig/factory/executions/<execution_id>/`: intent, launch id, started marker, output, exit, result.
+`~/.raf/factory/executions/<execution_id>/`: intent, launch id, started marker, output, exit, result.
 
-**The runner** (`factory/runner/`) is a small program of the release that `rig exec` starts through a shell script on its
-standard input (the only form of `rig exec` that runs an arbitrary program). The execution id stands in that script, so it
-is in the recorded text; searching the records by it is worker code, `rig exec` has no such search and does not refuse a
+**The runner** (`factory/runner/`) is a small program of the release that `raf exec` starts through a shell script on its
+standard input (the only form of `raf exec` that runs an arbitrary program). The execution id stands in that script, so it
+is in the recorded text; searching the records by it is worker code, `raf exec` has no such search and does not refuse a
 second start. Death is read from the recorded pid and creation time at once, without waiting for the record's heartbeat to
 go stale. The runner writes the started marker as its first act, starts the agent, writes output and exit into the
 execution folder, and stops the agent at the time
-limit. The result therefore exists without the worker and without the `rig exec` log.
+limit. The result therefore exists without the worker and without the `raf exec` log.
 
 1. `StartAgentExecution` writes the intent first. If the intent already exists it looks the execution up instead of
    starting: by the launch id, or, when the crash came before the id was written, by the execution id inside the recorded
-   command text of `rig exec` runs. Then:
+   command text of `raf exec` runs. Then:
 
    | Found | Meaning | Action |
    |---|---|---|
@@ -214,11 +214,11 @@ limit. The result therefore exists without the worker and without the `rig exec`
    | no marker and no run record | never started | start |
    | a record or the process table cannot be read | unclear | read-only inspection of processes, folder and Git; BLOCKED if it settles nothing |
 
-   A pruned `rig exec` record cannot hide a live run: only ended runs are pruned. On Windows the run is confined to a
+   A pruned `raf exec` record cannot hide a live run: only ended runs are pruned. On Windows the run is confined to a
    kill-on-close job, so the agent's children end with it.
 2. `MonitorExecution` is long, heartbeats, and receives cancellation through the heartbeat. After a worker restart the
    retry attaches to the same execution.
-3. `CollectResults` reads the worker's own execution folder. `rig exec` keeps only 50 runs for the whole machine, so its
+3. `CollectResults` reads the worker's own execution folder. `raf exec` keeps only 50 runs for the whole machine, so its
    log is used for liveness and diagnosis, not as the result. A started marker with no exit and a pruned record means the
    run ended; the marker and the exit file are the proof, not the record. `CollectResults` returns a typed outcome
    (contract 2; temporal.md "Run outcome"), so the workflow reaches the usage-limit wait, the question gate and the review
@@ -243,9 +243,9 @@ ordinary session keeps its usual prompt (governance.md, Ordinary sessions).
 
 | Operation | Claude | Codex | OpenAI API | ComfyUI | LM Studio |
 |---|---|---|---|---|---|
-| start | `claude -p`, stream JSON, fixed session id, in `rig exec` | `codex-run.py start` | request | `POST /prompt` | `lms` or local API |
-| attach | execution folder and `rig exec status` | job folder | not possible, see below | prompt id in queue or history | to be checked |
-| cancel | `rig exec stop` | `codex-run.py cancel` | abort the request | job cancel | to be checked |
+| start | `claude -p`, stream JSON, fixed session id, in `raf exec` | `codex-run.py start` | request | `POST /prompt` | `lms` or local API |
+| attach | execution folder and `raf exec status` | job folder | not possible, see below | prompt id in queue or history | to be checked |
+| cancel | `raf exec stop` | `codex-run.py cancel` | abort the request | job cancel | to be checked |
 | resume | `--resume <session>` as a new attempt | `reply` | new attempt | new attempt | new attempt |
 
 An OpenAI request lost in a crash may already be paid for, so it is not repeated silently: the attempt is recorded as
@@ -329,8 +329,8 @@ Numbers (attempts, timeouts, budgets, depth) are settings with defaults set in t
 Schema changes are expand, then contract: a release works with the schema of the release before and after it, and a
 contracting step ships one release later. Rolling back code never needs a schema rollback. Server and worker are released
 separately: each activity contract has a version, a server supports the current and the previous one, and a machine with
-an older contract gets no work and is shown as outdated. `rig update` and its rollback never move a Factory release or the
-schema; `rig factory install` does, and a release names the Rig version it needs. Temporal schema moves forward
+an older contract gets no work and is shown as outdated. `raf update` and its rollback never move a Factory release or the
+schema; `raf factory install` does, and a release names the Rig version it needs. Temporal schema moves forward
 only, one minor version at a time, after a backup. Workflow changes go through Worker Versioning and a replay test over
 saved histories.
 
@@ -341,14 +341,14 @@ saved histories.
 - Integration: disposable PostgreSQL and Temporal in containers; fake agents as small programs, no paid models.
 - Failure: the spec's 14 scenarios, each with its expected state. A real Windows restart cannot run inside a suite: its
   automated part kills the worker and every process of the run, and the restart itself is a separate recorded check.
-- Rig regression: `bun test`, `bun run typecheck`, `rig check`, Docker scenarios, with the feature off and on.
+- Rig regression: `bun test`, `bun run typecheck`, `raf check`, Docker scenarios, with the factory unconfigured and configured.
 
 ## To prove before building on it
 
 | # | Claim | Check |
 |---|---|---|
 | S1 | A Temporal Worker runs on Node 24 on Windows | worker runs a workflow and an activity against a server in Docker |
-| S2 | An agent started through `rig exec` survives a kill of the worker and is found again | kill the worker, restart, same execution collected once |
+| S2 | An agent started through `raf exec` survives a kill of the worker and is found again | kill the worker, restart, same execution collected once |
 | S3 | Claude and Codex under a profile refuse what it forbids, push included; which user hooks load | attempts outside the directory and tool lists, a push to a disposable remote |
 | S4 | The wrapper stops an agent at its limit with the worker gone | kill the worker, wait on an injected short limit |
 | S5 | ComfyUI job can be found after a worker restart | restart between queueing and completion |

@@ -52,10 +52,10 @@ rig_test_prepare() {
 	export HOME
 	PATH="$HOME/.local/bin:$HOME/.bun/bin:/opt/rig-fakes:$PATH"
 	export PATH
-	RIG_TEST_REPO="$HOME/.agent-rig/repo"
-	RIG_TEST_HUB="$HOME/.agent-rig/hub"
-	mkdir -p "$HOME/.agent-rig/fakes"
-	printf 'active\n' > "$HOME/.agent-rig/fakes/telegram-hub.state"
+	RIG_TEST_REPO="$HOME/.raf/repo"
+	RIG_TEST_HUB="$HOME/.raf/hub"
+	mkdir -p "$HOME/.raf/fakes"
+	printf 'active\n' > "$HOME/.raf/fakes/telegram-hub.state"
 	rig_test_make_origin rig /workspace "$RIG_TEST_REPO"
 	rig_test_make_origin hub /workspace/docker/fake-hub "$RIG_TEST_HUB"
 	RIG_TEST_RIG_UPSTREAM="$RIG_TEST_ROOT/upstream/rig"
@@ -78,7 +78,7 @@ rig_test_install() {
 
 rig_test_feature_flag() {
 	python3 -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["features"].get(sys.argv[2], False)).lower())' \
-		"$HOME/.agent-rig/state.json" "$1"
+		"$HOME/.raf/state.json" "$1"
 }
 
 rig_test_manifest_value() {
@@ -91,10 +91,10 @@ rig_test_hash_file() {
 
 rig_test_snapshot() {
 	{
-		for directory in "$HOME/.claude" "$HOME/.codex" "$HOME/.agent-rig/generated" "$HOME/.agent-rig/fakes" "$HOME/.local/bin"; do
+		for directory in "$HOME/.claude" "$HOME/.codex" "$HOME/.raf/generated" "$HOME/.raf/fakes" "$HOME/.local/bin"; do
 			if [ -d "$directory" ]; then find "$directory" -type f -print; fi
 		done
-		for file in "$HOME/.agent-rig/state.json" "$HOME/.agent-rig/events.jsonl" "$HOME/.agent-rig/fakes/crontab"; do
+		for file in "$HOME/.raf/state.json" "$HOME/.raf/events.jsonl" "$HOME/.raf/fakes/crontab"; do
 			if [ -f "$file" ]; then printf '%s\n' "$file"; fi
 		done
 	} | LC_ALL=C sort | while IFS= read -r file; do

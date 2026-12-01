@@ -9,7 +9,7 @@ import { baseManifest, createMemoryRuntime, featureManifest, seedFeature } from 
 const HOME = "/home/test";
 const REPO = "/repo";
 const HUB = "/hub";
-const STATE_PATH = `${HOME}/.agent-rig/state.json`;
+const STATE_PATH = `${HOME}/.raf/state.json`;
 const SUCCESS_EXIT_CODE = 0;
 const FAILURE_EXIT_CODE = 1;
 
@@ -30,7 +30,7 @@ const run = async (harness: MemoryRuntimeHarness, args: string[]) => {
 	return { code, output, progress };
 };
 
-describe("rig feature as an API", () => {
+describe("raf feature as an API", () => {
 	test("enabling prints the feature and its new state and reports no progress", async () => {
 		const harness = setup({ telegram: false, demo: false });
 
@@ -58,7 +58,21 @@ describe("rig feature as an API", () => {
 		expect(result.progress).toEqual([]);
 	});
 
-	test("rig feature without state.json fails with the generic feature failure and writes nothing", async () => {
+	test("an always-on feature has no switch: it is not listed and enable or disable is refused", async () => {
+		const harness = setup({ telegram: false, demo: false });
+		seedFeature(harness.fs, REPO, featureManifest("fixed", { alwaysOn: true }));
+
+		const listed = await run(harness, ["feature", "--json"]);
+		expect(JSON.parse(listed.output[0] ?? "").features.map((feature: { name: string }) => feature.name)).not.toContain("fixed");
+		for (const action of ["enable", "disable"]) {
+			const result = await run(harness, ["feature", "fixed", action]);
+			expect(result.code).toBe(FAILURE_EXIT_CODE);
+			expect(JSON.parse(result.output[0] ?? "")).toEqual({ error: { code: "feature-always-on", message: "The feature fixed is always on and cannot be switched." } });
+		}
+		expect(JSON.parse(harness.fs.files.get(STATE_PATH) ?? "").features).not.toHaveProperty("fixed");
+	});
+
+	test("raf feature without state.json fails with the generic feature failure and writes nothing", async () => {
 		const harness = createMemoryRuntime();
 
 		const result = await run(harness, ["feature"]);

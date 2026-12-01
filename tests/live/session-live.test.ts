@@ -20,7 +20,7 @@ const LIVE_ENV_VALUE = "1";
 
 const REPOSITORY_ROOT = join(import.meta.dir, "..", "..");
 const CLI_PATH = join(REPOSITORY_ROOT, "src", "cli.ts");
-const SESSIONS_DIR_PARTS = [".agent-rig", "sessions"];
+const SESSIONS_DIR_PARTS = [".raf", "sessions"];
 const PROBE_NAME = "rig-live-probe";
 const MODEL = "haiku";
 const FIRST_PROMPT = "Answer in exactly two short sentences: what is a hash map?";

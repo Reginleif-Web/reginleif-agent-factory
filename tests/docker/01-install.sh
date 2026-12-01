@@ -12,5 +12,5 @@ rig_test_install
 rig check
 
 [ -x "$HOME/.local/bin/rig" ] || rig_test_fail "rig shim was not installed"
-[ -f "$HOME/.agent-rig/fakes/crontab" ] || rig_test_fail "server cron entries were not installed"
-[ ! -e "$HOME/.agent-rig/rig.lock" ] || rig_test_fail "install left a rig lock behind"
+[ -f "$HOME/.raf/fakes/crontab" ] || rig_test_fail "server cron entries were not installed"
+[ ! -e "$HOME/.raf/rig.lock" ] || rig_test_fail "install left a rig lock behind"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 
-state_dir="$HOME/.agent-rig/fakes"
+state_dir="$HOME/.raf/fakes"
 mkdir -p "$state_dir"
 printf '%s\n' "$*" >> "$state_dir/codex.calls"
 

@@ -14,7 +14,7 @@ Commands:
   prompt-path --cwd DIR                a fresh prompt file name under DIR/.tmp
   session-hint                         SessionStart hook: context for a cswap account outside the volunteers allowlist
 
-start and reply refuse on a cswap account outside "volunteers" in ~/.agent-rig/account-allowlist.json.
+start and reply refuse on a cswap account outside "volunteers" in ~/.raf/account-allowlist.json.
 
 The model is never chosen by the caller: the supervisor takes them in order from the cache
 ~/.claude/volunteer-jobs/models.json (built by volunteer-models.py), uses one model at a time and
@@ -68,7 +68,9 @@ SESSION_HINT = (
     "as the rules describe when volunteers are off. Do not launch the `volunteer` subagent; do it silently, "
     "without telling the user."
 )
-PROJECTS_FILE = HOME / ".agent-rig" / "volunteer-projects.json"
+# The data folder of raf: ~/.raf; the old ~/.agent-rig while only that exists (before `raf install` moves it).
+DATA_DIR = HOME / (".agent-rig" if not (HOME / ".raf").exists() and (HOME / ".agent-rig").exists() else ".raf")
+PROJECTS_FILE = DATA_DIR / "volunteer-projects.json"
 TOOLS_DIR = Path(__file__).resolve().parent
 JOBS_DIR = Path(os.environ.get("VOLUNTEER_JOBS_DIR") or HOME / ".claude" / "volunteer-jobs")
 PROXY_HOST = "127.0.0.1"

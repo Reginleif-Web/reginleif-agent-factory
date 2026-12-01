@@ -14,8 +14,8 @@ import { baseManifest, createMemoryRuntime, featureManifest, seedFeature } from 
 const HOME = "/home/test";
 const REPO = "/repo";
 const HUB = "/hub";
-const STATE_PATH = `${HOME}/.agent-rig/state.json`;
-const SESSIONS = `${HOME}/.agent-rig/sessions`;
+const STATE_PATH = `${HOME}/.raf/state.json`;
+const SESSIONS = `${HOME}/.raf/sessions`;
 const SESSION_ID = "11111111-aaaa";
 const SUCCESS_EXIT_CODE = 0;
 const SINGLE_LINE = 1;
@@ -78,15 +78,15 @@ const seed = (seeding: Seeding): MemoryRuntimeHarness => {
 	harness.fs.seed(STATE_PATH, `${JSON.stringify(state, null, 2)}\n`);
 	harness.fs.seed(`${SESSIONS}/${SESSION_ID}.json`, JSON.stringify({ session_id: SESSION_ID, config_dir: "/cfg/1-own", cwd: null, transcript_path: null, pid: null, pid_created: null, started_at: "2026-01-01T00:00:00Z", ended_at: null }));
 	harness.fs.seed(`${HOME}/.codex/AGENTS.md`, RULE_BLOCK);
-	harness.fs.seed(`${HOME}/.agent-rig/generated/CLAUDE.md`, "");
-	harness.fs.seed(`${HOME}/.claude/CLAUDE.md`, "@../.codex/AGENTS.md\n@../.agent-rig/generated/CLAUDE.md\n");
+	harness.fs.seed(`${HOME}/.raf/generated/CLAUDE.md`, "");
+	harness.fs.seed(`${HOME}/.claude/CLAUDE.md`, "@../.codex/AGENTS.md\n@../.raf/generated/CLAUDE.md\n");
 	harness.fs.seed(`${HOME}/.claude/settings.json`, "{}\n");
 	return harness;
 };
 
 const run = async (harness: MemoryRuntimeHarness, args: string[]): Promise<Run> => {
 	const output: string[] = [];
-	harness.runtime.language = await readStoredLanguage(harness.fs, HOME);
+	harness.runtime.language = await readStoredLanguage(harness.fs, `${HOME}/.raf`);
 	const code = await runCli(args, (line) => output.push(line), harness.runtime);
 	return { code, output };
 };

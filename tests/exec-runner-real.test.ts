@@ -17,7 +17,7 @@ test("real runner appends both streams and writes its exit code", async () => {
 		const result = await createRealRuntime();
 		if (!result.ok) throw new Error(result.error);
 		const runtime = result.value;
-		const runDir = runtime.resolvePath(directory, ".agent-rig", "exec", "real-run");
+		const runDir = runtime.resolvePath(directory, ".raf", "exec", "real-run");
 		await runtime.fs.ensureDirectory(runDir);
 		await runtime.fs.writeText(`${runDir}/record.json`, JSON.stringify({ id: "real-run", shell: "bash", cwd: directory, text: "", startedAt: runtime.clock.nowText() }));
 		await runtime.fs.writeText(`${runDir}/log`, "");

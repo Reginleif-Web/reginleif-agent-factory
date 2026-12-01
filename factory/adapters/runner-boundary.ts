@@ -63,7 +63,7 @@ export type ExecutionState =
 	| { readonly state: "died"; readonly marker: RunnerMarker; readonly unit: unknown }
 	| { readonly state: "unclear"; readonly reason: string };
 
-/** The execution folder `~/.agent-rig/factory/executions/<execution_id>/` as the adapter uses it. */
+/** The execution folder `~/.raf/factory/executions/<execution_id>/` as the adapter uses it. */
 export interface ExecutionStore {
 	/** Absolute path of the folder. The adapter keeps its own files in the `claude/` subfolder only. */
 	readonly dir: string;
@@ -84,13 +84,13 @@ export interface ExecutionStore {
 	writeLaunchId(launchId: string): Promise<void>;
 }
 
-/** Starts the runner inside `rig exec` (the one form of `rig exec` that runs a program is a shell script on its stdin). */
+/** Starts the runner inside `raf exec` (the one form of `raf exec` that runs a program is a shell script on its stdin). */
 export interface RunnerLauncher {
-	/** Starts the runner for the already written spec and returns the launch id (the `rig exec` run id). */
+	/** Starts the runner for the already written spec and returns the launch id (the `raf exec` run id). */
 	launch(executionId: string): Promise<string>;
-	/** Looks up a `rig exec` run started for this execution id (by the id in its recorded command); null when none. Throws when the records cannot be read. */
+	/** Looks up a `raf exec` run started for this execution id (by the id in its recorded command); null when none. Throws when the records cannot be read. */
 	probe(executionId: string): Promise<{ readonly launchId: string; readonly alive: boolean } | null>;
-	/** `rig exec stop <launchId>`: a request, the runner decides the end. */
+	/** `raf exec stop <launchId>`: a request, the runner decides the end. */
 	stop(launchId: string): Promise<void>;
 }
 

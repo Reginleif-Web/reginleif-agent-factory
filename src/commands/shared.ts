@@ -4,6 +4,7 @@ import type { Result } from "../result.js";
 import type { RuntimePorts } from "../ports.js";
 import type { ProgressEvent } from "../output.js";
 
+import { isAlwaysOn } from "../feature.js";
 import { loadFeatures } from "../feature-graph.js";
 import { acquireLock } from "../lock.js";
 import { appendEvent } from "../events.js";
@@ -14,7 +15,7 @@ import { readState } from "../state.js";
 import { err, errorText, ok } from "../result.js";
 
 export const readRigState = async (runtime: RuntimePorts): Promise<Result<RigState>> =>
-	readState(runtime.fs, runtime.home, messagesFor(runtime.language));
+	readState(runtime.fs, runtime.dataRoot, messagesFor(runtime.language));
 
 export const readFeatureManifests = async (runtime: RuntimePorts, repoPath: string): Promise<Result<FeatureManifest[]>> =>
 	loadFeatures(runtime.fs, repoPath, messagesFor(runtime.language));
@@ -27,7 +28,7 @@ export const emitRigEvent = async (
 ): Promise<Result<void>> => {
 	const event = await appendEvent({
 		fs: runtime.fs,
-		home: runtime.home,
+		dataRoot: runtime.dataRoot,
 		now: () => runtime.clock.nowText(),
 		createId: () => runtime.ids.next(),
 		messages: messagesFor(runtime.language),
@@ -64,7 +65,7 @@ export const stateWithFeatureDefaults = (
 ): RigState => {
 	const nextFeatures: Record<string, boolean> = {};
 	for (const feature of features) {
-		if (feature.name !== "base") nextFeatures[feature.name] = feature.enabledByDefault && feature.platforms.includes(platform);
+		if (!isAlwaysOn(feature)) nextFeatures[feature.name] = feature.enabledByDefault && feature.platforms.includes(platform);
 	}
 	return { ...state, features: nextFeatures };
 };

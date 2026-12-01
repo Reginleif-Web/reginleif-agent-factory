@@ -13,7 +13,7 @@ import { baseManifest, createMemoryRuntime, featureManifest, seedFeature, seedRi
 const HOME = "/home/test";
 const REPO = "/repo";
 const HUB = "/hub";
-const STATE_PATH = `${HOME}/.agent-rig/state.json`;
+const STATE_PATH = `${HOME}/.raf/state.json`;
 const SETTINGS_PATH = `${HOME}/.claude/settings.json`;
 const RIG_PLUGIN = "rig:window-demo";
 const RIG_PLUGIN_PATH = `${REPO}/plugins/window-demo`;

@@ -152,12 +152,12 @@ describe("rule assembly", () => {
 
   test("adds missing exact imports at the top and leaves existing text intact", () => {
     expect(ensureClaudeImports("personal\n@../.codex/AGENTS.md")).toBe(
-      "@../.agent-rig/generated/CLAUDE.md\npersonal\n@../.codex/AGENTS.md",
+      "@../.raf/generated/CLAUDE.md\npersonal\n@../.codex/AGENTS.md",
     );
   });
 
   test("does not duplicate imports found as exact lines", () => {
-    const source = "@../.codex/AGENTS.md\n@../.agent-rig/generated/CLAUDE.md\npersonal";
+    const source = "@../.codex/AGENTS.md\n@../.raf/generated/CLAUDE.md\npersonal";
 
     expect(ensureClaudeImports(source)).toBe(source);
   });

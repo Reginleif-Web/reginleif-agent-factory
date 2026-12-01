@@ -36,39 +36,39 @@ import {
 import { errorText, ok } from "./result.js";
 
 const UPDATE_STEP_ARGUMENT_COUNT = 3;
-// The syntax of every command, as `rig help` returns it. Raw data: no language, a client formats it.
+// The syntax of every command, as `raf help` returns it. Raw data: no language, a client formats it.
 const USAGE: string[] = [
-	"rig install [--dev]",
-	"rig apply",
-	"rig feature [--json]",
-	"rig feature <name> enable|disable",
-	"rig update [--pending]",
-	"rig status [--json]",
-	"rig check",
-	"rig language [en|ru] [--json]",
-	"rig info --session <id>",
-	"rig session list",
-	"rig session compact <id> [--instructions <text>]",
-	"rig session rename <id> <name...>",
-	"rig session autocompact <id> <N|auto>",
-	"rig session stop <id>",
-	"rig session cleanup <id>",
-	"rig session run <id> [--mode <mode>] [--account <n>]",
-	"rig session mode <id> <mode>",
-	"rig exec start <shell> --cwd <dir>",
-	"rig exec start rig -- <rig arguments>",
-	"rig exec status <id> [--from <byte offset> [--wait <ms>]]",
-	"rig exec stop <id>",
-	"rig exec list",
-	"rig factory install [--rollback] [--no-autostart]",
-	"rig factory start",
-	"rig factory stop [--kill-agents]",
-	"rig factory status",
-	"rig factory diagnose",
-	"rig factory registry find <problem> <category> [options]",
-	"rig factory registry verdict <inquiry-id> <record-id> <verdict> [options]",
-	"rig factory registry propose <record-json>",
-	"rig factory registry import <record-json-file>",
+	"raf install [--dev]",
+	"raf apply",
+	"raf feature [--json]",
+	"raf feature <name> enable|disable",
+	"raf update [--pending]",
+	"raf status [--json]",
+	"raf check",
+	"raf language [en|ru] [--json]",
+	"raf info --session <id>",
+	"raf session list",
+	"raf session compact <id> [--instructions <text>]",
+	"raf session rename <id> <name...>",
+	"raf session autocompact <id> <N|auto>",
+	"raf session stop <id>",
+	"raf session cleanup <id>",
+	"raf session run <id> [--mode <mode>] [--account <n>]",
+	"raf session mode <id> <mode>",
+	"raf exec start <shell> --cwd <dir>",
+	"raf exec start raf -- <raf arguments>",
+	"raf exec status <id> [--from <byte offset> [--wait <ms>]]",
+	"raf exec stop <id>",
+	"raf exec list",
+	"raf factory install [--rollback] [--no-autostart]",
+	"raf factory start",
+	"raf factory stop [--kill-agents]",
+	"raf factory status",
+	"raf factory diagnose",
+	"raf factory registry find <problem> <category> [options]",
+	"raf factory registry verdict <inquiry-id> <record-id> <verdict> [options]",
+	"raf factory registry propose <record-json>",
+	"raf factory registry import <record-json-file>",
 ];
 const HELP: JsonValue = { usage: USAGE };
 
@@ -133,7 +133,7 @@ export const parseCommand = (args: string[]): ParsedCommand => {
 	return { ok: false, error: (messages) => messages.cli.unknownCommand(args.join(" ")) };
 };
 
-// `rig language [en|ru] [--json]`: the value and the flag come in any order, each at most once.
+// `raf language [en|ru] [--json]`: the value and the flag come in any order, each at most once.
 const parseLanguage = (args: string[]): ParsedCommand => {
 	const usage: ParsedCommand = { ok: false, error: (messages) => messages.language.usage() };
 	let value: Language | null = null;
@@ -146,7 +146,7 @@ const parseLanguage = (args: string[]): ParsedCommand => {
 	return { ok: true, command: { name: "language", value, json } };
 };
 
-// Internal command: `rig update` runs the freshly fetched code through it while the parent process holds the lock.
+// Internal command: `raf update` runs the freshly fetched code through it while the parent process holds the lock.
 const parseUpdateStep = (args: string[]): ParsedCommand | null => {
 	const [step, pid, startTime] = args;
 	if (args.length !== UPDATE_STEP_ARGUMENT_COUNT || (step !== "apply" && step !== "check")) return null;
@@ -165,7 +165,7 @@ const realRuntimeFactory: RuntimeFactory = { readLanguage: readRealLanguage, cre
 // - json: the command's typed result; the CLI prints it as the one JSON object (success) or the error object (failure).
 // - legacy: a command not yet moved to typed results; it printed its own text lines through `writeLine`. Its failure is
 //   still printed as the JSON error object. The guard test (tests/api-output.test.ts) lists these until they move.
-// - internal: `update-step`, which `rig update` runs as a child and reads as text. It owns its stdout and exit code and
+// - internal: `update-step`, which `raf update` runs as a child and reads as text. It owns its stdout and exit code and
 //   is outside the JSON contract.
 export type CommandOutcome =
 	| { kind: "json"; result: ApiResult<JsonValue> }

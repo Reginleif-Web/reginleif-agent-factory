@@ -11,7 +11,7 @@ import { AUTOCOMPACT_TIMEOUT_MS, COMPACT_TIMEOUT_MS, SESSION_TIMEOUTS } from "..
 import { ok } from "../src/result.js";
 import { createMemoryRuntime } from "./fakes/memory-runtime.js";
 
-const ROOT = "/home/test/.agent-rig/sessions";
+const ROOT = "/home/test/.raf/sessions";
 const CREATED = "2026-01-01T00:00:00.000000Z";
 const record: SessionRecord = { id: "abc", cwd: "/work", transcriptPath: "/transcript", startedAt: "2026-01-01T00:00:00Z", processes: [{ pid: 42, pidCreated: CREATED, startedAt: "2026-01-01T00:00:00Z" }] };
 const raw = { session_id: record.id, cwd: record.cwd, transcript_path: record.transcriptPath, started_at: record.startedAt };

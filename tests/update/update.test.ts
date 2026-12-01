@@ -661,7 +661,7 @@ describe("feature discovery and cron", () => {
       "new-feature": false,
     });
     const featureEvent = harness.events.find((event) => event.type === "feature-new");
-    expect(featureEvent?.text).toContain("rig feature new-feature enable");
+    expect(featureEvent?.text).toContain("raf feature new-feature enable");
   });
 
   test("cron entries use absolute bun and rig paths, PATH, both schedules, and update.log", () => {
@@ -672,8 +672,8 @@ describe("feature discovery and cron", () => {
     expect(entries.environment).toContain("PATH=\"/usr/local/bin:/usr/bin\"");
     expect(hourly).toContain("0 * * * *");
     expect(hourly).toContain("'/opt/bun/bin/bun'");
-    expect(hourly).toContain(">> '/home/rig/.agent-rig/update.log' 2>&1");
-    expect(pending).toContain(">> '/home/rig/.agent-rig/update.log' 2>&1");
+    expect(hourly).toContain(">> '/home/rig/.raf/update.log' 2>&1");
+    expect(pending).toContain(">> '/home/rig/.raf/update.log' 2>&1");
     expect(pending).toContain("*/5 * * * *");
     expect(pending).toContain("update --pending");
     expect(pending).toContain("'/home/rig/.local/bin/rig-cli.ts'");
@@ -695,7 +695,7 @@ describe("feature discovery and cron", () => {
 
     for (const job of [hourly, pending]) {
       expect(job).toContain("wc -c <");
-      expect(job).toContain("mv -f '/home/rig/.agent-rig/update.log' '/home/rig/.agent-rig/update.log.1'");
+      expect(job).toContain("mv -f '/home/rig/.raf/update.log' '/home/rig/.raf/update.log.1'");
       expect(job.indexOf("mv -f")).toBeLessThan(job.indexOf(">>"));
     }
   });
@@ -713,8 +713,8 @@ describe("feature discovery and cron", () => {
   });
 
   test("cron refuses relative bun or rig paths", () => {
-    const bunResult = buildCronEntries({ bunPath: "bun", rigPath: "/home/rig/rig-cli.ts", path: "/usr/bin", logPath: "/home/rig/.agent-rig/update.log" }, en);
-    const rigResult = buildCronEntries({ bunPath: "/opt/bun/bin/bun", rigPath: "rig-cli.ts", path: "/usr/bin", logPath: "/home/rig/.agent-rig/update.log" }, en);
+    const bunResult = buildCronEntries({ bunPath: "bun", rigPath: "/home/rig/rig-cli.ts", path: "/usr/bin", logPath: "/home/rig/.raf/update.log" }, en);
+    const rigResult = buildCronEntries({ bunPath: "/opt/bun/bin/bun", rigPath: "rig-cli.ts", path: "/usr/bin", logPath: "/home/rig/.raf/update.log" }, en);
 
     expect(bunResult.ok).toBe(false);
     expect(rigResult.ok).toBe(false);
@@ -995,7 +995,7 @@ function cronEntries(): CronEntries {
     bunPath: "/opt/bun/bin/bun",
     rigPath: "/home/rig/.local/bin/rig-cli.ts",
     path: "/usr/local/bin:/usr/bin",
-    logPath: "/home/rig/.agent-rig/update.log",
+    logPath: "/home/rig/.raf/update.log",
   }, en);
   if (!result.ok) throw new Error(result.error);
   return result.value;

@@ -5,6 +5,7 @@ import type { Result } from "../result.js";
 import type { RigState } from "../state.js";
 import type { RuntimePorts } from "../ports.js";
 
+import { isAlwaysOn } from "../feature.js";
 import { applyRig } from "../apply.js";
 import { resolveFeatureChange } from "../feature-graph.js";
 import { isTranslatedLanguage, messagesFor } from "../messages.js";
@@ -15,6 +16,7 @@ import { installMissingPrograms } from "./programs.js";
 
 // Failure codes of `rig feature`: the named ones are refusals a client can branch on, the rest is `feature-failed`.
 export const FEATURE_ERROR_BASE_CANNOT_TOGGLE = "base-cannot-toggle";
+export const FEATURE_ERROR_ALWAYS_ON = "feature-always-on";
 export const FEATURE_ERROR_UNKNOWN = "unknown-feature";
 export const FEATURE_ERROR_REFUSED = "feature-change-refused";
 export const FEATURE_ERROR_SERVICE_NOT_STARTED = "service-not-started";
@@ -32,7 +34,7 @@ export const listFeatureViews = async (runtime: RuntimePorts): Promise<Result<Fe
 	if (!state.ok) return state;
 	const loaded = await readFeatureManifests(runtime, state.value.paths.repo);
 	if (!loaded.ok) return loaded;
-	return ok(loaded.value.filter((feature) => feature.name !== "base").map((feature) => toFeatureView(feature, state.value.features, runtime.platform, runtime.language)));
+	return ok(loaded.value.filter((feature) => !isAlwaysOn(feature)).map((feature) => toFeatureView(feature, state.value.features, runtime.platform, runtime.language)));
 };
 
 // `rig feature`: the list is `{"features": FeatureView[]}`.
@@ -65,7 +67,8 @@ export const changeFeature = async (
 		const loaded = await readFeatureManifests(runtime, state.paths.repo);
 		if (!loaded.ok) return loaded;
 		if (name === "base") return refuse(FEATURE_ERROR_BASE_CANNOT_TOGGLE, messages.feature.baseCannotToggle());
-		const enabled = loaded.value.filter((feature) => feature.name === "base" || state.features[feature.name] === true).map((feature) => feature.name);
+		if (loaded.value.some((feature) => feature.name === name && isAlwaysOn(feature))) return refuse(FEATURE_ERROR_ALWAYS_ON, messages.feature.alwaysOn(name));
+		const enabled = loaded.value.filter((feature) => isAlwaysOn(feature) || state.features[feature.name] === true).map((feature) => feature.name);
 		const resolved = resolveFeatureChange({ messages, features: loaded.value, enabled, name, action, platform: runtime.platform });
 		if (loaded.value.every((feature) => feature.name !== name)) return refuse(FEATURE_ERROR_UNKNOWN, messages.feature.unknown(name));
 		if (!resolved.ok) return refuse(FEATURE_ERROR_REFUSED, resolved.error);

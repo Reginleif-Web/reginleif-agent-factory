@@ -8,7 +8,7 @@ import { messagesFor } from "../src/messages";
 
 const TEST_MESSAGES = messagesFor("en");
 
-const LOCK_PATH = "/home/test/.agent-rig/rig.lock";
+const LOCK_PATH = "/home/test/.raf/rig.lock";
 const HOLDER_PID = 4242;
 const HOLDER_START = 777;
 const OWN_PID = 1;
@@ -22,7 +22,7 @@ describe("rig update --pending and the lock", () => {
 		let sleeps = 0;
 		harness.runtime.lock = {
 			fs: harness.fs,
-			home: "/home/test",
+			dataRoot: "/home/test/.raf",
 			process: { pid: OWN_PID, startTime: OWN_START, ownerStartTime: async () => ok(HOLDER_START) },
 			clock: { sleep: async () => { sleeps += 1; throw new Error("--pending must not wait for the lock"); }, now: () => Date.now() },
 			messages: TEST_MESSAGES,

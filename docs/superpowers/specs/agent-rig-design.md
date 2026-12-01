@@ -10,33 +10,33 @@ Ubuntu server, updates have to arrive there by themselves, without manual work, 
 lost along the way.
 
 Success: the user's agent deploys everything from `INSTALL.md`, updates then arrive by themselves, features are switched
-from Telegram, and the developer of `rig` works from a working copy of the same repository.
+from Telegram, and the developer of `raf` works from a working copy of the same repository.
 
 ## Terms
 
 - **Server:** the user's machine with Ubuntu 24.04. Mode `server`, auto-update on.
-- **Development mode:** for those who develop `rig` itself on Windows with Git Bash: a working copy and working
+- **Development mode:** for those who develop `raf` itself on Windows with Git Bash: a working copy and working
   branches. Mode `dev`, no auto-update.
-- **Hub:** the Telegram hub, the `claude-telegram-hub` repository. It is not the `rig` application.
+- **Hub:** the Telegram hub, the `claude-telegram-hub` repository. It is not the `raf` application.
 - **Main files:** `~/.claude/CLAUDE.md`, `~/.claude/settings.json`, `~/.codex/AGENTS.md`.
 - **Shared rules:** text for all agents, it lives in the `AGENTS.md` block.
 - **Claude rules:** text for Claude only, it lives in the generated file.
-- **`rig` entry:** a settings key, a hook entry, a plugin, an agent or skill file installed by `rig`.
+- **`raf` entry:** a settings key, a hook entry, a plugin, an agent or skill file installed by `raf`.
 
 ## Goals
 
-- One public repository `agent-rig` and the `rig` command: install, features, update, status.
+- One public repository `agent-rig` and the `raf` command: install, features, update, status.
 - A base that works with Claude Code alone, and separate features on top of it.
 - Personal rules and settings that do not end up in the repository and do not change on update.
 - Auto-update on the server with rollback on failure.
-- The hub as an add-on: its commands are passed to `rig`, `rig` events arrive in Telegram.
-- English by default, Russian by one shared setting that `rig` owns and the hub follows.
+- The hub as an add-on: its commands are passed to `raf`, `raf` events arrive in Telegram.
+- English by default, Russian by one shared setting that `raf` owns and the hub follows.
 
 ## Non-goals
 
 - Setting development rules. The goal is the harness; JS/TS conventions are only an optional feature.
-- A permanent `rig` service. There must be nothing to crash.
-- The hub working without `rig`: there is no point in the hub working apart from the rest.
+- A permanent `raf` service. There must be nothing to crash.
+- The hub working without `raf`: there is no point in the hub working apart from the rest.
 - Per-project feature settings: features apply to the whole machine.
 - Moving personal files to another machine and their backups.
 
@@ -44,18 +44,30 @@ from Telegram, and the developer of `rig` works from a working copy of the same 
 
 | Part | What it is | Where |
 |---|---|---|
-| `rig` | A Bun/TS command with no permanent process | the `agent-rig` repository, called through `~/.local/bin/rig` |
-| `agent-rig` clone | Code, base, features | server: `~/.agent-rig/repo`; developer: their own working copy |
-| Hub clone | Hub code | server: `~/.agent-rig/hub`; developer: their own working copy |
+| `raf` | A Bun/TS command with no permanent process | the `agent-rig` repository, called through `~/.local/bin/raf` (`rig` is kept as a compatibility alias: the same program) |
+| `agent-rig` clone | Code, base, features | server: `~/.raf/repo`; developer: their own working copy |
+| Hub clone | Hub code | server: `~/.raf/hub`; developer: their own working copy |
 | Base | The same as a feature, but cannot be turned off | `<clone>/base/` |
 | Features | Folders with a manifest, rules, hooks, skills | `<clone>/features/<name>/` |
-| State | Mode, clone paths, enabled features, `rig` entries, bad commits, language | `~/.agent-rig/state.json` |
-| Generated rules | Claude rules, the file belongs to `rig` | `~/.agent-rig/generated/CLAUDE.md` |
-| Events | A file for the hub, format below | `~/.agent-rig/events.jsonl` |
-| Log | Output of cron runs | `~/.agent-rig/update.log` |
-| Sessions | One record per Claude Code session, written by the `SessionStart` and `SessionEnd` hooks | `~/.agent-rig/sessions/<session_id>.json` |
+| State | Mode, clone paths, enabled features, `raf` entries, bad commits, language | `~/.raf/state.json` |
+| Generated rules | Claude rules, the file belongs to `raf` | `~/.raf/generated/CLAUDE.md` |
+| Events | A file for the hub, format below | `~/.raf/events.jsonl` |
+| Log | Output of cron runs | `~/.raf/update.log` |
+| Sessions | One record per Claude Code session, written by the `SessionStart` and `SessionEnd` hooks | `~/.raf/sessions/<session_id>.json` |
 
-Every path `rig` stores or compares has one form: forward slashes, also on Windows (`C:/Users/me/.claude/skills/x/SKILL.md`).
+Rig is the factory: they are installed together and the `factory` feature is always on. The server parts (PostgreSQL,
+Temporal, the factory server) are optional; a Rig without them is the same Rig, just without a server. The factory hooks
+are silent when the factory is not configured (no server address or key): no output, exit 0, Claude Code's own
+permissions apply.
+
+The data folder is `~/.raf`; factory releases are at `~/.raf/factory/releases`. Older installs used `~/.agent-rig`.
+`raf install` moves it once: it copies the old folder to a staging folder `~/.raf.moving`, verifies every file (same
+content) and only then renames the staging folder to `~/.raf`, so `~/.raf` exists only when complete. The old folder
+stays as a backup and nothing is deleted. A second run is a no-op; an interrupted move restarts safely (the staging
+folder is rebuilt). While only the old folder exists, `raf` reads and writes it: both names resolve to the same data.
+Unfinished `exec` runs stay in the old folder and are still found there.
+
+Every path `raf` stores or compares has one form: forward slashes, also on Windows (`C:/Users/me/.claude/skills/x/SKILL.md`).
 The file-system adapters, `joinPath`, the runtime (`home`, `resolvePath`), the clone and hub paths in `state.json` and the
 `{{CLONE}}`, `{{HUB}}`, `{{HOME}}` and `{{PYTHON}}` substitutions all produce it. A `state.json` written by an older build
 with backslashes is read in this form: its asset keys match the same files, nothing is duplicated or taken for foreign.
@@ -64,14 +76,14 @@ Only the `rig.cmd` shim keeps backslashes, because `cmd.exe` needs them.
 Clone paths are stored in `state.json`, the code does not hard-code them. The remote address is taken from the clone's
 `origin`, the branch is always `main`.
 
-Hook commands in `settings.json` contain the absolute path to the clone and are built at `rig apply`, so a repeated
+Hook commands in `settings.json` contain the absolute path to the clone and are built at `raf apply`, so a repeated
 `apply` fixes them after a clone is moved. For example, on a server:
-`python3 "/home/<user>/.agent-rig/repo/base/hooks/compact_history.py"`.
+`python3 "/home/<user>/.raf/repo/base/hooks/compact_history.py"`.
 
-Ready-made Python scripts stay on Python, so the machine needs Python 3. `rig` substitutes the interpreter: `python3` on
-Linux, `python` on Windows. `rig check` verifies that the interpreter starts.
+Ready-made Python scripts stay on Python, so the machine needs Python 3. `raf` substitutes the interpreter: `python3` on
+Linux, `python` on Windows. `raf check` verifies that the interpreter starts.
 
-Hooks run straight from the clone. Claude Code looks for agents and skills in `~/.claude`, so `rig` copies them there,
+Hooks run straight from the clone. Claude Code looks for agents and skills in `~/.claude`, so `raf` copies them there,
 substituting paths and the interpreter in place of `C:/Users/...`.
 
 Hooks that read the session transcript (`compact_history.py`, the reflection hook, the chief-assistant hook, the subagent-tasks guard) do not
@@ -83,14 +95,14 @@ resolved main transcript's folder. Hooks outside `base/hooks` put the clone's `b
 
 ## Session record
 
-`base/hooks/session_record.py` keeps one JSON file per Claude Code session in `~/.agent-rig/sessions/<session_id>.json`.
+`base/hooks/session_record.py` keeps one JSON file per Claude Code session in `~/.raf/sessions/<session_id>.json`.
 The `SessionStart` hook runs it with `start`, the `SessionEnd` hook with `end`; both receive the hook's JSON on stdin.
 It is Python 3 with the standard library only, run as `python -I`.
 
 Record fields: `session_id`, `cwd`, `transcript_path` (kept as Claude Code named it, after the cwd; rig's readers resolve it to the existing `<config_dir or ~/.claude>/projects/*/<id>.jsonl`, see rig-sessions-design.md), `config_dir` (the `CLAUDE_CONFIG_DIR` value, empty for the default
 login), `pid_error` (null, or why the pid is unknown), `started_at` (UTC, whole seconds). The record holds no process
 fields: one session id can have several Claude Code processes at once (a window and a `claude -p --resume` of the same
-id), so each process has its own file `~/.agent-rig/sessions/<session_id>/processes/<pid>.json` with `pid`,
+id), so each process has its own file `~/.raf/sessions/<session_id>/processes/<pid>.json` with `pid`,
 `pid_created` (the process creation time in UTC with microseconds, so a reused pid is recognised), `started_at`,
 `source` (`startup`, `resume`, `clear`, `compact`) and `config_dir`. A session is live while any process file names a
 running process with that creation time.
@@ -121,7 +133,7 @@ The `feature.json` manifest sets: name, description, whether it is on at install
 features, rule pieces with a target (`shared` or `claude`), hooks, settings keys, plugins, agents, skills, hub commands,
 programs that must be on the machine, and how to install them without root. The description is a plain English string;
 the optional field `translations` holds the texts in the other languages,
-`{ "ru": { "description": "..." } }`, and `rig` shows the one in the current language, or the English one when the
+`{ "ru": { "description": "..." } }`, and `raf` shows the one in the current language, or the English one when the
 language has no translation (see "Language").
 
 In the current format `rules` refers by the `path` field to a file relative to the part; the order of pieces is the order
@@ -142,23 +154,23 @@ the file must list a plugin named `<folder>`. `base` lists `rig:agent-rig-window
 `hubCommands` is a list of command names the feature declares for the hub.
 
 The program a hook `command` names (`{{PYTHON}}`, `{{BASH}}`, `rtk`) is resolved once, in the rig process at apply time,
-to an absolute path, and `rig check` uses the same resolution. A bare name would be looked up in the PATH of whatever
+to an absolute path, and `raf check` uses the same resolution. A bare name would be looked up in the PATH of whatever
 process starts the hook (Claude Code), where on Windows `bash` finds the WSL launcher in System32 and `python` the
 WindowsApps stub. On Windows `bash` is the Git Bash derived from the installed Git (`git --exec-path`), never a fixed
 path, and `python` must be a real interpreter, not a WindowsApps alias. A program that cannot be resolved fails
-`rig apply` naming the program and the feature; `rig check` reports a recorded hook program that no longer exists and
-asks for `rig apply`, which also replaces older bare-name entries. Only the hook `command` is absolute: `{{PYTHON}}` in
+`raf apply` naming the program and the feature; `raf check` reports a recorded hook program that no longer exists and
+asks for `raf apply`, which also replaces older bare-name entries. Only the hook `command` is absolute: `{{PYTHON}}` in
 rules, agents and permission strings stays the bare name, because that is what agents type and what the permission
 patterns must match.
 
-If a needed program is missing at `enable` or update, `rig` installs it itself when root is not needed. It does not install
-system packages: it prints the command, and at update `rig check` fails, the rollback runs and an event with that command
+If a needed program is missing at `enable` or update, `raf` installs it itself when root is not needed. It does not install
+system packages: it prints the command, and at update `raf check` fails, the rollback runs and an event with that command
 arrives.
 
 The composition of the base and features. File paths are relative to the part's own directory (`<clone>/base/` or
 `<clone>/features/<name>/`). Hook scripts, tools and the other `files` stay in the clone and run from there; only
 `agents/`, `skills/` and `assets` are copied into `~/.claude`. Rule text therefore names helper files as
-`{{CLONE}}/base/tools/patchlib.py` and uses `{{HOME}}/.claude/...` only for what `rig` installs there or for the Claude
+`{{CLONE}}/base/tools/patchlib.py` and uses `{{HOME}}/.claude/...` only for what `raf` installs there or for the Claude
 Code locations (`CLAUDE.md`, `settings.json`, `skills/`, the directory itself); a test checks every such path.
 Sections are headings in `CLAUDE.md` and `~/.codex/AGENTS.md`.
 
@@ -182,9 +194,9 @@ The base PreToolUse hooks reject background Bash starts and explicit tool write 
 allows project `.tmp` and home-directory sessions; variable-based and computed shell paths are outside its literal check.
 
 The repository has no personal paths or project names. The folders in which a volunteer works are listed in the local file
-`~/.agent-rig/volunteer-projects.json` (`{"allowed": ["<folder>"]}`). Without this file the volunteer refuses all folders.
+`~/.raf/volunteer-projects.json` (`{"allowed": ["<folder>"]}`). Without this file the volunteer refuses all folders.
 
-Account allowlist. The local file `~/.agent-rig/account-allowlist.json` (`{"codex": [1, 4], "volunteers": [1, 4]}`)
+Account allowlist. The local file `~/.raf/account-allowlist.json` (`{"codex": [1, 4], "volunteers": [1, 4]}`)
 lists, per category, the claude-swap (cswap) account numbers that may use the `codex` and `volunteers` features. One
 shared module, `base/tools/account-allowlist.py`, loaded by path by `codex-run.py` and `volunteer-run.py`, resolves the
 session's account and answers whether a category is allowed:
@@ -236,11 +248,11 @@ pieces.
 | `codex` | permission for `codex-run.py` in `permissions.allow`, the `Agent(codex:codex-rescue)` deny in `permissions.deny`, entries about the wrapper in `autoMode.allow` and `autoMode.environment` |
 | Stay personal | model, effort, auto-compact, `autoMode` rules not related to features, theme, the other `env` and denies |
 
-Ownership is counted per value: `rig` owns a line in a list and a key in `env`, not the whole of `permissions` or `env`.
+Ownership is counted per value: `raf` owns a line in a list and a key in `env`, not the whole of `permissions` or `env`.
 
 Switching rules:
 - `disable` only turns off: it removes hooks, rules, commands, the plugin. Programs, logins and data stay.
-- A feature on an unsuitable platform does not turn on, `rig` explains why.
+- A feature on an unsuitable platform does not turn on, `raf` explains why.
 - A feature that an enabled one depends on cannot be turned off, and a feature cannot be turned on without its dependencies.
 - Rules and settings change at once, windows pick them up at the next start. A changed hook script works from the next
   call, including in open windows.
@@ -248,9 +260,9 @@ Switching rules:
 ## Assembly
 
 The main rule: the main files belong to the person and their agent, the agent may change them, and the mechanism survives
-any edit of them. Everything in these files not written by `rig` is the personal layer.
+any edit of them. Everything in these files not written by `raf` is the personal layer.
 
-`rig apply` is the only write mechanism, and it is idempotent. Before writing a main file a copy `*.bak-<date>` is made if
+`raf apply` is the only write mechanism, and it is idempotent. Before writing a main file a copy `*.bak-<date>` is made if
 the file changes. A second copy on the same day with different content gets a number: `settings.json.bak-<date>-2`, then
 `-3` and so on (`src/backup-path.ts`); a copy with the same content is not duplicated.
 
@@ -261,17 +273,17 @@ the file changes. A second copy on the same day with different content gets a nu
 3. The disk writes happen.
 4. The final state is saved without the journal, then the events with stable identifiers are sent.
 
-The next run first processes a leftover journal: a file with the expected hash is considered written by `rig`, the
-ownership entry is taken from the journal, otherwise the old entry stays. A killed `apply` does not make `rig` files
+The next run first processes a leftover journal: a file with the expected hash is considered written by `raf`, the
+ownership entry is taken from the journal, otherwise the old entry stays. A killed `apply` does not make `raf` files
 foreign and does not repeat events.
 
-1. **`~/.codex/AGENTS.md`.** `rig` updates only the block between the lines `<!-- rig:begin -->` and `<!-- rig:end -->`.
+1. **`~/.codex/AGENTS.md`.** `raf` updates only the block between the lines `<!-- rig:begin -->` and `<!-- rig:end -->`.
    The shared rules of the base and of the enabled features go there. Text outside the block does not change. No block: it
    is created at the start of the file. Only one marker present: it is removed, the block is created at the start of the
    file, an event is sent.
-2. **`~/.agent-rig/generated/CLAUDE.md`.** Rebuilt entirely from the Claude rules.
+2. **`~/.raf/generated/CLAUDE.md`.** Rebuilt entirely from the Claude rules.
 3. **`~/.claude/CLAUDE.md`.** It must contain both import lines: `@../.codex/AGENTS.md` and
-   `@../.agent-rig/generated/CLAUDE.md`. The exact line anywhere in the file is checked. If it is missing, it is added at
+   `@../.raf/generated/CLAUDE.md`. The exact line anywhere in the file is checked. If it is missing, it is added at
    the start of the file. The rest of the text does not change. Claude reads the shared rules through `AGENTS.md`, so they
    do not go into the generated file and are not duplicated. The person's text comes after the imports and outweighs them.
 4. **`~/.claude/settings.json`.** Merged by the ownership rules below.
@@ -283,12 +295,12 @@ foreign and does not repeat events.
    --yes` again (`update` does nothing then). Refreshed ids are listed in `pluginChanges.updated`; a failing step fails the
    apply. A remote plugin has no `folderVersion`: only the missing `installPath` triggers a refresh.
 
-Ownership rules: `state.json` stores every `rig` entry with the written value or the file hash.
+Ownership rules: `state.json` stores every `raf` entry with the written value or the file hash.
 
-| Case | What `rig` does |
+| Case | What `raf` does |
 |---|---|
 | No entry, and no matching one either | Adds it, remembers it |
-| The same entry already exists, but not from `rig` | Accepts it as its own, creates no duplicate. This is how an existing setup is taken over. A text file that differs from the source only in line endings (CRLF against LF) is the same entry; a binary file is compared byte for byte |
+| The same entry already exists, but not from `raf` | Accepts it as its own, creates no duplicate. This is how an existing setup is taken over. A text file that differs from the source only in line endings (CRLF against LF) is the same entry; a binary file is compared byte for byte |
 | The value or file was changed | Keeps the changed one, sends an event once |
 | The entry was deleted, the feature is on | Restores it. Turning off must be done through `/feature` |
 | The feature was turned off, the entry was not changed | Deletes it |
@@ -297,9 +309,9 @@ Ownership rules: `state.json` stores every `rig` entry with the written value or
 A hook entry is recognized by the script name in the command or by the command `rtk hook claude`; a user hook with the
 same script and different `args` does not count as its own. The identifier of a settings entry is built from the key and
 the value of the list entry, not from its number in the manifest, so reordering the manifest deletes and restores nothing.
-A user entry in the place of a `rig` entry is preserved in a copy with the event `setting-kept`.
+A user entry in the place of a `raf` entry is preserved in a copy with the event `setting-kept`.
 
-The person's personal skills and hooks are not part of the repository and do not count as `rig` entries. `rig` sets the
+The person's personal skills and hooks are not part of the repository and do not count as `raf` entries. `raf` sets the
 Claude Code update channel only at install, if the key is absent, and does not own it afterwards.
 
 ## Commands
@@ -311,7 +323,7 @@ exclusively, with the owner's PID, start time and unique token. To recover a sta
 The winner checks the token again and atomically replaces the lock without deleting it; a holder cleans finished claims for older tokens, leaving in-flight temporary files alone.
 Legacy locks without a token use their owner identity as a recovery token. A holder removes the lock only if its token still matches.
 If an owner or recoverer's start time cannot be found out, it is considered live; four consecutive failed identity probes end a
-waiting acquisition with an error after reporting the probe problem. A successful wait resets the failure count. Lock and recovery-file read errors other than disappearance, malformed recovery claims, and failed atomic replacements share a separate four-failure budget, with a poll interval between attempts; a vanished lock is retried immediately after yielding. Non-waiting acquisition reports such a failure immediately and reports busy at the first existing recovery claim. Waiting acquisition yields between dead recovery generations. When a command starts waiting for the lock, it immediately, before waiting, reports the progress event `lock-waiting` on standard error (see "API output"), at once, not at the end of the command. It is reported by `rig update` (without `--pending`), `rig apply`, `rig feature <name> enable|disable`, `rig language en|ru` and `rig install`. If the lock is free or a stale one is taken at once, there is no event. `rig update --pending` does not wait for the lock: if it is taken it exits at once and reports no waiting event. Exit code 0 is success, 1 is failure. The output contract is in "API output": rig is an API for the hub, and every command prints only JSON.
+waiting acquisition with an error after reporting the probe problem. A successful wait resets the failure count. Lock and recovery-file read errors other than disappearance, malformed recovery claims, and failed atomic replacements share a separate four-failure budget, with a poll interval between attempts; a vanished lock is retried immediately after yielding. Non-waiting acquisition reports such a failure immediately and reports busy at the first existing recovery claim. Waiting acquisition yields between dead recovery generations. When a command starts waiting for the lock, it immediately, before waiting, reports the progress event `lock-waiting` on standard error (see "API output"), at once, not at the end of the command. It is reported by `raf update` (without `--pending`), `raf apply`, `raf feature <name> enable|disable`, `raf language en|ru` and `raf install`. If the lock is free or a stale one is taken at once, there is no event. `raf update --pending` does not wait for the lock: if it is taken it exits at once and reports no waiting event. Exit code 0 is success, 1 is failure. The output contract is in "API output": rig is an API for the hub, and every command prints only JSON.
 
 External commands (`git`, `claude plugin`, `systemctl`) go through the common process runner
 (`src/commands/process-runner.ts`): after 15 minutes they are stopped together with the whole process tree and counted as
@@ -319,21 +331,21 @@ failed; `git` never asks for a login (`GIT_TERMINAL_PROMPT=0`). The `systemctl -
 `DBUS_SESSION_BUS_ADDRESS` themselves if they are absent (this happens under cron). The `is-active` exit code 0 means
 "running", 3 means "stopped", any other is a query error, not a stopped service.
 
-- `rig install [--dev]`: checks programs, writes the state, enables the default features, runs `apply`, on a server adds
+- `raf install [--dev]`: checks programs, writes the state, enables the default features, runs `apply`, on a server adds
   the cron job. `--dev` turns on developer mode and takes the clone paths from the current location.
-- `rig apply`: rebuild everything from the current state.
-- `rig feature`: the list of features and their state.
-- `rig feature <name> enable|disable`: switch and apply. If at `rig feature telegram enable` the hub service did not start,
+- `raf apply`: rebuild everything from the current state.
+- `raf feature`: the list of features and their state.
+- `raf feature <name> enable|disable`: switch and apply. If at `raf feature telegram enable` the hub service did not start,
   the enabling is cancelled and the command fails with an error.
-- `rig language [en|ru]`: show or set the language, see "Language".
-- `rig update`: update both repositories, see below. Refuses in mode `dev`. The versions for the update message are read
+- `raf language [en|ru]`: show or set the language, see "Language".
+- `raf update`: update both repositories, see below. Refuses in mode `dev`. The versions for the update message are read
   from the `package.json` of the rig commit and the `plugin/package.json` of the hub commit; they are not taken from the
   working copy.
-- `rig status`: versions, features, the last update, the pending hub restart, errors, as one raw object. `releases` holds the
+- `raf status`: versions, features, the last update, the pending hub restart, errors, as one raw object. `releases` holds the
   version from the `package.json` of the rig commit and the `plugin/package.json` of the hub commit, `versions` the full
   commit hash; an unknown version is `null`. `errors` holds only the errors recorded after the last `update-ok`; older ones
   stay in `events.jsonl`.
-- `rig check`: the generated files and imports are in place, `settings.json` parses, every recorded hook matches the
+- `raf check`: the generated files and imports are in place, `settings.json` parses, every recorded hook matches the
   expected one by event, command, `args` and `matcher`, hooks are run the way Claude Code runs them (a hook with `args`
   is executed directly; a hook without `args` is a command string run through its shell: `bash -c`, or `powershell`
   when the hook's `shell` says so; any other `shell` fails the check) with a test event (for tool events it carries
@@ -342,12 +354,12 @@ failed; `git` never asks for a login (`GIT_TERMINAL_PROMPT=0`). The `systemctl -
   "not running", the check asks it twice more, with a pause of one systemd restart (2 s) plus a 1 s margin: a hub that is
   just restarting is not taken for stopped. On Windows `bash` is taken from Git Bash (`C:/Program Files/Git/bin/bash.exe`),
   otherwise the check fails with a clear message.
-- `rig info --session <id>`: raw JSON readings of limits and context for one session, see `rig-sessions-design.md`.
-- `rig help`: `{"usage":[...]}`, the list of command forms.
+- `raf info --session <id>`: raw JSON readings of limits and context for one session, see `rig-sessions-design.md`.
+- `raf help`: `{"usage":[...]}`, the list of command forms.
 
 ## API output
 
-`rig` is an API. The client (the telegram hub) owns formatting, language and display; `rig` returns raw data. JSON is the only
+`raf` is an API. The client (the telegram hub) owns formatting, language and display; `raf` returns raw data. JSON is the only
 output of every command except the internal `update-step`. Text in rig's language remains only in the `message` of an
 error, in event texts and in the generated agent rules.
 
@@ -357,15 +369,15 @@ error, in event texts and in the generated agent rules.
   still succeeds.
 - **Failure.** Exactly one line `{"error":{"code","message"}}` on standard output, exit code 1. Codes shared by every
   command: `usage` (arguments the parser refuses), `runtime-unavailable` (no home directory or no runtime),
-  `internal-error` (an exception that escaped), `command-failed` (a failure without a code of its own). A command adds its own codes (`rig info`: `bad-session`, `unknown-session`,
+  `internal-error` (an exception that escaped), `command-failed` (a failure without a code of its own). A command adds its own codes (`raf info`: `bad-session`, `unknown-session`,
   `state-unreadable`). The `message` is for people in the logs; a client branches on `code`.
 - **Progress.** A command that runs long may report steps. Progress goes to standard error as JSON Lines, one
   `{"progress":{"code","data"?}}` per line, rendered by `renderProgress` in `src/output.ts`; standard output carries only
   the final object, so a client that reads it as one JSON value never sees a progress line. A command that has nothing to
-  report prints nothing on standard error (`rig info` reports no progress).
-- **`--json`** is a transitional note: `rig feature`, `rig status` and `rig language` still accept it and ignore it, so a
+  report prints nothing on standard error (`raf info` reports no progress).
+- **`--json`** is a transitional note: `raf feature`, `raf status` and `raf language` still accept it and ignore it, so a
   client written for the old output keeps working; it goes away with the hub's move to the new contract.
-- **Internal protocol.** `rig update-step` is run as a child by `rig update`, which reads its standard output and exit
+- **Internal protocol.** `raf update-step` is run as a child by `raf update`, which reads its standard output and exit
   code as text (`runUpdateStepProcess`). It is not part of the API, keeps text failures and is exempt from the contract.
 - **Guard.** `tests/api-output.test.ts` enumerates the commands from the dispatcher (`commandNames` in `src/cli.ts`):
   a command without a fixture fails it. Every command but the internal one must print the JSON error object for a
@@ -374,43 +386,43 @@ error, in event texts and in the generated agent rules.
 
 | Command | Success output now | What the hub parses today | Status |
 | --- | --- | --- | --- |
-| `rig help` | `{"usage":[...]}` | nothing | JSON |
-| `rig info --session <id>` | `InfoData` object (`src/info-data.ts`) | nothing yet | JSON |
-| `rig session list` | `{sessions: [{id, cwd, transcriptPath, pid, startedAt, live, module}]}` | nothing yet | JSON |
-| `rig exec start <shell> --cwd <dir>` | `{id, shell, cwd, pid, startedAt}`; command on stdin | nothing yet | JSON |
-| `rig exec start rig -- <arg…>` | `{id, shell: "rig", pid, startedAt}`; rig's own command as a detached run | nothing yet | JSON |
-| `rig exec status <id> [--from <offset> [--wait <ms>]]` | `{id, shell, cwd, state, startedAt, end?, result?, log}`; a rig run has `args` instead of `cwd` | nothing yet | JSON |
-| `rig exec stop <id>` | `{id, stopping: true}` or `{id, state: "ended"}` | nothing yet | JSON |
-| `rig exec list` | `{runs: [...]}` | nothing yet | JSON |
-| `rig session compact <id> [--instructions <text>]` | `{session, tokensBefore, tokensAfter}` or `{session, skip}`; failure codes `usage` and common session errors; progress `session-waiting`, `session-running` | compact result | JSON |
-| `rig session rename <id> <name...>` | `{session, name}`; failure codes `usage` and common session errors; progress `session-waiting`, `session-running` | rename result | JSON |
-| `rig session autocompact <id> <N\|auto>` | `{session, window: N \| "auto", text?}`; failure codes `usage` and common session errors; progress `session-waiting`, `session-running` | autocompact result | JSON |
-| `rig session stop <id>` | `{session, stopped, compacted}` or `{session, stopped: false, reason}` | session waiting | JSON |
-| `rig session cleanup <id>` | `{session, compacted, backup, skillsRemoved}` | session waiting | JSON |
-| `rig session run <id> [--mode <mode>] [--account <n>]` | `{session, pid, mode, account}`; failures `usage`, common session errors, `state-unreadable`, `launch-unavailable`, `launch-invalid`, `launch-account-lookup`, `launch-failed`, `launch-timeout`, `session-running`; no progress | nothing yet | JSON |
-| `rig session mode <id> <mode>` | `{session, mode, pid}` or `{session, mode, changed: false}`; run and stop failures; progress `session-waiting`, `session-running` | nothing yet | JSON |
-| `rig status` | the `StatusView` object (`schemaVersion: 1`, `mode`, `versions`, `releases`, `features`, `lastUpdate`, `pendingHubRestart`, `errors`; times as recorded in `events.jsonl`); failures `state-unreadable`, `features-unreadable` | `status --json`, strict schema (unchanged fields) | JSON |
-| `rig feature` | `{"features":[{"name","description","enabled","platformAllowed"}]}` (`description` in rig's language); failure code `feature-failed` | `feature --json`, strict schema (expects a bare array, must unwrap `features`) | JSON |
-| `rig language [en\|ru]` | `{"language"}`; setting: `{"language","changed"}`; failure codes `not-installed`, `language-failed`; progress `lock-waiting` | `language --json`, strict schema (unchanged); `language <x>` as text for Telegram | JSON |
-| `rig feature <name> enable\|disable` | `{"feature","enabled"}`; failure codes `base-cannot-toggle`, `unknown-feature`, `feature-change-refused`, `service-not-started`, `feature-failed`; progress `lock-waiting`, `program-install` (`data: {name, command}`), `service-stopping` | text, shown to the user in Telegram | JSON |
-| `rig update [--pending]` | `{"mode":"update"\|"pending","outcome":"complete"\|"checked"\|"deferred"}` (`complete`: a full update ran to its end, what changed is in `events.jsonl`; `checked`: the pending check ran, and it is now printed too, one line per cron run; `deferred`: the check found the lock taken); failure code `update-failed`; progress `lock-waiting` and `update-step-output` (`data: {step, line}`, one text line of the child `update-step`) | text, shown to the user in Telegram | JSON |
-| `rig install [--dev]` | `{"mode","paths":{"repo","hub"},"enabledFeatures":[...],"missingPrograms":[{"name","command"}],"changedFiles":[...],"pluginChanges":{"installed","updated","uninstalled","marketplacesAdded","marketplacesRemoved"},"cron"}` (`cron` is `skipped` on dev, else `unchanged` or `updated`); failure code `install-failed`; progress `lock-waiting` | nothing | JSON |
-| `rig apply` | `{"changedFiles":[...],"pluginChanges":{"installed","updated","uninstalled","marketplacesAdded","marketplacesRemoved"}}` (all lists empty: nothing changed); failure code `apply-failed`; progress `lock-waiting` | nothing | JSON |
-| `rig check` | `{"checked":true}`; a defect is a failure `check-failed` (every problem in `message`, one per line), `check-environment` (only the environment could not be asked), `check-unreadable` (state or features unreadable) | nothing | JSON |
-| `rig update-step` | text | parsed as text by the parent `rig update` | internal |
+| `raf help` | `{"usage":[...]}` | nothing | JSON |
+| `raf info --session <id>` | `InfoData` object (`src/info-data.ts`) | nothing yet | JSON |
+| `raf session list` | `{sessions: [{id, cwd, transcriptPath, pid, startedAt, live, module}]}` | nothing yet | JSON |
+| `raf exec start <shell> --cwd <dir>` | `{id, shell, cwd, pid, startedAt}`; command on stdin | nothing yet | JSON |
+| `raf exec start rig -- <arg…>` | `{id, shell: "rig", pid, startedAt}`; rig's own command as a detached run | nothing yet | JSON |
+| `raf exec status <id> [--from <offset> [--wait <ms>]]` | `{id, shell, cwd, state, startedAt, end?, result?, log}`; a rig run has `args` instead of `cwd` | nothing yet | JSON |
+| `raf exec stop <id>` | `{id, stopping: true}` or `{id, state: "ended"}` | nothing yet | JSON |
+| `raf exec list` | `{runs: [...]}` | nothing yet | JSON |
+| `raf session compact <id> [--instructions <text>]` | `{session, tokensBefore, tokensAfter}` or `{session, skip}`; failure codes `usage` and common session errors; progress `session-waiting`, `session-running` | compact result | JSON |
+| `raf session rename <id> <name...>` | `{session, name}`; failure codes `usage` and common session errors; progress `session-waiting`, `session-running` | rename result | JSON |
+| `raf session autocompact <id> <N\|auto>` | `{session, window: N \| "auto", text?}`; failure codes `usage` and common session errors; progress `session-waiting`, `session-running` | autocompact result | JSON |
+| `raf session stop <id>` | `{session, stopped, compacted}` or `{session, stopped: false, reason}` | session waiting | JSON |
+| `raf session cleanup <id>` | `{session, compacted, backup, skillsRemoved}` | session waiting | JSON |
+| `raf session run <id> [--mode <mode>] [--account <n>]` | `{session, pid, mode, account}`; failures `usage`, common session errors, `state-unreadable`, `launch-unavailable`, `launch-invalid`, `launch-account-lookup`, `launch-failed`, `launch-timeout`, `session-running`; no progress | nothing yet | JSON |
+| `raf session mode <id> <mode>` | `{session, mode, pid}` or `{session, mode, changed: false}`; run and stop failures; progress `session-waiting`, `session-running` | nothing yet | JSON |
+| `raf status` | the `StatusView` object (`schemaVersion: 1`, `mode`, `versions`, `releases`, `features`, `lastUpdate`, `pendingHubRestart`, `errors`; times as recorded in `events.jsonl`); failures `state-unreadable`, `features-unreadable` | `status --json`, strict schema (unchanged fields) | JSON |
+| `raf feature` | `{"features":[{"name","description","enabled","platformAllowed"}]}` (`description` in rig's language); failure code `feature-failed` | `feature --json`, strict schema (expects a bare array, must unwrap `features`) | JSON |
+| `raf language [en\|ru]` | `{"language"}`; setting: `{"language","changed"}`; failure codes `not-installed`, `language-failed`; progress `lock-waiting` | `language --json`, strict schema (unchanged); `language <x>` as text for Telegram | JSON |
+| `raf feature <name> enable\|disable` | `{"feature","enabled"}`; failure codes `base-cannot-toggle`, `unknown-feature`, `feature-change-refused`, `service-not-started`, `feature-failed`; progress `lock-waiting`, `program-install` (`data: {name, command}`), `service-stopping` | text, shown to the user in Telegram | JSON |
+| `raf update [--pending]` | `{"mode":"update"\|"pending","outcome":"complete"\|"checked"\|"deferred"}` (`complete`: a full update ran to its end, what changed is in `events.jsonl`; `checked`: the pending check ran, and it is now printed too, one line per cron run; `deferred`: the check found the lock taken); failure code `update-failed`; progress `lock-waiting` and `update-step-output` (`data: {step, line}`, one text line of the child `update-step`) | text, shown to the user in Telegram | JSON |
+| `raf install [--dev]` | `{"mode","paths":{"repo","hub"},"enabledFeatures":[...],"missingPrograms":[{"name","command"}],"changedFiles":[...],"pluginChanges":{"installed","updated","uninstalled","marketplacesAdded","marketplacesRemoved"},"cron"}` (`cron` is `skipped` on dev, else `unchanged` or `updated`); failure code `install-failed`; progress `lock-waiting` | nothing | JSON |
+| `raf apply` | `{"changedFiles":[...],"pluginChanges":{"installed","updated","uninstalled","marketplacesAdded","marketplacesRemoved"}}` (all lists empty: nothing changed); failure code `apply-failed`; progress `lock-waiting` | nothing | JSON |
+| `raf check` | `{"checked":true}`; a defect is a failure `check-failed` (every problem in `message`, one per line), `check-environment` (only the environment could not be asked), `check-unreadable` (state or features unreadable) | nothing | JSON |
+| `raf update-step` | text | parsed as text by the parent `raf update` | internal |
 
 ## Language
 
-One shared setting, owned by `rig`: `language` in `~/.agent-rig/state.json`, the value `"en"` or `"ru"`; a missing field
-means `"en"`. `rig` and the hub are English by default and switch to Russian together, only after the human asks.
+One shared setting, owned by `raf`: `language` in `~/.raf/state.json`, the value `"en"` or `"ru"`; a missing field
+means `"en"`. `raf` and the hub are English by default and switch to Russian together, only after the human asks.
 
-- `rig language` prints `{"language":"en"}`; `rig language en|ru` sets it under the rig lock, prints
+- `raf language` prints `{"language":"en"}`; `raf language en|ru` sets it under the rig lock, prints
   `{"language","changed"}` and emits the event `language-changed` whose text is in the new language. Setting the value that
-  is already set is a no-op, with no event. Without `state.json` rig is not installed: `rig language` and
-  `rig language en|ru` fail with a message to run `rig install` first. A `language` value that is not `en` or `ru` does not
-  make `state.json` invalid: it is read as English everywhere, and `rig language en|ru` replaces it with a valid value
+  is already set is a no-op, with no event. Without `state.json` rig is not installed: `raf language` and
+  `raf language en|ru` fail with a message to run `raf install` first. A `language` value that is not `en` or `ru` does not
+  make `state.json` invalid: it is read as English everywhere, and `raf language en|ru` replaces it with a valid value
   (a repair, without an event).
-- Every string that `rig` words for a human (error messages, progress, event texts)
+- Every string that `raf` words for a human (error messages, progress, event texts)
   comes from one message catalog with the languages `en` and `ru`; the catalog is typed so that `ru` carries every key of
   `en`, and there is no Russian text in the code outside the `ru` catalog. An event text is written in the language that is
   current when the event is emitted. There is no exception for low-level failures (an unreadable `state.json`, a failed
@@ -423,25 +435,25 @@ means `"en"`. `rig` and the hub are English by default and switch to Russian tog
   passes it on unchanged or adds only context the port does not know (feature, step), never the same operation or path
   again (`tests/message-context-once.test.ts`).
 - A feature description in `feature.json` is a plain English string; the other languages go into the optional
-  `translations` field, keyed by language: `{ "ru": { "description": "..." } }`. `rig feature`
+  `translations` field, keyed by language: `{ "ru": { "description": "..." } }`. `raf feature`
   prints the description in the current language, falling back to the English string, and always as a plain string, so the
   contract field stays a string.
 - A hook's `statusMessage` follows the same pattern: the plain string stays English (the previous release reads new
-  manifests during `rig update` and ignores unknown keys), the hook's `translations` holds `{ "ru": { "statusMessage":
+  manifests during `raf update` and ignores unknown keys), the hook's `translations` holds `{ "ru": { "statusMessage":
   "..." } }`. `settings.json` carries the message in the language in force at apply time, English when the hook has no
-  translation for it. `rig language en|ru` that changes the language reruns the normal apply (the same `applyRig`, under
+  translation for it. `raf language en|ru` that changes the language reruns the normal apply (the same `applyRig`, under
   the same rig lock) with the new language, so rig's own hook entries are rewritten; a hook entry the user changed by
   hand follows the usual ownership rules and is kept.
-- `rig status` has no language field, because the hub validates this object with a strict schema. The hub learns the
-  language from `rig language`.
+- `raf status` has no language field, because the hub validates this object with a strict schema. The hub learns the
+  language from `raf language`.
 - Agent replies (Claude, Codex) are not tied to the setting: the rules tell agents to reply in the user's language. The rule
   about addressing the user informally applies to any language with a formal and an informal "you".
 - The rule texts, the tool documentation and the repository documents are English.
 
 ## Update
 
-Cron calls `rig update` on the server once an hour, the output goes to `update.log`. A second cron job every 5 minutes calls
-`rig update --pending`: it performs only the check of the pending hub restart from step 7 and exits at once without one. On
+Cron calls `raf update` on the server once an hour, the output goes to `update.log`. A second cron job every 5 minutes calls
+`raf update --pending`: it performs only the check of the pending hub restart from step 7 and exits at once without one. On
 success it prints the one-line object `{"mode":"pending","outcome":"checked"}` and exits.
 
 1. Take the lock. Handle the pending hub restart, see step 7.
@@ -457,7 +469,7 @@ success it prints the one-line object `{"mode":"pending","outcome":"checked"}` a
    `bun <clone>/src/cli.ts update-step apply|check <pid> <start time>` under the parent's lock: this way a broken `cli.ts`
    of the new commit does not pass the check by the old code. The service command accepts only the PID and start time of the
    parent that holds the lock.
-6. Failure: return both repositories to the remembered commits, `rig apply` again, record the pair as bad, send an event.
+6. Failure: return both repositories to the remembered commits, `raf apply` again, record the pair as bad, send an event.
    The rollback is done by the parent, that is, the old code; the previous `settings.json` and rules are restored by its
    repeated `apply`. A rollback to a release before 0.3 drops the `language` setting from `state.json` (the old parser does
    not know the field), so the language falls back to English. A child process that crashed or failed to start also ends in a rollback. A `check` that could not poll
@@ -466,9 +478,9 @@ success it prints the one-line object `{"mode":"pending","outcome":"checked"}` a
    the state as `pendingEvent`, sent, then cleared.
 7. Success: rules and hooks already work. If the hub changed, a pending restart is remembered and the event
    `hub-restart-pending` is sent. The hub waits until no session has a turn in progress, writes
-   `~/.agent-rig/hub-restarting.json` and exits; systemd starts it with the new code, and it writes
-   `~/.agent-rig/hub-ready.json` with the commit. There is no separate restart message: one `update-ok` event with the
-   versions describes the update. `rig update --pending` looks at these files: 5 minutes after `hub-restarting` there is no
+   `~/.raf/hub-restarting.json` and exits; systemd starts it with the new code, and it writes
+   `~/.raf/hub-ready.json` with the commit. There is no separate restart message: one `update-ok` event with the
+   versions describes the update. `raf update --pending` looks at these files: 5 minutes after `hub-restarting` there is no
    readiness of the new commit — rollback as in step 6. The limit is 5 minutes and the check runs from cron every 5 minutes,
    so the rollback happens 5-10 minutes after the hub restart. The hub waits for idleness without limit and does not
    interrupt the agents' work; after a day of waiting one event arrives. New commits that arrived during the wait are
@@ -476,7 +488,7 @@ success it prints the one-line object `{"mode":"pending","outcome":"checked"}` a
    and the last tried pair is recorded as bad. If `telegram` is off, no restart is awaited. On Windows the restart of the
    hub's Scheduled Task runs as a detached start outside the caller's job (the mechanism of rig-exec-design.md), with a
    30 second grace: a failure inside the grace is reported, a restart still running after it counts as started. Without
-   this, stopping the task would end its job and kill `rig update` and the restart itself.
+   this, stopping the task would end its job and kill `raf update` and the restart itself.
 8. A feature appeared that is not in `state.json`: it is recorded as off and an event with the enable command is sent.
 
 The parent process of an update is the previous release, and it reads the manifests of the new commit. So the formats of
@@ -487,66 +499,66 @@ Claude Code on the server is on the `stable` channel: it lags by about 8 days. I
 breakage of the internal mechanisms the hub relies on is most likely seen there earlier.
 
 Auto-update applies everything that landed in `main`. The protection: a GitHub account with two-factor authentication and
-`rig check` with rollback.
+`raf check` with rollback.
 
 ## Hub connection
 
-The hub and `rig` are different applications. The hub requires `rig` and does not duplicate its logic. The contract below
-is common to both: `rig` and the hub can be built by different agents.
+The hub and `raf` are different applications. The hub requires `raf` and does not duplicate its logic. The contract below
+is common to both: `raf` and the hub can be built by different agents.
 
 **The `telegram-hub` plugin.** Claude Code reads the plugin straight from the hub clone (in `plugin list --json` it has
 `readFromFolder`; verified on Claude Code 2.1.314, `plugin update` at an unchanged version answers "nothing to update. Edits there take effect at
 the next session start or /reload-plugins"). A new hub commit reaches new Claude sessions without a command; an already
 open window holds the loaded code until it restarts or runs `/reload-plugins`. Rollback works the same way. The hub version
-is stored in `plugin/package.json` and read from the commit under check; the rig version is stored in the root
-`package.json` and is also read from the commit. `rig` takes the hub marketplace name from
-`<hub>/.claude-plugin/marketplace.json` and does not hard-code it: the hub may rename it, and `rig` brings the state to the
+is stored in `plugin/package.json` and read from the commit under check; the raf version is stored in the root
+`package.json` and is also read from the commit. `raf` takes the hub marketplace name from
+`<hub>/.claude-plugin/marketplace.json` and does not hard-code it: the hub may rename it, and `raf` brings the state to the
 new name by removing the old identifier and installing the new one.
 
 **Commands.** The hub itself accepts `/feature`, `/feature <name> enable|disable`, `/rig status|update` and
-`/rig language en|ru` from users in `allowFrom`, calls `rig` and shows the output. The messages do not pass through an
-agent. If `rig` is not found, the hub answers that it is missing. The hub reads the final JSON object from standard output and
+`/rig language en|ru` from users in `allowFrom`, calls `raf` and shows the output. The messages do not pass through an
+agent. If `raf` is not found, the hub answers that it is missing. The hub reads the final JSON object from standard output and
 the progress events from standard error (see "API output"), and words the reply itself.
 
-**Feature state.** The hub learns it with the command `rig feature` at start and on the event `features-changed`.
-`rig` does not touch the hub configuration. The commands `/pwsh` and `/cmd`, when the feature is off, answer how to turn it
+**Feature state.** The hub learns it with the command `raf feature` at start and on the event `features-changed`.
+`raf` does not touch the hub configuration. The commands `/pwsh` and `/cmd`, when the feature is off, answer how to turn it
 on.
 
-**Language.** The hub reads the language with `rig language` at start and on the event `language-changed`, and shows
-its own messages (replies, buttons, prompts) in that language. `/rig language en|ru` from a user in `allowFrom` calls `rig`
-and shows its output, like `/rig status|update`. The hub does not store the language itself; the single owner is `rig`
+**Language.** The hub reads the language with `raf language` at start and on the event `language-changed`, and shows
+its own messages (replies, buttons, prompts) in that language. `/rig language en|ru` from a user in `allowFrom` calls `raf`
+and shows its output, like `/rig status|update`. The hub does not store the language itself; the single owner is `raf`
 (see "Language").
 
-**JSON contract.** `rig feature` prints `{"features":[...]}`; each feature has exactly the fields `name`, `description`,
+**JSON contract.** `raf feature` prints `{"features":[...]}`; each feature has exactly the fields `name`, `description`,
 `enabled` and `platformAllowed`. `description` is a plain string in the current language. `enabled` is the saved state flag,
-`platformAllowed` shows availability on the current OS. `rig status` prints an object of version `schemaVersion: 1`
+`platformAllowed` shows availability on the current OS. `raf status` prints an object of version `schemaVersion: 1`
 with the fields `mode`, `versions`, `releases`, `features`, `lastUpdate`, `pendingHubRestart` and `errors`. `versions`
-contains `rig` and `hub` (a commit string or `null`); `features` uses the same array format as `rig feature`;
-`releases` contains `rig` and `hub` (a version string from the corresponding commit or `null`). The rig version is taken
+contains `raf` and `hub` (a commit string or `null`); `features` uses the same array format as `raf feature`;
+`releases` contains `raf` and `hub` (a version string from the corresponding commit or `null`). The raf version is taken
 from the root `package.json`, the hub version from `plugin/package.json` in the hub clone. `lastUpdate` is the last update
 event or `null`; `pendingHubRestart` is the saved state value or `null`; `errors` is an array of objects
 `{type, time, text}`. The order of feature elements is set by the manifest name, and the order of object keys is fixed by
-the CLI. The hub parses these fields. `rig language` prints the object
+the CLI. The hub parses these fields. `raf language` prints the object
 `{"language":"en"}` with `"en"` or `"ru"`.
 
-**Events.** `rig` appends lines to `~/.agent-rig/events.jsonl` in one write operation. One line is one JSON:
+**Events.** `raf` appends lines to `~/.raf/events.jsonl` in one write operation. One line is one JSON:
 `{"id":"...","time":"ISO 8601","level":"info|warn|error","type":"...","text":"text for the human"}`.
 Types: `update-ok`, `update-skipped`, `update-failed`, `rollback`, `feature-new`, `features-changed`, `language-changed`,
 `setting-kept`, `block-restored`, `hub-restart-pending`, `hub-restart-waiting`. The hub reads the file from the place
-recorded in `~/.agent-rig/events.offset`, sends `text` to the common topic, with a sound by `level`, and updates the offset.
+recorded in `~/.raf/events.offset`, sends `text` to the common topic, with a sound by `level`, and updates the offset.
 It handles the service types `features-changed`, `language-changed` and `hub-restart-pending` itself. While the hub is off,
-events wait in the file. Only `rig` may shrink the file: it clears it entirely when the file has grown and been read to the
+events wait in the file. Only `raf` may shrink the file: it clears it entirely when the file has grown and been read to the
 end. No lock with the hub is needed for this: an offset past the end of the file is treated by the hub as shrinking, and it
 reads from the start.
 
 **Service.** On Linux it is the systemd user service `telegram-hub.service`, on Windows the Task Scheduler task
-`telegram-hub`. It is installed by the hub script; `rig` only starts, stops and checks it.
-`~/.agent-rig/hub-restarting.json`: `{"time":"ISO 8601"}`. `~/.agent-rig/hub-ready.json`:
+`telegram-hub`. It is installed by the hub script; `raf` only starts, stops and checks it.
+`~/.raf/hub-restarting.json`: `{"time":"ISO 8601"}`. `~/.raf/hub-ready.json`:
 `{"commit":"<full hash>","time":"ISO 8601"}`.
 
 **Turning Telegram off.** `/feature telegram disable` is allowed, with confirmation by a button. The hub sends the command
-to turn it back on (`rig feature telegram enable` on the server) and runs `rig`. The hub service is stopped by the last
-step, so `rig` must live to the end even when its parent, the hub, exits. Otherwise the turn-off would break off in the
+to turn it back on (`raf feature telegram enable` on the server) and runs `raf`. The hub service is stopped by the last
+step, so `raf` must live to the end even when its parent, the hub, exits. Otherwise the turn-off would break off in the
 middle.
 
 ## Server install
@@ -558,31 +570,31 @@ they do not reach the agent's chat.
 
 The agent, following `INSTALL.md`: prepares the system with the script `scripts/prepare-server.sh` (packages, `cron`,
 linger, the channel permission; if `sudo` asks for a password, the human runs the script), clones both repositories into
-`~/.agent-rig`, runs `rig install`, prepares the hub config and gives the human one list; it stops before that only if
+`~/.raf`, runs `raf install`, prepares the hub config and gives the human one list; it stops before that only if
 `sudo` asks for a password or the channel permission file is already taken. The hub does not start without a token, so the
 agent starts the service after the list. The group ID and the human's ID it takes from the hub log, by a random group name
-from the list: a stranger with the bot in their own group does not know it. At the end it checks `rig status` and reports:
+from the list: a stranger with the bot in their own group does not know it. At the end it checks `raf status` and reports:
 done, or what the human still has to do, with exact commands.
 
-The install agent talks to the human in the human's language. `rig` itself stays English after install; the final list
-tells how to change the language: `rig language en|ru` in the terminal or `/rig language en|ru` in Telegram.
+The install agent talks to the human in the human's language. `raf` itself stays English after install; the final list
+tells how to change the language: `raf language en|ru` in the terminal or `/rig language en|ru` in Telegram.
 
 tmux is a program that keeps the terminal on the server after an SSH disconnect. The hub starts sessions from a topic in it.
 
 ## Development mode
 
-Mode `dev` is for the one who develops `rig` itself on Windows with Git Bash: the working copy is also the live install.
+Mode `dev` is for the one who develops `raf` itself on Windows with Git Bash: the working copy is also the live install.
 Hooks run from it, so switching a branch changes the live setup at once: this is a deliberate decision. The update here is
-an ordinary `git pull` and `rig apply`, there is no auto-update, and the hub is restarted by the hub script
+an ordinary `git pull` and `raf apply`, there is no auto-update, and the hub is restarted by the hub script
 `scripts/restart-hub.ps1`.
 
-`rig install --dev` turns on mode `dev` and takes the clone paths from the current directory; if desired, `volunteers`,
+`raf install --dev` turns on mode `dev` and takes the clone paths from the current directory; if desired, `volunteers`,
 `pwsh`, `cmd` are enabled in it.
 
-If rules and hooks are already written by hand, they are moved to `rig` entries like this:
+If rules and hooks are already written by hand, they are moved to `raf` entries like this:
 1. A copy of `~/.claude` and `~/.codex`.
-2. The text that `rig` now brings is removed from the main files, by the tables above. The personal stays.
-3. `rig install --dev`; entries matching `rig` are accepted as its own by the ownership rules.
+2. The text that `raf` now brings is removed from the main files, by the tables above. The personal stays.
+3. `raf install --dev`; entries matching `raf` are accepted as its own by the ownership rules.
 4. A before-and-after comparison: the set of rule sections and the normalized `settings.json`. All differences are printed
    as a list, and the human confirms them.
 
@@ -593,7 +605,7 @@ Both repositories are public, license MIT.
 ## Checks
 
 Done when everything passed:
-1. Docker, clean Ubuntu 24.04: `rig install` from scratch, `rig check` green.
+1. Docker, clean Ubuntu 24.04: `raf install` from scratch, `raf check` green.
 2. Turning each feature on and off: rules, hooks and settings change, a repeated `apply` changes nothing.
 3. Foreign `settings.json` keys, the `CLAUDE.md` text and the `AGENTS.md` text outside the block do not change at either
    `apply` or update. A deleted import line returns, a changed value stays, broken markers are repaired without losing text.
@@ -605,15 +617,15 @@ Done when everything passed:
 9. Real Claude in a container, a test bot: a topic, a reply, `/bash`, `/feature`, a session started from a topic, the update
    event.
 10. A scan of the whole history of both repositories is clean.
-11. After moving existing manual rules and hooks to `rig` entries, rules and settings match the previous ones, apart from the
+11. After moving existing manual rules and hooks to `raf` entries, rules and settings match the previous ones, apart from the
     confirmed differences.
-12. Default English: on a fresh state (no `language` field) `rig status`, `rig feature`, `rig language` and the event texts are
-    English, and `rig language` prints `{"language":"en"}`.
-13. Language switch: `rig language ru` changes the output, feature descriptions and the text of the new event to Russian and
-    emits `language-changed`; `rig language ru` again emits nothing; `rig language en` returns everything to English; the hub
+12. Default English: on a fresh state (no `language` field) `raf status`, `raf feature`, `raf language` and the event texts are
+    English, and `raf language` prints `{"language":"en"}`.
+13. Language switch: `raf language ru` changes the output, feature descriptions and the text of the new event to Russian and
+    emits `language-changed`; `raf language ru` again emits nothing; `raf language en` returns everything to English; the hub
     follows the switch (at start and on the event) and accepts `/rig language en|ru` from `allowFrom` users only.
-14. `rig status` and `rig feature` keep the contract (the same fields and key order in both languages; no language
-    field in `rig status`; `description` is a string).
+14. `raf status` and `raf feature` keep the contract (the same fields and key order in both languages; no language
+    field in `raf status`; `description` is a string).
 15. No Russian text in the code outside the `ru` catalog and the `translations` of the manifests.
 16. Every `feature.json` in the repository has a string `description` (the previous release must be able to read it).
 
@@ -621,22 +633,22 @@ Item 9 requires the developer to create a test bot and sign in to Claude once in
 
 ## Decisions
 
-Decisions made: one repository, `rig` without a service, the hub depends on `rig`, the composition of the base and features,
+Decisions made: one repository, `raf` without a service, the hub depends on `raf`, the composition of the base and features,
 volunteers off in the common repository, personal rules local, updates from `main`, once an hour, rollback on failure, new
 features off, both repositories public, events in the common topic, features for the whole machine, `disable` only turns
 off, in mode `dev` the working copy is the live install, English by default, Russian by one shared setting, MIT, `stable`
 on the server, changes in one clone stop the update entirely, the rollback returns both repositories, a hub that did not
 come up counts as a failure, the generated rules are attached through `@` and survive an edit of the main files,
-`/feature telegram disable` from Telegram is allowed, personal skills, hooks and the status line are not part of `rig`, the
-hub waits for idleness without limit, `rig` installs programs without root itself, a deleted entry returns, rule sections
+`/feature telegram disable` from Telegram is allowed, personal skills, hooks and the status line are not part of `raf`, the
+hub waits for idleness without limit, `raf` installs programs without root itself, a deleted entry returns, rule sections
 not included in the base stay personal, the hub check every 5 minutes, each new commit is tried once, commands wait for the
 end of an update, at `disable` a changed entry is removed with a copy kept, a minimal set of `settings.json` keys,
 addressing the user informally in the shared base rules (in any language with a formal and an informal "you"), new commits are applied while the hub
 waits for idleness, the hub is called telegram-hub everywhere, there is no short name, agent replies follow the user's
-language and not the setting, the install agent talks to the human in the human's language, and `rig` stays English after
+language and not the setting, the install agent talks to the human in the human's language, and `raf` stays English after
 install.
 
-Implementation: Bun/TS for `rig`; paths and the file format in `~/.agent-rig`; events through a file; `/bash` is part of
+Implementation: Bun/TS for `raf`; paths and the file format in `~/.raf`; events through a file; `/bash` is part of
 `telegram`; a block with markers in `AGENTS.md`; the shared rules stay in `AGENTS.md` so that Claude does not read them
 twice; 5 minutes for the hub to come up; copying agents and skills into `~/.claude`; a changed entry of an enabled feature
-stays with the human; accepting matching entries; one message catalog with `en` and `ru` for everything `rig` shows the human.
+stays with the human; accepting matching entries; one message catalog with `en` and `ru` for everything `raf` shows the human.

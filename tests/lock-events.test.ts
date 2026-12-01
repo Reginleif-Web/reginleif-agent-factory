@@ -59,7 +59,7 @@ describe("lock", () => {
 		const fs = new MemoryFileSystem();
 		const makeDependencies = (pid: number, startTime: number, ownerStarts: Map<number, number>, onSleep: () => void): LockDependencies => ({
 			fs,
-			home: "/home/test",
+			dataRoot: "/home/test/.raf",
 				process: { pid, startTime, ownerStartTime: async (ownerPid) => ok(ownerStarts.get(ownerPid) ?? null) },
 			clock: { sleep: async () => { onSleep(); }, now: () => Date.now() },
 			messages: TEST_MESSAGES,
@@ -80,10 +80,10 @@ describe("lock", () => {
 
 	test("takes over when a live PID belongs to a different process start", async () => {
 		const fs = new MemoryFileSystem();
-		const lockPath = "/home/test/.agent-rig/rig.lock";
+		const lockPath = "/home/test/.raf/rig.lock";
 		fs.files.set(lockPath, JSON.stringify({ pid: 55, startTime: 100 }));
 		const result = await acquireLock({
-			messages: TEST_MESSAGES, fs, home: "/home/test", process: { pid: 66, startTime: 200, ownerStartTime: async () => ok(999) },
+			messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", process: { pid: 66, startTime: 200, ownerStartTime: async () => ok(999) },
 			clock: { sleep: async () => undefined, now: () => Date.now() }, pollIntervalMs: 1,
 		}, () => undefined);
 		expect(result.ok).toBe(true);
@@ -92,10 +92,10 @@ describe("lock", () => {
 
 	test("takes over a lock from a dead process", async () => {
 		const fs = new MemoryFileSystem();
-		const lockPath = "/home/test/.agent-rig/rig.lock";
+		const lockPath = "/home/test/.raf/rig.lock";
 		fs.files.set(lockPath, JSON.stringify({ pid: 55, startTime: 100 }));
 		const result = await acquireLock({
-			messages: TEST_MESSAGES, fs, home: "/home/test", process: { pid: 66, startTime: 200, ownerStartTime: async () => ok(null) },
+			messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", process: { pid: 66, startTime: 200, ownerStartTime: async () => ok(null) },
 			clock: { sleep: async () => undefined, now: () => Date.now() }, pollIntervalMs: 1,
 		}, () => undefined);
 		expect(result.ok).toBe(true);
@@ -107,20 +107,20 @@ describe("events", () => {
 	test("appends one JSON line", async () => {
 		const fs = new MemoryFileSystem();
 		const dependencies: EventDependencies = {
-			messages: TEST_MESSAGES, fs, home: "/home/test", now: () => "2026-10-30T00:00:00.000Z", createId: () => "event-1",
+			messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", now: () => "2026-10-30T00:00:00.000Z", createId: () => "event-1",
 		};
 		await appendEvent(dependencies, { level: "info", type: "update-ok", text: "prêt" });
-		const eventPath = "/home/test/.agent-rig/events.jsonl";
+		const eventPath = "/home/test/.raf/events.jsonl";
 		expect(fs.files.get(eventPath)).toBe('{"id":"event-1","time":"2026-10-30T00:00:00.000Z","level":"info","type":"update-ok","text":"prêt"}\n');
 	});
 
 	test("keeps the file byte-identical when the offset leaves an unread tail", async () => {
 		const fs = new MemoryFileSystem();
-		const dependencies: EventDependencies = { messages: TEST_MESSAGES, fs, home: "/home/test", now: () => "", createId: () => "" };
-		const eventPath = "/home/test/.agent-rig/events.jsonl";
+		const dependencies: EventDependencies = { messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", now: () => "", createId: () => "" };
+		const eventPath = "/home/test/.raf/events.jsonl";
 		const eventText = `${"x".repeat(TEST_EVENT_FILE_THRESHOLD_BYTES + 1)} queue-é`;
 		fs.files.set(eventPath, eventText);
-		fs.files.set("/home/test/.agent-rig/events.offset", "4");
+		fs.files.set("/home/test/.raf/events.offset", "4");
 
 		const result = await trimEvents(dependencies);
 
@@ -130,9 +130,9 @@ describe("events", () => {
 
 	test("empties an over-threshold file when fully read and leaves the offset alone", async () => {
 		const fs = new MemoryFileSystem();
-		const dependencies: EventDependencies = { messages: TEST_MESSAGES, fs, home: "/home/test", now: () => "", createId: () => "" };
-		const eventPath = "/home/test/.agent-rig/events.jsonl";
-		const offsetPath = "/home/test/.agent-rig/events.offset";
+		const dependencies: EventDependencies = { messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", now: () => "", createId: () => "" };
+		const eventPath = "/home/test/.raf/events.jsonl";
+		const offsetPath = "/home/test/.raf/events.offset";
 		const eventText = "x".repeat(TEST_EVENT_FILE_THRESHOLD_BYTES + 1);
 		const offsetText = `${new TextEncoder().encode(eventText).length}\n`;
 		fs.files.set(eventPath, eventText);
@@ -147,11 +147,11 @@ describe("events", () => {
 
 	test("keeps an under-threshold file unchanged even when fully read", async () => {
 		const fs = new MemoryFileSystem();
-		const dependencies: EventDependencies = { messages: TEST_MESSAGES, fs, home: "/home/test", now: () => "", createId: () => "" };
-		const eventPath = "/home/test/.agent-rig/events.jsonl";
+		const dependencies: EventDependencies = { messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", now: () => "", createId: () => "" };
+		const eventPath = "/home/test/.raf/events.jsonl";
 		const eventText = "x".repeat(TEST_EVENT_FILE_THRESHOLD_BYTES);
 		fs.files.set(eventPath, eventText);
-		fs.files.set("/home/test/.agent-rig/events.offset", `${eventText.length}`);
+		fs.files.set("/home/test/.raf/events.offset", `${eventText.length}`);
 
 		const result = await trimEvents(dependencies);
 
@@ -161,8 +161,8 @@ describe("events", () => {
 
 	test("keeps the file unchanged when the offset is missing", async () => {
 		const fs = new MemoryFileSystem();
-		const dependencies: EventDependencies = { messages: TEST_MESSAGES, fs, home: "/home/test", now: () => "", createId: () => "" };
-		const eventPath = "/home/test/.agent-rig/events.jsonl";
+		const dependencies: EventDependencies = { messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", now: () => "", createId: () => "" };
+		const eventPath = "/home/test/.raf/events.jsonl";
 		const eventText = "x".repeat(TEST_EVENT_FILE_THRESHOLD_BYTES + 1);
 		fs.files.set(eventPath, eventText);
 
@@ -174,9 +174,9 @@ describe("events", () => {
 
 	test("keeps the file unchanged when the offset is unreadable", async () => {
 		const fs = new MemoryFileSystem();
-		const dependencies: EventDependencies = { messages: TEST_MESSAGES, fs, home: "/home/test", now: () => "", createId: () => "" };
-		const eventPath = "/home/test/.agent-rig/events.jsonl";
-		const offsetPath = "/home/test/.agent-rig/events.offset";
+		const dependencies: EventDependencies = { messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", now: () => "", createId: () => "" };
+		const eventPath = "/home/test/.raf/events.jsonl";
+		const offsetPath = "/home/test/.raf/events.offset";
 		const eventText = "x".repeat(TEST_EVENT_FILE_THRESHOLD_BYTES + 1);
 		fs.files.set(eventPath, eventText);
 		fs.files.set(offsetPath, `${eventText.length}`);
@@ -190,11 +190,11 @@ describe("events", () => {
 
 	test("keeps the file unchanged when the offset is malformed", async () => {
 		const fs = new MemoryFileSystem();
-		const dependencies: EventDependencies = { messages: TEST_MESSAGES, fs, home: "/home/test", now: () => "", createId: () => "" };
-		const eventPath = "/home/test/.agent-rig/events.jsonl";
+		const dependencies: EventDependencies = { messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", now: () => "", createId: () => "" };
+		const eventPath = "/home/test/.raf/events.jsonl";
 		const eventText = "x".repeat(TEST_EVENT_FILE_THRESHOLD_BYTES + 1);
 		fs.files.set(eventPath, eventText);
-		fs.files.set("/home/test/.agent-rig/events.offset", "not-an-offset");
+		fs.files.set("/home/test/.raf/events.offset", "not-an-offset");
 
 		const result = await trimEvents(dependencies);
 

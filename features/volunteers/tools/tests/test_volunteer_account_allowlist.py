@@ -28,7 +28,7 @@ class VolunteerAccountAllowlistTest(unittest.TestCase):
         sequence = self.home / ".claude-swap-backup" / "sequence.json"
         sequence.parent.mkdir(parents=True)
         sequence.write_text(json.dumps({"activeAccountNumber": 4, "accounts": {"1": {}, "2": {}, "4": {}}}), encoding="utf-8")
-        config = self.home / ".agent-rig" / "account-allowlist.json"
+        config = self.home / ".raf" / "account-allowlist.json"
         config.parent.mkdir(parents=True)
         config.write_text(json.dumps({"codex": ALLOWED, "volunteers": ALLOWED}), encoding="utf-8")
         self.prompt = self.home / "prompt.md"

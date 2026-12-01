@@ -575,7 +575,7 @@ version. The Update dedupe of Temporal does not cross a roll-over; `handled` and
 
 **A. Local Rig closed.** (1) Server keeps `TaskWorkflow`; machine activities wait on `machine-<id>`. (2) A running
 `MonitorExecution` fails by heartbeat timeout (`workerLost`); a not yet started one waits until `act.*.Q`. (3) The agent
-lives on under `rig exec` or the Codex supervisor and stops by its runner time limit. (4) On return the worker runs
+lives on under `raf exec` or the Codex supervisor and stops by its runner time limit. (4) On return the worker runs
 `ReconcileMachine` first (executions folder, process identity, worktrees, open cancels and force-closes from the API),
 then polls. (5) The retried `StartAgentExecution` finds its intent and applies the architecture's lookup table (collect,
 attach, new attempt, start, inspection, then BLOCKED); Q expiry with the machine silent goes to BLOCKED `execution`.

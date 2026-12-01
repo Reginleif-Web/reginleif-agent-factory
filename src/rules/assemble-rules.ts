@@ -33,7 +33,8 @@ export type RuleFilePorts = {
 const BEGIN_MARKER = "<!-- rig:begin -->";
 const END_MARKER = "<!-- rig:end -->";
 const CODEX_IMPORT = "@../.codex/AGENTS.md";
-const GENERATED_IMPORT = "@../.agent-rig/generated/CLAUDE.md";
+const GENERATED_IMPORT = "@../.raf/generated/CLAUDE.md";
+const LEGACY_GENERATED_IMPORT = "@../.agent-rig/generated/CLAUDE.md";
 const UTF8_BOM = "\uFEFF";
 const TEMP_SUFFIX = ".tmp";
 const MARKER_KIND_GROUP = 1;
@@ -65,20 +66,29 @@ export function assembleRules(
   };
 }
 
-export function ensureClaudeImports(source: string): string {
+// The import line of the generated rules for a data folder (`<home>/.raf` or, until it is moved, `<home>/.agent-rig`).
+export function generatedImportFor(dataRoot: string): string {
+  return `@../${dataRoot.slice(dataRoot.lastIndexOf("/") + 1)}/generated/CLAUDE.md`;
+}
+
+export function ensureClaudeImports(source: string, generatedImport: string = GENERATED_IMPORT): string {
   const hasBom = source.startsWith(UTF8_BOM);
   const body = hasBom ? source.slice(UTF8_BOM.length) : source;
   const newline = detectNewline(body);
-  const lines = body.split(/\r\n|\n|\r/);
-  const imports = [CODEX_IMPORT, GENERATED_IMPORT].filter((line) => !lines.includes(line));
+  const rawLines = body.split(/\r\n|\n|\r/);
+  // The import of the old data folder becomes the import of the current one, in place.
+  const lines = generatedImport === LEGACY_GENERATED_IMPORT ? rawLines : rawLines.map((line) => line === LEGACY_GENERATED_IMPORT && !rawLines.includes(generatedImport) ? generatedImport : line).filter((line) => line !== LEGACY_GENERATED_IMPORT);
+  const replaced = lines.join(newline) !== rawLines.join(newline);
+  const imports = [CODEX_IMPORT, generatedImport].filter((line) => !lines.includes(line));
 
   if (imports.length === 0) {
-    return source;
+    return replaced ? `${hasBom ? UTF8_BOM : ""}${lines.join(newline)}` : source;
   }
 
   const prefix = imports.join(newline);
-  const separator = body.length > 0 ? newline : "";
-  return `${hasBom ? UTF8_BOM : ""}${prefix}${separator}${body}`;
+  const rest = replaced ? lines.join(newline) : body;
+  const separator = rest.length > 0 ? newline : "";
+  return `${hasBom ? UTF8_BOM : ""}${prefix}${separator}${rest}`;
 }
 
 export type RuleWrite = {

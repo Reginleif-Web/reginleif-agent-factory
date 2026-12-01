@@ -7,7 +7,7 @@ if [ "${1:-}" = "--user" ] && [ -z "${XDG_RUNTIME_DIR:-}" ]; then
 	exit 1
 fi
 
-state_dir="$HOME/.agent-rig/fakes"
+state_dir="$HOME/.raf/fakes"
 state_file="$state_dir/telegram-hub.state"
 calls_file="$state_dir/systemctl.calls"
 mkdir -p "$state_dir"

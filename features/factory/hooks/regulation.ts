@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -183,8 +184,14 @@ export const runRegulationHook = async (
 
 const hookEvents = new Set<HookEvent>(["SessionStart", "UserPromptSubmit", "PreToolUse"]);
 const homeDirectory = (environment: Record<string, string | undefined>): string => environment.USERPROFILE ?? environment.HOME ?? homedir();
+// The data folder is `~/.raf`; until `raf install` has moved it, a machine that has only `~/.agent-rig` keeps using that one.
+const dataDirectory = (environment: Record<string, string | undefined>): string => {
+	const current = join(homeDirectory(environment), ".raf");
+	const legacy = join(homeDirectory(environment), ".agent-rig");
+	return !existsSync(current) && existsSync(legacy) ? legacy : current;
+};
 const sessionFile = (sessionId: string, environment: Record<string, string | undefined>): string => {
-	const configDirectory = environment.CLAUDE_CONFIG_DIR ?? join(homeDirectory(environment), ".agent-rig");
+	const configDirectory = environment.CLAUDE_CONFIG_DIR ?? dataDirectory(environment);
 	const key = Buffer.from(sessionId, "utf8").toString("hex");
 	return join(configDirectory, "regulation-seen", `${key}.json`);
 };

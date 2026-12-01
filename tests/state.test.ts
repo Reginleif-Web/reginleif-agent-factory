@@ -89,12 +89,12 @@ describe("state", () => {
 	test("readStoredLanguage reads the language, and gives English for a missing, broken or invalid state", async () => {
 		const base = { mode: "server", paths: { repo: "/repo", hub: "/hub" }, features: {}, records: {}, badPairs: [], pendingHubRestart: null };
 		const fs = new MemoryFileSystem();
-		expect(await readStoredLanguage(fs, "/home")).toBe("en");
-		fs.seed("/home/.agent-rig/state.json", "{");
-		expect(await readStoredLanguage(fs, "/home")).toBe("en");
-		fs.seed("/home/.agent-rig/state.json", JSON.stringify({ ...base, language: "de" }));
-		expect(await readStoredLanguage(fs, "/home")).toBe("en");
-		fs.seed("/home/.agent-rig/state.json", JSON.stringify({ ...base, language: "ru" }));
-		expect(await readStoredLanguage(fs, "/home")).toBe("ru");
+		expect(await readStoredLanguage(fs, "/home/.raf")).toBe("en");
+		fs.seed("/home/.raf/state.json", "{");
+		expect(await readStoredLanguage(fs, "/home/.raf")).toBe("en");
+		fs.seed("/home/.raf/state.json", JSON.stringify({ ...base, language: "de" }));
+		expect(await readStoredLanguage(fs, "/home/.raf")).toBe("en");
+		fs.seed("/home/.raf/state.json", JSON.stringify({ ...base, language: "ru" }));
+		expect(await readStoredLanguage(fs, "/home/.raf")).toBe("ru");
 	});
 });

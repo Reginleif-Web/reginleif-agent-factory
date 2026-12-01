@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 
-state_dir="$HOME/.agent-rig/fakes"
+state_dir="$HOME/.raf/fakes"
 calls_file="$state_dir/claude-plugin.calls"
 all_calls_file="$state_dir/claude.calls"
 plugins_file="$state_dir/claude-plugins"

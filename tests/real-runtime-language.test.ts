@@ -25,8 +25,8 @@ const prepareHome = async (stateText: string | null): Promise<void> => {
 	process.env.USERPROFILE = home;
 	process.env.HOME = home;
 	if (stateText === null) return;
-	await fs.mkdir(join(home, ".agent-rig"), { recursive: true });
-	await fs.writeFile(join(home, ".agent-rig", "state.json"), stateText, "utf8");
+	await fs.mkdir(join(home, ".raf"), { recursive: true });
+	await fs.writeFile(join(home, ".raf", "state.json"), stateText, "utf8");
 };
 
 const stateWith = (language: string | undefined): string => JSON.stringify({

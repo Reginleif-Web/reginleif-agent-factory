@@ -6,7 +6,7 @@ import * as fs from "node:fs/promises";
 
 import type { Clock, CommandRunner } from "./api.ts";
 
-/** What `claude`, `rig` and `git` need to find themselves and the owner's own login folder; nothing that names a credential. */
+/** What `claude`, `raf` and `git` need to find themselves and the owner's own login folder; nothing that names a credential. */
 const ENV_ALLOW = ["PATH", "Path", "PATHEXT", "SystemRoot", "SYSTEMROOT", "SystemDrive", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "LANG", "LC_ALL", "TERM", "TZ"];
 
 export function questionEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {

@@ -14,8 +14,8 @@ const TEST_MESSAGES = messagesFor("en");
 const HOME = "/home/test";
 const REPO = "/repo";
 const HUB = "/hub";
-const STATE_PATH = `${HOME}/.agent-rig/state.json`;
-const EVENTS_PATH = `${HOME}/.agent-rig/events.jsonl`;
+const STATE_PATH = `${HOME}/.raf/state.json`;
+const EVENTS_PATH = `${HOME}/.raf/events.jsonl`;
 const SUCCESS_EXIT_CODE = 0;
 const FAILURE_EXIT_CODE = 1;
 
@@ -48,7 +48,7 @@ const writeState = (harness: MemoryRuntimeHarness, language?: string): void => {
 // The real runtime reads the language from state.json when it is built; this does the same for the memory runtime.
 const run = async (harness: MemoryRuntimeHarness, args: string[], progress: ProgressEvent[] = []): Promise<Run> => {
 	const output: string[] = [];
-	harness.runtime.language = await readStoredLanguage(harness.fs, HOME);
+	harness.runtime.language = await readStoredLanguage(harness.fs, `${HOME}/.raf`);
 	const code = await runCli(args, (line) => output.push(line), harness.runtime, undefined, (event) => progress.push(event));
 	return { code, output };
 };
@@ -131,7 +131,7 @@ describe("rig language", () => {
 
 		for (const args of [["language", "de"], ["language", "en", "ru"], ["language", "--yaml"]]) {
 			const result = await run(harness, args);
-			expect(result).toEqual({ code: FAILURE_EXIT_CODE, output: [failure("usage", "Usage: rig language [en|ru] [--json]")] });
+			expect(result).toEqual({ code: FAILURE_EXIT_CODE, output: [failure("usage", "Usage: raf language [en|ru] [--json]")] });
 		}
 		expect(harness.fs.files.get(STATE_PATH)).toBe(stateBefore);
 		expect(harness.fs.files.has(EVENTS_PATH)).toBe(false);
@@ -144,7 +144,7 @@ describe("rig language", () => {
 		const result = await run(harness, ["language", "de"]);
 
 		expect(result.code).toBe(FAILURE_EXIT_CODE);
-		expect(result.output.join("\n")).toContain("Использование: rig language");
+		expect(result.output.join("\n")).toContain("Использование: raf language");
 	});
 
 	test("the help line lists the language command", async () => {
@@ -157,16 +157,16 @@ describe("rig language", () => {
 
 	test("setting the language waits for and then takes the same rig lock", async () => {
 		const harness = setup();
-		harness.fs.seed(`${HOME}/.agent-rig/rig.lock`, JSON.stringify({ pid: 4242, startTime: 777 }));
+		harness.fs.seed(`${HOME}/.raf/rig.lock`, JSON.stringify({ pid: 4242, startTime: 777 }));
 		let sleeps = 0;
 		harness.runtime.lock = {
 			fs: harness.fs,
-			home: HOME,
+			dataRoot: `${HOME}/.raf`,
 			process: { pid: 1, startTime: 2, ownerStartTime: async () => ({ ok: true as const, value: 777 }) },
 			clock: {
 				sleep: async () => {
 					sleeps += 1;
-					harness.fs.files.delete(`${HOME}/.agent-rig/rig.lock`);
+					harness.fs.files.delete(`${HOME}/.raf/rig.lock`);
 				},
 				now: () => Date.now(),
 			},

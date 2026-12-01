@@ -9,7 +9,7 @@ import { baseManifest, createMemoryRuntime, featureManifest, seedFeature, seedRi
 const HOME = "/home/test";
 const REPO = "/repo";
 const HUB = "/hub";
-const STATE_PATH = `${HOME}/.agent-rig/state.json`;
+const STATE_PATH = `${HOME}/.raf/state.json`;
 const NEW_PLUGIN = "sample@sample-market";
 const UPDATED_PLUGIN = "old@claude-plugins-official";
 const PLUGIN_PROGRESS_CODE = "plugin-command";

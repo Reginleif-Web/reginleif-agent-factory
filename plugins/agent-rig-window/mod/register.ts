@@ -1,12 +1,14 @@
 // The in-window module of rig (hooks.json -> modules): usage snapshots and a request queue under
-// ~/.agent-rig/sessions/<session id>/. The logic is in window.ts; here are only the engine's `$` calls.
+// ~/.raf/sessions/<session id>/ (the old ~/.agent-rig/sessions while only that folder exists). The logic is in window.ts; here are only the engine's `$` calls.
 import type { Register } from "claude-code";
 
 import { claimCommand, ensureDirCommand, ID_PATTERN, moveCommand, removeCommand, removeTreeCommand } from "./protocol";
 import { Window } from "./window";
 
 const POLL_MS = 1000;
-const ROOT_DIR = ".agent-rig/sessions";
+const DATA_DIR = ".raf";
+const LEGACY_DATA_DIR = ".agent-rig";
+const SESSIONS_DIR = "sessions";
 const TEMP_SUFFIX = ".tmp";
 const DRIVE_PATTERN = /^[A-Za-z]:/;
 const PID_PATTERN = /^[1-9][0-9]*$/;
@@ -33,7 +35,10 @@ export const register: Register = on => {
     const rawPid = (printed?.exitCode === 0 ? printed.stdout : "").trim();
     const pid = PID_PATTERN.test(rawPid) && Number.isSafeInteger(Number(rawPid)) ? Number(rawPid) : undefined;
     const run = async (argv: string[]): Promise<boolean> => (await $.process.run(argv)).exitCode === 0;
-    const w = new Window(`${base}/${ROOT_DIR}/${id}`, {
+    // The data folder is ~/.raf; a machine that `raf install` has not moved yet has only ~/.agent-rig, and rig reads that one.
+    const exists = async (path: string): Promise<boolean> => { try { await $.fs.list(path); return true; } catch { return false; } };
+    const dataDir = !(await exists(`${base}/${DATA_DIR}`)) && (await exists(`${base}/${LEGACY_DATA_DIR}`)) ? LEGACY_DATA_DIR : DATA_DIR;
+    const w = new Window(`${base}/${dataDir}/${SESSIONS_DIR}/${id}`, {
       list: async dir => {
         try {
           return (await $.fs.list(dir)).filter(entry => entry.kind !== "dir").map(entry => entry.name);

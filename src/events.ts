@@ -21,7 +21,7 @@ export type RigEvent = {
 export type EventInput = Pick<RigEvent, "level" | "type" | "text">;
 export type EventDependencies = {
 	fs: FileSystem;
-	home: string;
+	dataRoot: string;
 	now(): string;
 	createId(): string;
 	messages: Messages;
@@ -29,9 +29,9 @@ export type EventDependencies = {
 
 export const appendEvent = async (dependencies: EventDependencies, input: EventInput): Promise<Result<RigEvent>> => {
 	const event: RigEvent = { id: dependencies.createId(), time: dependencies.now(), ...input };
-	const eventPath = joinPath(dependencies.home, ".agent-rig", EVENT_FILE);
+	const eventPath = joinPath(dependencies.dataRoot, EVENT_FILE);
 	try {
-		await dependencies.fs.ensureDirectory(joinPath(dependencies.home, ".agent-rig"));
+		await dependencies.fs.ensureDirectory(dependencies.dataRoot);
 		await dependencies.fs.appendText(eventPath, `${JSON.stringify(event)}\n`);
 		return ok(event);
 	} catch (error) {
@@ -40,8 +40,8 @@ export const appendEvent = async (dependencies: EventDependencies, input: EventI
 };
 
 export const trimEvents = async (dependencies: EventDependencies): Promise<Result<void>> => {
-	const eventPath = joinPath(dependencies.home, ".agent-rig", EVENT_FILE);
-	const offsetPath = joinPath(dependencies.home, ".agent-rig", OFFSET_FILE);
+	const eventPath = joinPath(dependencies.dataRoot, EVENT_FILE);
+	const offsetPath = joinPath(dependencies.dataRoot, OFFSET_FILE);
 	try {
 		const eventText = await dependencies.fs.readText(eventPath);
 		const encoded = new TextEncoder().encode(eventText);

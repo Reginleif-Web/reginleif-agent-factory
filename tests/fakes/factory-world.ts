@@ -7,8 +7,8 @@ import type { MemoryRuntimeHarness } from "./memory-runtime.js";
 
 export const WORLD_HOME = "/home/test";
 export const WORLD_REPO = "/repo";
-export const WORLD_ROOT = `${WORLD_HOME}/.agent-rig/factory`;
-export const WORLD_STATE_PATH = `${WORLD_HOME}/.agent-rig/state.json`;
+export const WORLD_ROOT = `${WORLD_HOME}/.raf/factory`;
+export const WORLD_STATE_PATH = `${WORLD_HOME}/.raf/state.json`;
 export const COMMIT_A = "a".repeat(40);
 export const COMMIT_B = "b".repeat(40);
 export const WORKER_PID = 4242;

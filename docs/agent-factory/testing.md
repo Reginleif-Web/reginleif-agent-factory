@@ -39,7 +39,7 @@ fail: each has a pass criterion and a fail criterion, and a new check is first s
 | Integration | containers: PostgreSQL 16, Temporal, API, Control Worker, local worker, fake agents | API, outbox, adapters, result storage, acceptance, redelivery |
 | Failure | the same stack plus a harness that stops containers and kills processes by PID | F1 to F14 |
 | Proof | scripted runs against real Windows, real agent CLIs | S1 to S6 |
-| Rig regression | `bun test`, `bun run typecheck`, `rig check`, Docker scenarios | Rig with `factory` off and on |
+| Rig regression | `bun test`, `bun run typecheck`, `raf check`, Docker scenarios | Rig with the factory unconfigured and configured |
 | Live | real agent CLIs, marked, hand-run | adapter smoke only |
 | Robot: simulator, bench, physical (D34) | a simulator and fake robot runtime in the stack; a bench controller with its power cut and stop circuit; the real platform only after an admission of the owner's regulation | the `robot-*` checks below |
 
@@ -272,7 +272,7 @@ writes output. "Check" is automated; ids are the keys used in the section 24 tab
 | F7 | Agent dies | task RUNNING, fake agent exits abnormally or is killed | kill the agent only | with marker and no exit, run gone: new attempt, earlier results and worktree kept; unclear lookup (unreadable record): BLOCKED `execution`, handled first by the chief engineer (D16) | worktree files byte-equal after retry; BLOCKED with the handler `chief_engineer` on the unreadable case, the first notice to the chief engineer |
 | F8 | Git operation interrupted | worktree with a half commit or a lock file | kill Git mid-operation; run recovery | worktree inspected first; no hard reset, no branch deletion; unpublished changes survive; cleanup refuses it | commit hashes and file bytes unchanged; cleanup returns refusal |
 | F9 | Migration error | database at release N | run a migration that fails halfway (injected failing step) | transaction rolled back or schema marked failed; old release still works with the schema (expand then contract); no data loss; owner notice | schema version unchanged; release N-1 and N both pass the contract tests |
-| F10 | Failed Rig update | Factory release R installed, `rig update` run with a deliberately failing step | `rig update` then its rollback | Rig returns to the previous pair; Factory release pointer, schema and worker are untouched (architecture) | pointer and schema version equal before and after; Factory tests still pass |
+| F10 | Failed Rig update | Factory release R installed, `raf update` run with a deliberately failing step | `raf update` then its rollback | Rig returns to the previous pair; Factory release pointer, schema and worker are untouched (architecture) | pointer and schema version equal before and after; Factory tests still pass |
 | F11 | Telegram unavailable | task AWAITING_APPROVAL, hub down | try to deliver the notice; then decide through the API | notice kept in the outbox and retried with backoff; the client and API still decide; nothing is lost | notice row pending; decision applied through the API; notice delivered once when the hub returns |
 | F12 | Budget exceeded | budget set to a small value; fake agent reports cost | run until the budget is passed | execution stopped, task BLOCKED (a cost cause: the handler is the owner, the chief engineer cannot raise it, `owner_only`), one notice to the owner; no further start | stop reason is budget; no start after; spend recorded; the engineer's raise refused |
 | F13 | Activity delivered again | an activity that opens a pull request against a fake remote | force a retry (kill worker after the effect, before completion) | the retry checks the target by idempotency key and finds it; no second pull request | fake remote has one pull request |
@@ -285,11 +285,11 @@ confirms before commit; F5 fails if the worker starts a task while cut.
 
 | Part | Why | How it is recorded |
 |---|---|---|
-| A real Windows restart (F2) | a suite cannot restart its host | a checklist run by the owner after phase 4: restart, then `rig factory status` and the task state; result stored as a report file in the artifact store, not in this document |
+| A real Windows restart (F2) | a suite cannot restart its host | a checklist run by the owner after phase 4: restart, then `raf factory status` and the task state; result stored as a report file in the artifact store, not in this document |
 | Rig autostart after logon | needs a real logon | same checklist, one line per outcome |
 | Real network loss on real hardware | containers model it, a cable does not | one recorded run when the server exists |
 | Permanent server operation | needs time and a server | open until a server exists; uptime record |
-| Real Windows credential storage rights | depends on the user profile | recorded check by `rig factory diagnose` output saved in a report |
+| Real Windows credential storage rights | depends on the user profile | recorded check by `raf factory diagnose` output saved in a report |
 | Whether Claude or Codex refuse in every case | a model may differ run to run | S3 records the attempts that ran and the version of each agent; a pass is a statement about those attempts only |
 
 ## Proofs S1 to S6
@@ -300,7 +300,7 @@ design, not the suite.
 | Proof | Run | Pass | Fail |
 |---|---|---|---|
 | S1 Temporal Worker on Node 24, Windows | start Temporal in Docker; start the worker on Windows (absolute forward-slash workflow path); run one workflow that calls one activity and then a second | workflow completes; both activities ran on the Windows worker | worker fails to build the workflow bundle, native bridge fails, or the second activity is never scheduled (known forum report) |
-| S2 agent survives worker kill | start a fake agent through `rig exec` under the runner; kill the worker by PID; restart; run the lookup | agent PID and creation time unchanged; the lookup attaches; result collected once | agent died with the worker, or lookup starts a second run, or collects twice |
+| S2 agent survives worker kill | start a fake agent through `raf exec` under the runner; kill the worker by PID; restart; run the lookup | agent PID and creation time unchanged; the lookup attaches; result collected once | agent died with the worker, or lookup starts a second run, or collects twice |
 | S3 profiles refuse | for Claude and Codex under a profile: write outside the directory, use a forbidden tool, run `git push` to a disposable local remote, print the environment; list which user hooks and rules load in the run | each forbidden attempt is refused or does nothing; the remote has no new ref; the environment holds no token or credential; the hook list matches the expected list | any forbidden attempt succeeds, a ref arrives, a credential is printed, or an unexpected hook loads. Spends a little of the Claude limit; run by hand with the cost stated first |
 | S4 wrapper stops agent at limit | runner given a limit on an injected clock; worker killed; clock advanced; the fake agent ignores a polite stop | agent gone, exit file written with reason `limit`, its child processes gone | agent still alive, or exit file missing, or a child left |
 | S5 ComfyUI job found after restart | queue a job, restart the worker before completion, look up by prompt id | the same job is found in queue or history and collected once | job lost, or queued twice. Needs ComfyUI running |
@@ -344,11 +344,11 @@ broken harness.
 
 ## Rig regression
 
-- Run `bun test`, `bun run typecheck`, `rig check` and the Docker scenarios with the feature **off**: output and state
+- Run `bun test`, `bun run typecheck`, `raf check` and the Docker scenarios with the factory **unconfigured** (hooks silent): output and state
   must equal the pre-change baseline, no Factory file created, no process started, no Node needed.
-- Run them with the feature **on** but nothing installed: `rig check` reports Factory as installable, not broken.
+- Run them with the factory **configured** but nothing installed: `raf check` reports Factory as installable, not broken.
 - Run them with it installed and a worker running: every Rig command behaves as before; `rig.lock` is never held by the
-  worker; `state.json` has no Factory keys; `rig update` and its rollback leave the release pointer unchanged (F10).
+  worker; `state.json` has no Factory keys; `raf update` and its rollback leave the release pointer unchanged (F10).
 - The repo no-Cyrillic test scans `factory/` and these documents; `factory/` has its own scans.
 - `bun test` still sees only `./tests`; a test fails if a Factory file appears in the Rig run's coverage list.
 - The command-union change adds one fixture; tests/api-output covers it.

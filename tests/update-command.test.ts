@@ -19,7 +19,7 @@ import {
 const HOME = "/home/test";
 const REPO = "/repo";
 const HUB = "/hub";
-const STATE_PATH = `${HOME}/.agent-rig/state.json`;
+const STATE_PATH = `${HOME}/.raf/state.json`;
 const OLD_COMMIT = "old-commit";
 const NEW_COMMIT = "new-commit";
 const FAILURE_EXIT_CODE = 1;
@@ -115,7 +115,7 @@ describe("rig update runs the new code in a child process under the parent lock"
 
 	test("the child refuses to run when the lock is not held by the named parent", async () => {
 		const { harness } = setup({});
-		harness.fs.seed(`${HOME}/.agent-rig/rig.lock`, `${JSON.stringify({ pid: LOCK_OWNER_PID, startTime: LOCK_OWNER_START_TIME })}\n`);
+		harness.fs.seed(`${HOME}/.raf/rig.lock`, `${JSON.stringify({ pid: LOCK_OWNER_PID, startTime: LOCK_OWNER_START_TIME })}\n`);
 
 		const wrongPid = await runCli(["update-step", "apply", String(OTHER_OWNER_PID), String(LOCK_OWNER_START_TIME)], () => undefined, harness.runtime);
 		const wrongStart = await runCli(["update-step", "apply", String(LOCK_OWNER_PID), String(LOCK_OWNER_START_TIME + 1)], () => undefined, harness.runtime);
@@ -126,7 +126,7 @@ describe("rig update runs the new code in a child process under the parent lock"
 
 	test("the child step does not wait for the lock its parent holds", async () => {
 		const { harness } = setup({});
-		harness.fs.seed(`${HOME}/.agent-rig/rig.lock`, `${JSON.stringify({ pid: LOCK_OWNER_PID, startTime: LOCK_OWNER_START_TIME })}\n`);
+		harness.fs.seed(`${HOME}/.raf/rig.lock`, `${JSON.stringify({ pid: LOCK_OWNER_PID, startTime: LOCK_OWNER_START_TIME })}\n`);
 
 		const code = await runUpdateStep(harness.runtime, "check", { pid: LOCK_OWNER_PID, startTime: LOCK_OWNER_START_TIME }, () => undefined);
 

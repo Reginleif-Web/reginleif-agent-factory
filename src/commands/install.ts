@@ -6,27 +6,31 @@ import type { Result } from "../result.js";
 import type { RuntimePorts } from "../ports.js";
 import type { MissingSystemProgram } from "./programs.js";
 
+import { isAlwaysOn } from "../feature.js";
 import { applyRig } from "../apply.js";
 import { toSlashPath } from "../file-system.js";
 import { loadFeatures } from "../feature-graph.js";
 import { buildCronEntries, mergeCronEntries } from "../update/cron.js";
+import { dataRootOf, moveDataHome } from "../data-home.js";
 import { messagesFor } from "../messages.js";
-import { apiFail, apiOk } from "../output.js";
+import { apiFail, apiOk, PROGRESS_CODE_DATA_MOVED } from "../output.js";
 import { parseState } from "../state.js";
 import { err, errorText, ok } from "../result.js";
 import { PROCESS_SUCCESS_EXIT_CODE } from "../ports.js";
 import { pathJoin, stateWithFeatureDefaults, withRigLock } from "./shared.js";
 import { installMissingPrograms } from "./programs.js";
 
-const SERVER_REPO_PATH = ".agent-rig/repo";
-const SERVER_HUB_PATH = ".agent-rig/hub";
+const SERVER_REPO_PATH = ".raf/repo";
+const SERVER_HUB_PATH = ".raf/hub";
+// The command is `raf`; `rig` is the same program under the old name, so running sessions, hooks and agents keep working.
+const COMMAND_NAMES = ["raf", "rig"] as const;
 const HUB_DIRECTORY_NAME = "claude-telegram-hub";
 const CRON_INSTALL_COMMAND = "sudo apt-get install cron";
 // The "no crontab for" message is localized; the C locale makes the match below language-independent.
 const CRON_LIST_LOCALE = "C";
-const UPDATE_LOG_PATH = ".agent-rig/update.log";
+const UPDATE_LOG_PATH = ".raf/update.log";
 
-// Failure code of `rig install`; the message is the text of whatever step failed.
+// Failure code of `raf install`; the message is the text of whatever step failed.
 export const INSTALL_ERROR_FAILED = "install-failed";
 
 // What the crontab step did: `skipped` on a dev install, `unchanged` when the entries were already there.
@@ -57,6 +61,22 @@ const installLocked = (
 	dev: boolean,
 	writeProgress: (event: ProgressEvent) => void,
 ): Promise<Result<InstallData>> => withRigLock(runtime, writeProgress, async () => {
+	// The data folder moves from ~/.agent-rig to ~/.raf once, under the lock of the old folder; the rest of the install
+	// then runs against the new folder under its own lock. The old folder stays as a backup.
+	const moved = await moveDataHome(runtime.fs, runtime.home, messagesFor(runtime.language));
+	if (!moved.ok) return moved;
+	if (!moved.value.moved) return installInFolder(runtime, dev, writeProgress);
+	writeProgress({ code: PROGRESS_CODE_DATA_MOVED, data: { files: moved.value.files, message: messagesFor(runtime.language).dataMove.moved(moved.value.files) } });
+	const root = dataRootOf(runtime.home);
+	const active: RuntimePorts = { ...runtime, dataRoot: root, lock: { ...runtime.lock, dataRoot: root, lockPath: undefined } };
+	return withRigLock(active, writeProgress, () => installInFolder(active, dev, writeProgress));
+});
+
+const installInFolder = async (
+	runtime: RuntimePorts,
+	dev: boolean,
+	writeProgress: (event: ProgressEvent) => void,
+): Promise<Result<InstallData>> => {
 	const paths = dev
 		? await resolveDevPaths(runtime)
 		: ok({ repo: pathJoin(runtime.home, SERVER_REPO_PATH), hub: pathJoin(runtime.home, SERVER_HUB_PATH) });
@@ -95,7 +115,7 @@ const installLocked = (
 		pluginChanges: applied.value.pluginChanges,
 		cron: cron.value,
 	});
-});
+};
 
 const resolveDevPaths = async (runtime: RuntimePorts): Promise<Result<{ repo: string; hub: string }>> => {
 	const messages = messagesFor(runtime.language);
@@ -113,7 +133,7 @@ const resolveDevPaths = async (runtime: RuntimePorts): Promise<Result<{ repo: st
 };
 
 const readExistingState = async (runtime: RuntimePorts): Promise<Result<RigState | null>> => {
-	const path = pathJoin(runtime.home, ".agent-rig", "state.json");
+	const path = pathJoin(runtime.dataRoot, "state.json");
 	try {
 		const parsed = parseState(await runtime.fs.readText(path), messagesFor(runtime.language));
 		return parsed.ok ? ok(parsed.value) : parsed;
@@ -128,13 +148,21 @@ const installShim = async (runtime: RuntimePorts, repoPath: string): Promise<Res
 	const cliPath = runtime.resolvePath(repoPath, "src", "cli.ts");
 	if (runtime.platform === "windows") {
 		const bashShim = `#!/usr/bin/env bash\nexec ${shellQuote(toGitBashPath(runtime.executablePath))} run ${shellQuote(toGitBashPath(cliPath))} "$@"\n`;
-		const bashWritten = await runtime.writeExecutable(pathJoin(binPath, "rig"), bashShim);
-		if (!bashWritten.ok) return bashWritten;
 		const cmdShim = `@echo off\r\n"${runtime.executablePath}" run "${cliPath.replaceAll("/", "\\")}" %*\r\nexit /b %ERRORLEVEL%\r\n`;
-		return runtime.writeExecutable(pathJoin(binPath, "rig.cmd"), cmdShim);
+		for (const name of COMMAND_NAMES) {
+			const bashWritten = await runtime.writeExecutable(pathJoin(binPath, name), bashShim);
+			if (!bashWritten.ok) return bashWritten;
+			const cmdWritten = await runtime.writeExecutable(pathJoin(binPath, `${name}.cmd`), cmdShim);
+			if (!cmdWritten.ok) return cmdWritten;
+		}
+		return ok(undefined);
 	}
 	const content = `#!/usr/bin/env bash\nexec ${shellQuote(runtime.executablePath)} run ${shellQuote(cliPath)} "$@"\n`;
-	return runtime.writeExecutable(pathJoin(binPath, "rig"), content);
+	for (const name of COMMAND_NAMES) {
+		const written = await runtime.writeExecutable(pathJoin(binPath, name), content);
+		if (!written.ok) return written;
+	}
+	return ok(undefined);
 };
 
 const installCron = async (runtime: RuntimePorts, repoPath: string): Promise<Result<CronOutcome>> => {
@@ -164,7 +192,7 @@ const installCron = async (runtime: RuntimePorts, repoPath: string): Promise<Res
 };
 
 const enabledNames = (state: RigState, features: readonly FeatureManifest[]): string[] =>
-	features.filter((feature) => feature.name === "base" || state.features[feature.name] === true).map((feature) => feature.name);
+	features.filter((feature) => isAlwaysOn(feature) || state.features[feature.name] === true).map((feature) => feature.name);
 
 const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 
