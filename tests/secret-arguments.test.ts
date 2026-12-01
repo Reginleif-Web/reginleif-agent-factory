@@ -73,7 +73,7 @@ describe("options named like a secret", () => {
 		const lines: string[] = [];
 		await runCli(["help"], (line) => lines.push(line), createMemoryRuntime().runtime);
 		const usage = [...(JSON.parse(lines[0]!) as { usage: string[] }).usage, messagesFor("en").factory.usage(), messagesFor("ru").factory.usage()];
-		const secretPlaceholder = (text: string): boolean => text.split(/[^\p{L}]+/u).some((word) => SECRET_WORDS.has(word.toLowerCase()) || word.toLowerCase() === "код");
+		const secretPlaceholder = (text: string): boolean => text.split(/[^\p{L}]+/u).some((word) => SECRET_WORDS.has(word.toLowerCase()) || word.toLowerCase() === "\u043a\u043e\u0434");
 		for (const text of usage) {
 			for (const match of text.matchAll(/(?:(--[a-z][a-z0-9-]*)\s+)?(\[?)<([^>]+)>/gu)) {
 				const [, flag, optional, placeholder] = match;

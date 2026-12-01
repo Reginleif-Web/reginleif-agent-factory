@@ -138,7 +138,10 @@ A review or settling run is recorded with the row role `reviewer` and no attempt
 or `settle`, kept in the `side_run_started` event, tells the two apart). `RecordReview` writes the review row, the finding
 answers and the settling outcomes. `ChooseBlockHandler` decides the owner notice of a block (owner-handled kinds raise one
 `task_blocked` notice; chief-engineer kinds raise none). It is the only source of a block's handler in the workflow (the default handler in
-`blockTask` serves only the pure matrix tests), and it reads from data whether the chief engineer is available: the agent
+`blockTask` serves only the pure matrix tests). It is a pure function of its input: the workflow first calls `ReadBlockFacts`
+(read only, decides nothing), which reads from data whether the chief engineer is available (and, for `usage_limit`, whether any
+enabled agent can run), and hands the facts to `ChooseBlockHandler`, so a repeated call with the same input gives the same
+answer (the read sits behind the patch `block-facts-read`; a history recorded before it replays the one old call). The engineer is available when the agent
 named by the setting `chiefEngineer.agentId` (a placeholder until the position tables of phase 5) exists and passes the agent-level
 filters of routing (the same functions `SelectAgent` uses: enabled, usage-limit gate not set, within the cost ceiling, an online
 machine that runs its adapter) and has no open rights suspension. A spent usage limit or no online machine for the adapter
@@ -372,7 +375,8 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
 | `RecordRun` | local | execution id | S C | infra | none | none; an upsert by execution id |
 | `RecordReview` | local | review id (step `review`, `answers` or `settled`) | S C | infra | the review-independence trigger refuses a same-agent or same-provider review | BLOCKED `check_environment` |
 | `AskQuestionGate` | local | task + inquiry id | S C | infra | registry search unavailable: the gate fails open | none; the result picks BLOCKED `agent_question` or a return to the agent |
-| `ChooseBlockHandler` | local, pure | block kind + cause | S | infra | none | none; decides the owner notice |
+| `ReadBlockFacts` | local, read only | block kind + cause | S | infra | none | none; reads the data the decision needs (below), decides nothing |
+| `ChooseBlockHandler` | local, pure | block kind + cause + the facts | S | infra | none | none; decides the owner notice |
 | `AnswerBlock` | local | task id | S C | infra | engineer unavailable, run lost or unusable answer: the block waits and nobody is told (G13) | none; one bounded step per call, repeated by a Control Worker loop over the BLOCKED tasks of the chief engineer: the `block_answers` row, the engineer's `resolve_block` decision and the notice `engineer_decision` are one transaction |
 | `PrepareWorkspace` | `machine-<id>` | execution id | S Q C | workerLost | repo missing, dirty base | BLOCKED `execution` |
 | `InspectWorkspace` | machine | read only | S Q | workerLost | none | BLOCKED `execution` |

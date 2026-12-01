@@ -32,7 +32,8 @@ export interface CliPorts {
 	readonly env: Readonly<Record<string, string | undefined>>;
 	readonly clock: LiveClock;
 	readonly print: (line: string) => void;
-	readonly compose: (options: { readonly factoryRoot: string; readonly models: readonly string[] }) => ComposedPorts;
+	/** Builds the ports; async because the engineer's needs a database connection. */
+	readonly compose: (options: { readonly factoryRoot: string; readonly models: readonly string[]; readonly engineerModel?: string }) => ComposedPorts | Promise<ComposedPorts>;
 }
 
 export function exitCodeOf(summary: LiveSummary): number {
@@ -112,7 +113,7 @@ export async function runCli(argv: readonly string[], ports: CliPorts): Promise<
 
 	let composed: ComposedPorts;
 	try {
-		composed = ports.compose({ factoryRoot, models: [...(runs.some((run) => run.modelFrom === "haiku") ? [haikuModel] : []), ...(runs.some((run) => run.modelFrom === "engineer") && engineerModel !== undefined ? [engineerModel] : [])] });
+		composed = await ports.compose({ factoryRoot, models: [...(runs.some((run) => run.modelFrom === "haiku") ? [haikuModel] : []), ...(runs.some((run) => run.modelFrom === "engineer") && engineerModel !== undefined ? [engineerModel] : [])], ...(runs.some((run) => run.role === "chief_engineer") && engineerModel !== undefined ? { engineerModel } : {}) });
 	} catch (error) {
 		ports.print(`refused: the real adapter cannot be built: ${error instanceof Error ? error.message : String(error)}`);
 		return EXIT_REFUSED;

@@ -9,5 +9,5 @@ process.exitCode = await runCli(process.argv.slice(2), {
 	env: process.env,
 	clock: systemLiveClock,
 	print: (line) => console.log(line),
-	compose: composeLive,
+	compose: (options) => composeLive({ ...options, env: process.env }),
 });

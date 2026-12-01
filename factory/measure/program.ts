@@ -130,7 +130,6 @@ const localPhase = async (context: Context): Promise<void> => {
 	const repo = createRepo(db);
 	const cases: LocalCase[] = localCases({ admin: context.stack.admin, repo, db });
 	const activities = { ...createControlActivities(repo, db) } as Record<string, (input: never) => Promise<unknown>>;
-	for (const item of cases) if (item.fn !== undefined) activities[item.name] = item.fn;
 	// The local activities are served by the driver's worker; the machine phases do not need them, so this phase builds its own.
 	context.workers = await createMeasureWorkers(context.stack, activities, context.sink, regimeFromFile(context.files.regime));
 	context.stack.cleanups.add(() => context.workers.close());

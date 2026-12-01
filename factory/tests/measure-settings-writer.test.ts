@@ -24,7 +24,7 @@ after(async () => { await sql?.end(); });
 const full = (): MeasuredInputs => {
 	const rising = (base: number): number[] => Array.from({ length: 200 }, (_, i) => base + i / 100000);
 	const localS: Record<string, number[]> = {};
-	for (const name of ["PrepareTask", "ResolveDependencies", "SelectAgent", "ReadDecision", "RecordDecisionOutcome", "PersistTaskEvent", "NotifyUser", "CreateChildTasks", "RequestReview", "RecordRun", "RecordReview", "LoadSettings", "RecordPrecedent", "ChooseBlockHandler", "CaptureRegulationVersion", "MachineLiveness"]) localS[name] = rising(0.02);
+	for (const name of ["PrepareTask", "ResolveDependencies", "SelectAgent", "ReadDecision", "RecordDecisionOutcome", "PersistTaskEvent", "NotifyUser", "CreateChildTasks", "RequestReview", "RecordRun", "RecordReview", "LoadSettings", "RecordPrecedent", "ReadBlockFacts", "ChooseBlockHandler", "CaptureRegulationVersion", "MachineLiveness"]) localS[name] = rising(0.02);
 	const machineS: Record<string, number[]> = {};
 	for (const name of ["PrepareWorkspace", "InspectWorkspace", "StopExecution", "UploadResults", "PublishArtifacts", "CleanupWorkspace", "SweepExecutionFolders", "ReconcileMachine"]) machineS[name] = rising(0.3);
 	return {

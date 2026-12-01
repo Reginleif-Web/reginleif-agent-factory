@@ -65,7 +65,7 @@ describe("live driver", () => {
 		});
 
 		it("refuses a damaged budget file instead of starting over", async () => {
-			writeJsonAtomic(budgetPathOf(h.outDir), { nothing: true });
+			await writeJsonAtomic(budgetPathOf(h.outDir), { nothing: true });
 			await assert.rejects(h.drive({ runs: runsById(["I1"]) }), /not a budget/u);
 			assert.equal(h.adapter.calls.length, 0);
 		});
@@ -131,13 +131,23 @@ describe("live driver", () => {
 			assert.deepEqual(h.workspace.disposed, ["I1", "I2"]);
 		});
 
-		it("writes a result atomically: a failed rename leaves the old file and no temporary one", () => {
+		it("an engineer run that gives no answer is saved as failed, its steps kept (the failed one is no healthy sample)", async () => {
+			h.engineer.failure = "the engineer gave no answer: engineer_unavailable";
+			const summary = await h.drive({ runs: runsById(["C1"]) });
+			assert.equal(summary.stoppedBy, "failed");
+			const c1 = readResult(h, "C1");
+			assert.equal(c1.status, "failed");
+			assert.equal(c1.error, "the engineer gave no answer: engineer_unavailable");
+			assert.deepEqual(c1.steps.map((step) => [step.kind, step.ok]), [["start", true], ["status", true], ["collect", false]]);
+		});
+
+		it("writes a result atomically: a failed rename leaves the old file and no temporary one", async () => {
 			const target = join(h.outDir, "runs", "X.json");
-			writeJsonAtomic(target, { version: 1 });
-			// A directory in the place of the target makes the rename fail.
+			await writeJsonAtomic(target, { version: 1 });
+			// A directory in the place of the target makes the rename itself fail (no check beforehand): the temporary file must go.
 			const blocked = join(h.outDir, "runs", "Y.json");
 			mkdirSync(blocked, { recursive: true });
-			assert.throws(() => writeJsonAtomic(blocked, { version: 2 }));
+			await assert.rejects(writeJsonAtomic(blocked, { version: 2 }));
 			assert.deepEqual(readdirSync(join(h.outDir, "runs")).filter((name) => name.endsWith(".tmp")), []);
 			assert.deepEqual(JSON.parse(readFileSync(target, "utf8")), { version: 1 });
 		});
@@ -159,12 +169,12 @@ describe("live driver", () => {
 			assert.match(last, /BUDGET spent=12 limit=12 next=X13/u);
 		});
 
-		it("counts and persists a start before it, and throws BudgetExhausted on the 13th", () => {
+		it("counts and persists a start before it, and throws BudgetExhausted on the 13th", async () => {
 			const budget = openBudget(budgetPathOf(h.outDir));
-			for (let i = 1; i <= 12; i += 1) assert.equal(budget.spend(`R${i}`, "2026-01-01T00:00:00.000Z"), 1);
+			for (let i = 1; i <= 12; i += 1) assert.equal(await budget.spend(`R${i}`, "2026-01-01T00:00:00.000Z"), 1);
 			assert.equal(budget.left(), 0);
 			const before = readFileSync(budgetPathOf(h.outDir), "utf8");
-			assert.throws(() => budget.spend("R13", "2026-01-01T00:00:01.000Z"), (error: unknown) => error instanceof BudgetExhausted && error.spent === 12 && error.limit === 12);
+			await assert.rejects(budget.spend("R13", "2026-01-01T00:00:01.000Z"), (error: unknown) => error instanceof BudgetExhausted && error.spent === 12 && error.limit === 12);
 			assert.equal(readFileSync(budgetPathOf(h.outDir), "utf8"), before);
 		});
 
@@ -199,7 +209,7 @@ describe("live driver", () => {
 		});
 
 		it("reports a started run without a result as interrupted and refuses until the option is given", async () => {
-			openBudget(budgetPathOf(h.outDir)).spend("I2", "2026-01-01T00:00:00.000Z");
+			await openBudget(budgetPathOf(h.outDir)).spend("I2", "2026-01-01T00:00:00.000Z");
 			await assert.rejects(h.drive({ runs: runsById(["I1", "I2"]) }), (error: unknown) => error instanceof LiveRefused && /interrupted/u.test(error.message) && /I2/u.test(error.message));
 			assert.equal(h.adapter.calls.length, 0);
 			assert.equal(openBudget(budgetPathOf(h.outDir)).spent(), 1);
@@ -214,7 +224,7 @@ describe("live driver", () => {
 
 		it("refuses to run an interrupted run again when no budget is left", async () => {
 			const budget = openBudget(budgetPathOf(h.outDir));
-			for (let i = 0; i < 12; i += 1) budget.spend("I2", "2026-01-01T00:00:00.000Z");
+			for (let i = 0; i < 12; i += 1) await budget.spend("I2", "2026-01-01T00:00:00.000Z");
 			const summary = await h.drive({ runs: runsById(["I2"]), retryInterrupted: true });
 			assert.equal(summary.stoppedBy, "budget");
 			assert.equal(h.adapter.calls.length, 0);

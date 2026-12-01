@@ -39,6 +39,8 @@ export const ACTIVITIES = {
 	RecordPrecedent: local(),
 	// Package 53: registry-first gate, block handler choice, regulation version captured at a run's start (temporal.md block rule, G9).
 	AskQuestionGate: local(),
+	// The read of the data the pure ChooseBlockHandler needs (the chief engineer's availability, a usage limit's reach); the workflow calls it first.
+	ReadBlockFacts: local(["S"]),
 	ChooseBlockHandler: local(["S"]),
 	CaptureRegulationVersion: local(),
 	// Package 7 (phase 4): one bounded step of the chief engineer's answer to a right request (governance.md "The chief engineer").

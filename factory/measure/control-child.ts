@@ -2,7 +2,8 @@
 // `MachineOrderWorkflow` on queue `control`, which carries a stop order to the machine's queue as StopExecution. Its machine file names no
 // real program (tests/engineer-machine-fixture.ts: every path is a placeholder and nothing is run), and the settings it needs are the
 // stack's own rows written by `writeStackSettings`; the values of those rows are placeholders of the trial stack, never the measured ones.
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";

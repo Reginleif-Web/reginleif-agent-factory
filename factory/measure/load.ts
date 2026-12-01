@@ -1,7 +1,8 @@
 // The busy regime (plan section 5): production runs beside agents, so the rules use timings taken while two processes spin on a CPU
 // core each and a third writes to the stack's PostgreSQL as fast as it can (measure/spin.mjs). The number of spinners is
 // min(2, cores - 2): at least two cores stay free (the rule of never taking the whole machine), and the measured processes get the rest.
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { cpus } from "node:os";
 import { fileURLToPath } from "node:url";
 import { systemProcessControl } from "../runner/identity.ts";

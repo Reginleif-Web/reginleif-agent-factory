@@ -40,6 +40,8 @@ export interface LiveOptions {
 	readonly outDir: string;
 	/** Where the budget counter lives; default `<out>/budget.json`. */
 	readonly budgetFile?: string;
+	/** How a result and the budget are written (an atomic file write); a test counts the writes in flight so its virtual clock stands still during one. */
+	readonly writeJson?: typeof writeJsonAtomic;
 	/** `haiku`: model of every role but the chief engineer. `engineer`: the owner's choice, no default; absent refuses the engineer runs. */
 	readonly models: { readonly haiku: string; readonly engineer?: string | undefined };
 	readonly runs: readonly RunSpec[];
@@ -100,7 +102,8 @@ export async function runLive(options: LiveOptions): Promise<LiveSummary> {
 		if (!engineer.wired) throw new LiveRefused("the engineer port is not wired: the engineer runs cannot start (use --without-engineer or wire it)");
 	}
 
-	const budget = openBudget(options.budgetFile ?? budgetPathOf(outDir));
+	const writeJson = options.writeJson ?? writeJsonAtomic;
+	const budget = openBudget(options.budgetFile ?? budgetPathOf(outDir), writeJson);
 	const retry = options.retryInterrupted === true;
 	const interrupted = interruptedRuns(outDir, budget, runs);
 	if (interrupted.length > 0 && !retry) {
@@ -161,6 +164,7 @@ export async function runLive(options: LiveOptions): Promise<LiveSummary> {
 				for (const step of report.steps) record(step.kind, family, step.seconds, step.ok);
 				outcome = report.outcome;
 				usage = report.usage;
+				if (report.failure !== undefined) throw new Error(report.failure);
 			} else {
 				const id = executionId as string;
 				progress.note({ runId: run.id, step: "workspace" });
@@ -266,7 +270,7 @@ export async function runLive(options: LiveOptions): Promise<LiveSummary> {
 			}
 			let attempt: number;
 			try {
-				attempt = budget.spend(run.id, isoOf(clock.nowMs()));
+				attempt = await budget.spend(run.id, isoOf(clock.nowMs()));
 			} catch (error) {
 				if (!(error instanceof BudgetExhausted)) throw error;
 				stoppedBy = "budget";
@@ -280,7 +284,7 @@ export async function runLive(options: LiveOptions): Promise<LiveSummary> {
 			}
 			const model = run.modelFrom === "haiku" ? models.haiku : (models.engineer as string);
 			const result = await executeRun(run, attempt, model);
-			writeJsonAtomic(resultPathOf(outDir, run.id), result);
+			await writeJson(resultPathOf(outDir, run.id), result);
 			results.push(result);
 			if (result.status === "watchdog") {
 				stoppedBy = "watchdog";

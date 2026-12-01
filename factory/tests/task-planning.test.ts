@@ -17,7 +17,8 @@ import type { TestWorkflowEnvironment } from "@temporalio/testing";
 import type { WorkflowHandle } from "@temporalio/client";
 import { allTimeoutKeys } from "../control/activity-catalog.ts";
 import { createControlActivities, type ControlActivities } from "../control/activities/index.ts";
-import { CHIEF_ENGINEER_AGENT_KEY, ChooseBlockHandler } from "../control/activities/run-outcomes.ts";
+import { ChooseBlockHandler, type ChooseBlockHandlerInput } from "../control/activities/block-handler.ts";
+import { CHIEF_ENGINEER_AGENT_KEY, ReadBlockFacts } from "../control/activities/run-outcomes.ts";
 import { createOutboxRelay, type RelayRepo } from "../control/outbox-relay.ts";
 import { CONTROL_QUEUE, createWorkflowClient, taskWorkflowId } from "../control/workflow-client.ts";
 import { migrate } from "../db/migrate.ts";
@@ -465,7 +466,13 @@ describe("no agent for the planner", () => {
 	});
 });
 
-describe("the chief engineer's availability comes from data (ChooseBlockHandler)", () => {
+describe("the chief engineer's availability comes from data (ReadBlockFacts, then the pure ChooseBlockHandler)", () => {
+	// The two steps the workflow takes: the read of the facts, then the pure decision over them.
+	const decide = async (input: Pick<ChooseBlockHandlerInput, "kind" | "cause">) => {
+		const facts = await ReadBlockFacts(controlRepo, input);
+		const cause = facts.noEnabledAgentCanRun === undefined ? input.cause : { ...input.cause, noEnabledAgentCanRun: facts.noEnabledAgentCanRun };
+		return ChooseBlockHandler({ kind: input.kind, engineerAvailable: facts.engineerAvailable, ...(cause === undefined ? {} : { cause }) });
+	};
 	const withChief = async (agentId: string, body: () => Promise<void>): Promise<void> => {
 		await migratorRepo.settings.set(CHIEF_ENGINEER_AGENT_KEY, agentId, null);
 		try {
@@ -474,7 +481,7 @@ describe("the chief engineer's availability comes from data (ChooseBlockHandler)
 			await migratorRepo.settings.set(CHIEF_ENGINEER_AGENT_KEY, chief, null);
 		}
 	};
-	const waiting = async (): Promise<boolean> => (await ChooseBlockHandler(controlRepo, { kind: "execution" })).waiting;
+	const waiting = async (): Promise<boolean> => (await decide({ kind: "execution" })).waiting;
 
 	test("an enabled agent without a suspension holds the post: the handler does not wait", async () => {
 		assert.equal(await waiting(), false);
@@ -551,7 +558,7 @@ describe("the chief engineer's availability comes from data (ChooseBlockHandler)
 
 	test("usage_limit: the owner is reached only when no enabled agent can run (data fills noEnabledAgentCanRun)", async () => {
 		// The agents of this file are enabled and not suspended: some agent can run, so the cause is filled with false.
-		const answer = await ChooseBlockHandler(controlRepo, { kind: "usage_limit" });
+		const answer = await decide({ kind: "usage_limit" });
 		assert.equal(answer.handler, "chief_engineer");
 		assert.equal(answer.notifyOwner, false);
 	});

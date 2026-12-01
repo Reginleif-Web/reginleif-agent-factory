@@ -39,7 +39,7 @@ export interface Budget {
 	/** How many times `runId` was started (records in the file). */
 	startsOf(runId: string): number;
 	/** Counts one start of `runId` and persists it; returns its attempt number. Throws BudgetExhausted when none is left (nothing is written then). */
-	spend(runId: string, atIso: string): number;
+	spend(runId: string, atIso: string): Promise<number>;
 }
 
 function isStartRecord(value: unknown): value is StartRecord {
@@ -61,17 +61,17 @@ function read(file: string): BudgetFile {
 	return { version: 1, started };
 }
 
-export function openBudget(file: string): Budget {
+export function openBudget(file: string, writeJson: typeof writeJsonAtomic = writeJsonAtomic): Budget {
 	// Every call reads the file again: the file, not memory, is the counter.
 	return {
 		spent: () => read(file).started.length,
 		left: () => Math.max(0, BUDGET_LIMIT - read(file).started.length),
 		startsOf: (runId) => read(file).started.filter((record) => record.runId === runId).length,
-		spend(runId, atIso) {
+		async spend(runId, atIso) {
 			const current = read(file);
 			if (current.started.length >= BUDGET_LIMIT) throw new BudgetExhausted(runId, current.started.length, BUDGET_LIMIT);
 			const attempt = current.started.filter((record) => record.runId === runId).length + 1;
-			writeJsonAtomic(file, { version: 1, started: [...current.started, { runId, attempt, at: atIso }] } satisfies BudgetFile);
+			await writeJson(file, { version: 1, started: [...current.started, { runId, attempt, at: atIso }] } satisfies BudgetFile);
 			return attempt;
 		},
 	};

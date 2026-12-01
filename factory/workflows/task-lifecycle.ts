@@ -66,7 +66,7 @@ interface MachineIO {
 type MachineName = keyof MachineIO;
 
 export type LifecycleControl = Pick<ControlActivities,
-	"PrepareTask" | "ResolveDependencies" | "SelectAgent" | "NotifyUser" | "RequestReview" | "RecordRun" | "RecordReview" | "AskQuestionGate" | "ChooseBlockHandler" | "CreateChildTasks">;
+	"PrepareTask" | "ResolveDependencies" | "SelectAgent" | "NotifyUser" | "RequestReview" | "RecordRun" | "RecordReview" | "AskQuestionGate" | "ReadBlockFacts" | "ChooseBlockHandler" | "CreateChildTasks">;
 
 export interface LifecycleEvent {
 	readonly type: string;
@@ -115,6 +115,8 @@ export const DATA_CONFLICT_TYPES = ["StaleProjection", "DedupeKeyConflict"];
 export const INFRA_BACKOFF_PATCH = "infra-backoff";
 /** The `workspaces` row recorded from the PrepareWorkspace result (an added step on a live path: histories recorded before it replay without it). */
 export const RECORD_WORKSPACE_PATCH = "record-workspace";
+/** The block handler choice is pure and takes its facts from ReadBlockFacts; a history recorded before has the one impure ChooseBlockHandler call and no read. */
+export const BLOCK_FACTS_PATCH = "block-facts-read";
 /**
  * The wait doubles from one pace up to this many paces. Source: a measured failed PersistTaskEvent round writes 6 history events (workflow
  * task, timer start and fire, local activity markers; tests/task-infra-outage-unbounded.test.ts), on a baseline of 41, so a fixed pace spends
@@ -396,8 +398,12 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		guard: (s: TaskState) => boolean, change: (s: TaskState) => TaskState, kind: BlockKind, reason: string, event: LifecycleEvent,
 		extra: { cause?: BlockCause; raisedByQuestion?: boolean } = {},
 	): Promise<boolean> => {
+		// The decision is pure over its input (temporal.md): the data it needs is read first, by an activity that decides nothing.
+		// A history recorded before this change has only the ChooseBlockHandler call: it replays that call (its result comes from the history, its input is not compared).
+		const facts = patchGate.isNew(BLOCK_FACTS_PATCH) ? await control.ReadBlockFacts({ kind, ...(extra.cause === undefined ? {} : { cause: extra.cause }) }) : { engineerAvailable: true, noEnabledAgentCanRun: undefined as boolean | undefined };
+		const cause = facts.noEnabledAgentCanRun === undefined ? extra.cause : { ...extra.cause, noEnabledAgentCanRun: facts.noEnabledAgentCanRun };
 		const decision = await control.ChooseBlockHandler({
-			kind, ...(extra.cause === undefined ? {} : { cause: extra.cause }),
+			kind, engineerAvailable: facts.engineerAvailable, ...(cause === undefined ? {} : { cause }),
 			...(extra.raisedByQuestion === undefined ? {} : { raisedByQuestion: extra.raisedByQuestion }),
 		});
 		const before = host.state();

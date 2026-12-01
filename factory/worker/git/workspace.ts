@@ -23,6 +23,7 @@ import {
 	validateRemoteName,
 	validateRev,
 } from "./hardening.ts";
+import { serializedPerRepository } from "./repo-lock.ts";
 
 /** The worker's own remote credential, looked up per remote URL. Never exposed to an agent; `null` means none needed. */
 export interface GitCredentialProvider {
@@ -166,7 +167,9 @@ async function sameBase(paths: GitLayerPaths, recorded: string, baseRef: string,
 export async function createWorktree(paths: GitLayerPaths, req: { key: string; branch: string; baseRef: string }): Promise<WorktreeInfo> {
 	validateKey(req.key);
 	validateBranch(req.branch);
-	await assertRepo(paths);
+	const repositoryKey = await assertRepo(paths);
+	// The writes of the repository's shared config (identity and base of the branch) go one after the other: Git's config lock is not waited for (repo-lock.ts).
+	const writeConfig = (key: string, value: string): Promise<unknown> => serializedPerRepository(repositoryKey, () => repoGit(paths, ["config", "--local", key, value]));
 	await fs.mkdir(paths.worktreesRoot, { recursive: true });
 	const resolved = await resolveCommit(paths, req.baseRef);
 	const wtPath = await resolveInside(paths.worktreesRoot, req.key);
@@ -199,12 +202,12 @@ export async function createWorktree(paths: GitLayerPaths, req: { key: string; b
 	// fills it: cleanup removes the worktree only while the path still names this directory. Git accepts an empty directory.
 	const made = await OwnedDir.create(wtPath);
 	try {
-		await repoGit(paths, ["config", "--local", OWNER_CONFIG(req.branch), made.token]);
+		await writeConfig(OWNER_CONFIG(req.branch), made.token);
 		if (branchExists) {
 			await repoGit(paths, ["worktree", "add", "--", wtPath, req.branch]);
 		} else {
 			await repoGit(paths, ["worktree", "add", "--no-track", "-b", req.branch, "--", wtPath, resolved]);
-			await repoGit(paths, ["config", "--local", BASE_CONFIG(req.branch), resolved]);
+			await writeConfig(BASE_CONFIG(req.branch), resolved);
 		}
 	} catch (error) {
 		// Only the empty directory made above can go (taken away by its identity); a partly filled one stays.

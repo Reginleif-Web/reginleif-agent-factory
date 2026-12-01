@@ -2,7 +2,7 @@
 // holding calc.js, calc.test.js and a first commit. Each run gets its own disposable worktree on its own branch; a review or settle
 // run gets one that already has the finished `add` change as a second commit, so there is a diff to review. Uses the git command
 // line only (no provider program), with fixed author settings so the user's git configuration never decides anything.
-import { execFile } from "node:child_process";
+import { execFileHidden as execFile } from "../../process-hygiene/hidden-process.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

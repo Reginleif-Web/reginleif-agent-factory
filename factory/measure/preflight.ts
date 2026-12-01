@@ -6,9 +6,8 @@
 //  - another test run or agent process of this machine (`node --test`, a type check) is refused by its command line; an agent program that only sits open is not refused, one that works shows in the CPU figure,
 //    except the processes of this very run (given as `ownPids`);
 //  - mains power (a laptop on battery throttles).
-import { execFile } from "node:child_process";
+import { execFileHiddenAsync } from "../process-hygiene/hidden-process.ts";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 export interface ProcessFact {
 	readonly name: string;
@@ -86,7 +85,7 @@ export const judge = (facts: PreflightFacts, policy: PreflightPolicy = DEFAULT_P
 const SCRIPT = fileURLToPath(new URL("./preflight.ps1", import.meta.url));
 
 export const collectFacts = async (samples = 5): Promise<PreflightFacts> => {
-	const { stdout } = await promisify(execFile)("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, "-Samples", String(samples)], { maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+	const { stdout } = await execFileHiddenAsync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, "-Samples", String(samples)], { maxBuffer: 32 * 1024 * 1024, windowsHide: true });
 	const raw = JSON.parse(stdout) as { cpuLoads: number | number[]; busiest: BusyFact[] | BusyFact | null; processes: ProcessFact[] | ProcessFact | null; onBattery: boolean | null; cores: number };
 	const list = <T>(value: T[] | T | null): T[] => (value === null ? [] : Array.isArray(value) ? value : [value]);
 	return { cpuLoads: list(raw.cpuLoads), busiest: list(raw.busiest), processes: list(raw.processes).map((item) => ({ ...item, command: item.command ?? "" })), onBattery: raw.onBattery, cores: raw.cores };

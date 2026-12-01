@@ -2,7 +2,7 @@
 // real call needs (not timed: the interceptor times only the activity under test) and then makes the call through Temporal to the real
 // executor. The setup may itself call other activities of the executor; their samples are told apart by the activity name and the time
 // window of the case (program.ts), so they never count as samples of the activity under test.
-import { execFileSync } from "node:child_process";
+import { execFileSyncHidden as execFileSync } from "../process-hygiene/hidden-process.ts";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";

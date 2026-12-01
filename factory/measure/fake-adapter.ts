@@ -2,7 +2,7 @@
 // (tests/runner-fake-agent.ts) started by the REAL runner (runner/main.ts) as a detached process, exactly the process tree a real run
 // has (runner, then the unit, then the agent and its children). Nothing here talks to a model. What the agent does is a script of steps
 // read from `<scriptsDir>/<executionId>.json` ({ steps, report }); without a file the agent ends at once.
-import { spawn } from "node:child_process";
+import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";

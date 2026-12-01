@@ -6,7 +6,8 @@ import { reviewFindingOutcomes, taskProposals, taskReviews } from "../../db/sche
 import { taskRuns } from "../../db/schema/runs.ts";
 import { createRegistrySearch } from "../../registry/search.ts";
 import { agentUnavailableFilter } from "../routing.ts";
-import { ChooseBlockHandler as chooseBlockHandler, type ChooseBlockHandlerInput } from "./block-handler.ts";
+import type { ChooseBlockHandlerInput } from "./block-handler.ts";
+import { toJsonPlain } from "./json-plain.ts";
 import { PersistTaskEvent } from "./persist-task-event.ts";
 import { createQuestionGate, type QuestionGateInput } from "./question-gate.ts";
 
@@ -27,8 +28,6 @@ const runIdOf = async (db: PostgresJsDatabase<any>, executionId: string): Promis
 	return row.id;
 };
 
-// Registry records hold a bigint row version and dates; the payload converter of a local activity holds neither.
-const jsonSafe = (value: unknown): unknown => JSON.parse(JSON.stringify(value, (_key, item) => typeof item === "bigint" ? item.toString() : item));
 
 export interface AskQuestionGateInput {
 	readonly taskId: string;
@@ -57,7 +56,8 @@ export const AskQuestionGate = async (repo: Repo, db: PostgresJsDatabase<any>, i
 		taskId: input.taskId, runId, kind: input.kind, ...(input.raisedByQuestion === undefined ? {} : { raisedByQuestion: input.raisedByQuestion }),
 		actor: { tokenId: input.tokenId, sessionRef: input.sessionRef, runId }, inquiryId: input.inquiryId, question: input.question,
 	});
-	return answer.gated && !answer.pass ? { ...answer, records: jsonSafe(answer.records) as unknown[] } : answer;
+	// Registry records hold a bigint row version and dates; the payload converter holds neither (json-plain.ts, applied to every activity too).
+	return answer.gated && !answer.pass ? { ...answer, records: toJsonPlain(answer.records) as unknown[] } : answer;
 };
 
 /**
@@ -88,16 +88,23 @@ const noEnabledAgentCanRun = async (repo: Repo): Promise<boolean> => {
 	return true;
 };
 
+/** The facts of the data a block handler choice needs (temporal.md block rule); read by ReadBlockFacts, handed to the pure ChooseBlockHandler by the workflow. */
+export interface BlockFacts {
+	/** The chief engineer's availability, from the setting and the agent rows. */
+	readonly engineerAvailable: boolean;
+	/** Only for `usage_limit` when the caller did not say it: the owner is reached only when no enabled agent of any provider can run. */
+	readonly noEnabledAgentCanRun?: boolean;
+}
+
 /**
- * The block handler choice over real data (temporal.md block rule): the chief engineer's availability comes from the setting and the
- * agent rows, and for `usage_limit` the owner is reached only when no enabled agent of any provider can run. A caller's own `cause`
- * facts stay; the data fills only what the caller did not say.
+ * The impure half of the block handler choice: it reads the data and decides nothing. The caller's own `cause` facts win, so the
+ * data is read only for what the caller did not say. ChooseBlockHandler (block-handler.ts) is the pure decision over these facts.
  */
-export const ChooseBlockHandler = async (repo: Repo, input: Omit<ChooseBlockHandlerInput, "engineerAvailable">) => {
-	const cause = input.kind === "usage_limit" && input.cause?.noEnabledAgentCanRun === undefined
-		? { ...input.cause, noEnabledAgentCanRun: await noEnabledAgentCanRun(repo) }
-		: input.cause;
-	return chooseBlockHandler({ ...input, ...(cause === undefined ? {} : { cause }), engineerAvailable: await engineerAvailable(repo) });
+export const ReadBlockFacts = async (repo: Repo, input: Pick<ChooseBlockHandlerInput, "kind" | "cause">): Promise<BlockFacts> => {
+	const engineer = await engineerAvailable(repo);
+	return input.kind === "usage_limit" && input.cause?.noEnabledAgentCanRun === undefined
+		? { engineerAvailable: engineer, noEnabledAgentCanRun: await noEnabledAgentCanRun(repo) }
+		: { engineerAvailable: engineer };
 };
 
 export type FindingKind = "defect" | "requirement_change" | "suggestion";

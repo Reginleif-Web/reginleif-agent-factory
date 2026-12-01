@@ -118,6 +118,8 @@ export interface EngineerRunReport {
 	readonly steps: readonly EngineerStepTiming[];
 	readonly outcome: string | null;
 	readonly usage: UsageSummary | null;
+	/** Set when the run gave no answer (the engineer waited, the run was lost, a step threw): the steps are still saved, the run is saved as failed with this text. */
+	readonly failure?: string;
 }
 
 /**

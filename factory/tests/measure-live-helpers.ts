@@ -7,11 +7,14 @@ import { join } from "node:path";
 import type { AdapterCapabilities, AgentAdapter, AttachOutcome, CancelResult, CollectedRun, EnvironmentCheck, RunState, RunStatus, StartInput, StartResult, StreamedOutput } from "../adapters/api.ts";
 import type { LiveClock } from "../measure/live/clock.ts";
 import { runLive, type LiveOptions } from "../measure/live/driver.ts";
+import { writeJsonAtomic } from "../measure/live/files.ts";
 import { LIVE_RUNS } from "../measure/live/runs.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
 import type { EngineerPort, EngineerRunReport, PreparedWorkspace, RunSpec, StopInjector, StopTarget, WorkspacePort } from "../measure/live/types.ts";
 
 export class VirtualClock implements LiveClock {
+	/** Real file writes of the driver that have started and not ended; time stands still while there is one. */
+	writesInFlight = 0;
 	private ms = Date.UTC(2026, 0, 1);
 	private seq = 0;
 	private timers: { at: number; seq: number; fn: () => void }[] = [];
@@ -43,8 +46,9 @@ export class VirtualClock implements LiveClock {
 			},
 		);
 		for (;;) {
-			// All the driver's own work is synchronous or a microtask, so one macrotask turn lets every ready continuation run.
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			// The driver's own work is a microtask, a synchronous write or a real file write (writeFileAtomic): one macrotask turn lets every
+			// ready continuation run, and time does not move while a counted file write is still in flight (it would fire a timer the write races).
+			do await new Promise<void>((resolve) => setImmediate(resolve)); while (this.writesInFlight > 0);
 			if (settled) break;
 			const next = [...this.timers].sort((a, b) => a.at - b.at || a.seq - b.seq)[0];
 			if (next === undefined) throw new Error("deadlock: nothing is scheduled and the driver has not finished");
@@ -180,15 +184,20 @@ export class FakeStop implements StopInjector {
 export class FakeEngineer implements EngineerPort {
 	wired = true;
 	readonly asked: string[] = [];
-	private readonly report: EngineerRunReport = {
-		steps: [
-			{ kind: "start", seconds: 1.25, ok: true },
-			{ kind: "status", seconds: 0.5, ok: true },
-			{ kind: "collect", seconds: 0.75, ok: true },
-		],
-		outcome: "collected",
-		usage: null,
-	};
+	/** Set: the run gives no answer (the steps are still reported). */
+	failure: string | undefined;
+	private get report(): EngineerRunReport {
+		return {
+			steps: [
+				{ kind: "start", seconds: 1.25, ok: true },
+				{ kind: "status", seconds: 0.5, ok: true },
+				{ kind: "collect", seconds: 0.75, ok: this.failure === undefined },
+			],
+			outcome: this.failure === undefined ? "collected" : null,
+			usage: null,
+			...(this.failure === undefined ? {} : { failure: this.failure }),
+		};
+	}
 	async askRightRequest(model: string): Promise<EngineerRunReport> {
 		this.asked.push(`right:${model}`);
 		return this.report;
@@ -233,7 +242,15 @@ export async function makeHarness(): Promise<Harness> {
 		clock,
 		env: { FACTORY_LIVE: "1" },
 		outDir,
-		models: { haiku: "haiku-test", engineer: "engineer-test" },
+		writeJson: async (path, value) => {
+				clock.writesInFlight += 1;
+				try {
+					await writeJsonAtomic(path, value);
+				} finally {
+					clock.writesInFlight -= 1;
+				}
+			},
+			models: { haiku: "haiku-test", engineer: "engineer-test" },
 		runs: LIVE_RUNS,
 		...patch,
 	});

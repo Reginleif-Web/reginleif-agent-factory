@@ -94,6 +94,9 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 			RecordRun: proxyLocalActivities<Pick<ControlActivities, "RecordRun">>(optionsOf("RecordRun")).RecordRun,
 			RecordReview: proxyLocalActivities<Pick<ControlActivities, "RecordReview">>(optionsOf("RecordReview")).RecordReview,
 			AskQuestionGate: proxyLocalActivities<Pick<ControlActivities, "AskQuestionGate">>(optionsOf("AskQuestionGate")).AskQuestionGate,
+			// Built at the first call, not here: a history recorded before ReadBlockFacts existed carries a settings snapshot without its timeout,
+			// and it never makes the call (BLOCK_FACTS_PATCH), so it must replay without that setting.
+			ReadBlockFacts: (input) => proxyLocalActivities<Pick<ControlActivities, "ReadBlockFacts">>(optionsOf("ReadBlockFacts")).ReadBlockFacts(input),
 			ChooseBlockHandler: proxyLocalActivities<Pick<ControlActivities, "ChooseBlockHandler">>(optionsOf("ChooseBlockHandler")).ChooseBlockHandler,
 			CreateChildTasks: proxyLocalActivities<Pick<ControlActivities, "CreateChildTasks">>(optionsOf("CreateChildTasks")).CreateChildTasks,
 		};

@@ -1,8 +1,8 @@
-// Input generators ("cases") of the measurement of the 16 local activities of the Control Worker (plan section 3.1): each case seeds a
+// Input generators ("cases") of the measurement of the 17 local activities of the Control Worker (plan section 3.1): each case seeds a
 // real PostgreSQL with the rows its activity needs, and hands the harness one fresh, JSON-plain input per call. Every call takes the
 // real read/write path of the activity: the idempotency keys (task + attempt, execution id, decision id, notice id, run id, ...) are new
 // for every call, and the rows the call reads or changes exist beforehand. Nothing here is a mock: the activities are the ones of
-// `createControlActivities` (except RecordPrecedent and CaptureRegulationVersion, which that object lacks, so their case carries `fn`).
+// `createControlActivities`, with its results mapped to JSON as the Control Worker returns them.
 //
 // Seeding runs as the migrator role (`env.admin`, drizzle over the same client) in multi-row inserts of at most BATCH rows; the
 // activities run as af_control (`env.repo`, `env.db`). Row ids are random per prepare(), so a second prepare() on the same database
@@ -13,12 +13,11 @@
 // MachineLiveness, last, brings the `workers` table to 50 rows and flips their status on every call, which no earlier case reads.
 // The inputs of MachineLiveness and RecordRun are a sequence: call i is meant to follow call i-1 (see their notes).
 import { randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type postgres from "postgres";
 import { createControlActivities } from "../control/activities/index.ts";
-import { createCaptureRegulationVersion } from "../control/activities/capture-regulation.ts";
-import { createRecordPrecedent, type RecordPrecedentInput } from "../control/activities/record-precedent.ts";
+import { type RecordPrecedentInput } from "../control/activities/record-precedent.ts";
 import { CHIEF_ENGINEER_AGENT_KEY } from "../control/activities/run-outcomes.ts";
 import { allTimeoutKeys, type ActivityName } from "../control/activity-catalog.ts";
 import { ENGINEER_SETTING_KEYS } from "../control/engineer-wiring.ts";
@@ -39,7 +38,6 @@ import { settings } from "../db/schema/settings.ts";
 import { taskDependencies } from "../db/schema/task-dependencies.ts";
 import { tasks } from "../db/schema/tasks.ts";
 import { workers } from "../db/schema/workers.ts";
-import { createRegistryService } from "../registry/service.ts";
 
 export interface LocalEnv {
 	/** postgres.js client as af_migrator: seeds rows, bypasses grants. */
@@ -57,8 +55,6 @@ export interface LocalCase {
 	readonly samples: number;
 	/** What the input is, in words (goes into the report). */
 	readonly note: string;
-	/** Only for an activity that `createControlActivities` does not hold (RecordPrecedent, CaptureRegulationVersion); its result is JSON-plain. */
-	readonly fn?: (input: never) => Promise<unknown>;
 	/** Seeds every row the inputs need (2 x samples calls plus 20 percent spare). Safe to call again: it seeds new rows. */
 	prepare(): Promise<void>;
 	/** The input of call i, 0 <= i < capacity (2.4 x samples); synchronous, no I/O, JSON-plain (no Date, no undefined, no bigint). */
@@ -70,9 +66,9 @@ export interface LocalCase {
 /** Inputs a case can hand out: 2 regimes of `samples` calls, plus 20 percent spare. */
 export const capacityOf = (samples: number): number => Math.ceil(2 * samples * 1.2);
 
-/** The activity function a case measures: its own `fn`, or the entry of `createControlActivities`. */
+/** The activity function a case measures: its entry of `createControlActivities`, results mapped as the Control Worker returns them. */
 export const activityFunction = (env: LocalEnv, kase: LocalCase): ((input: never) => Promise<unknown>) =>
-	kase.fn ?? (createControlActivities(env.repo, env.db) as unknown as Record<string, (input: never) => Promise<unknown>>)[kase.name]!;
+	(createControlActivities(env.repo, env.db) as unknown as Record<string, (input: never) => Promise<unknown>>)[kase.name]!;
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Seeding helpers
@@ -227,7 +223,6 @@ interface Spec {
 	readonly name: ActivityName;
 	readonly samples: number;
 	readonly note: string;
-	readonly fn?: LocalCase["fn"];
 	/** Seeds the rows and returns `capacity` inputs. */
 	build(capacity: number): Promise<readonly unknown[]>;
 }
@@ -236,7 +231,7 @@ const makeCase = (spec: Spec): LocalCase => {
 	let inputs: readonly unknown[] = [];
 	let sizes: number[] = [];
 	return {
-		name: spec.name, samples: spec.samples, note: spec.note, ...(spec.fn === undefined ? {} : { fn: spec.fn }),
+		name: spec.name, samples: spec.samples, note: spec.note,
 		prepare: async () => {
 			inputs = await spec.build(capacityOf(spec.samples));
 			sizes = [];
@@ -260,18 +255,6 @@ const REVIEW_STEPS = ["review", "answers", "settled"] as const;
 export const localCases = (env: LocalEnv): LocalCase[] => {
 	const seed: Seed = drizzle(env.admin);
 	const roster = () => ensureRoster(seed, env.admin);
-
-	const recordPrecedent = createRecordPrecedent({ service: createRegistryService(env.repo), records: env.repo.registry.records });
-	// The registry row holds a bigint row version, which the JSON payload converter of a local activity cannot hold: the case measures the
-	// write and returns the part a workflow would need.
-	const recordPrecedentPlain = async (input: RecordPrecedentInput) => {
-		const row = await recordPrecedent(input);
-		return { id: row.id, kind: row.kind, status: row.status };
-	};
-	const captureRegulation = createCaptureRegulationVersion({
-		repo: env.repo, db: env.db as unknown as Parameters<typeof createCaptureRegulationVersion>[0]["db"],
-		getRun: async (id) => (await env.db.select({ regulationVersionId: taskRuns.regulationVersionId }).from(taskRuns).where(eq(taskRuns.id, id)).limit(1))[0],
-	});
 
 	return [
 		makeCase({
@@ -428,7 +411,7 @@ export const localCases = (env: LocalEnv): LocalCase[] => {
 			},
 		}),
 		makeCase({
-			name: "RecordPrecedent", samples: 100, fn: recordPrecedentPlain,
+			name: "RecordPrecedent", samples: 100,
 			note: "a draft precedent of a project scope through RegistryService (no embedder in this path), a fresh run and one of the three cases per call; the result is cut to id, kind, status",
 			build: async (n) => {
 				const projectId = await seedProject(seed, "record-precedent");
@@ -443,16 +426,21 @@ export const localCases = (env: LocalEnv): LocalCase[] => {
 			},
 		}),
 		makeCase({
-			name: "ChooseBlockHandler", samples: 200,
-			note: "the seven block kinds in turn (an agent's question raised by a question on every other scope); it reads the chief engineer's agent, the workers and the policy, and a usage limit also the enabled agents",
+			name: "ReadBlockFacts", samples: 200,
+			note: "the seven block kinds in turn; it reads the chief engineer's agent, the workers and the policy, and a usage limit also the enabled agents",
 			build: async (n) => {
 				await roster();
 				await upsertSettings(seed, [[CHIEF_ENGINEER_AGENT_KEY, rosterAgentId(2)]]);
-				return Array.from({ length: n }, (_, i) => ({ kind: BLOCK_KINDS[i % BLOCK_KINDS.length]!, ...(i % 2 === 0 ? { raisedByQuestion: true } : {}) }));
+				return Array.from({ length: n }, (_, i) => ({ kind: BLOCK_KINDS[i % BLOCK_KINDS.length]! }));
 			},
 		}),
 		makeCase({
-			name: "CaptureRegulationVersion", samples: 200, fn: captureRegulation,
+			name: "ChooseBlockHandler", samples: 200,
+			note: "the seven block kinds in turn (an agent's question raised by a question on every other scope), the chief engineer available: a pure decision over its input, no read",
+			build: async (n) => Array.from({ length: n }, (_, i) => ({ kind: BLOCK_KINDS[i % BLOCK_KINDS.length]!, engineerAvailable: true, ...(i % 2 === 0 ? { raisedByQuestion: true } : {}) })),
+		}),
+		makeCase({
+			name: "CaptureRegulationVersion", samples: 200,
 			note: "a run with no regulation version captured, an active regulation version exists; each call captures it into a fresh run",
 			build: async (n) => {
 				const projectId = await seedProject(seed, "capture-regulation");

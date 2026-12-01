@@ -11,7 +11,7 @@ import { makeHarness, type Harness } from "./measure-live-helpers.ts";
 describe("live driver command line", () => {
 	let h: Harness;
 	let printed: string[];
-	let composed: { factoryRoot: string; models: readonly string[] }[];
+	let composed: { factoryRoot: string; models: readonly string[]; engineerModel?: string }[];
 	let closed: number;
 	beforeEach(async () => {
 		h = await makeHarness();
@@ -59,7 +59,7 @@ describe("live driver command line", () => {
 		assert.equal(code, EXIT_OK);
 		assert.match(printed[0] as string, /^Cost: 12 short live runs on the cheapest model/u);
 		assert.ok(printed.some((line) => line === "Budget: 12 of 12 starts left in this package."));
-		assert.deepEqual(composed, [{ factoryRoot: h.dir, models: ["haiku-test", "engineer-test"] }]);
+		assert.deepEqual(composed, [{ factoryRoot: h.dir, models: ["haiku-test", "engineer-test"], engineerModel: "engineer-test" }]);
 		assert.equal(openBudget(budgetPathOf(h.outDir)).spent(), 12);
 		assert.equal(closed, 1);
 	});
@@ -84,7 +84,7 @@ describe("live driver command line", () => {
 		h.adapter.hang.clear();
 
 		const budget = openBudget(budgetPathOf(h.outDir));
-		for (let i = 0; budget.left() > 0; i += 1) budget.spend("I3", "2026-01-01T00:00:00.000Z");
+		for (let i = 0; budget.left() > 0; i += 1) await budget.spend("I3", "2026-01-01T00:00:00.000Z");
 		assert.equal(await h.clock.drive(runCli(args("--only", "I1", "--retry-interrupted"), ports())), EXIT_BUDGET);
 		assert.equal(await h.clock.drive(runCli(args("--only", "I3"), ports())), EXIT_REFUSED);
 		assert.match(printed.join("\n"), /interrupted runs \(spent, no saved result\): I3/u);

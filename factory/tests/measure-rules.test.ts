@@ -17,7 +17,7 @@ const withP99 = (n: number, v: number): number[] => {
 
 const LOCAL_MEASURED = [
 	"PrepareTask", "ResolveDependencies", "SelectAgent", "ReadDecision", "RecordDecisionOutcome", "PersistTaskEvent", "NotifyUser",
-	"CreateChildTasks", "RequestReview", "RecordRun", "RecordReview", "LoadSettings", "RecordPrecedent", "ChooseBlockHandler",
+	"CreateChildTasks", "RequestReview", "RecordRun", "RecordReview", "LoadSettings", "RecordPrecedent", "ReadBlockFacts", "ChooseBlockHandler",
 	"CaptureRegulationVersion", "MachineLiveness",
 ];
 const MACHINE_MEASURED = [
@@ -254,21 +254,21 @@ test("completeness: every catalog key and every start-required key has a result;
 	const r = computeValues(fullInputs());
 	const map = byKey(r);
 	for (const key of allTimeoutKeys()) assert.ok(map.has(key), `no result for ${key}`);
-	assert.equal(allTimeoutKeys().length, 69);
+	assert.equal(allTimeoutKeys().length, 70);
 	const startRequired = [
 		...allTimeoutKeys(), "liveness.silenceSeconds", "liveness.intervalSeconds", "stop.orderSeconds", "chiefEngineer.model",
 		"chiefEngineer.maxSeconds", "attempt.max", "rework.maxRounds", "autoFix.max",
 	];
-	assert.equal(startRequired.length, 77);
+	assert.equal(startRequired.length, 78);
 	for (const key of startRequired) assert.ok(map.has(key), `no result for ${key}`);
 	for (const key of ["retention.logSeconds", "retention.artifactSeconds", "retention.executionSeconds", "retention.sweepSeconds", "artifacts.root", "artifacts.maxBytes"]) {
 		assert.ok(map.has(key), `no result for ${key}`);
 	}
-	assert.equal(r.length, 83);
+	assert.equal(r.length, 84);
 	const startResults = startRequired.map((k) => map.get(k) as KeyResult);
 	const count = (status: string): number => startResults.filter((x) => x.status === status).length;
-	// plan section 3.5: T 28 + L 5 measured, D 40 derived, O 4 owner; all full inputs, nothing pending
-	assert.equal(count("measured"), 33);
+	// plan section 3.5: T 29 (28 and ReadBlockFacts, the read split off ChooseBlockHandler) + L 5 measured, D 40 derived, O 4 owner; all full inputs, nothing pending
+	assert.equal(count("measured"), 34);
 	assert.equal(count("derived"), 40);
 	assert.equal(count("owner"), 4);
 	assert.equal(count("pending") + count("violation"), 0);

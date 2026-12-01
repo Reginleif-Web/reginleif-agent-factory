@@ -3,6 +3,7 @@
 // created / reviewer / captured), not an "already done" shortcut. The cases are checked in catalog order, as the harness measures them.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { defaultPayloadConverter } from "@temporalio/common";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { precedentId, precedentKey } from "../control/activities/record-precedent.ts";
@@ -18,10 +19,10 @@ let controlClient: ReturnType<typeof postgres>;
 let env: LocalEnv;
 let cases: LocalCase[];
 
-// The 16 names, written out by hand (plan section 3.1), in catalog order.
+// The 17 names, written out by hand (plan section 3.1), in catalog order.
 const EXPECTED_NAMES = [
 	"PrepareTask", "ResolveDependencies", "SelectAgent", "ReadDecision", "RecordDecisionOutcome", "PersistTaskEvent", "NotifyUser", "CreateChildTasks",
-	"RequestReview", "RecordRun", "RecordReview", "LoadSettings", "RecordPrecedent", "ChooseBlockHandler", "CaptureRegulationVersion", "MachineLiveness",
+	"RequestReview", "RecordRun", "RecordReview", "LoadSettings", "RecordPrecedent", "ReadBlockFacts", "ChooseBlockHandler", "CaptureRegulationVersion", "MachineLiveness",
 ] as const satisfies readonly ActivityName[];
 type CaseName = (typeof EXPECTED_NAMES)[number];
 
@@ -153,14 +154,18 @@ const CHECKS: Record<CaseName, Check> = {
 	},
 	RecordPrecedent: async ({ input, result }) => {
 		const key = precedentKey(input as Parameters<typeof precedentKey>[0]);
-		assert.deepEqual(result, { id: precedentId(key), kind: "precedent", status: "draft" });
+		assert.deepEqual([result.id, result.kind, result.status, typeof result.number], [precedentId(key), "precedent", "draft", "string"], "the bigint record number crossed the payload boundary as a string");
 		const row = await one(admin`SELECT authority, source, source_ref FROM registry_records WHERE id = ${result.id}`);
 		assert.deepEqual([row.authority, row.source, row.source_ref], ["agent", "agent_proposal", key]);
 	},
-	ChooseBlockHandler: async ({ input, result }) => {
+	ReadBlockFacts: async ({ input, result }) => {
+			assert.equal(result.engineerAvailable, true, "the chief engineer's agent can act");
+			assert.equal(result.noEnabledAgentCanRun, input.kind === "usage_limit" ? false : undefined);
+		},
+		ChooseBlockHandler: async ({ input, result }) => {
 		assert.equal(result.handler, "chief_engineer", `kind ${input.kind}`);
 		assert.equal(result.notifyOwner, false);
-		assert.equal(result.waiting, false, "the chief engineer's agent can act, so the block is not waiting");
+		assert.equal(result.waiting, false, "the chief engineer is available, so the block is not waiting");
 		assert.equal(result.viaGate, input.kind === "agent_question" || (input.kind === "scope" && input.raisedByQuestion === true));
 	},
 	CaptureRegulationVersion: async ({ input, result }) => {
@@ -200,15 +205,16 @@ const FRESH_KEY: Record<CaseName, ((input: Json) => string) | null> = {
 	RecordReview: (input) => input.reviewId,
 	LoadSettings: null,
 	RecordPrecedent: (input) => `${input.taskId}:${input.runId}:${input.case}`,
+	ReadBlockFacts: null,
 	ChooseBlockHandler: null,
 	CaptureRegulationVersion: (input) => input.runId,
 	MachineLiveness: null,
 };
 
 describe("the set of cases", () => {
-	test("it is exactly the 16 local activities, in catalog order", () => {
+	test("it is exactly the 17 local activities, in catalog order", () => {
 		assert.deepEqual(cases.map((kase) => kase.name), [...EXPECTED_NAMES]);
-		assert.equal(new Set(EXPECTED_NAMES).size, 16);
+		assert.equal(new Set(EXPECTED_NAMES).size, 17);
 		const catalogOrder = (Object.keys(ACTIVITIES) as ActivityName[]).filter((name) => (EXPECTED_NAMES as readonly ActivityName[]).includes(name));
 		assert.deepEqual(catalogOrder, [...EXPECTED_NAMES]);
 		for (const name of EXPECTED_NAMES) assert.equal(ACTIVITIES[name].place, "local");
@@ -218,8 +224,7 @@ describe("the set of cases", () => {
 		for (const kase of cases) assert.equal(kase.samples, kase.name === "CreateChildTasks" || kase.name === "RecordPrecedent" ? 100 : 200, kase.name);
 	});
 
-	test("only the two activities that createControlActivities lacks carry their own function", () => {
-		assert.deepEqual(cases.filter((kase) => kase.fn !== undefined).map((kase) => kase.name), ["RecordPrecedent", "CaptureRegulationVersion"]);
+	test("every case runs the entry of createControlActivities of its name", () => {
 		for (const kase of cases) assert.equal(typeof activityFunction(env, kase), "function", kase.name);
 	});
 
@@ -246,7 +251,7 @@ describe("each case runs its real activity on a fresh input", () => {
 				assert.deepEqual(JSON.parse(JSON.stringify(input)), input, "the input is JSON-plain (no Date, bigint or undefined)");
 				assert.equal(kase.inputSize(i), Buffer.byteLength(JSON.stringify(input)));
 				const result = await call(input);
-				assert.doesNotThrow(() => JSON.stringify(result), "the result survives the payload converter");
+				assert.doesNotThrow(() => defaultPayloadConverter.toPayload(result), "the result survives the Temporal payload converter");
 				await CHECKS[name]({ input, result: JSON.parse(JSON.stringify(result)) }, i);
 			}
 		});

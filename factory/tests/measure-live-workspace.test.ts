@@ -1,7 +1,7 @@
 // The real git workspace of the live driver, on real git in a disposable folder under os.tmpdir(): a private repository with a bare
 // remote, calc.js and calc.test.js, a first commit, and one worktree per run. No provider program is started here.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSyncHidden as execFileSync } from "../process-hygiene/hidden-process.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";

@@ -2,7 +2,8 @@
 // nothing real is a target), the factory root of one machine, the seeded records (seed.ts), the hop in front of the API (api-proxy.ts)
 // and the executor as its own process (executor-main.ts). `startExecutor` and `stopExecutor` can be called again: that is the restart of
 // R-Q. Everything it makes lives under one OwnedDir (deploy/owned.ts) and is removed through it.
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { execFileSyncHidden as execFileSync, spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { mkdirSync, openSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
