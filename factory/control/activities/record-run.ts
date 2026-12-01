@@ -18,6 +18,11 @@ export interface RecordRunInput {
 	readonly role: "planner" | "implementer" | "tester" | "reviewer" | "chief_engineer";
 	readonly agentId: string | null;
 	readonly attemptNumber: number | null;
+	/**
+	 * Named only by a run on a standing task (the chief engineer's): the database checks a proposed row before it looks for the
+	 * conflict, and refuses a standing task's run with no participant (migration 0007), so a repeat must carry it too.
+	 */
+	readonly participant?: string;
 	readonly status: "created" | "starting" | "running" | "finished" | "failed" | "died" | "unclear" | "cancelling" | "cancelled";
 	readonly errorCode?: string;
 	readonly errorMessage?: string;
@@ -48,6 +53,7 @@ export const RecordRun = async (db: PostgresJsDatabase<any>, input: RecordRunInp
 		taskId: input.taskId,
 		executionId: input.executionId,
 		role: input.role,
+		...(input.participant === undefined ? {} : { participant: input.participant }),
 		agentId: input.agentId,
 		attemptNumber: input.attemptNumber,
 		status: input.status,

@@ -2,17 +2,14 @@ import type { Repo } from '../db/repo/index.ts';
 import { randomUUID } from 'node:crypto';
 import { canonicalJson, requestHash } from '../api/second-press.ts';
 import { standingTaskFor } from './standing-task.ts';
+import { findSecret } from '../lib/secret-scan.ts';
 import { checkForSubject, type CheckAnswer, type Right, type RightSubject } from './check.ts';
+import { checkGrantAnswer, isDangerousOperation, loadGrantCheckInput } from './chief-engineer.ts';
 
-// governance.md, Rights: the enumerated routine publication and deletion targets.
-const routineTargets: Record<string, readonly string[]> = {
-  push: ['working_branch'],
-  pull_request: ['open', 'update'],
-  delete: ['temporary_files', 'clean_worktree', 'logs', 'closed_task_draft_artifacts'],
-};
+// The owner's list: the dangerous operations of security.md and the owner's part of publications and deletions (G15), one list in
+// rights/chief-engineer.ts that the request path, the engineer activity and the answer writer all read.
 export function isOwnerOnly(right: Right): boolean {
-  if (Object.hasOwn(routineTargets, right.action)) return !routineTargets[right.action]!.includes(right.target);
-  return ['merge', 'release', 'publish', 'rewrite_history', 'change_safety_limits', 'change_hardware_circuits', 'purchase_outside_budget'].includes(right.action);
+  return isDangerousOperation(right);
 }
 
 type Answer = { answer: string | null; reason?: string | null };
@@ -67,13 +64,29 @@ export async function answerOwnerRequest(tx: Pick<Repo, 'rightRequests' | 'right
   return { answer };
 }
 
-// Grants need the additional regulation and width checks implemented with the engineer run in phase 4.
-export async function recordEngineerAnswer(tx: Pick<Repo, 'rightRequests' | 'rightAnswers' | 'taskReads' | 'agents' | 'rightsSuspensions'>, input: { requestId: string; engineerRunId: string; answer: 'refuse' | 'call_owner'; reason: string }) {
+// The one writer of an answer of the chief engineer (security.md T31, T33: "a grant is written only by the code that checked an
+// answer of the chief engineer"). Whatever the engineer said, the code decides what is written:
+//  - a dangerous operation (the owner's list) is a `code` `call_owner`, also when the engineer said refuse or grant;
+//  - a grant that fails the code check is a `code` `refuse` (or `call_owner` for the owner's list), never a grant;
+//  - the engineer's free text is scanned for secrets and withheld when it holds one.
+const withheld = 'reason withheld: a secret was detected';
+const cleanReason = (text: string): string => findSecret(text) === null ? text : withheld;
+type EngineerStore = Pick<Repo, 'rightRequests' | 'rightAnswers' | 'taskReads' | 'agents' | 'rightsSuspensions' | 'registry' | 'tasks'>;
+export async function recordEngineerAnswer(tx: EngineerStore, input: { requestId: string; engineerRunId: string; answer: 'refuse' | 'call_owner' | 'grant'; reason: string; clauseId?: string; right?: Right }) {
   const request = await tx.rightRequests.get(input.requestId);
   const run = await tx.taskReads.getRun(input.engineerRunId);
   if (!request || !run || run.id === request.runId || run.role !== 'chief_engineer' || run.taskId !== request.handlingTaskId || !run.agentId) throw new Error('invalid chief engineer');
   await tx.agents.lock(run.agentId);
   if (await tx.rightsSuspensions.openForAgent(run.agentId)) throw new Error('invalid chief engineer');
   if ((await tx.rightAnswers.listForRequest(request.id)).length) throw new Error('request already answered');
-  return tx.rightAnswers.create({ id: randomUUID(), requestId: request.id, step: 1, stepKind: 'chief_engineer', answer: input.answer, reason: input.reason, answeredBy: { type: 'run', id: run.id }, answerRunId: run.id });
+  const code = (answer: 'refuse' | 'call_owner', reason: string) => tx.rightAnswers.create({ id: randomUUID(), requestId: request.id, step: 1, stepKind: 'code', answer, reason, answeredBy: { type: 'code' } });
+  if (isDangerousOperation({ action: request.action ?? '', target: request.target ?? '' })) return code('call_owner', 'owner list');
+  const reason = cleanReason(input.reason);
+  if (input.answer === 'grant') {
+    if (!input.clauseId) return code('refuse', 'grant check failed: no active clause');
+    const check = checkGrantAnswer(await loadGrantCheckInput(tx, request, { answer: 'grant', clauseId: input.clauseId.trim().toLowerCase(), reason, ...(input.right ? { right: input.right } : {}) }, run.id));
+    if (!check.ok) return code(check.outcome, check.reason);
+    return tx.rightAnswers.create({ id: randomUUID(), requestId: request.id, step: 1, stepKind: 'chief_engineer', answer: 'grant', clauseId: input.clauseId.trim().toLowerCase(), reason, answeredBy: { type: 'run', id: run.id }, answerRunId: run.id });
+  }
+  return tx.rightAnswers.create({ id: randomUUID(), requestId: request.id, step: 1, stepKind: 'chief_engineer', answer: input.answer, reason, answeredBy: { type: 'run', id: run.id }, answerRunId: run.id });
 }
