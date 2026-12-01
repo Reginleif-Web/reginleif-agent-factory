@@ -45,9 +45,15 @@ every path that writes history rows back from a backup (`restore.ts`, and the re
 `factory/deploy/backup/restore-check.ts`, `completeRestore`) applies the newest erase list after the comparison with the
 manifest and then proves that every listed row is blank with its tombstone; a list that cannot be read, or applied, or a row
 that stays readable, fails the restore and `restore.ts` removes the new project, so nothing is served. The list only grows, so
-the newest list is the union of three sources:
+the newest list is the union of four sources:
 
 - the list inside the dump being restored (the table `history_erase_list`, which every backup holds);
+- the erasure file `af-erasures.json` in the backups directory, the one next to the manifest being restored (`history.md`
+  "Erasure file"): the API writes every emergency erasure there before it reports it done, so it also holds an erasure made
+  after the newest backup. A file that exists and cannot be read stops the restore (the output names the file; repair or
+  move it, never restore past it). `--erasure-file` followed by a file name reads that file instead (for a backup that was
+  copied away from its directory, together with its erasure file); a file named there that does not exist stops the restore.
+  Without `--erasure-file` and without the file, the restore prints a `note:` line;
 - the list that every finished backup carries in its manifest (`eraseList`: ids, reasons and who erased, never text), read from
   every manifest in the directory of the backup being restored, so an old backup is blanked by the lists of the newer ones
   beside it (a backup made before this field existed carries none and is covered only by the other two sources);
@@ -55,8 +61,11 @@ the newest list is the union of three sources:
   running is a `note:` line in the output, not a failure); `--live-project` followed by a compose project name names another one, and a project
   named there must be readable or the restore stops.
 
-What no source holds cannot be applied: text erased after the newest backup of the directory, when the live database is gone
-too, is known to no backup, so a restore from an older backup brings it back. Take a backup right after an emergency erase.
+Text erased after the newest backup of the directory, with the live database gone too, is in the erasure file, so a restore
+from an older backup keeps it blank. What no source holds cannot be applied: an erasure whose file was lost with the
+backups, or a backups directory copied elsewhere without `af-erasures.json`. Keep the file with the backups wherever they
+are copied; it holds ids, reasons and who erased, never text. The API refuses to erase while it has no `AF_BACKUPS_DIR`
+(`deployment.md` "Starting the API"), so no erasure is made without the file.
 
 ## Before relying on a backup
 
@@ -92,7 +101,7 @@ uses a passfile that exists only while the command runs.
    The project name is generated, `agent-factory-restored-<hex>` (12 random hex digits); it cannot be chosen, so it
    never names an existing project, and the command refuses when any container, volume or network of that name
    exists. The loopback port is a free one; to choose it, run the same command with `--port` and a port number added at the end.
-   To read the erase list of another live project than `agent-factory`, add `--live-project` and that project's name at the end of the same command.
+   To read the erase list of another live project than `agent-factory`, add `--live-project` and that project's name at the end of the same command. To read the erasure file from a place other than the manifest's directory, add `--erasure-file` and its path.
    The paths must be absolute, because npm runs the script inside `factory/`. The command verifies the checksum file and the
    manifest by content, starts the new project from an empty volume (init creates the roles and empty databases, the
    Temporal ones included), restores the dump with `pg_restore --exit-on-error` (an object that already exists stops

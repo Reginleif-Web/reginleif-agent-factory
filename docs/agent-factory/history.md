@@ -95,6 +95,11 @@ agent or role, the chief engineer included.
 - Backups taken before the erase still hold the text. The erased ids are kept in a separate erase list, which every
   backup carries. A restore applies the list after loading, so the text is blanked again even when the backup predates
   the erase. The backups themselves are not rewritten.
+- The erase is also written outside the database, to the erasure file kept beside the backups, before it is reported
+  done: the ids, reasons and who erased, never the text. If that write fails the whole erase fails and rolls back, so an
+  erasure that is reported done is in a place the loss of the database does not reach. Without it, text erased after
+  the newest backup, with the live database then lost, would be in no list and a restore of an older backup would bring
+  it back.
 
 Nothing else is ever deleted from the history or the chronicle.
 
@@ -162,15 +167,31 @@ Calls made in the build, open to veto. The tables and grants are in [database.md
   It refuses a source reference (nothing to blank), a reason other than `secret` or `personal_data`, and writes the
   tombstone, the erase event (`human`, the owner, linked to the erased row; no text) and the erase-list row in one
   transaction with an audit row `history.erase`.
+- **Erasure file.** `F/history/erasure-file.ts`, `af-erasures.json` in the backups directory (the one `backup.ts --target`
+  writes to). The API is a process on the host (deployment.md "Starting the API") and the backups directory is a host path,
+  so the API reaches it with no mount and no copy; the setting `AF_BACKUPS_DIR` names it (an existing absolute directory,
+  checked at start). The erase handler writes the erase-list row's entry (the shape of a manifest's `eraseList` entry:
+  `F/db/repo/history.ts`, `eraseListEntry`) to the file as the last step before the commit. The whole file is rewritten:
+  the new content goes to `af-erasures.json.new`, is fsynced, replaces the file by rename and the directory is fsynced
+  where the platform allows it (Windows cannot open a directory; there the rename is the commit point), and the file is
+  read back and must hold the entry. Writes are serialised in the process. A write that fails throws inside the
+  transaction: nothing is erased, the press is not spent, the answer is `503 unavailable`. An existing file that is not a
+  whole list is never replaced (the write fails). With no `AF_BACKUPS_DIR` the route answers `503` before the first press and
+  erases nothing. A row that was erased before the file existed is added to it when the owner presses again (the file only
+  gains what it lacks). If the commit fails after the file was written, the file names a row the database did not erase;
+  a restore then blanks a row the owner meant to erase, which errs on the safe side.
 - **Restore.** `F/history/erase-list.ts` reads the list and applies it with `af_history_blank` (the schema owner only),
   idempotently, keeping an entry whose row the loaded backup does not hold. The list to apply is the newest one, not the
   one inside an old backup. The list only grows (the erase function appends, nothing deletes), so the newest list is the union
-  of the list inside the restored dump, the list that every finished backup of the same directory carries in its manifest
-  (`eraseList`: ids, reasons, who erased; no text), and the list of the live stack being replaced. The restore command and the
-  restore check both finish through one function, `completeRestore` (`F/deploy/backup/restore-check.ts`), which cannot succeed
-  without the list applied and proven (no listed row readable); a list that cannot be read or applied fails the restore and
-  removes the new project ([recovery.md](recovery.md), "Erased text and a restore"). Text erased after the newest backup,
-  with the live database also gone, is in no list: the owner takes a backup right after an erasure.
+  of the list inside the restored dump, the erasure file beside the backups, the list that every finished backup of the same
+  directory carries in its manifest (`eraseList`: ids, reasons, who erased; no text), and the list of the live stack being
+  replaced. The restore command and the restore check both finish through one function, `completeRestore`
+  (`F/deploy/backup/restore-check.ts`, the sources are gathered by `collectErasures`), which cannot succeed without the list
+  applied and proven (no listed row readable); a list that cannot be read or applied fails the restore and removes the new
+  project, and so does an erasure file that exists and cannot be read, or one named with `--erasure-file` that is missing
+  ([recovery.md](recovery.md), "Erased text and a restore"). Because the erasure file is written before an erase is reported
+  done, text erased after the newest backup with the live database also gone is still covered; what the file does not
+  reach is a backups directory copied elsewhere without it (the owner copies `af-erasures.json` with the backups).
 
 ## Proving checks
 
@@ -184,6 +205,7 @@ Each is a test that fails on the old code. Names are the files in `F/tests/`.
 | `history-size-cap` (`history-service-unit`, `history-api`, `m0012-history`) | a text above the cap is refused whole, counted in bytes, at the default, at the owner's setting, and in the database for every writer |
 | `history-erase` (`history-api`, `m0012-history`) | only `secret` and `personal_data`; the second press; text blanked and nothing of it readable; tombstone, erase event, erase-list row and audit row; a source reference and an unknown row refused; the function is granted to `af_api` alone; the list re-applies on a restore |
 | `history-erase-restore` (`restore-erase`) | a restore from a backup older than an erasure leaves the text blank with its tombstone, with the live stack and with only a newer backup beside it; a list that cannot be read or applied fails the restore and removes the new project; the restore check applies the same list |
+| `history-erase-durable` (`erasure-file`, `history-api`, `restore-erase`) | an erasure made through the API after the newest backup, the live stack then dropped: a restore of that backup leaves the text blank (and brings it back when the file is not beside the backups); the erase fails whole, press kept, when the file cannot be written, and refuses when none is configured; the file holds ids, reasons and who erased, never text; a restore stops on an erasure file that cannot be read or a named one that is missing |
 | `registry-audit-secret-scan` (`secret-scan-writers`) | the audit and every registry writer refuse a secret in text, json, array and key, write nothing, and the API answers `422 secret_detected` |
 | `history-read-route` (`history-api`) | the roles of each route, the initiator taken from the token, every chronicle entry marked as opinion, one cursor per space |
 | `history-isolation` (`history-guard`, `m0012-history`) | no registry search table holds history text; the registry, rights, control, relay and workflow code never import the history |

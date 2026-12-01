@@ -1,12 +1,13 @@
 // The API process: `node factory/api/main.ts` (docs/agent-factory/deployment.md, "Starting the API").
 // Settings come from the environment, secrets from files, the same way factory/db/migrate.ts does it; no password is ever
 // read from an environment variable (deployment.md, "No password in any environment").
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, stat } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { integerValue, reportCliFailure, UsageError } from "../deploy/cli-args.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
+import { erasureFileIn } from "../history/erasure-file.ts";
 import { createLogger } from "../lib/log.ts";
 import { createEmbedderClient, httpEmbedderTransport } from "../registry/embedder-client.ts";
 import { defaultEmbeddingModel, type Embedder } from "../registry/search.ts";
@@ -41,6 +42,8 @@ export interface ApiConfig {
 	readonly reembedBatch: number;
 	readonly reembedIntervalMs: number;
 	readonly stopTimeoutMs: number;
+	// The erasure file in the backups directory (AF_BACKUPS_DIR; history/erasure-file.ts). Undefined: the emergency erasure is refused.
+	readonly erasureFile?: string;
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -67,8 +70,15 @@ export const loadApiConfig = async (env: Env): Promise<ApiConfig> => {
 	const pgPort = integerValue("AF_PG_PORT", env.AF_PG_PORT ?? "55432", 1, 65535);
 	const database = env.AF_PG_DATABASE ?? "agent_factory";
 	if (!/^[A-Za-z0-9_]+$/.test(database)) throw new UsageError("AF_PG_DATABASE may hold letters, digits and underscores only");
+	// The backups directory is the one backup.ts writes to; it must exist already (backup.ts makes it and restricts its access).
+	const backupsDir = env.AF_BACKUPS_DIR || undefined;
+	if (backupsDir !== undefined) {
+		if (!isAbsolute(backupsDir)) throw new UsageError("AF_BACKUPS_DIR must be an absolute path");
+		if (!(await stat(backupsDir).then((entry) => entry.isDirectory(), () => false))) throw new UsageError(`AF_BACKUPS_DIR ${backupsDir} is not an existing directory`);
+	}
 	return {
 		host,
+		erasureFile: backupsDir === undefined ? undefined : erasureFileIn(backupsDir),
 		port: integerValue("AF_API_PORT", env.AF_API_PORT ?? DEFAULT_PORT, 0, 65535),
 		databaseUrl: `postgres://af_api:${encodeURIComponent(password)}@127.0.0.1:${pgPort}/${database}`,
 		embedderUrl: env.AF_EMBEDDER_URL || undefined,
@@ -113,7 +123,7 @@ export const startApi = async (config: ApiConfig, log = createLogger()): Promise
 			});
 		}
 		api = createApiServer({ tokens: repo.tokens, logger: log });
-		registerAllHandlers(api, repo, { embed });
+		registerAllHandlers(api, repo, { embed, erasureFile: config.erasureFile });
 		const address = await api.listen(config.port);
 		const server = api;
 		let stopping: Promise<void> | undefined;
@@ -169,5 +179,5 @@ if (import.meta.main) {
 		};
 		installShutdown(process, () => running.stop(), deadline);
 		console.log(`${READY_PREFIX}http://127.0.0.1:${running.port}`);
-	} catch (error) { reportCliFailure(error, "api failed to start", "usage: node factory/api/main.ts (settings: AF_SECRETS_DIR, AF_PG_PORT, AF_PG_DATABASE, AF_API_HOST, AF_API_PORT, AF_EMBEDDER_URL)"); }
+	} catch (error) { reportCliFailure(error, "api failed to start", "usage: node factory/api/main.ts (settings: AF_SECRETS_DIR, AF_PG_PORT, AF_PG_DATABASE, AF_API_HOST, AF_API_PORT, AF_EMBEDDER_URL, AF_BACKUPS_DIR)"); }
 }

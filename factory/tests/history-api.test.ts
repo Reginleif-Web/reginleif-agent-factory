@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { routes } from '../contracts/routes.ts';
@@ -8,11 +9,14 @@ import { registerAllHandlers } from '../api/handlers/register-all.ts';
 import { migrate } from '../db/migrate.ts';
 import { createRepo, type Repo } from '../db/repo/index.ts';
 import { applyEraseList, readEraseList } from '../history/erase-list.ts';
+import { erasureFileIn, readErasureFile } from '../history/erasure-file.ts';
 import { connectBench, databaseBench } from './database-bench.ts';
+import { disposeScratch, makeScratch } from './scratch.ts';
 
 const benchPromise = databaseBench(import.meta.url);
 const owner = randomUUID();
 let sql: ReturnType<typeof connectBench>, repo: Repo, api: ReturnType<typeof createApiServer>, base: string;
+let backups: Awaited<ReturnType<typeof makeScratch>>, erasureFile: string;
 const tokens: Record<string, string> = {};
 
 const addToken = async (name: string, role: string, extra: Record<string, unknown> = {}) => {
@@ -33,11 +37,13 @@ before(async () => {
 	await addToken('hub', 'hub');
 	await addToken('registry', 'registry', { sessionRef: 'session-1' });
 	await repo.settings.set('confirm.windowSeconds', 60, owner);
+	backups = await makeScratch('af-test-history-api-backups-');
+	erasureFile = erasureFileIn(backups.path);
 	api = createApiServer({ tokens: repo.tokens, clock: () => new Date() });
-	registerAllHandlers(api, repo, { now: () => new Date() });
+	registerAllHandlers(api, repo, { now: () => new Date(), erasureFile });
 	base = `http://127.0.0.1:${(await api.listen(0)).port}`;
 });
-after(async () => { await api?.close(); await sql?.end(); });
+after(async () => { try { await api?.close(); await sql?.end(); } finally { await disposeScratch(backups); } });
 
 type Answer = { status: number; body: any; headers: Headers };
 async function call(method: string, path: string, who: string | null, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
@@ -239,7 +245,11 @@ test('the erasure takes the second press, leaves a tombstone and a linked erasur
 	assert.match(events[0].rationale, /history_events/);
 	assert.doesNotMatch(JSON.stringify(events), /hunter2/);
 	assert.equal((await sql`SELECT id FROM history_erase_list WHERE target_id = ${event}`).length, 1);
-	const audit = await sql`SELECT outcome, details FROM audit_log WHERE action = 'history.erase' AND target_id = ${event}`;
+	// the erasure is in the erasure file kept beside the backups too: the id, the reason and who erased, never the text
+	const listed = (await readErasureFile(erasureFile))?.find((item) => item.targetId === event);
+	assert.deepEqual({ table: listed?.targetTable, reason: listed?.reason, by: listed?.erasedBy }, { table: 'history_events', reason: 'secret', by: owner });
+	assert.doesNotMatch(await readFile(erasureFile, 'utf8'), /hunter2/);
+	const audit =await sql`SELECT outcome, details FROM audit_log WHERE action = 'history.erase' AND target_id = ${event}`;
 	assert.equal(audit.length, 1);
 	assert.equal(audit[0]?.outcome, 'ok');
 	assert.doesNotMatch(JSON.stringify(audit), /hunter2/);
@@ -254,6 +264,77 @@ test('the erasure takes the second press, leaves a tombstone and a linked erasur
 	assert.equal(readEntry.erase_reason, 'personal_data');
 	assert.equal(readEntry.marking, 'opinion');
 	for (const space of ['events', 'chronicle']) assert.doesNotMatch(JSON.stringify((await call('GET', `/history/${space}?limit=200`, 'owner')).body), /hunter2/);
+});
+
+// An erasure must be durable outside the database before it is reported done (history.md "Emergency erase"): when the erasure file
+// cannot be written the erasure fails whole (text kept, no tombstone, no list row, no erasure event, press kept), and without a configured
+// place for the file the route erases nothing at all.
+test('the erasure fails cleanly when the erasure file cannot be written, and when none is configured', async () => {
+	const secretText = 'the leaked value is plain-text-' + randomUUID();
+	const event = randomUUID();
+	await sql`INSERT INTO history_events (id, initiator_kind, initiator_id, kind, rationale) VALUES (${event}, 'agent', 'a1', 'own_initiative', ${secretText})`;
+	const body = { table: 'history_events', id: event, reason: 'secret' };
+	const unchanged = async () => {
+		const [row] = await sql`SELECT rationale, erased_at FROM history_events WHERE id = ${event}`;
+		assert.equal(row?.rationale, secretText);
+		assert.equal(row?.erased_at, null);
+		assert.equal((await sql`SELECT id FROM history_erase_list WHERE target_id = ${event}`).length, 0);
+		assert.equal((await sql`SELECT id FROM history_events WHERE kind = 'erase' AND related_event_ids = ${sql.array([event])}::uuid[]`).length, 0);
+		assert.equal((await sql`SELECT id FROM audit_log WHERE action = 'history.erase' AND target_id = ${event}`).length, 0);
+	};
+	const serve = async (file: string | undefined) => {
+		const other = createApiServer({ tokens: repo.tokens, clock: () => new Date() });
+		registerAllHandlers(other, repo, { now: () => new Date(), erasureFile: file });
+		const url = `http://127.0.0.1:${(await other.listen(0)).port}`;
+		const post = async (headers: Record<string, string>, what: unknown = body) => {
+			const res = await fetch(url + '/history/erase', { method: 'POST', headers: { authorization: tokens.owner!, 'content-type': 'application/json', 'idempotency-key': randomUUID(), ...headers }, body: JSON.stringify(what) });
+			return { status: res.status, body: (await res.json()) as any };
+		};
+		return { other, post };
+	};
+
+	// a directory that does not exist: the write fails after the database erased, so the transaction must roll the erasure back
+	const broken = await serve(erasureFileIn(backups.path + '-no-such-directory'));
+	try {
+		const first = await broken.post({});
+		assert.equal(first.status, 409);
+		const failed = await broken.post({ 'x-confirm': `${first.body.confirmation_id}.${first.body.nonce}` });
+		assert.equal(failed.status, 503, JSON.stringify(failed.body));
+		assert.equal(failed.body.code, 'unavailable');
+		assert.doesNotMatch(JSON.stringify(failed.body), /plain-text/);
+		await unchanged();
+		// the press was not spent: the same press goes through once the file can be written
+		const fine = await serve(erasureFile);
+		try {
+			const done = await fine.post({ 'x-confirm': `${first.body.confirmation_id}.${first.body.nonce}` });
+			assert.equal(done.status, 200, JSON.stringify(done.body));
+		} finally { await fine.other.close(); }
+		assert.equal((await readErasureFile(erasureFile))?.some((item) => item.targetId === event), true);
+	} finally { await broken.other.close(); }
+
+	// no place for the file configured: nothing is erased and no press is issued
+	const target = randomUUID();
+	await sql`INSERT INTO history_events (id, initiator_kind, initiator_id, kind, rationale) VALUES (${target}, 'agent', 'a1', 'own_initiative', 'text that stays')`;
+	const unconfigured = await serve(undefined);
+	try {
+		const answer = await unconfigured.post({}, { table: 'history_events', id: target, reason: 'secret' });
+		assert.equal(answer.status, 503);
+		assert.equal((await sql`SELECT id FROM confirmations WHERE target_id = ${target}`).length, 0);
+		assert.equal((await sql`SELECT rationale FROM history_events WHERE id = ${target}`)[0]?.rationale, 'text that stays');
+	} finally { await unconfigured.other.close(); }
+});
+
+test('a row erased before the erasure file existed is added to it when the owner presses again', async () => {
+	const event = randomUUID();
+	await sql`INSERT INTO history_events (id, initiator_kind, initiator_id, kind, rationale) VALUES (${event}, 'agent', 'a1', 'own_initiative', 'older erasure text')`;
+	// erased straight in the database: the database holds the erasure, the file does not
+	await sql`SELECT af_history_erase('history_events', ${event}, 'secret', 'owner-old')`;
+	assert.equal((await readErasureFile(erasureFile))?.some((item) => item.targetId === event) ?? false, false);
+	const body = { table: 'history_events', id: event, reason: 'secret' };
+	const first = await call('POST', '/history/erase', 'owner', body);
+	const done = await call('POST', '/history/erase', 'owner', body, { 'x-confirm': `${first.body.confirmation_id}.${first.body.nonce}` });
+	assert.equal(done.status, 200, JSON.stringify(done.body));
+	assert.equal((await readErasureFile(erasureFile))?.find((item) => item.targetId === event)?.erasedBy, 'owner-old');
 });
 
 test('a source reference holds no text, so there is nothing to blank and no press is issued for it', async () => {
