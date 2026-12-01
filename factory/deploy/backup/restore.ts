@@ -2,9 +2,11 @@
 // same comparisons as the restore check, and only then reports it ready to be switched to.
 //
 //   node deploy/backup/restore.ts --manifest <af-<stamp>-<hex>.manifest.json> --secrets <secrets dir> [--port <free port>]
-//                                 [--live-project <compose project>]
+//                                 [--live-project <compose project>] [--erasure-file <file>]
 //
-// The newest erasure list (history.md "Restore"): the restore applies the list of the dump, the lists in the manifests of the
+// The newest erasure list (history.md "Restore"): the restore applies the list of the dump, the erasure file the API writes beside
+// the backups (af-erasures.json in the manifest's directory, or the file --erasure-file names; one that exists and cannot be read, or a
+// named one that is missing, stops the restore), the lists in the manifests of the
 // backups beside the one restored, and the list of the live stack (`agent-factory`, or the project named by --live-project, which
 // must then be readable), so text the owner erased after the backup is blanked again; it cannot finish without that
 // (restore-check.ts, completeRestore), and a list that cannot be read or applied removes the new project.
@@ -40,6 +42,9 @@ export interface RestoreOptions {
 	readonly liveProject?: string;
 	// With liveProject: true stops the restore when that stack cannot be read; false only notes it in the result.
 	readonly requireLive?: boolean;
+	// The erasure file to read instead of the one beside the manifests (history/erasure-file.ts); it must exist and be readable.
+	// Absent: the file in the manifest's directory is read when it exists, and must then be readable.
+	readonly erasureFile?: string;
 	// Tests only: the run id the project name is built from (lets a test occupy that name first).
 	readonly runId?: string;
 	// Tests only: extra compose files of the new stack (StackOptions.composeFiles); production never passes one.
@@ -92,7 +97,7 @@ export const restore = async (options: RestoreOptions): Promise<RestoreResult> =
 	// restore with nothing to clean up. completeRestore applies it and cannot succeed without it.
 	let erasures;
 	try {
-		erasures = await collectErasures(options.manifestPath, options.liveProject === undefined ? undefined : { project: options.liveProject, required: options.requireLive ?? false });
+		erasures = await collectErasures(options.manifestPath, options.liveProject === undefined ? undefined : { project: options.liveProject, required: options.requireLive ?? false }, options.erasureFile);
 	} catch (error) {
 		return fail([`could not collect the erasure list: ${error instanceof Error ? error.message : String(error)}`]);
 	}
@@ -121,16 +126,16 @@ export const restore = async (options: RestoreOptions): Promise<RestoreResult> =
 };
 
 if (import.meta.main) {
-	const usage = "usage: node deploy/backup/restore.ts --manifest <manifest file> --secrets <secrets dir> [--port <port>] [--live-project <compose project>]";
+	const usage = "usage: node deploy/backup/restore.ts --manifest <manifest file> --secrets <secrets dir> [--port <port>] [--live-project <compose project>] [--erasure-file <file>]";
 	try {
 		const { values } = parseCliArgs(process.argv.slice(2), {
-			flags: { "--manifest": "value", "--secrets": "value", "--port": "value", "--live-project": "value" },
+			flags: { "--manifest": "value", "--secrets": "value", "--port": "value", "--live-project": "value", "--erasure-file": "value" },
 			required: ["--manifest", "--secrets"],
 		});
 		const port = values["--port"] === undefined ? undefined : integerValue("--port", values["--port"], 1, 65535);
 		// The live stack is asked for its erasure list by default (the project `agent-factory`); a project named here must be readable.
 		const liveProject = values["--live-project"] ?? "agent-factory";
-		const result = await restore({ manifestPath: values["--manifest"] as string, secretsDir: values["--secrets"] as string, port, liveProject, requireLive: values["--live-project"] !== undefined });
+		const result = await restore({ manifestPath: values["--manifest"] as string, secretsDir: values["--secrets"] as string, port, liveProject, requireLive: values["--live-project"] !== undefined, erasureFile: values["--erasure-file"] });
 		if (result.ok) {
 			console.log(`restored and verified in project ${result.project} (loopback port ${result.port}); the old stack was not touched`);
 			for (const note of result.notes) console.log(`note: ${note}`);

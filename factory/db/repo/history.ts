@@ -49,6 +49,12 @@ export const historyRepo = (db: PostgresJsDatabase<any>) => ({
 	erase: async (table: "history_events" | "chronicle_entries", id: string, reason: string, by: string): Promise<void> => {
 		await db.execute(sql`SELECT af_history_erase(${table}, ${id}::uuid, ${reason}, ${by})`);
 	},
+	// The erase-list row of one erased row, in the shape the erasure file and the backup manifests carry (history/erase-list.ts,
+	// ListedErasure; the time as PostgreSQL prints it, microseconds kept). af_api may read the list.
+	eraseListEntry: async (table: "history_events" | "chronicle_entries", id: string): Promise<unknown> => {
+		const [row] = await db.execute<{ entry: string }>(sql`SELECT jsonb_build_object('targetTable', target_table, 'targetId', target_id, 'reason', reason, 'erasedBy', erased_by, 'erasedAt', erased_at)::text AS entry FROM history_erase_list WHERE target_table = ${table} AND target_id = ${id}::uuid`);
+		return row ? JSON.parse(row.entry) : undefined;
+	},
 	// history.md "Continuity and load": rows and bytes per space, shown to the owner so growth is seen before it is a problem.
 	counters: async (): Promise<{ history: SpaceCounter; chronicle: SpaceCounter }> => {
 		const [history] = await db.execute<{ rows: string; bytes: string; erased: string }>(sql`SELECT count(*) AS rows, coalesce(sum(octet_length(rationale)), 0) AS bytes, count(erased_at) AS erased FROM history_events`);

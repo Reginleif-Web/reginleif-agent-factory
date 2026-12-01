@@ -15,16 +15,17 @@ type Options = {
   contractVersion?: number;
   client?: Parameters<typeof registerClientHandlers>[2];
   embed?: Embedder;
+  erasureFile?: string;
 };
 
 // The single list of handler groups. Server startup calls this one function; a new group is added here and nowhere else.
 export function registerAllHandlers(api: ReturnType<typeof createApiServer>, repo: Repo, options: Options = {}): void {
-  const { now, queueGatewayEnabled, contractVersion, client, embed } = options;
+  const { now, queueGatewayEnabled, contractVersion, client, embed, erasureFile } = options;
   registerAdminHandlers(api, { repo, now, queueGatewayEnabled, contractVersion });
   registerTasks(api, repo, { clock: now, contractVersion });
   registerClientHandlers(api, repo, client);
   registerRegistryHandlers(api, repo, { now, embed });
   registerRightsHandlers(api, { repo, now });
-  registerHistoryHandlers(api, { repo, now });
+  registerHistoryHandlers(api, { repo, now, erasureFile });
   registerRelayHandlers(api, repo);
 }

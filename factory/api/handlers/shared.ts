@@ -6,7 +6,9 @@ import { principalOf } from '../../db/repo/audit.ts';
 import { MAX_PAGE_LIMIT } from './settings.ts';
 
 export type HandlerRegistrar = { register(method: Route['method'], path: string, handler: (context: HandlerContext) => Promise<{ status: number; body?: unknown; headers?: Record<string, string> }>, options?: { authorizeScope?: (context: { identity: NonNullable<HandlerContext['identity']>; route: Route; params: Record<string, string>; body: unknown; scope: string }) => Promise<boolean> }): void };
-export type HandlerDeps = { repo: Repo; queueGatewayEnabled?: boolean; now?: () => Date; contractVersion?: number };
+// erasureFile: the file in the backups directory that every emergency erasure is written to before it is reported done
+// (history/erasure-file.ts); without it the erasing route refuses.
+export type HandlerDeps = { repo: Repo; queueGatewayEnabled?: boolean; now?: () => Date; contractVersion?: number; erasureFile?: string };
 export type Row = Record<string, any>;
 
 export const response = (status: number, body?: unknown, headers?: Record<string, string>) => ({ status, body, headers });

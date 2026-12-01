@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import { principalOf } from '../../db/repo/audit.ts';
 import type { ChronicleEntryRow, HistoryEventRow } from '../../db/repo/history.ts';
+import type { Repo } from '../../db/repo/index.ts';
 import { HistoryRefusal, recordEntry, recordEvent } from '../../history/service.ts';
+import { parseListedErasures } from '../../history/erase-list.ts';
+import { recordErasures } from '../../history/erasure-file.ts';
 import { INITIATOR_KINDS } from '../../history/kinds.ts';
 import { readStreamPage, type StreamRow } from '../cursor.ts';
 import { canonicalJson, requestHash, secondPress } from '../second-press.ts';
@@ -33,7 +36,9 @@ const initiatorOf = (context: HandlerContext) => {
 const eventBody = (row: HistoryEventRow) => apiRow(row);
 const entryBody = (row: ChronicleEntryRow) => ({ ...apiRow(row), marking: 'opinion' });
 
-export function registerHistoryHandlers(api: HandlerRegistrar, { repo, now = () => new Date() }: HandlerDeps): void {
+class ErasureFileFailure extends Error {}
+
+export function registerHistoryHandlers(api: HandlerRegistrar, { repo, now = () => new Date(), erasureFile }: HandlerDeps): void {
   const filters = (params: URLSearchParams, names: Record<string, 'uuid' | 'kind' | 'text'>) => {
     const values: Record<string, string | undefined> = {};
     for (const [name, type] of Object.entries(names)) {
@@ -112,17 +117,38 @@ export function registerHistoryHandlers(api: HandlerRegistrar, { repo, now = () 
     if (!target) return response(404, { code: 'not_found' });
     // A source reference holds no text (H2); there is nothing to blank and no press is spent on it.
     if (!target.erasedAt && ('rationale' in target ? target.rationale : target.text) === null) return invalid();
-    return repo.transaction(async tx => {
-      const hash = requestHash(canonicalJson({ method: 'POST', path: '/history/erase', body: input }));
-      const press = await secondPress(tx, context, { actorId, operation: 'history.erase', targetType: input.table, targetId: input.id, requestHash: hash, now: now() });
-      if (press) return press;
-      // A row that is already erased answers with its tombstone and writes nothing more (af_history_erase is idempotent).
-      if (target.erasedAt) return response(200, { table: input.table, id: input.id, reason: target.eraseReason, erased_by: target.erasedBy, erased_at: target.erasedAt.toISOString() });
-      await tx.history.erase(input.table, input.id, input.reason, actorId);
-      const erased = input.table === 'history_events' ? await tx.history.getEvent(input.id) : await tx.history.getEntry(input.id);
-      // The audit row holds ids and the reason, never the erased text.
-      await writeAudit(tx, context, 'history.erase', input.table, input.id, 'ok', { table: input.table, id: input.id, reason: input.reason });
-      return response(200, { table: input.table, id: input.id, reason: input.reason, erased_by: actorId, erased_at: erased!.erasedAt!.toISOString() });
-    });
+    // An erasure must be durable outside the database before it is reported done (history.md "Emergency erase"): without a place
+    // for the erasure file the route erases nothing, and no press is spent.
+    if (!erasureFile) return response(503, { code: 'unavailable', detail: 'no erasure file is configured (AF_BACKUPS_DIR); nothing was erased' });
+    // The erased id, reason and erasing person go to the erasure file in the backups directory as the last step before the commit
+    // (history/erasure-file.ts). A write that fails throws, the transaction rolls back (the text stays, the press stays), and the
+    // owner is told. An already erased row is written too (the file only adds what it lacks), so a row erased before the file existed
+    // is repaired by pressing again.
+    const recorded = async (tx: Pick<Repo, 'history'>) => {
+      const entries = parseListedErasures([await tx.history.eraseListEntry(input.table, input.id)]);
+      try { await recordErasures(erasureFile, entries); }
+      catch (error) { throw new ErasureFileFailure(error instanceof Error ? error.message : String(error)); }
+    };
+    try {
+      return await repo.transaction(async tx => {
+        const hash = requestHash(canonicalJson({ method: 'POST', path: '/history/erase', body: input }));
+        const press = await secondPress(tx, context, { actorId, operation: 'history.erase', targetType: input.table, targetId: input.id, requestHash: hash, now: now() });
+        if (press) return press;
+        // A row that is already erased answers with its tombstone and writes nothing more to the database (af_history_erase is idempotent).
+        if (target.erasedAt) {
+          await recorded(tx);
+          return response(200, { table: input.table, id: input.id, reason: target.eraseReason, erased_by: target.erasedBy, erased_at: target.erasedAt.toISOString() });
+        }
+        await tx.history.erase(input.table, input.id, input.reason, actorId);
+        const erased = input.table === 'history_events' ? await tx.history.getEvent(input.id) : await tx.history.getEntry(input.id);
+        // The audit row holds ids and the reason, never the erased text.
+        await writeAudit(tx, context, 'history.erase', input.table, input.id, 'ok', { table: input.table, id: input.id, reason: input.reason });
+        await recorded(tx);
+        return response(200, { table: input.table, id: input.id, reason: input.reason, erased_by: actorId, erased_at: erased!.erasedAt!.toISOString() });
+      });
+    } catch (error) {
+      if (!(error instanceof ErasureFileFailure)) throw error;
+      return response(503, { code: 'unavailable', detail: `the erasure file could not be written, so nothing was erased: ${error.message}` });
+    }
   });
 }

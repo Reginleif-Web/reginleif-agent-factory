@@ -28,6 +28,7 @@ import { migrate } from "../../db/migrate.ts";
 import { MANIFEST_FORMAT, streamDump, type DumpFile, type Manifest } from "./backup.ts";
 import { DATABASE, FOREIGN_KEYS_SQL, ROW_COUNTS_SQL, execArgs, findContainer, freePort, newRunId, psql, removeOwned, runChecked, startStack, type ForeignKey } from "../lib.ts";
 import { OwnedDir } from "../owned.ts";
+import { erasureFileIn, readErasureFile } from "../../history/erasure-file.ts";
 import { ERASE_LIST_JSON_SQL, ERASE_LIST_PRESENT_SQL, HISTORY_PRESENT_SQL, blankErasuresSql, mergeErasures, parseListedErasures, unblankedErasuresSql, type ListedErasure } from "../../history/erase-list.ts";
 
 // The names a finished backup has (backup.ts): <stamp>-<8 hex>. Only the final manifest counts; a `.partial` is not one.
@@ -305,15 +306,18 @@ export const restoreTemporalDumps = async (container: string, dumps: readonly Te
 //
 // Text the owner erased must not become readable again by any path that writes history rows back from outside the live database.
 // Those paths are the restore command and the restore check; both finish through completeRestore below, which cannot return without
-// the newest erasure list applied. The newest list is the union of three sources (the list only grows: the erasure function appends,
+// the newest erasure list applied. The newest list is the union of four sources (the list only grows: the erasure function appends,
 // nothing deletes), so the union is the newest list:
+//   0. the erasure file in the backups directory (history/erasure-file.ts): the API writes every erasure there before it reports it
+//      done, so an erasure made after the newest backup, with the live database lost, is still in it. A file that exists and cannot
+//      be read stops the restore; so does a file named with --erasure-file that is missing.
 //   1. the list inside the dump being restored (read from the restored database itself),
 //   2. the list that every finished backup of the same directory carries in its manifest (`eraseList`): a restore of an old backup
 //      is blanked by the lists of the newer backups beside it,
 //   3. the list of the live database being replaced, read when its stack is reachable (an erasure made after the newest backup
 //      exists nowhere else).
-// What no source holds cannot be applied: an erasure made after the newest backup, with the live database lost, is not known to any
-// backup (docs/agent-factory/recovery.md says so and tells the owner to take a backup right after an erasure).
+// What no source holds cannot be applied; with the erasure file kept beside the backups that is only an erasure made while no erasure
+// file was configured, and the API refuses an erasure then (docs/agent-factory/recovery.md "Erased text and a restore").
 
 export interface LiveSource {
 	readonly project: string;
@@ -330,11 +334,22 @@ export interface ErasureSources {
 
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-export const collectErasures = async (manifestPath: string, live?: LiveSource): Promise<ErasureSources> => {
+// `erasureFile`: a file the caller names (--erasure-file) must exist and be readable; without one, the file the API writes beside the
+// backups (history/erasure-file.ts) is read when it exists and must then be readable, and its absence is a note.
+export const collectErasures = async (manifestPath: string, live?: LiveSource, erasureFile?: string): Promise<ErasureSources> => {
 	const lists: ListedErasure[][] = [];
 	const problems: string[] = [];
 	const notes: string[] = [];
 	const directory = dirname(resolve(manifestPath));
+	const filePath = erasureFile === undefined ? erasureFileIn(directory) : resolve(erasureFile);
+	try {
+		const fromFile = await readErasureFile(filePath);
+		if (fromFile) lists.push(fromFile);
+		else if (erasureFile !== undefined) problems.push(`the erasure file ${filePath} does not exist; a restore does not run without the erasure file it was told to read`);
+		else notes.push(`no erasure file ${filePath} beside the backups: an erasure made after the newest backup is known only to the live database`);
+	} catch (error) {
+		problems.push(`${reason(error)}; a restore does not run without the newest erasure list: repair or move that file`);
+	}
 	for (const name of (await readdir(directory)).filter((entry) => MANIFEST_NAME.test(entry)).sort()) {
 		try {
 			const manifest = JSON.parse(await readFile(join(directory, name), "utf8")) as { eraseList?: unknown };

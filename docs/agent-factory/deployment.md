@@ -173,6 +173,7 @@ with exit 1; a bad setting is exit 2.
 | `AF_REEMBED_BATCH` | 16 | records per embedder request |
 | `AF_REEMBED_INTERVAL_MS` | 60000 | pause between passes |
 | `AF_API_STOP_TIMEOUT_MS` | 10000 | longest time a stop may take; after it the process ends with exit 1 |
+| `AF_BACKUPS_DIR` | unset | the backups directory (`$backups`, the one `backup.ts --target` writes to); an existing absolute directory, else exit 2. The emergency erase writes `af-erasures.json` there before it reports an erasure done (`history.md` "Erasure file"); unset means that route answers `503` and erases nothing |
 
 Cleartext is served on loopback only. Any other address in `AF_API_HOST` is refused with exit 2, because the API itself
 never speaks TLS: a client on another machine reaches it through the TLS proxy ("TLS proxy" below), which is the only
@@ -869,7 +870,9 @@ complete. When the server holds the two Temporal databases, each also gets its o
 file (see "Temporal in backup and recovery"). A failed write or a dying `pg_dump` removes this run's own partial files
 and exits non-zero. Row counts and
 foreign keys in the manifest come from the same snapshot as the dump, so a backup taken while the application writes
-is still consistent. The command first waits for a healthy server (bounded, 60 s) instead of failing on a starting
+is still consistent. The backups directory also holds `af-erasures.json`, the file the API writes at every emergency erase
+(`history.md` "Erasure file"; the restore reads it, `recovery.md`): it is not a backup file and the backup never touches it,
+but it must be copied wherever the backups are copied. The command first waits for a healthy server (bounded, 60 s) instead of failing on a starting
 one. No password is in any command line or environment: each tool gets a passfile that exists only while it runs. On
 success it prints the manifest path and the dump size; exit code 1 on failure.
 
@@ -898,8 +901,9 @@ each Temporal database: its dump and checksum by content, the restore into the s
 databases (as `af_temporal`, with the owner of every object checked), and the row counts.
 
 The check applies the newest emergency-erase list to the restored database, with the same function as `restore.ts`, and fails
-when a listed row stays readable or a manifest beside the one checked carries a list that cannot be read (`recovery.md`,
-"Erased text and a restore"); it asks no live stack.
+when a listed row stays readable, a manifest beside the one checked carries a list that cannot be read, or the erasure file
+`af-erasures.json` beside the manifest exists and cannot be read (`recovery.md`, "Erased text and a restore"); it asks no
+live stack.
 
 The check does not prove artifact checksums (a backup holds no artifact files yet, see `database.md`) and does not run
 the reconciliation with Temporal (it needs a running Temporal server; it is an operator step in `recovery.md`).
@@ -914,7 +918,8 @@ root, with `$manifest` set as above:
 A backup with a `temporal` section is restored into the new project's Temporal databases too, and their row counts are
 compared with the manifest, as the restore check does (same image, row counts, foreign keys and Temporal ownership
 checks); the migrations to head are not run by this command, they are a step of the switch-over. It picks a free loopback port itself; to choose one, run the same command with `--port` and a port number added at the end. The
-whole procedure, including the manual switch-over, is in `recovery.md`.
+whole procedure, including the manual switch-over, is in `recovery.md`. It also reads the erasure file beside the manifest
+(and `--erasure-file` followed by a path reads another one); a file that exists and cannot be read stops the restore.
 
 ## Tests
 
