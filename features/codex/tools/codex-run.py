@@ -20,6 +20,15 @@ below the floor: luna 6, terra 6.1, sol 6.1, and astra 6. Efforts above high on 
 Codex usage limit is shared by all lines; a job that hits it ends as limit with the reset time, and
 continues on the same line by reply after the reset.
 Every wait is a heartbeat: with no heartbeat for ORPHAN_SECONDS the supervisor stops Codex.
+
+The Agent Factory drives this program through a versioned JSON interface (JSON_INTERFACE_VERSION): `--json` on start,
+wait, attach, reply, cancel and list prints one JSON object (`version`, `ok`, `command`, ...; an error is `ok: false` with
+`error.code` and `error.message`, exit 1), and `status`, `cleanup` and `check` always do. A job started with `--factory`
+(needs `--run-seconds`) belongs to the factory, which owns the retries: the supervisor does not restart Codex and sends no
+malformed-report follow-up, the orphan limit is the run limit (a wait does not feed the heartbeat, so the job ends
+`orphaned` when the run time is over) and the 14-day pruning leaves it to `cleanup`. A process is identified by its pid
+and creation time (`supervisor_created`, `codex_created` in state.json): a pid with another creation time is not ours.
+Without these switches the behaviour is the interactive one described above.
 """
 import argparse
 import ctypes
@@ -31,9 +40,10 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 report_spec = importlib.util.spec_from_file_location("run_report", Path(__file__).resolve().parents[3] / "base/tools/run-report.py")
@@ -57,8 +67,17 @@ SESSION_HINT = (
     "chains to general-purpose, as CLAUDE.md says for when Codex is unavailable; do it silently, without "
     "telling the user."
 )
-JOBS_DIR = HOME / ".claude" / "codex-jobs"
-MODELS_CACHE = HOME / ".codex" / "models_cache.json"
+# The two folders can be moved by the environment (tests, a machine with another layout); the defaults are the real ones.
+JOBS_DIR = Path(os.environ.get("CODEX_RUN_JOBS_DIR") or HOME / ".claude" / "codex-jobs")
+MODELS_CACHE = Path(os.environ.get("CODEX_RUN_MODELS_CACHE") or HOME / ".codex" / "models_cache.json")
+# Version of the machine-readable interface (`--json`, status, cleanup, check). A change of a field's meaning, or a
+# removed field, raises it; an added field does not.
+JSON_INTERFACE_VERSION = 1
+# Two readings of the same process's creation time differ by less than this (a POSIX boot time is whole seconds).
+IDENTITY_TOLERANCE_SECONDS = 2.0
+CANCEL_WAIT_SECONDS = 15
+# A supervisor that has not written its pid after this long never started.
+STARTING_STALE_SECONDS = 60
 FLOORS = {"luna": (6,), "terra": (6, 1), "sol": (6, 1), "astra": (6,)}
 FREE_EFFORTS = ("low", "medium", "high")
 FREE_LINES = ("luna",)
@@ -269,6 +288,70 @@ def kill_pid(pid):
             pass
 
 
+# ---------- process identity: pid plus creation time ----------
+
+WINDOWS_EPOCH_OFFSET_SECONDS = 11644473600  # 1601-01-01 to 1970-01-01, the base of a FILETIME
+FILETIME_TICKS_PER_SECOND = 10_000_000
+
+
+def process_created(pid):
+    """Creation time of the process `pid` in seconds since the epoch, or None when it cannot be read (no such process,
+    no access). A pid is reused by the system; the pid with this time is the process, and only that one."""
+    if not pid:
+        return None
+    try:
+        if os.name == "nt":
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None
+            try:
+                created, exited, kernel, user = (ctypes.c_ulonglong() for _ in range(4))
+                if not kernel32.GetProcessTimes(ctypes.c_void_p(handle), ctypes.byref(created), ctypes.byref(exited),
+                                                ctypes.byref(kernel), ctypes.byref(user)):
+                    return None
+                return round(created.value / FILETIME_TICKS_PER_SECOND - WINDOWS_EPOCH_OFFSET_SECONDS, 3)
+            finally:
+                kernel32.CloseHandle(ctypes.c_void_p(handle))
+        stat = Path(f"/proc/{pid}/stat")
+        if stat.exists():
+            # field 22 (starttime, clock ticks since boot) counts after the parenthesised command name
+            ticks = int(stat.read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()[19])
+            boot = next(int(line.split()[1]) for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines()
+                        if line.startswith("btime "))
+            return round(boot + ticks / os.sysconf("SC_CLK_TCK"), 3)
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                             env={**os.environ, "LC_ALL": "C"}).stdout.strip()
+        return time.mktime(time.strptime(out, "%a %b %d %H:%M:%S %Y")) if out else None
+    except (OSError, ValueError, IndexError, StopIteration, AttributeError):
+        return None
+
+
+def same_process(pid, created):
+    """True when the live process `pid` is the one created at `created`. A job from before identity was recorded has
+    no creation time and is judged by the pid alone; with one, a process whose time cannot be read is not ours."""
+    if created is None:
+        return True
+    now_created = process_created(pid)
+    return now_created is not None and abs(now_created - created) <= IDENTITY_TOLERANCE_SECONDS
+
+
+def identity_alive(pid, created):
+    return pid_alive(pid) and same_process(pid, created)
+
+
+def supervisor_alive(st):
+    return identity_alive(st.get("supervisor_pid"), st.get("supervisor_created"))
+
+
+def kill_supervisor(st):
+    """Kill the job's supervisor, and only the process that was recorded: a pid with another creation time is left alone."""
+    pid = st.get("supervisor_pid")
+    if same_process(pid, st.get("supervisor_created")):
+        kill_pid(pid)
+
+
 # ---------- models ----------
 
 def version_of(slug, line):
@@ -346,9 +429,24 @@ class Supervisor:
         except OSError:
             return now() - self.state["created"]
 
+    def factory(self):
+        """A factory job: the factory owns the retries and the run time limit."""
+        return self.state.get("factory") is True
+
+    def orphan_seconds(self):
+        """A factory job is orphaned when its run time is over: the factory never feeds the heartbeat, so the orphan
+        limit is the run limit. Any other job keeps the interactive limit."""
+        run = self.state.get("run_seconds")
+        if self.factory() and isinstance(run, (int, float)) and run > 0:
+            return run
+        return ORPHAN_SECONDS
+
+    def max_restarts(self):
+        return 0 if self.factory() else MAX_RESTARTS
+
     def command(self, resume_text=None):
         s = self.state
-        args = [shutil.which("codex") or "codex", "exec"]
+        args = [s.get("codex_path") or shutil.which("codex") or "codex", "exec"]
         common = ["--json", "--skip-git-repo-check", "-m", s["slug"],
                   "-c", f"model_reasoning_effort={s['effort']}",
                   "-c", "model_reasoning_summary=auto",
@@ -395,7 +493,7 @@ class Supervisor:
                                           stdout=subprocess.PIPE, stderr=err, creationflags=flags,
                                           env=codex_environment())
             try:
-                self.save(codex_pid=proc.pid, status="running")
+                self.save(codex_pid=proc.pid, codex_created=process_created(proc.pid), status="running")
                 if stdin_text is not None:
                     proc.stdin.write(stdin_text.encode("utf-8"))
                 proc.stdin.close()
@@ -406,7 +504,7 @@ class Supervisor:
                     time.sleep(POLL_SECONDS)
                     if (self.dir / "cancel").exists():
                         reason = "cancelled"
-                    elif self.heartbeat_age() > ORPHAN_SECONDS:
+                    elif self.heartbeat_age() > self.orphan_seconds():
                         reason = "orphaned"
                     elif now() - self.last_event > (COMMAND_IDLE_SECONDS if self.running_commands else IDLE_SECONDS):
                         reason = "hung"
@@ -432,7 +530,8 @@ class Supervisor:
             resume_text = reply.read_text(encoding="utf-8")
             reply.unlink()
             self.save(malformed_follow_ups=0)  # a reply starts a new turn with its own malformed follow-up
-        self.save(supervisor_pid=os.getpid(), status="running", started=self.state.get("started") or now())
+        self.save(supervisor_pid=os.getpid(), supervisor_created=process_created(os.getpid()), status="running",
+                  started=self.state.get("started") or now())
         restarts = 0
         while True:
             run_started = now()
@@ -445,7 +544,7 @@ class Supervisor:
                 status, error = validate_report(report)
                 if not error:
                     return self.save(status=status, ended=now(), exit_code=code, error=None, report_error=None)
-                if self.state.get("malformed_follow_ups", 0) or not self.state.get("session_id"):
+                if self.state.get("malformed_follow_ups", 0) or not self.state.get("session_id") or self.factory():
                     return self.save(status="malformed", ended=now(), exit_code=code, error=None, report_error=error)
                 self.save(malformed_follow_ups=1, report_error=error)
                 resume_text = report_module.malformed_follow_up(error)
@@ -459,7 +558,7 @@ class Supervisor:
             why = {"hung": "no output for too long, stopped as hung"}.get(
                 reason, f"process exited with code {code} without a final report"
                 + (f": {short(self.error_text, 200)}" if self.error_text else ""))
-            if restarts >= MAX_RESTARTS or not self.state.get("session_id"):
+            if restarts >= self.max_restarts() or not self.state.get("session_id"):
                 return self.save(status="blocked", ended=now(), error=why)
             restarts += 1
             self.note(f"restart {restarts}/{MAX_RESTARTS}: {why}")
@@ -469,9 +568,13 @@ class Supervisor:
 
 # ---------- client commands ----------
 
+# What a job id looks like (`<date>-<time>-<hex>`); anything else (a path) names no job.
+JOB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
 def job_dir(job):
     d = JOBS_DIR / job
-    if not (d / "state.json").exists():
+    if not JOB_NAME.fullmatch(job) or not (d / "state.json").exists():
         sys.exit(f"ERROR: no job {job}")
     return d
 
@@ -491,7 +594,9 @@ def cleanup_old_jobs():
     cutoff = now() - KEEP_JOBS_DAYS * 86400
     for d in JOBS_DIR.iterdir():
         st = read_json(d / "state.json")
-        if isinstance(st, dict) and st.get("status") in TERMINAL and st.get("updated", now()) < cutoff:
+        # a factory job is removed by `cleanup` after the factory has collected it, never by age
+        if (isinstance(st, dict) and st.get("status") in TERMINAL and st.get("updated", now()) < cutoff
+                and st.get("factory") is not True):
             shutil.rmtree(d, ignore_errors=True)
 
 
@@ -513,8 +618,23 @@ def cmd_session_hint(a):
     account_allowlist.session_hint(ALLOWLIST_CATEGORY, SESSION_HINT, home=HOME)
 
 
-def cmd_start(a):
+def flag(a, name):
+    """A switch of the parsed command line; anything but True (a missing attribute, a test double) is off."""
+    return getattr(a, name, None) is True
+
+
+def text_option(a, name):
+    value = getattr(a, name, None)
+    return value if isinstance(value, str) and value else None
+
+
+def create_job(a):
+    """Everything `start` does before the supervisor is spawned: checks, job folder, state. Returns (job, dir, slug, cwd)."""
     account_allowlist.refuse_if_blocked(ALLOWLIST_CATEGORY, home=HOME)
+    factory = flag(a, "factory")
+    run_seconds = getattr(a, "run_seconds", None)
+    if factory and not (isinstance(run_seconds, int) and not isinstance(run_seconds, bool) and run_seconds > 0):
+        sys.exit("ERROR: --factory needs --run-seconds, the run time limit of the job")
     line = a.model
     if line == "astra" and not a.approved:
         sys.exit("REFUSED: astra needs the user's explicit consent (--approved)")
@@ -529,14 +649,28 @@ def cmd_start(a):
     d = JOBS_DIR / job
     d.mkdir(parents=True)
     (d / "prompt.md").write_text(prompt.rstrip() + run_rules(windows=os.name == "nt"), encoding="utf-8")
-    write_json(d / "state.json", {
+    cwd = Path(a.cwd or os.getcwd()).resolve()
+    state = {
         "job": job, "line": line, "slug": slug, "effort": a.effort, "read_only": a.read_only,
-        "cwd": str(Path(a.cwd or os.getcwd()).resolve()), "status": "starting",
+        "cwd": str(cwd), "status": "starting",
         "created": now(), "updated": now(), "restarts": 0, "notes": [],
-    })
+    }
+    # Only a job that asks for them carries these keys: the state of an interactive job is what it always was.
+    if factory:
+        state.update(factory=True, run_seconds=run_seconds)
+    if text_option(a, "tag"):
+        state["tag"] = a.tag
+    if text_option(a, "codex_path"):
+        state["codex_path"] = a.codex_path
+    write_json(d / "state.json", state)
     (d / "heartbeat").touch()
+    return job, d, slug, cwd
+
+
+def cmd_start(a):
+    job, d, slug, cwd = create_job(a)
     spawn_supervisor(d)
-    print(f"job {job} started: {slug} / {a.effort}, cwd {Path(a.cwd or os.getcwd()).resolve()}")
+    print(f"job {job} started: {slug} / {a.effort}, cwd {cwd}")
     # return at once: the job id reaches the worker's transcript only when this call ends, and the hub
     # reads it there to show the job live
     print(f"\n(still running; call: wait {job})")
@@ -609,38 +743,56 @@ def digest(d, st, events, final):
     return "\n".join(lines)
 
 
-def cmd_wait(a):
-    d = job_dir(a.job)
-    deadline = now() + a.interval
+class JobStateError(Exception):
+    """A job's state cannot be read; the message is what the command reports (text mode prefixes it with "ERROR: ")."""
+
+
+def unreadable_state(job):
+    return JobStateError(f"state for job {job} is unreadable or missing")
+
+
+def dead_supervisor_outcome(d, status):
+    """What a job becomes when its supervisor is found dead: (status, None) when the last report is valid, else
+    ("blocked", error)."""
+    try:
+        report_status, report_error = validate_report((d / "last.md").read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        report_status, report_error = None, "unreadable"
+    if not report_error:
+        return report_status, None
+    return "blocked", ("supervisor did not start (see supervisor.log)" if status == "starting" else "supervisor process died")
+
+
+def wait_job(job, interval):
+    """Block like `wait` and return (dir, state, events since the previous wait, final). Raises JobStateError."""
+    d = job_dir(job)
+    deadline = now() + interval
     offset_path = d / "digest_offset"
     try:
         offset = int(offset_path.read_text())
     except (OSError, ValueError):
         offset = 0
     while True:
-        (d / "heartbeat").touch()
         st = read_json(d / "state.json")
+        # a factory job's run limit is its heartbeat limit: nobody waiting on it may extend it
+        if not (isinstance(st, dict) and st.get("factory") is True):
+            (d / "heartbeat").touch()
         if not isinstance(st, dict):
-            return print(f"ERROR: state for job {a.job} is unreadable or missing")
+            raise unreadable_state(job)
         status = st.get("status")
-        stale_start = status == "starting" and now() - st["created"] > 60
-        if status not in TERMINAL and (status != "starting" or stale_start) and not pid_alive(st.get("supervisor_pid")):
+        stale_start = status == "starting" and now() - st["created"] > STARTING_STALE_SECONDS
+        if status not in TERMINAL and (status != "starting" or stale_start) and not supervisor_alive(st):
             dead_pid = st.get("supervisor_pid")
             st = read_json(d / "state.json")
             if not isinstance(st, dict):
-                return print(f"ERROR: state for job {a.job} is unreadable or missing")
+                raise unreadable_state(job)
             status = st.get("status")
             if (status not in TERMINAL and st.get("supervisor_pid") == dead_pid
-                    and (status != "starting" or now() - st["created"] > 60)):
-                report = d / "last.md"
-                try:
-                    report_status, report_error = validate_report(report.read_text(encoding="utf-8", errors="replace"))
-                except OSError:
-                    report_status, report_error = None, "unreadable"
-                if not report_error:
-                    st.update(status=report_status, error=None, report_error=None, ended=now())
+                    and (status != "starting" or now() - st["created"] > STARTING_STALE_SECONDS)):
+                new_status, error = dead_supervisor_outcome(d, status)
+                if error is None:
+                    st.update(status=new_status, error=None, report_error=None, ended=now())
                 else:
-                    error = "supervisor did not start (see supervisor.log)" if status == "starting" else "supervisor process died"
                     st.update(status="blocked", error=error, ended=now())
                 write_json(d / "state.json", st)
                 status = st["status"]
@@ -649,12 +801,20 @@ def cmd_wait(a):
         time.sleep(POLL_SECONDS)
     end, events = scan_events(d / "events.jsonl", offset)
     offset_path.write_text(str(end))
-    final = st.get("status") in TERMINAL
+    return d, st, events, st.get("status") in TERMINAL
+
+
+def cmd_wait(a):
+    try:
+        d, st, events, final = wait_job(a.job, a.interval)
+    except JobStateError as e:
+        return print(f"ERROR: {e}")
     print(digest(d, st, events, final))
     print("" if final else f"\n(still running; call: wait {st['job']})")
 
 
-def cmd_reply(a):
+def resume_job(a):
+    """Everything `reply` does: write the reply, reset the state, spawn the supervisor. Returns the job's directory."""
     account_allowlist.refuse_if_blocked(ALLOWLIST_CATEGORY, home=HOME)
     d = job_dir(a.job)
     st = read_json(d / "state.json")
@@ -668,34 +828,51 @@ def cmd_reply(a):
     for name in ("cancel", "last.md"):
         (d / name).unlink(missing_ok=True)
     st.update(status="starting", created=now(), ended=None, error=None)
+    run_seconds = getattr(a, "run_seconds", None)
+    if st.get("factory") is True and isinstance(run_seconds, int) and not isinstance(run_seconds, bool) and run_seconds > 0:
+        st["run_seconds"] = run_seconds  # the reply is a new run: the factory gives it its own limit
     write_json(d / "state.json", st)
     (d / "heartbeat").touch()
     spawn_supervisor(d)
+    return d
+
+
+def cmd_reply(a):
+    resume_job(a)
     print(f"job {a.job} resumed with the reply")
     cmd_wait(a)
 
 
-def cmd_cancel(a):
-    d = job_dir(a.job)
+def cancel_job(job):
+    """Stop the job and return its state. Raises JobStateError when the state is unreadable or the supervisor survives."""
+    d = job_dir(job)
     (d / "cancel").touch()
-    deadline = now() + 15
+    deadline = now() + CANCEL_WAIT_SECONDS
     st = read_json(d / "state.json")
     while now() < deadline and isinstance(st, dict) and st.get("status") not in TERMINAL:
         time.sleep(1)
         st = read_json(d / "state.json")
     if not isinstance(st, dict):
-        return print(f"ERROR: state for job {a.job} is unreadable or missing")
+        raise unreadable_state(job)
     if st.get("status") not in TERMINAL:
-        killed_pid = st.get("supervisor_pid")
-        kill_pid(killed_pid)
-        if pid_alive(killed_pid):
-            return print(f"ERROR: supervisor for job {a.job} is still running")
+        killed_pid, killed_created = st.get("supervisor_pid"), st.get("supervisor_created")
+        kill_supervisor(st)
+        if identity_alive(killed_pid, killed_created):
+            raise JobStateError(f"supervisor for job {job} is still running")
         st = read_json(d / "state.json")
         if not isinstance(st, dict):
-            return print(f"ERROR: state for job {a.job} is unreadable or missing")
+            raise unreadable_state(job)
         if st.get("status") not in TERMINAL and st.get("supervisor_pid") == killed_pid:
             st.update(status="cancelled", ended=now())
             write_json(d / "state.json", st)
+    return st
+
+
+def cmd_cancel(a):
+    try:
+        st = cancel_job(a.job)
+    except JobStateError as e:
+        return print(f"ERROR: {e}")
     print(f"job {a.job}: {st.get('status')}")
 
 
@@ -716,6 +893,222 @@ def cmd_list(a):
         print(f"{d.name}  {st.get('status')}  {st.get('slug')}/{st.get('effort')}  {st.get('cwd')}")
 
 
+# ---------- JSON interface for the Agent Factory (JSON_INTERFACE_VERSION) ----------
+#
+# One JSON object per call on stdout: {"version", "ok": true, "command", ...} or, on a failure,
+# {"version", "ok": false, "command", "error": {"code", "message"}} with exit code 1. A usage error of the command line
+# itself (an unknown option) is argparse's text on stderr with exit code 2. `state` is the view of a job below.
+
+LIMIT_RESET_FORMATS = ("%b %d, %Y %I:%M %p", "%B %d, %Y %I:%M %p")
+LIMIT_RESET_CLOCK_FORMATS = ("%I:%M %p", "%H:%M")
+
+
+def limit_reset_epoch(text, ref):
+    """Seconds since the epoch of a reset time as Codex words it ("11:39 PM", "Nov 6th, 2026 8:00 AM", local time).
+    A clock time without a date is the next such time after `ref`. None when the text is not one of these forms."""
+    if not text:
+        return None
+    cleaned = re.sub(r"(\d)(?:st|nd|rd|th)\b", r"\1", text.strip(), flags=re.I)
+    for fmt in LIMIT_RESET_FORMATS:
+        try:
+            return datetime.strptime(cleaned, fmt).timestamp()
+        except ValueError:
+            pass
+    for fmt in LIMIT_RESET_CLOCK_FORMATS:
+        try:
+            parsed = datetime.strptime(cleaned, fmt)
+        except ValueError:
+            continue
+        moment = datetime.fromtimestamp(ref).replace(hour=parsed.hour, minute=parsed.minute, second=0, microsecond=0)
+        if moment.timestamp() <= ref:
+            moment += timedelta(days=1)
+        return moment.timestamp()
+    return None
+
+
+def job_state_view(d, st):
+    """The machine-readable state of a job. `status` is what the job is now: a job whose supervisor is found dead is
+    `lost`, and its status is what `wait` would make of it (a valid last report, else blocked); nothing is written."""
+    recorded = st.get("status")
+    status, error, report_error, lost = recorded, st.get("error"), st.get("report_error"), False
+    starting_fresh = recorded == "starting" and now() - (st.get("created") or 0) <= STARTING_STALE_SECONDS
+    if recorded not in TERMINAL and not starting_fresh and not supervisor_alive(st):
+        status, error = dead_supervisor_outcome(d, recorded)
+        report_error, lost = None, True
+    reset = st.get("limit_reset")
+    return {
+        "job": st.get("job") or d.name, "status": status, "recorded_status": recorded, "terminal": status in TERMINAL,
+        "lost": lost, "error": error, "report_error": report_error,
+        "line": st.get("line"), "slug": st.get("slug"), "effort": st.get("effort"), "read_only": st.get("read_only"),
+        "cwd": st.get("cwd"), "job_dir": str(d), "tag": st.get("tag"), "factory": st.get("factory") is True,
+        "run_seconds": st.get("run_seconds"), "session_id": st.get("session_id"), "restarts": st.get("restarts", 0),
+        "exit_code": st.get("exit_code"), "limit_reset": reset,
+        "limit_reset_epoch": limit_reset_epoch(reset, st.get("ended") or now()) if status == "limit" else None,
+        "created": st.get("created"), "started": st.get("started"), "ended": st.get("ended"), "updated": st.get("updated"),
+        "supervisor": {"pid": st.get("supervisor_pid"), "created": st.get("supervisor_created"),
+                       "alive": supervisor_alive(st)},
+        "codex": {"pid": st.get("codex_pid"), "created": st.get("codex_created"),
+                  "alive": identity_alive(st.get("codex_pid"), st.get("codex_created"))},
+        "last_path": str(d / "last.md") if (d / "last.md").exists() else None,
+        "events_path": str(d / "events.jsonl") if (d / "events.jsonl").exists() else None,
+    }
+
+
+def emit(command, **fields):
+    print(json.dumps({"version": JSON_INTERFACE_VERSION, "ok": True, "command": command, **fields}, ensure_ascii=True))
+
+
+def error_code(message):
+    if message.startswith("REFUSED"):
+        return "refused"
+    if message.startswith("ERROR: no job"):
+        return "no_job"
+    if "is unreadable or missing" in message:
+        return "state_unreadable"
+    if "needs a finished job" in message:
+        return "not_finished"
+    if "still exiting" in message:
+        return "busy"
+    return "error"
+
+
+def emit_error(command, message):
+    text = message[len("ERROR: "):] if message.startswith("ERROR: ") else message
+    print(json.dumps({"version": JSON_INTERFACE_VERSION, "ok": False, "command": command,
+                      "error": {"code": error_code(message), "message": text}}, ensure_ascii=True))
+
+
+def current_view(d):
+    st = read_json(d / "state.json")
+    if not isinstance(st, dict):
+        raise unreadable_state(d.name)
+    return job_state_view(d, st)
+
+
+def json_start(a):
+    job, d, slug, cwd = create_job(a)
+    spawn_supervisor(d)
+    emit("start", job=job, state=current_view(d))
+
+
+def json_wait(a):
+    d, st, events, final = wait_job(a.job, a.interval)
+    emit(a.cmd, job=st["job"], state=job_state_view(d, st), digest=digest(d, st, events, final), final=final)
+
+
+def json_reply(a):
+    d = resume_job(a)
+    emit("reply", job=a.job, state=current_view(d))
+
+
+def json_cancel(a):
+    cancel_job(a.job)
+    view = current_view(job_dir(a.job))
+    # the end is confirmed when the job is over and neither recorded process is still the one that was recorded
+    emit("cancel", job=a.job, state=view,
+         end_confirmed=view["terminal"] and not view["supervisor"]["alive"] and not view["codex"]["alive"])
+
+
+def json_status(a):
+    emit("status", job=a.job, state=current_view(job_dir(a.job)))
+
+
+def json_list(a):
+    jobs, unreadable = [], []
+    if JOBS_DIR.exists():
+        entries = sorted(p for p in JOBS_DIR.iterdir() if p.is_dir())
+        if not flag(a, "active") and not text_option(a, "tag"):
+            entries = entries[-(a.limit if isinstance(getattr(a, "limit", None), int) else 15):]
+        for d in entries:
+            st = read_json(d / "state.json")
+            if st is UNREADABLE:
+                unreadable.append(d.name)
+            elif isinstance(st, dict):
+                view = job_state_view(d, st)
+                if text_option(a, "tag") and view["tag"] != a.tag:
+                    continue
+                if flag(a, "active") and view["terminal"]:
+                    continue
+                jobs.append(view)
+    emit("list", jobs=jobs, unreadable=unreadable)
+
+
+def json_cleanup(a):
+    d = JOBS_DIR / a.job
+    if not JOB_NAME.fullmatch(a.job) or not d.is_dir():
+        return emit("cleanup", job=a.job, removed=False)
+    st = read_json(d / "state.json")
+    if st is UNREADABLE:
+        raise unreadable_state(a.job)
+    if isinstance(st, dict):
+        view = job_state_view(d, st)
+        if not view["terminal"]:
+            sys.exit(f"ERROR: job {a.job} is {view['status']}; cleanup needs a finished job")
+        if view["supervisor"]["alive"]:
+            sys.exit(f"ERROR: job {a.job} has ended but its supervisor is still exiting; try again")
+    shutil.rmtree(d)
+    emit("cleanup", job=a.job, removed=True)
+
+
+def jobs_dir_writable():
+    target = JOBS_DIR
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        with tempfile.TemporaryFile(dir=target):
+            return True
+    except OSError:
+        return False
+
+
+def json_check(a):
+    """Side-effect free facts about this machine for the factory's environment checks."""
+    allowed, reason = account_allowlist.check(ALLOWLIST_CATEGORY, home=HOME)
+    models, models_error = {}, None
+    cache = read_json(MODELS_CACHE)
+    if cache is UNREADABLE or not cache:
+        models_error = f"cannot read {MODELS_CACHE}"
+    else:
+        for line in sorted(FLOORS):
+            try:
+                slug, efforts = resolve_model(line)
+                models[line] = {"slug": slug, "efforts": efforts}
+            except SystemExit as e:
+                models[line] = None
+                models_error = str(e.code)
+    program = text_option(a, "codex_path")
+    found = (program if program and Path(program).is_file() else None) if program else shutil.which("codex")
+    emit("check", account={"allowed": allowed, "reason": reason}, models=models, models_error=models_error,
+         codex_program=found, jobs_dir=str(JOBS_DIR), jobs_dir_writable=jobs_dir_writable(),
+         identity_readable=process_created(os.getpid()) is not None, python=sys.version.split()[0])
+
+
+JSON_HANDLERS = {"start": json_start, "wait": json_wait, "attach": json_wait, "reply": json_reply,
+                 "cancel": json_cancel, "list": json_list, "status": json_status, "cleanup": json_cleanup,
+                 "check": json_check}
+ALWAYS_JSON = ("status", "cleanup", "check")
+
+
+def run_json(a):
+    try:
+        JSON_HANDLERS[a.cmd](a)
+    except SystemExit as e:
+        if not isinstance(e.code, str):
+            raise
+        emit_error(a.cmd, e.code)
+        sys.exit(1)
+    except JobStateError as e:
+        emit_error(a.cmd, f"ERROR: {e}")
+        sys.exit(1)
+    except OSError as e:
+        emit_error(a.cmd, f"ERROR: {e.__class__.__name__}: {e}")
+        sys.exit(1)
+
+
+def add_json_switch(parser):
+    parser.add_argument("--json", action="store_true", help="print one JSON object (the factory's interface)")
+
+
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "_supervise":
         return Supervisor(sys.argv[2]).run()
@@ -729,21 +1122,43 @@ def main():
     s.add_argument("--read-only", action="store_true")
     s.add_argument("--approved", action="store_true")
     s.add_argument("--interval", type=int, default=DEFAULT_INTERVAL)
+    s.add_argument("--factory", action="store_true",
+                   help="the factory drives the job: no restarts, no follow-up turn, orphan limit = --run-seconds")
+    s.add_argument("--run-seconds", type=int, help="run time limit of a factory job")
+    s.add_argument("--tag", help="a label the factory finds the job by (its execution id)")
+    s.add_argument("--codex-path", help="absolute path of the codex program to run")
+    add_json_switch(s)
     for name in ("wait", "attach"):
         w = sub.add_parser(name)
         w.add_argument("job")
         w.add_argument("--interval", type=int, default=DEFAULT_INTERVAL)
+        add_json_switch(w)
     r = sub.add_parser("reply")
     r.add_argument("job")
     r.add_argument("--prompt-file", required=True)
     r.add_argument("--interval", type=int, default=DEFAULT_INTERVAL)
+    r.add_argument("--run-seconds", type=int, help="run time limit of the resumed turn of a factory job")
+    add_json_switch(r)
     c = sub.add_parser("cancel")
     c.add_argument("job")
-    sub.add_parser("list")
+    add_json_switch(c)
+    ls = sub.add_parser("list")
+    ls.add_argument("--active", action="store_true", help="(--json) every job that has not ended")
+    ls.add_argument("--tag", help="(--json) the jobs with this tag")
+    ls.add_argument("--limit", type=int, default=15, help="(--json) the newest N jobs")
+    add_json_switch(ls)
+    st = sub.add_parser("status", help="state of a job as JSON; changes nothing, feeds no heartbeat")
+    st.add_argument("job")
+    cl = sub.add_parser("cleanup", help="remove the folder of a finished job; prints JSON")
+    cl.add_argument("job")
+    ck = sub.add_parser("check", help="facts about this machine as JSON")
+    ck.add_argument("--codex-path")
     pp = sub.add_parser("prompt-path")
     pp.add_argument("--cwd", required=True)
     sub.add_parser("session-hint")
     a = p.parse_args()
+    if a.cmd in ALWAYS_JSON or flag(a, "json"):
+        return run_json(a)
     handlers = {"start": cmd_start, "wait": cmd_wait, "attach": cmd_wait, "reply": cmd_reply,
                 "cancel": cmd_cancel, "list": cmd_list, "prompt-path": cmd_prompt_path,
                 "session-hint": cmd_session_hint}
