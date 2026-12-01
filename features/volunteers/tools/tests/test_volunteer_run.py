@@ -1302,6 +1302,22 @@ class JobObjectTests(unittest.TestCase):
     """A detached child must survive its launcher even inside a Job that kills on close and forbids breakaway."""
 
     @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_wmi_never_gets_a_store_python(self):
+        # WmiPrvSE cannot start a Microsoft Store Python (Win32_Process.Create returns 8 / 2), so the WMI path
+        # must swap it for an installed one or fail with a clear reason.
+        store = r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.13_x\python.exe"
+        self.assertTrue(vr.is_store_python(store))
+        self.assertFalse(vr.is_store_python(r"C:\Program Files\Python313\python.exe"))
+        with mock.patch.object(sys, "executable", store):
+            chosen = vr.wmi_python()
+        self.assertFalse(vr.is_store_python(chosen), chosen)
+        self.assertTrue(Path(chosen).is_file())
+        with mock.patch.object(sys, "executable", store), mock.patch.dict(os.environ, {"PATH": ""}), \
+                mock.patch("winreg.OpenKey", side_effect=OSError):
+            with self.assertRaises(vr.Fail):
+                vr.wmi_python()
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
     def test_detached_child_outlives_a_non_breakaway_job(self):
         import ctypes
         from ctypes import wintypes

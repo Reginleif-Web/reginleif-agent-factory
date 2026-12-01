@@ -322,12 +322,48 @@ class Launched:
             time.sleep(0.2)
 
 
+def is_store_python(exe):
+    """A Microsoft Store Python is an app-execution alias under \\WindowsApps\\: only the user's own session can run it."""
+    return "\\windowsapps\\" in os.path.normcase(str(exe))
+
+
+def wmi_python():
+    """The interpreter a WMI-created process can run: sys.executable, or an installed (non-Store) Python.
+
+    WmiPrvSE cannot start a Store Python (Win32_Process.Create returns 8 for the alias and 2 for the package's own
+    python.exe), so with a Store interpreter the detached launch through WMI needs another installed Python.
+    """
+    if not is_store_python(sys.executable):
+        return sys.executable
+    import winreg
+    found = []
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, r"Software\Python\PythonCore") as core:
+                for i in range(winreg.QueryInfoKey(core)[0]):
+                    try:
+                        with winreg.OpenKey(core, winreg.EnumKey(core, i) + r"\InstallPath") as ip:
+                            found.append(Path(winreg.QueryValueEx(ip, "ExecutablePath")[0]))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    found += [Path(d) / "python.exe" for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    for exe in found:
+        if exe.is_file() and not is_store_python(exe):
+            return str(exe)
+    raise Fail("cannot start a detached process: breakaway from the Job object was refused, and WMI cannot start a "
+               "Microsoft Store Python; install Python from python.org")
+
+
 def spawn_via_wmi(cmd, log_path, env, cwd):
     """Start `cmd` outside the caller's Job object via Win32_Process.Create; return a handle with the pid.
 
     WMI creates the process in WmiPrvSE's context, so it has no inherited environment: a non-secret allowlist
     (plus VOLUNTEER_* and the caller's overrides) travels in a spec file read by the `_launch` subcommand.
     """
+    python = wmi_python()
+    cmd = [python if str(c) == sys.executable else c for c in cmd]
     source = env if env is not None else os.environ
     keep = {k: v for k, v in source.items() if k.upper() in LAUNCH_ENV_KEYS or k.startswith("VOLUNTEER_")}
     keep.update({k: v for k, v in (env or {}).items() if os.environ.get(k) != v})
@@ -335,7 +371,7 @@ def spawn_via_wmi(cmd, log_path, env, cwd):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump({"cmd": [str(c) for c in cmd], "log": str(log_path), "cwd": str(cwd) if cwd else None,
                    "env": keep}, f)
-    launch_cmd = [sys.executable, "-I", str(Path(__file__).resolve()), "_launch", spec_path]
+    launch_cmd = [python, "-I", str(Path(__file__).resolve()), "_launch", spec_path]
     ps1 = TOOLS_DIR / "volunteer-launch.ps1"
     run_env = dict(os.environ, VR_CMDLINE=subprocess.list2cmdline(launch_cmd), VR_CWD=str(cwd or TOOLS_DIR))
     try:
