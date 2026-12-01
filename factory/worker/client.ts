@@ -1,0 +1,156 @@
+// The worker's client of the API (api.md "Worker and artifact endpoints"; modules.md `F/worker/client.ts`). Built over the
+// route table's paths and the schemas of `contracts/`: the request bodies are parsed with the contract's own schemas before they
+// leave, so a drifted shape fails here and not at the server. The worker holds no database access; everything it leaves on
+// the server goes through this client with the worker token, which is read from the credential store for each call and is
+// never kept in a field, a log line or an error text.
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+
+import { StartInputSchema } from "../adapters/api.ts";
+import { ActivityError, CONTRACT_VERSION } from "../contracts/machine-activities.ts";
+import { artifactUploadRequestSchema } from "../contracts/schemas/index.ts";
+
+/** What the server knows about a run and the worker needs to carry it out. The worker decides none of it. */
+export const RunBriefSchema = StartInputSchema.pick({ role: true, agentId: true, prompt: true, model: true, rights: true, maxSeconds: true, extraNetworkHosts: true }).extend({
+	/** The server's run id: the key of the artifact routes. */
+	runId: z.string().min(1),
+	taskId: z.string().min(1),
+	provider: z.enum(["claude", "codex"]),
+	/** The task branch of this run's worktree. The server names it, so PrepareWorkspace and PublishArtifacts agree. */
+	branch: z.string().min(1),
+	/** Automated checks of the project's policy, by id. Commands are data of the server, never of the agent. */
+	checks: z
+		.array(z.object({ checkId: z.string().min(1), command: z.string().min(1), args: z.array(z.string()).default([]), timeoutSeconds: z.number().positive().optional() }))
+		.default([]),
+});
+export type RunBrief = z.output<typeof RunBriefSchema>;
+
+export interface RegisterInput {
+	readonly machineId: string;
+	readonly name: string;
+	readonly platform: string;
+	readonly capabilities: Readonly<Record<string, unknown>>;
+	readonly version: string;
+}
+
+export interface Registered {
+	readonly workerId: string;
+	readonly status: "online" | "outdated";
+	readonly contractRange: { readonly min: string; readonly max: string };
+}
+
+export interface ArtifactUpload {
+	readonly artifactType: "log" | "result" | "report" | "check_log" | "file";
+	readonly bytes: Buffer;
+	/** `sha256-<hex>` of the bytes. */
+	readonly checksum: string;
+	readonly clientUploadId: string;
+	readonly metadata: Readonly<Record<string, unknown>>;
+}
+
+export interface WorkerApi {
+	register(input: RegisterInput): Promise<Registered>;
+	/** Returns the server's clock, which the adapters' clock check compares with this machine's. */
+	heartbeat(workerId: string, runIds: readonly string[]): Promise<{ readonly serverTime: Date; readonly tokenExpiresAt: Date | null }>;
+	brief(executionId: string): Promise<RunBrief>;
+	/** Creates the pending artifact row (a repeat of `clientUploadId` returns the same row) and sends the bytes. Returns the artifact id. */
+	uploadArtifact(runId: string, upload: ArtifactUpload): Promise<string>;
+}
+
+export interface WorkerApiDeps {
+	readonly baseUrl: string;
+	readonly token: () => Promise<string>;
+	readonly fetch?: typeof fetch;
+}
+
+/** A refusal of the server that is not an outage (4xx): the request itself is wrong or not allowed. */
+export class WorkerApiRefused extends Error {
+	readonly status: number;
+	constructor(status: number, message: string) {
+		super(message);
+		this.name = "WorkerApiRefused";
+		this.status = status;
+	}
+}
+
+const NOT_AN_OUTAGE = new Set([400, 401, 403, 404, 409, 410, 422]);
+
+export function createWorkerApi(deps: WorkerApiDeps): WorkerApi {
+	const doFetch = deps.fetch ?? fetch;
+	const base = deps.baseUrl.replace(/\/+$/u, "");
+
+	/** One call. A network failure is `NetworkError`, an outage or an overloaded server `ApiUnavailable` (both retried); a refusal is `WorkerApiRefused`. */
+	const call = async (method: string, path: string, options: { body?: string | Uint8Array; contentType?: string; idempotent?: boolean; headers?: Record<string, string> } = {}): Promise<unknown> => {
+		const token = await deps.token();
+		const headers: Record<string, string> = { Authorization: `Bearer ${token}`, "X-Factory-Contract": String(CONTRACT_VERSION), ...options.headers };
+		if (options.contentType !== undefined) headers["Content-Type"] = options.contentType;
+		if (options.idempotent === true) headers["Idempotency-Key"] ??= randomUUID();
+		let response: Response;
+		try {
+			response = await doFetch(`${base}${path}`, { method, headers, body: options.body });
+		} catch (error) {
+			// The text of a transport error names the address, never the token (it is a header).
+			throw new ActivityError("NetworkError", `${method} ${path}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		if (response.status >= 200 && response.status < 300) {
+			const text = await response.text();
+			return text === "" ? null : (JSON.parse(text) as unknown);
+		}
+		const status = response.status;
+		await response.text().catch(() => "");
+		if (NOT_AN_OUTAGE.has(status)) throw new WorkerApiRefused(status, `${method} ${path} was refused with ${status}`);
+		throw new ActivityError("ApiUnavailable", `${method} ${path} answered ${status}`);
+	};
+
+	const asObject = (value: unknown, what: string): Record<string, unknown> => {
+		if (typeof value !== "object" || value === null || Array.isArray(value)) throw new ActivityError("ApiUnavailable", `${what}: the answer is not an object`);
+		return value as Record<string, unknown>;
+	};
+	const date = (value: unknown): Date | null => {
+		if (typeof value !== "string") return null;
+		const parsed = new Date(value);
+		return Number.isNaN(parsed.getTime()) ? null : parsed;
+	};
+
+	return {
+		async register(input) {
+			const answer = asObject(
+				await call("POST", "/workers/register", {
+					contentType: "application/json",
+					idempotent: true,
+					// One key per machine: a repeat of the registration is safe and returns the same row (api.md).
+					headers: { "Idempotency-Key": `register:${input.machineId}` },
+					body: JSON.stringify({ machine_id: input.machineId, name: input.name, platform: input.platform, capabilities: input.capabilities, version: input.version, contract_version: CONTRACT_VERSION }),
+				}),
+				"register",
+			);
+			const range = asObject(answer.contract_range, "register");
+			if (typeof answer.worker_id !== "string" || (answer.status !== "online" && answer.status !== "outdated")) throw new ActivityError("ApiUnavailable", "register: unexpected answer");
+			return { workerId: answer.worker_id, status: answer.status, contractRange: { min: String(range.min), max: String(range.max) } };
+		},
+		async heartbeat(workerId, runIds) {
+			const answer = asObject(await call("POST", `/workers/${encodeURIComponent(workerId)}/heartbeat`, { contentType: "application/json", idempotent: true, body: JSON.stringify({ run_ids: [...runIds] }) }), "heartbeat");
+			const serverTime = date(answer.server_time);
+			if (serverTime === null) throw new ActivityError("ApiUnavailable", "heartbeat: no server time in the answer");
+			return { serverTime, tokenExpiresAt: date(answer.token_expires_at) };
+		},
+		async brief(executionId) {
+			const parsed = RunBriefSchema.safeParse(await call("GET", `/runs/${encodeURIComponent(executionId)}/brief`));
+			if (!parsed.success) throw new ActivityError("ApiUnavailable", `brief of ${executionId}: ${parsed.error.issues.slice(0, 3).map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`);
+			return parsed.data;
+		},
+		async uploadArtifact(runId, upload) {
+			const request = artifactUploadRequestSchema.parse({ artifact_type: upload.artifactType, size: upload.bytes.length, checksum: upload.checksum, client_upload_id: upload.clientUploadId, metadata: upload.metadata });
+			const row = asObject(await call("POST", `/runs/${encodeURIComponent(runId)}/artifacts`, { contentType: "application/json", idempotent: true, body: JSON.stringify(request) }), "artifact");
+			if (typeof row.id !== "string") throw new ActivityError("ApiUnavailable", "artifact: no id in the answer");
+			await call("PUT", `/artifacts/${encodeURIComponent(row.id)}/content`, {
+				contentType: "application/octet-stream",
+				idempotent: true,
+				// Content-Length is the length of the body, which `fetch` sets itself.
+				headers: { "Idempotency-Key": `content:${upload.clientUploadId}` },
+				body: new Uint8Array(upload.bytes),
+			});
+			return row.id;
+		},
+	};
+}

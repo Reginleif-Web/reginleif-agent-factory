@@ -1,0 +1,119 @@
+// The executor on a Temporal test server: it serves `machine-<id>` and `machine-<id>-gpu`, registers the machine, maps its
+// failures to the failure types of the retry classes, and ends within 10 s of `executor.stop` without touching a running agent.
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { ActivityFailure, ApplicationFailure, WorkflowFailedError } from "@temporalio/client";
+import { Worker } from "@temporalio/worker";
+import type { TestWorkflowEnvironment } from "@temporalio/testing";
+
+import { writeFileAtomic } from "../deploy/owned-write.ts";
+import { CONTRACT_VERSION } from "../contracts/machine-activities.ts";
+import { createMachineActivities } from "../worker/activities/index.ts";
+import { runExecutor, type LogFields } from "../worker/executor.ts";
+import { temporalRuntime } from "../worker/machine.ts";
+import { briefOf, makeWorld, REPO_URL, type World } from "./worker-helpers.ts";
+import { eventuallyDead, isAlive, untilFile } from "./runner-wait.ts";
+import { startTimeSkipping, workflowsPathOf } from "./temporal/bench.ts";
+
+const V = CONTRACT_VERSION;
+const STOP_LIMIT_MS = 10_000; // modules.md "Executor start contract": the worker ends within 10 s of the stop file.
+
+let env: TestWorkflowEnvironment;
+let workflowWorker: Worker;
+let stopWorkflowWorker: () => void;
+let workflowWorkerDone: Promise<void>;
+let counter = 0;
+
+before(async () => {
+	env = await startTimeSkipping();
+	workflowWorker = await Worker.create({ connection: env.nativeConnection, taskQueue: "wf-test", workflowsPath: workflowsPathOf(new URL("./worker-test-workflow.ts", import.meta.url).href) });
+	workflowWorkerDone = workflowWorker.run();
+	stopWorkflowWorker = () => workflowWorker.shutdown();
+});
+
+after(async () => {
+	stopWorkflowWorker();
+	await workflowWorkerDone;
+	await env.teardown();
+});
+
+const call = (queue: string, name: string, input: unknown) => env.client.workflow.execute("callMachine", { taskQueue: "wf-test", workflowId: `call-${counter++}`, args: [queue, name, input] });
+
+const serve = (world: World, events: [string, LogFields | undefined][]) =>
+	runExecutor(
+		{ settings: world.settings, factoryRoot: world.factoryRoot, releaseDir: world.releaseDir, version: "test" },
+		{ ...world.ports(), runtime: temporalRuntime, connect: async () => ({ connection: env.nativeConnection, close: async () => undefined }), shutdownGraceMs: 300, log: (event, fields) => void events.push([event, fields]) },
+	);
+
+const failureOf = async (promise: Promise<unknown>): Promise<ApplicationFailure> => {
+	const error = await promise.then(() => null, (e: unknown) => e);
+	assert.ok(error instanceof WorkflowFailedError && error.cause instanceof ActivityFailure && error.cause.cause instanceof ApplicationFailure, String(error));
+	return error.cause.cause;
+};
+
+describe("the executor on Temporal", () => {
+	test("it registers, serves both queues, types its failures, and ends within 10 s of executor.stop", { timeout: 120_000 }, async (t) => {
+		const world = await makeWorld(t);
+		const events: [string, LogFields | undefined][] = [];
+		const serving = serve(world, events);
+		assert.deepEqual(await call("machine-m1", "ReconcileMachine", { contractVersion: V }), { registered: true });
+		assert.ok(world.api.registers.length >= 1, "the machine registered with the API before it polled");
+		// The gpu queue is served by its own worker with the one activity it has: phase 5 supplies the generators.
+		const gpu = await failureOf(call("machine-m1-gpu", "RunGpuJob", { contractVersion: V, jobKey: "j", executionId: "e" }));
+		assert.equal(gpu.type, "ValidationError");
+		assert.equal(gpu.nonRetryable, true);
+		const bad = await failureOf(call("machine-m1", "InspectWorkspace", { contractVersion: V }));
+		assert.equal(bad.type, "BadInput");
+		assert.equal(bad.nonRetryable, true);
+		// A call to the gpu activity on the plain queue is nobody's: only the catalog's queue serves it.
+		assert.deepEqual(events.filter(([event]) => event === "serving").map(([, fields]) => fields?.queues), [["machine-m1", "machine-m1-gpu"]]);
+
+		const startedAt = Date.now();
+		await writeFileAtomic(join(world.factoryRoot, "executor.stop"), "stop");
+		const result = await serving;
+		assert.equal(result.reason, "stop-file");
+		assert.ok(Date.now() - startedAt < STOP_LIMIT_MS, `ended in ${Date.now() - startedAt} ms`);
+	});
+
+	test("a stop in the middle of a monitored run leaves the agent running, and the next executor attaches to it", { timeout: 120_000 }, async (t) => {
+		const world = await makeWorld(t);
+		const id = "exec-stop";
+		const pidFile = join(world.root.path, "agent.pid");
+		const gate = join(world.root.path, "gate");
+		world.api.briefs.set(id, briefOf(id));
+		world.script(id, [{ pid: pidFile }, { waitFor: gate }, { out: "done\n" }]);
+		const direct = createMachineActivities(world.machine().deps);
+		const prepared = (await direct.PrepareWorkspace({ contractVersion: V, executionId: id, repo: REPO_URL, baseRef: "main" })) as { worktreePath: string };
+		await direct.StartAgentExecution({ contractVersion: V, executionId: id, worktreePath: prepared.worktreePath, role: "implement", agentId: "agent-1" });
+		const agentPid = Number(await untilFile(pidFile, (text) => text !== ""));
+		const marker = await world.machine().deps.open(id).folder.readMarker();
+		assert.ok(marker.kind === "ok");
+
+		const events: [string, LogFields | undefined][] = [];
+		const serving = serve(world, events);
+		const monitoring = env.client.workflow.start("callMachine", { taskQueue: "wf-test", workflowId: `monitor-${counter++}`, args: ["machine-m1", "MonitorExecution", { contractVersion: V, executionId: id, logOffset: 0 }] });
+		const handle = await monitoring;
+		// Wait until the monitor activity is running on the executor (state STARTED = 2 of the pending activity), then stop it.
+		for (let attempt = 0; ; attempt++) {
+			const pending = (await handle.describe()).raw.pendingActivities ?? [];
+			if (pending.some((activity) => Number(activity.state) === 2)) break;
+			assert.ok(attempt < 500, "the monitor never started");
+			await new Promise<void>((resolve) => setTimeout(resolve, 20));
+		}
+		const startedAt = Date.now();
+		await writeFileAtomic(join(world.factoryRoot, "executor.stop"), "stop");
+		await serving;
+		assert.ok(Date.now() - startedAt < STOP_LIMIT_MS, `ended in ${Date.now() - startedAt} ms`);
+		await handle.terminate("test").catch(() => undefined);
+		assert.ok(isAlive(agentPid) && isAlive(marker.value.pid), "the agent and its runner outlived the executor");
+
+		// The next executor finds the run alive and the monitor attaches; the agent then finishes once.
+		const next = createMachineActivities(world.machine().deps);
+		const monitor = next.MonitorExecution({ contractVersion: V, executionId: id, logOffset: 0 });
+		await writeFileAtomic(gate, "go");
+		assert.equal(((await monitor) as { state: string }).state, "exited");
+		assert.equal(world.launcher.launchesOf(id), 1);
+		assert.ok(await eventuallyDead(agentPid));
+	});
+});

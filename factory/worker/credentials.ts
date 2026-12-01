@@ -1,0 +1,77 @@
+// Secrets of the executor: the API token, the Temporal client certificate and key, the Git credentials (security.md,
+// "Secrets and rotation"). They live in the Windows credential store and are read by name when they are needed; they are
+// never put into the environment of any process, never written to a file of the worker, never logged. Everything that needs a
+// secret takes a `CredentialStore`, so a test hands it a memory store with canary values and then looks for them in every sink.
+import { execFile } from "node:child_process";
+
+export interface CredentialStore {
+	/** The secret named `name`, or null when there is none. Throws when the store cannot be read (never read as "none"). */
+	read(name: string): Promise<string | null>;
+}
+
+export interface WritableCredentialStore extends CredentialStore {
+	write(name: string, secret: string): Promise<void>;
+}
+
+/** Names of the secrets the executor itself uses. Git credentials are `git:<host>`. */
+export const CREDENTIAL_API_TOKEN = "worker-token";
+export const CREDENTIAL_CERTIFICATE = "worker-certificate";
+export const CREDENTIAL_KEY = "worker-key";
+export const gitCredentialName = (host: string): string => `git:${host.toLowerCase()}`;
+
+/** A credential holds at most 2560 bytes (CRED_MAX_CREDENTIAL_BLOB_SIZE); a certificate and an ECDSA key are far below it. */
+export const MAX_SECRET_BYTES = 2560;
+
+export function memoryCredentials(entries: Readonly<Record<string, string>> = {}): WritableCredentialStore {
+	const map = new Map(Object.entries(entries));
+	return {
+		read: async (name) => map.get(name) ?? null,
+		write: async (name, secret) => {
+			map.set(name, secret);
+		},
+	};
+}
+
+/** Runs the PowerShell program of the store: one action, the secret (base64) on stdin when it writes. */
+export type ScriptRunner = (args: readonly string[], stdin: string | null) => Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }>;
+
+export const powershellRunner = (scriptPath: string, powershell = "powershell.exe"): ScriptRunner => (args, stdin) =>
+	new Promise((resolve, reject) => {
+		const child = execFile(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath, ...args], { windowsHide: true, timeout: 30_000 }, (error, stdout, stderr) => {
+			if (error === null) return resolve({ code: 0, stdout, stderr });
+			const code = (error as NodeJS.ErrnoException & { code?: number | string }).code;
+			if (typeof code === "number") return resolve({ code, stdout, stderr });
+			reject(error);
+		});
+		child.stdin?.end(stdin ?? "");
+	});
+
+/** The Windows credential store: generic credentials `<prefix>/<name>` of the current user. */
+export function windowsCredentials(options: { readonly prefix: string; readonly run: ScriptRunner }): WritableCredentialStore {
+	const target = (name: string): string => {
+		if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(name)) throw new Error("a credential name is a plain name");
+		return `${options.prefix}/${name}`;
+	};
+	return {
+		read: async (name) => {
+			const result = await options.run(["read", target(name)], null);
+			if (result.code === 3) return null;
+			// The error text of the store may name the target, never the secret; stdout is not echoed.
+			if (result.code !== 0) throw new Error(`the credential store cannot be read (exit ${result.code}): ${result.stderr.trim().slice(0, 300)}`);
+			return Buffer.from(result.stdout.trim(), "base64").toString("utf8");
+		},
+		write: async (name, secret) => {
+			const bytes = Buffer.from(secret, "utf8");
+			if (bytes.length > MAX_SECRET_BYTES) throw new Error(`a credential holds at most ${MAX_SECRET_BYTES} bytes`);
+			const result = await options.run(["write", target(name)], bytes.toString("base64"));
+			if (result.code !== 0) throw new Error(`the credential store cannot be written (exit ${result.code}): ${result.stderr.trim().slice(0, 300)}`);
+		},
+	};
+}
+
+/** The text of an error with every secret value cut out, for the places where an error text is logged or returned. */
+export const redact = (text: string, secrets: readonly string[]): string => {
+	let out = text;
+	for (const secret of secrets) if (secret.length >= 4) out = out.split(secret).join("[redacted]");
+	return out;
+};
