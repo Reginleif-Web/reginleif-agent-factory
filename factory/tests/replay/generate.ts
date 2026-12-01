@@ -31,6 +31,7 @@ import { collected, died, limited, planned, questioned, reviewFail, reviewPass, 
 import { scriptPlannerRun } from "../fakes/planner.ts";
 import { startTimeSkipping } from "../temporal/bench.ts";
 import { controlBundle, sendUpdate } from "../temporal/task-stub.ts";
+import { MACHINE_WORKER_ID, insertMachineWorker } from "../fakes/machine-worker.ts";
 
 const OUT_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -41,7 +42,7 @@ const plannerProject = ids(3);
 const agent = ids(4);
 const reviewer = ids(5);
 const chief = ids(6);
-const MACHINE = "m1";
+const MACHINE = MACHINE_WORKER_ID;
 let counter = 100;
 const nextId = (): string => ids(counter++);
 
@@ -425,6 +426,7 @@ const savePath = async (spec: PathSpec): Promise<void> => {
 const main = async (): Promise<void> => {
 	const bench = await createDatabaseBench(import.meta.url);
 	migratorClient = connectBench(bench.migratorUrl);
+	await insertMachineWorker(migratorClient);
 	controlClient = connectBench(bench.controlUrl);
 	try {
 		await migrate({ url: bench.migratorUrl });

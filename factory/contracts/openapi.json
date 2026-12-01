@@ -19023,12 +19023,12 @@
                   "$schema": "https://json-schema.org/draft/2020-12/schema",
                   "type": "object",
                   "properties": {
-                    "runId": {
+                    "run_id": {
                       "type": "string",
                       "format": "uuid",
                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                     },
-                    "taskId": {
+                    "task_id": {
                       "type": "string",
                       "format": "uuid",
                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -19042,7 +19042,7 @@
                         "plan"
                       ]
                     },
-                    "agentId": {
+                    "agent_id": {
                       "type": "string",
                       "format": "uuid",
                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -19103,11 +19103,11 @@
                         "additionalProperties": false
                       }
                     },
-                    "maxSeconds": {
+                    "max_seconds": {
                       "type": "number",
                       "exclusiveMinimum": 0
                     },
-                    "extraNetworkHosts": {
+                    "extra_network_hosts": {
                       "type": "array",
                       "items": {
                         "type": "string",
@@ -19119,7 +19119,7 @@
                       "items": {
                         "type": "object",
                         "properties": {
-                          "checkId": {
+                          "check_id": {
                             "type": "string",
                             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
                           },
@@ -19133,13 +19133,13 @@
                               "type": "string"
                             }
                           },
-                          "timeoutSeconds": {
+                          "timeout_seconds": {
                             "type": "number",
                             "exclusiveMinimum": 0
                           }
                         },
                         "required": [
-                          "checkId",
+                          "check_id",
                           "command",
                           "args"
                         ],
@@ -19148,17 +19148,17 @@
                     }
                   },
                   "required": [
-                    "runId",
-                    "taskId",
+                    "run_id",
+                    "task_id",
                     "role",
-                    "agentId",
+                    "agent_id",
                     "provider",
                     "branch",
                     "prompt",
                     "model",
                     "rights",
-                    "maxSeconds",
-                    "extraNetworkHosts",
+                    "max_seconds",
+                    "extra_network_hosts",
                     "checks"
                   ],
                   "additionalProperties": false

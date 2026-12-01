@@ -11,6 +11,10 @@ import { Worker } from "@temporalio/worker";
 import type { TestWorkflowEnvironment } from "@temporalio/testing";
 import type { WorkflowHandle } from "@temporalio/client";
 import { allTimeoutKeys } from "../control/activity-catalog.ts";
+import { AnswerBlock } from "../control/activities/answer-block.ts";
+import { createBlockAnswerLoop } from "../control/block-answer-loop.ts";
+import { DANGEROUS_OPERATIONS } from "../rights/chief-engineer.ts";
+import { FakeEngineerAdapter } from "./fake-engineer-adapter.ts";
 import { createControlActivities, type ControlActivities } from "../control/activities/index.ts";
 import { CONTROL_QUEUE, taskWorkflowId } from "../control/workflow-client.ts";
 import { migrate } from "../db/migrate.ts";
@@ -28,6 +32,7 @@ import { scriptPlannerRun } from "./fakes/planner.ts";
 import { CHIEF_ENGINEER_AGENT_KEY } from "../control/activities/run-outcomes.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
 import { controlBundle, sendUpdate } from "./temporal/task-stub.ts";
+import { MACHINE_WORKER_ID, insertMachineWorker } from "./fakes/machine-worker.ts";
 
 const benchPromise = createDatabaseBench(import.meta.url);
 let bench: Awaited<typeof benchPromise>;
@@ -47,7 +52,7 @@ const sameProvider = ids(4);
 /** Other providers with the reviewer role: the pick is the lowest id, so the first one. */
 const reviewerB = ids(5);
 const reviewerC = ids(6);
-const MACHINE = "m1";
+const MACHINE = MACHINE_WORKER_ID;
 let counter = 100;
 const nextId = (): string => ids(counter++);
 
@@ -215,6 +220,7 @@ before(async () => {
 	bench = await benchPromise;
 	await migrate({ url: bench.migratorUrl });
 	migratorClient = connectBench(bench.migratorUrl);
+	await insertMachineWorker(migratorClient);
 	migratorRepo = createRepo(drizzle(migratorClient));
 	controlClient = connectBench(bench.controlUrl);
 	controlRepo = createRepo(drizzle(controlClient));
@@ -288,7 +294,10 @@ describe("review-provider: the reviewer is another provider (D20)", () => {
 		const started = (await events(h.taskId)).find((e) => e.event_type === "review_started");
 		assert.ok(started, "review_started was written");
 		assert.equal(started.payload.agentId, reviewerB, "the same-provider agent was skipped, the lowest id of another provider chosen");
-		const runs = await migratorClient`SELECT role, agent_id FROM task_runs WHERE task_id = ${h.taskId}`;
+		const runs = await migratorClient`SELECT role, agent_id, worker_id FROM task_runs WHERE task_id = ${h.taskId}`;
+		// The run row holds the machine the workflow gave the run to, whatever the role: the brief and the artifact routes read it, not the events.
+		assert.deepEqual([...new Set(runs.map((r) => r.role))].sort(), ["implementer", "planner", "reviewer"]);
+		assert.ok(runs.every((r) => r.worker_id === MACHINE), `every run row names the machine: ${JSON.stringify(runs.map((r) => [r.role, r.worker_id]))}`);
 		const implementer = runs.filter((r) => r.role === "implementer");
 		assert.ok(implementer.length > 0 && implementer.every((r) => r.agent_id === agent), "the implementer runs belong to the routed agent");
 		const reviewer = runs.filter((r) => r.role === "reviewer");
@@ -318,6 +327,89 @@ describe("review-provider: the reviewer is another provider (D20)", () => {
 		}
 		const started = (await events(h.taskId)).find((e) => e.event_type === "review_started");
 		assert.equal(started?.payload.agentId, reviewerC);
+	});
+});
+
+describe("run rows name the machine from the moment of the assignment", () => {
+	test("the implementer's row holds the machine while the run has not started yet, which is when the machine reads its brief", async () => {
+		await limits({});
+		const h = await harness();
+		approvedRun(h);
+		const hold = gate();
+		h.gates.set("StartAgentExecution", hold);
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			let row: { role: string; worker_id: string | null; status: string } | undefined;
+			for (let round = 0; round < 4000 && row === undefined; round += 1) {
+				const state = await handle.query(stateQuery);
+				if (state.executionId !== null && state.status === "ASSIGNED") row = (await migratorClient<{ role: string; worker_id: string | null; status: string }[]>`SELECT role, worker_id, status FROM task_runs WHERE execution_id = ${state.executionId}`)[0];
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			}
+			try {
+				assert.ok(row, "the row of the assigned run exists before the machine starts it");
+				assert.deepEqual([row.role, row.worker_id, row.status], ["implementer", MACHINE, "starting"]);
+			} finally {
+				hold.open();
+			}
+			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+		});
+	});
+});
+
+describe("the chief engineer answers the block of a running workflow", () => {
+	// The Control Worker's loop (control/block-answer-loop.ts) asks the real AnswerBlock, the fake adapter stands in for the model, and the
+	// engineer's `resolve_block` goes into the workflow as an Update, the way the outbox relay delivers it (its own tests cover the relay).
+	const engineerLoop = (taskId: string, adapter: FakeEngineerAdapter) => {
+		const db = drizzle(controlClient);
+		const wiring = { adapter, model: "fake-model", maxSeconds: 60, scratchDir: (id: string) => `scratch/${id}` };
+		// Only this test's task: the tasks the other tests of this file left BLOCKED are not the engineer's business here.
+		const repo = { tasks: { blockedForEngineer: async (after: string | null, limit: number) => (await controlRepo.tasks.blockedForEngineer(after, limit)).filter((task) => task.id === taskId) } };
+		return createBlockAnswerLoop({ repo, answer: (input) => AnswerBlock(controlRepo, db, wiring, input, new Date()), log: () => undefined });
+	};
+
+	test("a blocked task gets the engineer's answer from the loop and continues; asking again changes nothing", async () => {
+		await limits({ infraMax: 1 });
+		const h = await harness();
+		approvedRun(h);
+		h.fakes.StartAgentExecution.script({ outcome: { kind: "fail", error: "HeartbeatTimeout" } });
+		const adapter = new FakeEngineerAdapter();
+		const loop = engineerLoop(h.taskId, adapter);
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			await until(handle, "execution block", blocked("execution"));
+			adapter.say({ choice: "retry", reason: "the fault was a lost link" });
+			const answered = (await loop.pressOnce()).asked[0]?.result;
+			assert.ok(answered?.outcome === "answered" && !answered.ownerCalled, JSON.stringify(answered));
+			assert.deepEqual((await loop.pressOnce()).asked[0]?.result, { outcome: "none", reason: "in_flight" }, "one block, one answer");
+			assert.equal(adapter.starts.length, 1);
+			const applied = await sendUpdate(handle as never, "resolve_block", answered.decisionId);
+			assert.deepEqual({ outcome: applied.outcome, status: applied.status }, { outcome: "applied", status: "ASSIGNED" });
+			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+		});
+		assert.deepEqual((await blockRow(h.taskId)).block_kind, null);
+		const [ledger] = await migratorClient`SELECT count(*)::int AS n FROM block_answers WHERE task_id = ${h.taskId}`;
+		assert.equal(ledger!.n, 1);
+	});
+
+	test("a dangerous operation goes to the owner whatever the engineer said: the block stays BLOCKED with the owner as its handler and is not asked again", async () => {
+		await limits({ infraMax: 1 });
+		const h = await harness();
+		approvedRun(h);
+		h.fakes.StartAgentExecution.script({ outcome: { kind: "fail", error: "HeartbeatTimeout" } });
+		const adapter = new FakeEngineerAdapter();
+		const loop = engineerLoop(h.taskId, adapter);
+		const entry = DANGEROUS_OPERATIONS.find((item) => item.dangerous && item.actions.length > 0)!;
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			await until(handle, "execution block", blocked("execution"));
+			adapter.say({ choice: "retry", reason: "go on", operation: { action: entry.actions[0], target: "main" } });
+			const answered = (await loop.pressOnce()).asked[0]?.result;
+			assert.ok(answered?.outcome === "answered" && answered.ownerCalled && answered.stepKind === "code", JSON.stringify(answered));
+			const called = await sendUpdate(handle as never, "resolve_block", answered.decisionId);
+			assert.deepEqual({ outcome: called.outcome, status: called.status }, { outcome: "applied", status: "BLOCKED" });
+			assert.deepEqual(await blockRow(h.taskId), { status: "BLOCKED", resume_to: null, block_kind: "execution", block_handler: "owner" });
+			assert.deepEqual((await loop.pressOnce()).asked, [], "a block the owner handles is no longer the engineer's");
+		});
 	});
 });
 

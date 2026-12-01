@@ -32,6 +32,7 @@ import { scriptPlannerRun } from "./fakes/planner.ts";
 import { stableId } from "../workflows/stable-id.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
 import { controlBundle, sendUpdate } from "./temporal/task-stub.ts";
+import { MACHINE_WORKER_ID, insertMachineWorker } from "./fakes/machine-worker.ts";
 
 const benchPromise = createDatabaseBench(import.meta.url);
 let bench: Awaited<typeof benchPromise>;
@@ -49,7 +50,7 @@ const project = ids(2);
 const agent = ids(3);
 // The reviewer is another agent of another provider: the database refuses a review by the implementer's own provider (D20).
 const reviewerAgent = ids(4);
-const MACHINE = "m1";
+const MACHINE = MACHINE_WORKER_ID;
 let counter = 100;
 const nextId = (): string => ids(counter++);
 
@@ -301,6 +302,7 @@ before(async () => {
 	bench = await benchPromise;
 	await migrate({ url: bench.migratorUrl });
 	migratorClient = connectBench(bench.migratorUrl);
+	await insertMachineWorker(migratorClient);
 	migratorRepo = createRepo(drizzle(migratorClient));
 	controlClient = connectBench(bench.controlUrl);
 	controlRepo = createRepo(drizzle(controlClient));

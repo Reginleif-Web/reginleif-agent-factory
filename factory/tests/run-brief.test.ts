@@ -9,7 +9,7 @@ import { routes } from '../contracts/routes.ts';
 import { runBriefSchema } from '../contracts/schemas/run-brief.ts';
 import { migrate } from '../db/migrate.ts';
 import { createRepo, type Repo } from '../db/repo/index.ts';
-import { RunBriefSchema } from '../worker/client.ts';
+import { readRunBrief } from '../worker/client.ts';
 import { connectBench, databaseBench, jsonb } from './database-bench.ts';
 
 // `GET /runs/{execution_id}/brief` (api.md "Worker and artifact endpoints"): the assigned machine reads it, nobody else; every
@@ -40,9 +40,10 @@ async function assign(executionId: string, type: 'lifecycle_agent_assigned' | 'l
   await sql`INSERT INTO task_events(id,task_id,event_type,actor_type,payload,dedupe_key) VALUES (${randomUUID()},${ids.task},${type},'workflow',${jsonb({ executionId, agentId: ids.agent, machineId, ...(role ? { role } : {}) })}::text::jsonb,${`key-${executionId}`})`;
 }
 
+// A side run as the workflow leaves it: the row names the machine (RecordRun), the event names the role the row cannot (review or settle).
 async function sideRun(role: 'plan' | 'review' | 'settle', machineId = ids.machineA) {
   const executionId = randomUUID();
-  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,execution_id,status) VALUES (${randomUUID()},${ids.task},${role === 'plan' ? 'planner' : 'reviewer'},${ids.agent},${executionId},'starting')`;
+  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status) VALUES (${randomUUID()},${ids.task},${role === 'plan' ? 'planner' : 'reviewer'},${ids.agent},${machineId},${executionId},'starting')`;
   await assign(executionId, 'lifecycle_side_run_started', machineId, role);
   return executionId;
 }
@@ -69,7 +70,7 @@ before(async () => {
   await sql`INSERT INTO agents (id, name, provider, configuration) VALUES (${ids.agent}, 'brief agent', 'claude', ${jsonb({ model: 'model-from-record', gateBlocked: false })}::text::jsonb)`;
   await sql`INSERT INTO tasks(id,project_id,status,origin_type,depth,workflow_id,title,description,current_revision) VALUES (${ids.task},${ids.project},'ASSIGNED','owner',0,${'task-' + ids.task},'Add the thing','Plain description',1)`;
   await sql`INSERT INTO task_revisions(id,task_id,revision_number,requirements,acceptance_criteria,constraints,change_reason) VALUES (${randomUUID()},${ids.task},1,'Do the thing in the module.',${jsonb(['it works', 'it is tested'])}::text::jsonb,${jsonb({ platform: 'linux' })}::text::jsonb,'first')`;
-  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,execution_id,status,attempt_number) VALUES (${ids.run},${ids.task},'implementer',${ids.agent},${ids.execution},'starting',1)`;
+  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status,attempt_number) VALUES (${ids.run},${ids.task},'implementer',${ids.agent},${ids.machineA},${ids.execution},'starting',1)`;
   await assign(ids.execution, 'lifecycle_agent_assigned', ids.machineA);
   await token('machineA', 'worker', { worker: ids.machineA });
   await token('machineB', 'worker', { worker: ids.machineB });
@@ -93,19 +94,23 @@ test('the assigned machine reads the brief, and the worker client accepts it as 
   assert.equal(answer.status, 200, answer.text);
   const body = answer.json;
   runBriefSchema.parse(body);
-  assert.deepEqual(RunBriefSchema.parse(body), body, 'the worker client reads the same shape it was sent');
-  assert.equal(body.runId, ids.run);
-  assert.equal(body.taskId, ids.task);
+  // The wire is snake_case like every other worker route: no camelCase key is left on it.
+  assert.deepEqual(Object.keys(body).filter(key => /[A-Z]/.test(key)), []);
+  assert.deepEqual(Object.keys(body.checks[0]).filter(key => /[A-Z]/.test(key)), []);
+  const read = readRunBrief(body);
+  assert.deepEqual([read.runId, read.taskId, read.agentId, read.maxSeconds, read.extraNetworkHosts, read.checks], [body.run_id, body.task_id, body.agent_id, body.max_seconds, body.extra_network_hosts, [{ checkId: 'unit', command: 'npm', args: ['test'], timeoutSeconds: 900 }]], 'the worker client reads the snake_case wire into its own type');
+  assert.equal(body.run_id, ids.run);
+  assert.equal(body.task_id, ids.task);
   assert.equal(body.role, 'implement');
-  assert.equal(body.agentId, ids.agent);
+  assert.equal(body.agent_id, ids.agent);
   assert.equal(body.provider, 'claude');
   assert.equal(body.model, 'model-from-record');
   assert.equal(body.branch, `task/${ids.task}`);
-  assert.equal(body.maxSeconds, 600);
-  assert.deepEqual(body.checks, [{ checkId: 'unit', command: 'npm', args: ['test'], timeoutSeconds: 900 }]);
+  assert.equal(body.max_seconds, 600);
+  assert.deepEqual(body.checks, [{ check_id: 'unit', command: 'npm', args: ['test'], timeout_seconds: 900 }]);
   for (const text of ['Task: Add the thing', 'Plain description', 'Do the thing in the module.', '- it works', '- it is tested', '"platform": "linux"']) assert.ok(body.prompt.includes(text), text);
   assert.deepEqual(body.rights.map((right: { action: string }) => right.action).sort(), ['network', 'tool']);
-  assert.deepEqual(body.extraNetworkHosts, ['docs.example.org']);
+  assert.deepEqual(body.extra_network_hosts, ['docs.example.org']);
   assert.ok(body.rights.some((right: { target: string; conditions: unknown }) => right.target === 'Bash' && JSON.stringify(right.conditions) === JSON.stringify(standing.conditions)));
   const route = routes.find(entry => entry.method === 'GET' && entry.path === '/runs/{execution_id}/brief');
   assert.ok(route);
@@ -127,14 +132,31 @@ test('another machine, an agent token, the owner and no token are refused; the c
   assert.equal((await brief('machineA', ids.execution, '99')).status, 426);
 });
 
-test('a run recorded for no machine is nobody\'s, and a worker named on the run row must agree', async () => {
+test('the run row names the machine: a run recorded for no machine is nobody\'s, and the workflow\'s event must agree with the row', async () => {
+  // No worker on the row: nobody's, whatever the events say.
   const unassigned = randomUUID();
   await sql`INSERT INTO task_runs(id,task_id,role,agent_id,execution_id,status) VALUES (${randomUUID()},${ids.task},'reviewer',${ids.agent},${unassigned},'starting')`;
+  await assign(unassigned, 'lifecycle_side_run_started', ids.machineA, 'review');
   assert.equal((await brief('machineA', unassigned)).status, 403);
-  const conflicting = await sideRun('review');
-  await sql`UPDATE task_runs SET worker_id = ${ids.machineB} WHERE execution_id = ${conflicting}`;
-  assert.equal((await brief('machineA', conflicting)).status, 403);
-  assert.equal((await brief('machineB', conflicting)).status, 403, 'the events name machine A, so machine B is not the holder either');
+  // The row alone is enough for the implementer's run: the brief does not need the event.
+  const rowOnly = randomUUID();
+  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status,attempt_number) VALUES (${randomUUID()},${ids.task},'implementer',${ids.agent},${ids.machineB},${rowOnly},'starting',2)`;
+  assert.equal((await brief('machineB', rowOnly)).status, 200);
+  assert.equal((await brief('machineB', rowOnly)).json.role, 'implement');
+  assert.equal((await brief('machineA', rowOnly)).status, 403, 'the row holds machine B, so machine A is not the holder');
+  // The event names another machine than the row: the records disagree, nobody gets the brief.
+  const conflicting = await sideRun('review', ids.machineB);
+  await sql`UPDATE task_runs SET worker_id = ${ids.machineA} WHERE execution_id = ${conflicting}`;
+  assert.deepEqual([(await brief('machineA', conflicting)).status, (await brief('machineB', conflicting)).status], [403, 403]);
+  // The event names a role the row cannot have (an implementer's row, a review role): the records disagree.
+  const wrongRole = randomUUID();
+  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status,attempt_number) VALUES (${randomUUID()},${ids.task},'implementer',${ids.agent},${ids.machineA},${wrongRole},'starting',3)`;
+  await assign(wrongRole, 'lifecycle_side_run_started', ids.machineA, 'review');
+  assert.equal((await brief('machineA', wrongRole)).status, 403);
+  // A reviewer row says neither review nor settle: with no event the role is unknown and no brief is given.
+  const noEvent = randomUUID();
+  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status) VALUES (${randomUUID()},${ids.task},'reviewer',${ids.agent},${ids.machineA},${noEvent},'starting')`;
+  assert.equal((await brief('machineA', noEvent)).status, 403);
 });
 
 test('the role and the branch come from the records of the run', async () => {
@@ -162,8 +184,8 @@ test('every field follows its record: model, time limit, checks, text, scope of 
   const after = (await brief('machineA')).json;
   assert.notEqual(before.model, after.model);
   assert.equal(after.model, 'another-model');
-  assert.equal(after.maxSeconds, 1200);
-  assert.deepEqual(after.checks, [{ checkId: 'lint', command: 'npm', args: ['run', 'lint'] }]);
+  assert.equal(after.max_seconds, 1200);
+  assert.deepEqual(after.checks, [{ check_id: 'lint', command: 'npm', args: ['run', 'lint'] }]);
   assert.ok(after.prompt.includes('Do the second thing.') && !after.prompt.includes('Do the thing in the module.'));
   assert.ok(!after.prompt.includes('Acceptance criteria'), 'an empty list is left out');
   const targets = after.rights.map((right: { target: string }) => right.target);
@@ -179,7 +201,7 @@ test('a suspended agent holds no right', async () => {
   await sql`INSERT INTO agents (id, name, provider, configuration) VALUES (${other}, 'suspended agent', 'codex', ${jsonb({ model: 'm' })}::text::jsonb)`;
   await sql`INSERT INTO tasks(id,project_id,status,origin_type,depth,workflow_id,title,current_revision) VALUES (${task},${ids.project},'ASSIGNED','owner',0,${'task-' + task},'Other task',1)`;
   await sql`INSERT INTO task_revisions(id,task_id,revision_number,requirements,acceptance_criteria,constraints,change_reason) VALUES (${randomUUID()},${task},1,'Text.','[]'::jsonb,'{}'::jsonb,'first')`;
-  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,execution_id,status,attempt_number) VALUES (${randomUUID()},${task},'implementer',${other},${execution},'starting',1)`;
+  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status,attempt_number) VALUES (${randomUUID()},${task},'implementer',${other},${ids.machineA},${execution},'starting',1)`;
   await sql`INSERT INTO task_events(id,task_id,event_type,actor_type,payload,dedupe_key) VALUES (${randomUUID()},${task},'lifecycle_agent_assigned','workflow',${jsonb({ executionId: execution, agentId: other, machineId: ids.machineA })}::text::jsonb,'k')`;
   const live = await brief('machineA', execution);
   assert.equal(live.status, 200, live.text);
@@ -189,7 +211,7 @@ test('a suspended agent holds no right', async () => {
   const suspended = await brief('machineA', execution);
   assert.equal(suspended.status, 200, suspended.text);
   assert.deepEqual(suspended.json.rights, []);
-  assert.deepEqual(suspended.json.extraNetworkHosts, []);
+  assert.deepEqual(suspended.json.extra_network_hosts, []);
 });
 
 test('what the run cannot start without is 409 brief_incomplete, never a default', async () => {

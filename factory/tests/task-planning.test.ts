@@ -32,6 +32,7 @@ import { scriptPlannerRun } from "./fakes/planner.ts";
 import { collected, died, planned, reviewPass } from "./fakes/outcomes.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
 import { controlBundle } from "./temporal/task-stub.ts";
+import { MACHINE_WORKER_ID, insertMachineWorker } from "./fakes/machine-worker.ts";
 
 const benchPromise = createDatabaseBench(import.meta.url);
 let bench: Awaited<typeof benchPromise>;
@@ -48,7 +49,7 @@ const agent = ids(3);
 const reviewer = ids(4);
 const chief = ids(5);
 const engineerWorker = randomUUID();
-const MACHINE = "m1";
+const MACHINE = MACHINE_WORKER_ID;
 let counter = 100;
 const nextId = (): string => ids(counter++);
 
@@ -218,6 +219,7 @@ before(async () => {
 	bench = await benchPromise;
 	await migrate({ url: bench.migratorUrl });
 	migratorClient = connectBench(bench.migratorUrl);
+	await insertMachineWorker(migratorClient);
 	migratorRepo = createRepo(drizzle(migratorClient));
 	controlClient = connectBench(bench.controlUrl);
 	controlRepo = createRepo(drizzle(controlClient));

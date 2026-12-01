@@ -8,15 +8,20 @@ import { taskRuns } from "../../db/schema/runs.ts";
 // reads the implementers from these rows, so a run the workflow starts is recorded when its execution id is committed, and a
 // publish that failed after ACCEPTED is recorded as a failed run (not only as an event). Idempotent: the key is the execution
 // id, a retry of the activity (or a replayed step) inserts nothing. A second call for a known execution id only moves its
-// status (and the error fields), so the run row ends where the run ended (finished, died, unclear). The worker row is not
-// known to the workflow (it holds the machine id, the row holds the worker uuid), so it stays null. A reviewer run has no
-// attempt number (the column is nullable and the unique key over (task, attempt) lets several NULLs through).
+// status (and the error fields), so the run row ends where the run ended (finished, died, unclear). The machine the workflow gave
+// the run to is the `workers` row id the routing chose (SelectAgent, `chosen.workerId`); the call that assigns the run names it
+// (`workerId`) and the row keeps it from then on (api.md `GET /runs/{execution_id}/brief` and the worker's artifact routes read
+// the row, not the events). The assignment is written once: a later call for the same execution fills it only while it is still
+// null and never moves a run to another machine. A reviewer run has no attempt number (the column is nullable and the unique key
+// over (task, attempt) lets several NULLs through).
 
 export interface RecordRunInput {
 	readonly taskId: string;
 	readonly executionId: string;
 	readonly role: "planner" | "implementer" | "tester" | "reviewer" | "chief_engineer";
 	readonly agentId: string | null;
+	/** The `workers` row of the machine the run is assigned to; absent for a run no machine carries (the chief engineer's). */
+	readonly workerId?: string | null;
 	readonly attemptNumber: number | null;
 	/**
 	 * Named only by a run on a standing task (the chief engineer's): the database checks a proposed row before it looks for the
@@ -55,6 +60,7 @@ export const RecordRun = async (db: PostgresJsDatabase<any>, input: RecordRunInp
 		role: input.role,
 		...(input.participant === undefined ? {} : { participant: input.participant }),
 		agentId: input.agentId,
+		workerId: input.workerId ?? null,
 		attemptNumber: input.attemptNumber,
 		status: input.status,
 		errorCode: input.errorCode ?? null,
@@ -63,6 +69,7 @@ export const RecordRun = async (db: PostgresJsDatabase<any>, input: RecordRunInp
 	if (rows.length === 0) {
 		await db.update(taskRuns).set({
 			status: input.status, errorCode: input.errorCode ?? null, errorMessage: input.errorMessage ?? null,
+			workerId: sql`coalesce(${taskRuns.workerId}, ${input.workerId ?? null}::uuid)`,
 			updatedAt: sql`now()`, rowVersion: sql`${taskRuns.rowVersion} + 1`,
 		}).where(eq(taskRuns.executionId, input.executionId));
 	}

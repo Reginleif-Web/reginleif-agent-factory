@@ -126,9 +126,10 @@ ignore one whose `gateResetAt` is past. The block `usage_limit` is therefore dec
 chief engineer's retry finds it free after the reset. The owner is not notified by the gate; the notice rule of `usage_limit`
 (only when no enabled agent of any provider can run) is unchanged.
 
-Every run is recorded by `RecordRun` (by execution id, so a replay writes it once) with its status and error code; a
-review or settling run is recorded with the row role `reviewer` and no attempt number (the machine role `review` or
-`settle` tells the two apart). `RecordReview` writes the review row, the finding
+Every run is recorded by `RecordRun` (by execution id, so a replay writes it once) with its status and error code and,
+from the call that assigns it, the machine (`task_runs.worker_id`, the `workers` row the routing chose; written once, never
+moved); a review or settling run is recorded with the row role `reviewer` and no attempt number (the machine role `review`
+or `settle`, kept in the `side_run_started` event, tells the two apart). `RecordReview` writes the review row, the finding
 answers and the settling outcomes. `ChooseBlockHandler` decides the owner notice of a block (owner-handled kinds raise one
 `task_blocked` notice; chief-engineer kinds raise none). It is the only source of a block's handler in the workflow (the default handler in
 `blockTask` serves only the pure matrix tests), and it reads from data whether the chief engineer is available: the agent

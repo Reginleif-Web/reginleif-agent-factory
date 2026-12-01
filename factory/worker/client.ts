@@ -9,6 +9,7 @@ import { z } from "zod";
 import { StartInputSchema } from "../adapters/api.ts";
 import { ActivityError, CONTRACT_VERSION } from "../contracts/machine-activities.ts";
 import { artifactUploadRequestSchema } from "../contracts/schemas/index.ts";
+import { runBriefSchema } from "../contracts/schemas/run-brief.ts";
 
 /** What the server knows about a run and the worker needs to carry it out. The worker decides none of it. */
 export const RunBriefSchema = StartInputSchema.pick({ role: true, agentId: true, prompt: true, model: true, rights: true, maxSeconds: true, extraNetworkHosts: true }).extend({
@@ -24,6 +25,20 @@ export const RunBriefSchema = StartInputSchema.pick({ role: true, agentId: true,
 		.default([]),
 });
 export type RunBrief = z.output<typeof RunBriefSchema>;
+
+/**
+ * The wire of `GET /runs/{execution_id}/brief` is snake_case like every other worker route (contracts/schemas/run-brief.ts, the one
+ * schema the server answers with); the worker works with its own camelCase `RunBrief`. The wire is checked against the contract
+ * first, so a drifted key is named as the contract's, then read into the worker's type.
+ */
+export const readRunBrief = (wire: unknown): RunBrief => {
+	const brief = runBriefSchema.parse(wire);
+	return RunBriefSchema.parse({
+		runId: brief.run_id, taskId: brief.task_id, role: brief.role, agentId: brief.agent_id, provider: brief.provider, branch: brief.branch,
+		prompt: brief.prompt, model: brief.model, rights: brief.rights, maxSeconds: brief.max_seconds, extraNetworkHosts: brief.extra_network_hosts,
+		checks: brief.checks.map((check) => ({ checkId: check.check_id, command: check.command, args: check.args, ...(check.timeout_seconds === undefined ? {} : { timeoutSeconds: check.timeout_seconds }) })),
+	});
+};
 
 export interface RegisterInput {
 	readonly machineId: string;
@@ -135,9 +150,13 @@ export function createWorkerApi(deps: WorkerApiDeps): WorkerApi {
 			return { serverTime, tokenExpiresAt: date(answer.token_expires_at) };
 		},
 		async brief(executionId) {
-			const parsed = RunBriefSchema.safeParse(await call("GET", `/runs/${encodeURIComponent(executionId)}/brief`));
-			if (!parsed.success) throw new ActivityError("ApiUnavailable", `brief of ${executionId}: ${parsed.error.issues.slice(0, 3).map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`);
-			return parsed.data;
+			const answer = await call("GET", `/runs/${encodeURIComponent(executionId)}/brief`);
+			try {
+				return readRunBrief(answer);
+			} catch (error) {
+				if (!(error instanceof z.ZodError)) throw error;
+				throw new ActivityError("ApiUnavailable", `brief of ${executionId}: ${error.issues.slice(0, 3).map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`);
+			}
 		},
 		async uploadArtifact(runId, upload) {
 			const request = artifactUploadRequestSchema.parse({ artifact_type: upload.artifactType, size: upload.bytes.length, checksum: upload.checksum, client_upload_id: upload.clientUploadId, metadata: upload.metadata });

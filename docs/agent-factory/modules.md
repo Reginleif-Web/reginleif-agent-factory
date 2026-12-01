@@ -173,6 +173,7 @@ the registry exists.
 | `F/workflows/machine-liveness.ts` | MachineLivenessWorkflow, a Schedule; marks machines offline | contracts |
 | `F/control/activities/` | PrepareTask, ResolveDependencies, SelectAgent, ReadDecision, RecordDecisionOutcome, PersistTaskEvent, NotifyUser, CreateChildTasks, RequestReview, LoadSettings. All are local activities (D28) | repo |
 | `F/control/outbox-relay.ts` | Loop in the Control Worker: lease (one row per task at a time, in order), start or update the workflow, mark sent, close `sent` rows to `done` once PostgreSQL shows the effect, fail a row after `relay.maxAttempts` with one notice; press once (`relay-press-once`) | repo |
+| `F/control/block-answer-loop.ts` | Loop in the Control Worker over the BLOCKED tasks whose handler is the chief engineer: calls the local activity `AnswerBlock` for each, round after round, in id order with a cursor so no task is starved; decides nothing (routing, idempotency and the one transaction are the activity's) | repo, `AnswerBlock` |
 | `F/control/routing.ts` | SelectAgent stages: hard filters, ranking, stored decision | repo, adapters (capabilities as data only) |
 | `F/tests/replay/` | Saved histories replayed against current workflow code | workflows |
 | `F/tests/fakes/` | Fake machine activities and fake adapter for lifecycle runs | contracts |

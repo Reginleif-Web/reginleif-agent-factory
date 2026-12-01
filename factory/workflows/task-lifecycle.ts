@@ -477,7 +477,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				note("side_run_started", { executionId, role, agentId, machineId }),
 			);
 			if (!registered) return { kind: "stopped" };
-			const row = { taskId, executionId, role: "reviewer" as const, agentId, attemptNumber: null };
+			const row = { taskId, executionId, role: "reviewer" as const, agentId, workerId: machineId, attemptNumber: null };
 			const release = (): Promise<boolean> => host.commit(() => true, (cur) => withoutSideRun(cur, executionId), note("side_run_ended", { executionId, role }));
 			let raced;
 			try {
@@ -556,7 +556,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		const executionId = s.executionId as string;
 		const machineId = s.machineId as string;
 		const here = sameRun(executionId);
-		await control.RecordRun({ taskId, executionId, role: "implementer", agentId: s.agentId, attemptNumber: s.attempt, ...endRow(outcome, limitOf(settings, LIMIT_MAX_WAIT_KEY)) });
+		await control.RecordRun({ taskId, executionId, role: "implementer", agentId: s.agentId, workerId: machineId, attemptNumber: s.attempt, ...endRow(outcome, limitOf(settings, LIMIT_MAX_WAIT_KEY)) });
 		switch (outcome.status) {
 			case "schemaFinding":
 				return lostRun(s, `report does not match the schema: ${outcome.findings.join("; ")}`);
@@ -728,7 +728,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				note("agent_assigned", { executionId, agentId: chosen.agentId, machineId: chosen.workerId }),
 			);
 			// The run row the reviewer pick (D20) reads its implementers from; idempotent by execution id.
-			await control.RecordRun({ taskId, executionId, role: "implementer", agentId: chosen.agentId, attemptNumber: host.state().attempt, status: "starting" });
+			await control.RecordRun({ taskId, executionId, role: "implementer", agentId: chosen.agentId, workerId: chosen.workerId, attemptNumber: host.state().attempt, status: "starting" });
 			return true;
 		}
 		const executionId = s.executionId;
@@ -811,7 +811,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			note("side_run_started", { executionId, role: "plan", agentId, machineId }),
 		);
 		if (!registered) return true;
-		const row = { taskId, executionId, role: "planner" as const, agentId, attemptNumber: null };
+		const row = { taskId, executionId, role: "planner" as const, agentId, workerId: machineId, attemptNumber: null };
 		const release = (): Promise<boolean> => host.commit(() => true, (cur) => withoutSideRun(cur, executionId), note("side_run_ended", { executionId, role: "plan" }));
 		let raced;
 		try {
@@ -994,7 +994,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			if (!(error instanceof ActivityFailure)) throw error;
 			const message = error.cause?.message ?? error.message;
 			// A failed publish is a run row of its own (temporal.md: external class), not only an event.
-			await durably(() => control.RecordRun({ taskId, executionId: stableId("run", taskId, "publish", done.attempt), role: "implementer", agentId: done.agentId, attemptNumber: done.attempt + 1, status: "failed", errorCode: failureType(error) ?? undefined, errorMessage: message }));
+			await durably(() => control.RecordRun({ taskId, executionId: stableId("run", taskId, "publish", done.attempt), role: "implementer", agentId: done.agentId, workerId: done.machineId, attemptNumber: done.attempt + 1, status: "failed", errorCode: failureType(error) ?? undefined, errorMessage: message }));
 			await durably(() => host.commit(() => true, null, note("publish_failed", { branch, type: failureType(error), message })));
 		}
 	}

@@ -13,8 +13,10 @@ export const taskReadRepo = (db: PostgresJsDatabase<any>) => ({
 	/**
 	 * The machine a run was given to and the role it was given for, as the workflow recorded them when it chose the machine (the
 	 * events `lifecycle_agent_assigned` for an implementer's run and `lifecycle_side_run_started` for a planner's, a reviewer's and a
-	 * settling run, written before the machine is called). `machineId` is the id of the `workers` row the routing chose. Nothing
-	 * but those events says which machine holds a run: `task_runs.worker_id` is not written by the workflow.
+	 * settling run, written before the machine is called). `machineId` is the id of the `workers` row the routing chose. The holder
+	 * of a run is `task_runs.worker_id` (RecordRun writes it where the run is assigned); these events are what the row cannot say:
+	 * a review run and a settling run are both a `reviewer` row (temporal.md "Run outcome"), and the event tells them apart. They
+	 * also serve as the consistency check of the row.
 	 */
 	assignmentOf: async (taskId: string, executionId: string): Promise<{ machineId: string; role: MachineRole } | undefined> => {
 		const rows = await db.select({ eventType: taskEvents.eventType, payload: taskEvents.payload }).from(taskEvents)
