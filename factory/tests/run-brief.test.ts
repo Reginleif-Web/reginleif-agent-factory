@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { registerRunBriefHandler } from '../api/handlers/run-brief.ts';
+import { buildRunBrief } from '../api/run-brief.ts';
 import { createApiServer } from '../api/server.ts';
 import { CONTRACT_VERSION } from '../contracts/contract-version.ts';
 import { routes } from '../contracts/routes.ts';
@@ -16,7 +17,7 @@ import { connectBench, databaseBench, jsonb } from './database-bench.ts';
 // field comes from the records; a secret refuses it. The server runs as the API's own database role, so a missing grant fails here.
 const bench = databaseBench(import.meta.url);
 let sql: ReturnType<typeof connectBench>, apiSql: ReturnType<typeof connectBench>, repo: Repo, api: ReturnType<typeof createApiServer>, base: string;
-const ids = { owner: randomUUID(), machineA: randomUUID(), machineB: randomUUID(), project: randomUUID(), otherProject: randomUUID(), agent: randomUUID(), task: randomUUID(), run: randomUUID(), execution: randomUUID() };
+const ids = { owner: randomUUID(), machineA: randomUUID(), machineB: randomUUID(), project: randomUUID(), otherProject: randomUUID(), agent: randomUUID(), reviewer: randomUUID(), task: randomUUID(), run: randomUUID(), execution: randomUUID() };
 const tokens = new Map<string, string>();
 const REPO_URL = 'https://example.invalid/brief-repo.git';
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -36,17 +37,55 @@ async function record(right: unknown, { reuse = 'standing', scope = 'global', pr
   return id;
 }
 
-async function assign(executionId: string, type: 'lifecycle_agent_assigned' | 'lifecycle_side_run_started', machineId: string, role?: string) {
-  await sql`INSERT INTO task_events(id,task_id,event_type,actor_type,payload,dedupe_key) VALUES (${randomUUID()},${ids.task},${type},'workflow',${jsonb({ executionId, agentId: ids.agent, machineId, ...(role ? { role } : {}) })}::text::jsonb,${`key-${executionId}`})`;
+async function assign(executionId: string, type: 'lifecycle_agent_assigned' | 'lifecycle_side_run_started', machineId: string, role?: string, taskId: string = ids.task) {
+  await sql`INSERT INTO task_events(id,task_id,event_type,actor_type,payload,dedupe_key) VALUES (${randomUUID()},${taskId},${type},'workflow',${jsonb({ executionId, agentId: ids.agent, machineId, ...(role ? { role } : {}) })}::text::jsonb,${`key-${executionId}`})`;
 }
 
 // A side run as the workflow leaves it: the row names the machine (RecordRun), the event names the role the row cannot (review or settle).
-async function sideRun(role: 'plan' | 'review' | 'settle', machineId = ids.machineA) {
+async function sideRun(role: 'plan' | 'review' | 'settle', machineId = ids.machineA, taskId: string = ids.task) {
   const executionId = randomUUID();
-  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status) VALUES (${randomUUID()},${ids.task},${role === 'plan' ? 'planner' : 'reviewer'},${ids.agent},${machineId},${executionId},'starting')`;
-  await assign(executionId, 'lifecycle_side_run_started', machineId, role);
+  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status) VALUES (${randomUUID()},${taskId},${role === 'plan' ? 'planner' : 'reviewer'},${ids.agent},${machineId},${executionId},'starting')`;
+  await assign(executionId, 'lifecycle_side_run_started', machineId, role, taskId);
   return executionId;
 }
+
+// A task of its own, so that the reviews a test records never change the brief of the shared task.
+async function newTask() {
+  const task = randomUUID();
+  await sql`INSERT INTO tasks(id,project_id,status,origin_type,depth,workflow_id,title,current_revision) VALUES (${task},${ids.project},'VERIFYING','owner',0,${'task-' + task},'Inputs task',1)`;
+  await sql`INSERT INTO task_revisions(id,task_id,revision_number,requirements,acceptance_criteria,constraints,change_reason) VALUES (${randomUUID()},${task},1,'Text.','[]'::jsonb,'{}'::jsonb,'first')`;
+  return task;
+}
+
+async function implementRun(taskId: string, attempt = 1) {
+  const executionId = randomUUID();
+  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status,attempt_number) VALUES (${randomUUID()},${taskId},'implementer',${ids.agent},${ids.machineA},${executionId},'starting',${attempt})`;
+  await assign(executionId, 'lifecycle_agent_assigned', ids.machineA, undefined, taskId);
+  return executionId;
+}
+
+const FINDINGS = [
+  { key: 'd1', kind: 'defect', text: 'The loop never ends.' },
+  { key: 'd2', kind: 'defect', text: 'The path is not checked.' },
+  { key: 's1', kind: 'suggestion', text: 'Rename the helper.' },
+];
+
+async function review(taskId: string, { round = 1, verdict = 'fail', findings = FINDINGS as unknown, disputes = null as string | null } = {}) {
+  const id = randomUUID(), run = randomUUID();
+  // The database wants a review to be of a reviewer run of the task, by an agent of another provider than the implementer's.
+  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,execution_id,status) VALUES (${run},${taskId},'reviewer',${ids.reviewer},${randomUUID()},'finished')`;
+  await sql`INSERT INTO task_reviews(id,task_id,run_id,reviewer_id,round,disputes_review_id,verdict,findings) VALUES (${id},${taskId},${run},${ids.reviewer},${round},${disputes},${verdict},${jsonb(findings)}::text::jsonb)`;
+  return id;
+}
+
+async function outcome(reviewId: string, key: string, kind: string, reason: string) {
+  await sql`INSERT INTO review_finding_outcomes(id,review_id,finding_key,outcome,reason) VALUES (${randomUUID()},${reviewId},${key},${kind},${reason})`;
+}
+
+const incompleteReason = async (executionId: string) => {
+  const result = await repo.transaction(tx => buildRunBrief(tx, { executionId, workerId: ids.machineA }));
+  return result.kind === 'incomplete' ? result.reason : result.kind;
+};
 
 const brief = async (who: string | null, executionId: string = ids.execution, contract: string | null = String(CONTRACT_VERSION)) => {
   const headers: Record<string, string> = {};
@@ -68,6 +107,7 @@ before(async () => {
   await sql`INSERT INTO execution_policies (id, project_id, version, allowed_commands, allowed_directories, allowed_repositories, network, git_operations, confirmation_required, allowed_tools, max_run_seconds, created_by)
     VALUES (${randomUUID()}, ${ids.project}, 1, '{}', '{}', '{}', '{}', '{}', '{}', '{}', 600, ${ids.owner})`;
   await sql`INSERT INTO agents (id, name, provider, configuration) VALUES (${ids.agent}, 'brief agent', 'claude', ${jsonb({ model: 'model-from-record', gateBlocked: false })}::text::jsonb)`;
+  await sql`INSERT INTO agents (id, name, provider, configuration) VALUES (${ids.reviewer}, 'brief reviewer', 'codex', ${jsonb({ model: 'reviewer-model' })}::text::jsonb)`;
   await sql`INSERT INTO tasks(id,project_id,status,origin_type,depth,workflow_id,title,description,current_revision) VALUES (${ids.task},${ids.project},'ASSIGNED','owner',0,${'task-' + ids.task},'Add the thing','Plain description',1)`;
   await sql`INSERT INTO task_revisions(id,task_id,revision_number,requirements,acceptance_criteria,constraints,change_reason) VALUES (${randomUUID()},${ids.task},1,'Do the thing in the module.',${jsonb(['it works', 'it is tested'])}::text::jsonb,${jsonb({ platform: 'linux' })}::text::jsonb,'first')`;
   await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status,attempt_number) VALUES (${ids.run},${ids.task},'implementer',${ids.agent},${ids.machineA},${ids.execution},'starting',1)`;
@@ -160,13 +200,78 @@ test('the run row names the machine: a run recorded for no machine is nobody\'s,
 });
 
 test('the role and the branch come from the records of the run', async () => {
-  const plan = await sideRun('plan'), review = await sideRun('review'), settle = await sideRun('settle');
-  const planned = await brief('machineA', plan), reviewed = await brief('machineA', review), settled = await brief('machineA', settle);
+  const task = await newTask();
+  const first = await review(task);
+  await outcome(first, 'd1', 'disputed', 'The loop is bounded by the caller.');
+  const plan = await sideRun('plan'), reviewRun = await sideRun('review'), settle = await sideRun('settle', ids.machineA, task);
+  const planned = await brief('machineA', plan), reviewed = await brief('machineA', reviewRun), settled = await brief('machineA', settle);
   assert.deepEqual([planned.status, reviewed.status, settled.status], [200, 200, 200]);
   assert.deepEqual([planned.json.role, reviewed.json.role, settled.json.role], ['plan', 'review', 'settle']);
   assert.equal(planned.json.branch, `plan/${ids.task}`);
   assert.equal(reviewed.json.branch, `task/${ids.task}`);
-  assert.equal(settled.json.branch, `task/${ids.task}`);
+  assert.equal(settled.json.branch, `task/${task}`);
+});
+
+test('a review run gets the base ref as a labelled data section; no project means no base ref (409)', async () => {
+  const run = await sideRun('review');
+  const main = (await brief('machineA', run)).json.prompt as string;
+  assert.ok(main.includes('## Base ref (data)\nmain'), main);
+  await sql`UPDATE projects SET default_branch = 'release/1' WHERE id = ${ids.project}`;
+  assert.ok(((await brief('machineA', run)).json.prompt as string).includes('## Base ref (data)\nrelease/1'));
+  await sql`UPDATE projects SET default_branch = 'main' WHERE id = ${ids.project}`;
+  // The control: the other roles carry no base ref.
+  assert.ok(!((await brief('machineA')).json.prompt as string).includes('Base ref'));
+  const task = await newTask();
+  const orphan = await sideRun('review', ids.machineA, task);
+  await sql`UPDATE tasks SET project_id = NULL WHERE id = ${task}`;
+  assert.equal(await incompleteReason(orphan), 'the task has no project, so the review has no base ref');
+  assert.equal((await brief('machineA', orphan)).status, 409);
+});
+
+test('a settling run gets the disputed findings with the implementer\'s reason; none disputed or a finding with no text is 409', async () => {
+  const task = await newTask();
+  const run = await sideRun('settle', ids.machineA, task);
+  assert.equal(await incompleteReason(run), 'the settling run has no review to settle');
+  const first = await review(task);
+  await review(task, { round: 1, verdict: 'fail', findings: [{ key: 'x', outcome: 'confirmed', reason: 'r' }], disputes: first });
+  assert.equal(await incompleteReason(run), 'the settling run has no disputed finding', 'a settling review row is not the open review');
+  await outcome(first, 'd1', 'accepted', 'Will fix.');
+  await outcome(first, 'd2', 'disputed', 'The caller checks the path.');
+  const answer = await brief('machineA', run);
+  assert.equal(answer.status, 200, answer.text);
+  const prompt = answer.json.prompt as string;
+  const section = prompt.slice(prompt.indexOf('## Disputed findings to settle (data)\n') + '## Disputed findings to settle (data)\n'.length);
+  assert.deepEqual(JSON.parse(section), [{ key: 'd2', kind: 'defect', text: 'The path is not checked.', implementer_reason: 'The caller checks the path.' }]);
+  assert.ok(!prompt.includes('The loop never ends.'), 'an accepted finding is not given to the settling run');
+  // A finding disputed with no text in the review: the records cannot fill the input.
+  await outcome(first, 'ghost', 'disputed', 'No such finding.');
+  assert.equal(await incompleteReason(run), 'a disputed finding has no text in the review');
+  assert.equal((await brief('machineA', run)).status, 409);
+});
+
+test('a rework run gets the defects it must answer; a first run gets none; a malformed review is 409', async () => {
+  const task = await newTask();
+  const first = await implementRun(task);
+  assert.ok(!((await brief('machineA', first)).json.prompt as string).includes('Findings to answer'), 'no review yet: nothing to answer');
+  const open = await review(task);
+  const rework = await implementRun(task, 2);
+  const answer = await brief('machineA', rework);
+  assert.equal(answer.status, 200, answer.text);
+  const prompt = answer.json.prompt as string;
+  const marker = '## Findings to answer (data)\n';
+  assert.deepEqual(JSON.parse(prompt.slice(prompt.indexOf(marker) + marker.length)), FINDINGS.slice(0, 2), 'defects only: a suggestion is no finding to answer');
+  // Answered and settled in the implementer\'s favour: nothing left. Confirmed by the settling run: back in the list.
+  await outcome(open, 'd1', 'accepted', 'ok');
+  await outcome(open, 'd2', 'dismissed', 'ok');
+  assert.ok(!((await brief('machineA', rework)).json.prompt as string).includes('Findings to answer'));
+  await outcome(open, 'd2', 'confirmed', 'ok');
+  assert.deepEqual(JSON.parse(((await brief('machineA', rework)).json.prompt as string).split(marker)[1]!), [FINDINGS[1]]);
+  // A passed review leaves nothing to answer; a failed one whose findings cannot be read is incomplete.
+  await review(task, { round: 2, verdict: 'pass', findings: [] });
+  assert.ok(!((await brief('machineA', rework)).json.prompt as string).includes('Findings to answer'));
+  await review(task, { round: 3, findings: [{ key: 'd9' }] });
+  assert.equal(await incompleteReason(rework), 'the findings of the open review are not a list of {key, kind, text}');
+  assert.equal((await brief('machineA', rework)).status, 409);
 });
 
 test('every field follows its record: model, time limit, checks, text, scope of the rights', async () => {
@@ -254,6 +359,17 @@ test('a secret in the task text refuses the whole brief, names no text and leave
   assert.equal((await brief('machineA')).status, 200);
   await sql`UPDATE projects SET settings = ${jsonb({ checks: [{ checkId: 'unit', command: 'deploy', args: [`--token=${FAKE_GITHUB_TOKEN}`] }] })}::text::jsonb WHERE id = ${ids.project}`;
   assert.equal((await brief('machineA')).status, 422);
+});
+
+// After the audit-row test above, which counts the secret refusals.
+test('the inputs are scanned for secrets like the rest of the brief', async () => {
+  const task = await newTask();
+  const run = await sideRun('settle', ids.machineA, task);
+  const first = await review(task, { findings: [{ key: 'd1', kind: 'defect', text: 'Leaks a key.' }] });
+  await outcome(first, 'd1', 'disputed', `Use ${FAKE_GITHUB_TOKEN} to check.`);
+  const refused = await brief('machineA', run);
+  assert.equal(refused.status, 422);
+  assert.ok(!refused.text.includes(FAKE_GITHUB_TOKEN));
 });
 
 test('a worker asking for another machine\'s run leaves a denied audit row', async () => {
