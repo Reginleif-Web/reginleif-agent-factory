@@ -1,4 +1,4 @@
-// Input generators ("cases") of the measurement of the 17 local activities of the Control Worker (plan section 3.1): each case seeds a
+// Input generators ("cases") of the measurement of the 18 local activities of the Control Worker (plan section 3.1): each case seeds a
 // real PostgreSQL with the rows its activity needs, and hands the harness one fresh, JSON-plain input per call. Every call takes the
 // real read/write path of the activity: the idempotency keys (task + attempt, execution id, decision id, notice id, run id, ...) are new
 // for every call, and the rows the call reads or changes exist beforehand. Nothing here is a mock: the activities are the ones of
@@ -18,6 +18,7 @@ import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type postgres from "postgres";
 import { createControlActivities } from "../control/activities/index.ts";
 import { type RecordPrecedentInput } from "../control/activities/record-precedent.ts";
+import { OWNER_INPUTS } from "./rules.ts";
 import { CHIEF_ENGINEER_AGENT_KEY } from "../control/activities/run-outcomes.ts";
 import { allTimeoutKeys, type ActivityName } from "../control/activity-catalog.ts";
 import { ENGINEER_SETTING_KEYS } from "../control/engineer-wiring.ts";
@@ -244,6 +245,31 @@ const makeCase = (spec: Spec): LocalCase => {
 	};
 };
 
+/** Active registry records the gate's search reads: the order of a small standing registry, not a measured size (the search time grows little with it at this size). */
+const GATE_RECORDS = 300;
+const GATE_WORDS = ["turbine", "gasket", "flange", "bearing", "coolant", "manifold", "piston", "valve", "rotor", "sensor"] as const;
+/** Text of record k; every record has its own word `gk<k>x`, so a question made of this text finds that record. */
+const gateRecordText = (k: number): string => `${GATE_WORDS[k % GATE_WORDS.length]} ${GATE_WORDS[(k * 7 + 3) % GATE_WORDS.length]} ${GATE_WORDS[(k * 3 + 1) % GATE_WORDS.length]} gk${k}x`;
+const gateRecordsReady = new WeakMap<object, Promise<void>>();
+/** Seeds the active records once per database (as the migrator: the records of the gate's registry are written by the registry service, not by af_control). */
+const ensureGateRecords = (env: LocalEnv): Promise<void> => {
+	let ready = gateRecordsReady.get(env.admin);
+	if (ready === undefined) {
+		ready = (async () => {
+			const have = Number((await env.admin`SELECT count(*)::int AS n FROM registry_records WHERE source_ref LIKE 'measure-gate-%'`)[0]!.n);
+			if (have >= GATE_RECORDS) return;
+			const rows = Array.from({ length: GATE_RECORDS }, (_, k) => ({ id: randomUUID(), k, text: gateRecordText(k) }));
+			for (const chunk of batches(rows)) {
+				await env.admin`INSERT INTO registry_records (id, kind, authority, status, scope_type, category, problem, decision, reuse, source, source_ref, created_by) SELECT x.id::uuid, 'decision', 'owner', 'draft', 'global', 'general', x.text, x.text, 'standing', 'import', 'measure-gate-' || x.k, '{}'::jsonb FROM json_to_recordset(${JSON.stringify(chunk)}::json) AS x(id text, k int, text text)`;
+			}
+			await env.admin`UPDATE registry_records SET status = 'active', status_changed_at = now(), status_changed_by = '{}'::jsonb WHERE source_ref LIKE 'measure-gate-%' AND status = 'draft'`;
+		})();
+		gateRecordsReady.set(env.admin, ready);
+		ready.catch(() => gateRecordsReady.delete(env.admin));
+	}
+	return ready;
+};
+
 const BLOCK_KINDS = ["scope", "dependency", "execution", "usage_limit", "agent_question", "check_environment", "rework_limit"] as const;
 const NOTICE_TYPES = ["task_blocked", "approval_required", "no_eligible_agent", "retry_limit_exceeded", "cleanup_stuck"] as const;
 const idleProjection = { currentRevision: 1, blockKind: null, blockReason: null, blockHandler: null, resumeTo: null, pauseRequested: false, stopping: false, endUnconfirmed: false, assignedAgentId: null, completed: false };
@@ -422,6 +448,29 @@ export const localCases = (env: LocalEnv): LocalCase[] => {
 					taskId: taskId!, runId, case: cases[i % cases.length]!, kind: "precedent", scope: { type: "project", projectId }, category: "general",
 					problem: lorem(300, `problem ${i}`), decision: lorem(200, `decision ${i}`), grounds: lorem(150, "grounds"), consequences: lorem(100, "consequences"),
 					summary: `summary ${i}`, evidence: { source: "measure" },
+				}));
+			},
+		}),
+		makeCase({
+			name: "AskQuestionGate", samples: 200,
+			note: `a question of an agent (kind agent_question) with its inquiry, token and run; the real registry search with no embedder (the production path of the activity) over ${GATE_RECORDS} active records, registry.gateTimeoutMs ${OWNER_INPUTS.gateTimeoutMs}; every 5th question is the text of a record (the gate attaches the hits, up to the search limit, to the inquiry), the others pass`,
+			build: async (n) => {
+				await upsertSettings(seed, [["registry.gateTimeoutMs", OWNER_INPUTS.gateTimeoutMs]]);
+				await ensureGateRecords(env);
+				const projectId = await seedProject(seed, "ask-question-gate");
+				const taskIds = await freshTasks(seed, projectId, n, { status: "RUNNING" });
+				const executions = newIds(n);
+				const runIds = await seedRuns(seed, taskIds.map((taskId, i) => ({ taskId, role: "implementer" as const, executionId: executions[i]!, attemptNumber: 1, status: "running" })));
+				const tokenId = randomUUID();
+				const sessionRef = `measure-gate-${tokenId.slice(0, 8)}`;
+				await env.admin`INSERT INTO api_tokens (id, name, role, session_ref, prefix, token_hash) VALUES (${tokenId}, ${"measure gate token"}, 'registry', ${sessionRef}, ${sessionRef}, ${sessionRef})`;
+				const inquiryIds = newIds(n);
+				for (const chunk of batches(inquiryIds.map((id, i) => ({ id, run: runIds[i]! })))) {
+					await env.admin`INSERT INTO registry_inquiries (id, token_id, session_ref, run_id, project_id, problem, category) SELECT x.id::uuid, ${tokenId}::uuid, ${sessionRef}, x.run::uuid, ${projectId}::uuid, 'a question of an agent', 'general' FROM json_to_recordset(${JSON.stringify(chunk)}::json) AS x(id text, run text)`;
+				}
+				return taskIds.map((taskId, i) => ({
+					taskId, executionId: executions[i]!, kind: "agent_question", inquiryId: inquiryIds[i]!, tokenId, sessionRef,
+					question: i % 5 === 0 ? gateRecordText(Math.floor(i / 5) % GATE_RECORDS) : `${lorem(160, `which of the two options should ${i} take`)}`,
 				}));
 			},
 		}),

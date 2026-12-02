@@ -80,7 +80,7 @@ export function interruptedRuns(outDir: string, budget: Budget, runs: readonly R
 	return runs.filter((run) => readResult(outDir, run.id) === null && budget.startsOf(run.id) > 0).map((run) => run.id);
 }
 
-const summarizeUsage = (usage: UsageReport): UsageSummary => ({
+export const summarizeUsage = (usage: UsageReport): UsageSummary => ({
 	provider: usage.provider,
 	model: usage.model,
 	source: usage.source,

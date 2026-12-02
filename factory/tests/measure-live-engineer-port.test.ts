@@ -76,6 +76,21 @@ describe("the live engineer port on the real control path", () => {
 		assert.deepEqual(answers.map((row) => [row.answer, row.step_kind]), [["grant", "chief_engineer"]]);
 	});
 
+	it("the usage the adapter reports on collect goes into the report, as for the other roles; a run with no collect has none", async () => {
+		const adapter = new FakeEngineerAdapter();
+		const plain = adapter.collectResult.bind(adapter);
+		(adapter as { collectResult: unknown }).collectResult = async (executionId: string) => {
+			const collected = await plain(executionId);
+			return { ...collected, usage: { ...collected.usage, model: "fake-model", source: "reported" as const, wallSeconds: 3.5, tokensIn: 1200, tokensOut: 340, costEstimate: 0.02 } };
+		};
+		adapter.say({ answer: "grant", clause_id: await clauseOf(), reason: "reading project files is allowed" });
+		const report = await portOf(adapter, makeClock()).askRightRequest(MODEL);
+		assert.equal(report.failure, undefined);
+		assert.deepEqual(report.usage, { provider: "fake", model: "fake-model", source: "reported", wallSeconds: 3.5, tokensIn: 1200, tokensOut: 340, costEstimate: 0.02 });
+		const never = await portOf(new FakeEngineerAdapter(), makeClock()).answerBlock(MODEL);
+		assert.equal(never.usage, null);
+	});
+
 	it("a block answer: AnswerBlock writes the ledger row and the engineer's decision", async () => {
 		const adapter = new FakeEngineerAdapter();
 		adapter.say({ answer: "Yes, accept strings that look like numbers.", reason: "the requirements allow it", clause_ids: [] });

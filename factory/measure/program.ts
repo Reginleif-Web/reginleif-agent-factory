@@ -118,6 +118,9 @@ const runCase = async (context: Context, regime: Regime, item: { name: string; s
  */
 const runBothRegimes = async (context: Context, cases: readonly { name: string; samples: number; prepare(): Promise<void>; run(i: number): Promise<unknown> }[]): Promise<void> => {
 	for (const item of cases) {
+		// A resumed run does not seed a case it has measured in both regimes.
+		const windows = readWindows(context.files.windows);
+		if (hasWindow(windows, item.name, "idle") && hasWindow(windows, item.name, "busy")) { log(context, `skip ${item.name}: already measured`); continue; }
 		await item.prepare();
 		await runCase(context, "idle", item, 0);
 		context.load = startLoad({ pgUrl: context.stack.urls.migrator });

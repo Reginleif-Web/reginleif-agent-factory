@@ -6,7 +6,7 @@ Owner decision of 2 Dec (source `owner:2026-12-02`): registry.gateTimeoutMs 5000
 
 Machine: 24 logical CPUs (13th Gen Intel(R) Core(TM) i7-13700KF), 64 GiB, win32. Node v24.16.0. PostgreSQL 16, the real Temporal server on wall-clock time (namespace `af-measure`), the real API, the real executor as its own process with real Git over a disposable repository of 2,000 files and a local bare remote, the stand-in agent under the real runner.
 
-Status counts: measured 31, derived 36, pending 7, owner 12.
+Status counts: measured 31, derived 38, pending 5, owner 12.
 
 Regimes: `idle` is the run without added load; `busy` adds two processes that spin on one CPU core each and a third that writes to the stack's PostgreSQL as fast as it can. The rules use the busy figures; idle ones are recorded below. Both regimes ran under the machine's normal working load (section Machine load during the run): the figures, and every value derived from them, include it.
 
@@ -39,8 +39,8 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `act.LoadSettings.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.003756; clamp(ceil(5 x 0.003756 = 0.018782), 2, 9) = 2 |
 | `act.RecordPrecedent.S` | `2` | measured | R-S-local | 100 | p99 of 100 | busy | p99 of 100 = 0.004605; clamp(ceil(5 x 0.004605 = 0.023024), 2, 9) = 2 |
 | `act.RecordPrecedent.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.AskQuestionGate.S` | - | pending | R-derived-by-setting | 0 | n/a | n/a | pending: registry-search timing samples (AskQuestionGate DB margin) are missing BLOCKED: registry-search timing samples (AskQuestionGate DB margin) are missing |
-| `act.AskQuestionGate.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AskQuestionGate.S is pending: registry-search timing samples (AskQuestionGate DB margin) are missing BLOCKED: act.AskQuestionGate.S is pending: registry-search timing samples (AskQuestionGate DB margin) are missing |
+| `act.AskQuestionGate.S` | `6` | derived | R-derived-by-setting | 200 | p99 of 200 | busy | ceil(registry.gateTimeoutMs 5000 / 1000) + DB margin ceil(5 x p99 of 200 0.01839) = 5 + 1 = 6 |
+| `act.AskQuestionGate.C` | `18` | derived | R-C | 0 | n/a | n/a | 3 x S 6 = 18 |
 | `act.ReadBlockFacts.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.009825; clamp(ceil(5 x 0.009825 = 0.049127), 2, 9) = 2 |
 | `act.ChooseBlockHandler.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.000022; clamp(ceil(5 x 0.000022 = 0.000112), 2, 9) = 2 |
 | `act.CaptureRegulationVersion.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.004615; clamp(ceil(5 x 0.004615 = 0.023073), 2, 9) = 2 |
@@ -105,8 +105,6 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 
 The Control Worker refuses to start while any of these is unset, and says which. They are not written.
 
-- `act.AskQuestionGate.S` (pending): registry-search timing samples (AskQuestionGate DB margin) are missing
-- `act.AskQuestionGate.C` (pending): act.AskQuestionGate.S is pending: registry-search timing samples (AskQuestionGate DB margin) are missing
 - `act.AskChiefEngineer.S` (pending): live samples of AskChiefEngineer are missing
 - `act.AskChiefEngineer.C` (pending): act.AskChiefEngineer.S is pending: live samples of AskChiefEngineer are missing
 - `act.AnswerBlock.S` (pending): live samples of AnswerBlock are missing
@@ -146,6 +144,7 @@ Seconds, taken inside the window of the case that measures the activity (the set
 | ReconcileMachine S | n 25; median 0.009 s; p95 0.011 s; p99 0.011 s; max 0.011 s | n 25; median 0.010 s; p95 0.012 s; p99 0.014 s; max 0.014 s |
 | MonitorExecution heartbeat gap | n 28; median 2.289 s; p95 2.302 s; p99 2.302 s; max 2.302 s | n 268; median 2.301 s; p95 2.321 s; p99 2.333 s; max 2.339 s |
 | RunAutomatedChecks heartbeat gap | n 28; median 5.001 s; p95 5.012 s; p99 5.012 s; max 5.012 s | n 296; median 5.002 s; p95 5.014 s; p99 5.015 s; max 5.015 s |
+| AskQuestionGate S | n 200; median 0.009 s; p95 0.015 s; p99 0.019 s; max 0.063 s | n 200; median 0.010 s; p95 0.016 s; p99 0.018 s; max 0.020 s |
 | Worker heartbeat lateness at the API (arrival gap minus 1 s) | n 89; median 0.012 s; p95 0.077 s; p99 3.126 s; max 3.126 s | n 306; median 0.012 s; p95 1.052 s; p99 3.074 s; max 10.137 s |
 | Stop order to confirmation, activity path | no samples | n 40; median 1.012 s; p95 24.269 s; p99 55.599 s; max 55.599 s |
 | Stop order to confirmation, heartbeat path | no samples | n 40; median 11.112 s; p95 12.166 s; p99 18.925 s; max 18.925 s |
@@ -156,6 +155,8 @@ Seconds, taken inside the window of the case that measures the activity (the set
 The measurements ran under the machine's normal working load, by the owner's decision (2 Dec): the timeouts must hold in real conditions, so an Android emulator, game engines and other agents' programs were not stopped. The pre-flight refused only battery power and another test or measurement run; background load was recorded, never a reason to refuse. The values above include this load; the margins of the rules R-* are applied on top of it.
 
 At start (2026-12-02T06:09:18.158Z): 24 logical CPUs; CPU load samples 23, 17, 20, 31, 11 percent (mean 20.4, peak 31). Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: qemu-system-x86_64 (pid 17520) 48 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; System (pid 4) 16 percent CPU; Docker Desktop#3 (pid 20668) 16 percent CPU: "C:\Program Files\Docker\Docker\frontend\Docker Desktop.exe" --type=renderer --user-data-dir="C:\Users\Mikh...; explorer (pid 2536) 16 percent CPU: C:\WINDOWS\Explorer.EXE; Docker Desktop#1 (pid 12360) 10 percent CPU: "C:\Program Files\Docker\Docker\frontend\Docker Desktop.exe" --type=gpu-process --user-data-dir="C:\Users\M...; WmiPrvSE#3 (pid 5380) 10 percent CPU; vmmemWSL (pid 23492) 5 percent CPU; DCv2 (pid 19900) 5 percent CPU: "C:\Program Files\WindowsApps\9426MICRO-STARINTERNATION.MSICenter_2.0.76.0_x64__kzh8wxbdkxb8p\DCv2\DCv2.exe...; NVDisplay.Container (pid 3052) 5 percent CPU; netsimd (pid 16572) 5 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\netsimd.exe --host-dns=192.168.2.2,fd1c:5fad:aa1c::1; csrss#1 (pid 1588) 5 percent CPU; steam (pid 16440) 5 percent CPU: "C:\Program Files (x86)\Steam\steam.exe" -silent.
+
+At start (2026-12-02T10:15:15.752Z): 24 logical CPUs; CPU load samples 16, 8, 9, 14, 17 percent (mean 12.8, peak 17). Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: qemu-system-x86_64 (pid 17520) 60 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; svchost#63 (pid 2484) 38 percent CPU; bun#4 (pid 12384) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts; WmiPrvSE#3 (pid 22840) 5 percent CPU.
 
 Per case: the machine's CPU use over the case (mean and the highest 2-second reading; it includes this run's own processes and the busy-regime spinners), the mean use by processes outside this run, and the five busiest processes outside it (share of the whole machine; a process that started and ended inside the case is not seen). The Docker Desktop processes and `vmmemWSL` carry this run's own PostgreSQL and Temporal containers, so they are part of the measured stack and not background load.
 
@@ -217,6 +218,8 @@ Per case: the machine's CPU use over the case (mean and the highest 2-second rea
 | RunAutomatedChecks | busy | 23% | 40% | 9.5% | vmmemWSL 3.7%, qemu-system-x86_64.exe 2.5%, MsMpEng.exe 0.9%, com.docker.backend.exe 0.8% |
 | restart | idle | 9% | 11% | 5.5% | qemu-system-x86_64.exe 2.4%, vmmemWSL 0.8%, com.docker.backend.exe 0.4%, svchost.exe 0.4% |
 | stop orders | busy | 26% | 53% | 13.2% | vmmemWSL 6.0%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.3%, com.docker.backend.exe 1.2% |
+| AskQuestionGate | idle | 15% | 17% | 12.0% | vmmemWSL 5.2%, qemu-system-x86_64.exe 3.1%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.6%, svchost.exe 0.3% |
+| AskQuestionGate | busy | 32% | 37% | 17.8% | vmmemWSL 7.9%, qemu-system-x86_64.exe 2.9%, MsMpEng.exe 1.8%, com.docker.backend.exe 1.6%, System 1.3% |
 
 Cases with a large spread (slowest sample more than 3 times the median):
 
@@ -231,6 +234,7 @@ Cases with a large spread (slowest sample more than 3 times the median):
 - ChooseBlockHandler S, idle: max 0.000 s against median 0.000 s (11.0 times). Load of the case: CPU mean 13%, max 16%; busiest outside the run: vmmemWSL 4.5%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.4%.
 - UploadResults S, idle: max 0.442 s against median 0.051 s (8.7 times). Load of the case: CPU mean 13%, max 16%; busiest outside the run: qemu-system-x86_64.exe 2.7%, vmmemWSL 1.5%, System 0.7%, MsMpEng.exe 0.6%.
 - UploadResults S, busy: max 0.416 s against median 0.046 s (9.1 times). Load of the case: CPU mean 26%, max 28%; busiest outside the run: vmmemWSL 4.2%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 1.2%, MsMpEng.exe 0.6%.
+- AskQuestionGate S, idle: max 0.063 s against median 0.009 s (6.7 times). Load of the case: CPU mean 15%, max 17%; busiest outside the run: vmmemWSL 5.2%, qemu-system-x86_64.exe 3.1%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.6%, svchost.exe 0.3%.
 
 ## Live runs
 
@@ -272,7 +276,7 @@ None.
 
 Background load at the start of the live runs (2026-12-02T09:53:34.852Z): 24 logical CPUs, CPU mean 6.6%, peak 12%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: qemu-system-x86_64 (pid 17520) 44 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; svchost#63 (pid 2484) 11 percent CPU; WmiPrvSE#3 (pid 20444) 11 percent CPU; System (pid 4) 11 percent CPU; svchost#41 (pid 4812) 5 percent CPU; dwm (pid 2052) 5 percent CPU.
 
-Machine CPU use over the live runs (the runs' own processes included): 57 readings, mean 7.9%, highest 15%; most console windows seen at once: 1.
+Machine CPU use over the live runs (the runs' own processes included): 64 readings, mean 7.7%, highest 15%; most console windows seen at once: 1.
 
 ## Stand-ins and limits of this run
 

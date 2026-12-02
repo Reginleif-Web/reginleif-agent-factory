@@ -13,9 +13,10 @@ import { AnswerBlock } from "../../control/activities/answer-block.ts";
 import { AskChiefEngineer } from "../../control/activities/chief-engineer.ts";
 import type { Repo } from "../../db/repo/index.ts";
 import { secondsBetween, type LiveClock } from "./clock.ts";
-import { OVERRUN_GRACE_SECONDS, POLL_INTERVAL_MS } from "./driver.ts";
+import type { CollectedRun, UsageReport } from "../../adapters/api.ts";
+import { OVERRUN_GRACE_SECONDS, POLL_INTERVAL_MS, summarizeUsage } from "./driver.ts";
 import type { EngineerFixtures } from "./engineer-fixtures.ts";
-import type { EngineerPort, EngineerRunReport, EngineerStepTiming } from "./types.ts";
+import type { EngineerPort, EngineerRunReport, EngineerStepTiming, UsageSummary } from "./types.ts";
 
 export interface EngineerPortDeps {
 	readonly repo: Repo;
@@ -46,7 +47,22 @@ export function createEngineerPort(deps: EngineerPortDeps): EngineerPort {
 	const maxRounds = Math.ceil(((deps.wiring.maxSeconds + OVERRUN_GRACE_SECONDS) * 1000) / pollMs) + 1;
 
 	const drive = async (step: (wiring: AskChiefEngineerWiring) => Promise<Answer>, model: string): Promise<EngineerRunReport> => {
-		const wiring: AskChiefEngineerWiring = { ...deps.wiring, model };
+		// Usage comes from the same place as for the other roles: the UsageReport of adapter.collectResult. The engineer activities do not
+		// hand it back, so the adapter of this run's wiring is watched; the report of the last collectResult is the run's usage.
+		let reported: UsageReport | null = null;
+		const watched = new Proxy(deps.wiring.adapter, {
+			get: (target, property) => {
+				const member = Reflect.get(target, property, target) as unknown;
+				if (property !== "collectResult" || typeof member !== "function") return typeof member === "function" ? member.bind(target) : member;
+				return async (...args: unknown[]) => {
+					const collected = (await member.apply(target, args)) as CollectedRun;
+					reported = collected.usage;
+					return collected;
+				};
+			},
+		});
+		const wiring: AskChiefEngineerWiring = { ...deps.wiring, adapter: watched, model };
+		const usageOf = (): UsageSummary | null => (reported === null ? null : summarizeUsage(reported));
 		const steps: EngineerStepTiming[] = [];
 		for (let round = 0; round < maxRounds; round += 1) {
 			const before = deps.clock.nowMs();
@@ -55,7 +71,7 @@ export function createEngineerPort(deps: EngineerPortDeps): EngineerPort {
 				answer = await step(wiring);
 			} catch (error) {
 				steps.push({ kind: "collect", seconds: secondsBetween(before, deps.clock.nowMs()), ok: false });
-				return { steps, outcome: null, usage: null, failure: `the engineer step threw: ${error instanceof Error ? error.message : String(error)}` };
+				return { steps, outcome: null, usage: usageOf(), failure: `the engineer step threw: ${error instanceof Error ? error.message : String(error)}` };
 			}
 			const seconds = secondsBetween(before, deps.clock.nowMs());
 			if (answer.kind === "pending") {
@@ -65,10 +81,10 @@ export function createEngineerPort(deps: EngineerPortDeps): EngineerPort {
 			}
 			steps.push({ kind: "collect", seconds, ok: answer.kind === "answered" });
 			return answer.kind === "answered"
-				? { steps, outcome: "answered", usage: null }
-				: { steps, outcome: null, usage: null, failure: `the engineer gave no answer: ${answer.why}` };
+				? { steps, outcome: "answered", usage: usageOf() }
+				: { steps, outcome: null, usage: usageOf(), failure: `the engineer gave no answer: ${answer.why}` };
 		}
-		return { steps, outcome: null, usage: null, failure: `the engineer run did not end within ${deps.wiring.maxSeconds} s plus ${OVERRUN_GRACE_SECONDS} s` };
+		return { steps, outcome: null, usage: usageOf(), failure: `the engineer run did not end within ${deps.wiring.maxSeconds} s plus ${OVERRUN_GRACE_SECONDS} s` };
 	};
 
 	return {

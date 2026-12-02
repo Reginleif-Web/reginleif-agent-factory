@@ -19,10 +19,10 @@ let controlClient: ReturnType<typeof postgres>;
 let env: LocalEnv;
 let cases: LocalCase[];
 
-// The 17 names, written out by hand (plan section 3.1), in catalog order.
+// The 18 names, written out by hand (plan section 3.1), in catalog order.
 const EXPECTED_NAMES = [
 	"PrepareTask", "ResolveDependencies", "SelectAgent", "ReadDecision", "RecordDecisionOutcome", "PersistTaskEvent", "NotifyUser", "CreateChildTasks",
-	"RequestReview", "RecordRun", "RecordReview", "LoadSettings", "RecordPrecedent", "ReadBlockFacts", "ChooseBlockHandler", "CaptureRegulationVersion", "MachineLiveness",
+	"RequestReview", "RecordRun", "RecordReview", "LoadSettings", "RecordPrecedent", "AskQuestionGate", "ReadBlockFacts", "ChooseBlockHandler", "CaptureRegulationVersion", "MachineLiveness",
 ] as const satisfies readonly ActivityName[];
 type CaseName = (typeof EXPECTED_NAMES)[number];
 
@@ -158,6 +158,18 @@ const CHECKS: Record<CaseName, Check> = {
 		const row = await one(admin`SELECT authority, source, source_ref FROM registry_records WHERE id = ${result.id}`);
 		assert.deepEqual([row.authority, row.source, row.source_ref], ["agent", "agent_proposal", key]);
 	},
+	AskQuestionGate: async ({ input, result }, i) => {
+		assert.equal(result.gated, true);
+		// Every 5th question is the text of an active record: the gate holds it back and attaches the hit to the inquiry; the others pass without a fail-open.
+		if (i % 5 === 0) {
+			assert.equal(result.pass, false);
+			assert.ok(result.records.length >= 1 && result.records.length <= 5, "up to the search limit of 5");
+			const attached = await one(admin`SELECT count(*)::int AS n FROM registry_inquiry_results WHERE inquiry_id = ${input.inquiryId} AND found_by = 'gate'`);
+			assert.equal(attached.n, result.records.length);
+		} else {
+			assert.deepEqual([result.pass, result.failedOpen], [true, false]);
+		}
+	},
 	ReadBlockFacts: async ({ input, result }) => {
 			assert.equal(result.engineerAvailable, true, "the chief engineer's agent can act");
 			assert.equal(result.noEnabledAgentCanRun, input.kind === "usage_limit" ? false : undefined);
@@ -205,6 +217,7 @@ const FRESH_KEY: Record<CaseName, ((input: Json) => string) | null> = {
 	RecordReview: (input) => input.reviewId,
 	LoadSettings: null,
 	RecordPrecedent: (input) => `${input.taskId}:${input.runId}:${input.case}`,
+	AskQuestionGate: (input) => input.inquiryId,
 	ReadBlockFacts: null,
 	ChooseBlockHandler: null,
 	CaptureRegulationVersion: (input) => input.runId,
@@ -212,9 +225,9 @@ const FRESH_KEY: Record<CaseName, ((input: Json) => string) | null> = {
 };
 
 describe("the set of cases", () => {
-	test("it is exactly the 17 local activities, in catalog order", () => {
+	test("it is exactly the 18 local activities, in catalog order", () => {
 		assert.deepEqual(cases.map((kase) => kase.name), [...EXPECTED_NAMES]);
-		assert.equal(new Set(EXPECTED_NAMES).size, 17);
+		assert.equal(new Set(EXPECTED_NAMES).size, 18);
 		const catalogOrder = (Object.keys(ACTIVITIES) as ActivityName[]).filter((name) => (EXPECTED_NAMES as readonly ActivityName[]).includes(name));
 		assert.deepEqual(catalogOrder, [...EXPECTED_NAMES]);
 		for (const name of EXPECTED_NAMES) assert.equal(ACTIVITIES[name].place, "local");
