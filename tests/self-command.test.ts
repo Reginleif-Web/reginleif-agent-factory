@@ -10,6 +10,9 @@ import { createMemoryRuntime } from "./fakes/memory-runtime.js";
 const COMPILED_MAIN_WINDOWS = "B:/~BUN/root/raf.exe";
 const COMPILED_MAIN_POSIX = "/$bunfs/root/raf";
 
+// The runner confirms its start by writing identity.json, which a start waits for; the replaced spawn stands in for that.
+const confirm = (h: ReturnType<typeof seed>): void => { h.fs.seed("/home/test/.raf/exec/event-1/identity.json", JSON.stringify({ pid: 4, pidCreated: "born" })); };
+
 const seed = (compiled: boolean) => {
 	const h = createMemoryRuntime("linux");
 	h.fs.seed("/home/test/.raf/state.json", JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: {}, records: {}, badPairs: [], pendingHubRestart: null }));
@@ -35,7 +38,7 @@ describe("a compiled rig starts itself without the path of cli.ts", () => {
 		for (const [compiled, expected] of [[false, ["/bun/bun", "/repo/src/cli.ts", "exec-runner", "event-1"]], [true, ["/bun/bun", "exec-runner", "event-1"]]] as const) {
 			const h = seed(compiled);
 			const spawned: string[][] = [];
-			h.runtime.process.spawnDetached = async (command) => { spawned.push([...command]); return { ok: true, value: { exited: false, exitCode: null, stderr: "", pid: 4 } };};
+			h.runtime.process.spawnDetached = async (command) => { spawned.push([...command]); confirm(h); return { ok: true, value: { exited: false, exitCode: null, stderr: "", pid: 4 } };};
 			expect(await startRigExec(h.runtime, ["status"])).toMatchObject({ ok: true });
 			expect(spawned).toEqual([[...expected]]);
 		}
@@ -44,7 +47,7 @@ describe("a compiled rig starts itself without the path of cli.ts", () => {
 	test("a shell run is started the same way", async () => {
 		const h = seed(true);
 		const spawned: string[][] = [];
-		h.runtime.process.spawnDetached = async (command) => { spawned.push([...command]); return { ok: true, value: { exited: false, exitCode: null, stderr: "", pid: 4 } };};
+		h.runtime.process.spawnDetached = async (command) => { spawned.push([...command]); confirm(h); return { ok: true, value: { exited: false, exitCode: null, stderr: "", pid: 4 } };};
 		expect(await startExec(h.runtime, "bash", "/work", "echo hi")).toMatchObject({ ok: true });
 		expect(spawned).toEqual([["/bun/bun", "exec-runner", "event-1"]]);
 	});

@@ -20,6 +20,10 @@ const seed = (platform: Parameters<typeof createMemoryRuntime>[0] = "linux") => 
 };
 
 const hasKey = (value: unknown, key: string): boolean => typeof value === "object" && value !== null && key in value;
+// The runner confirms its start by writing identity.json; a test that replaces spawnDetached still has the runner do that.
+const confirmed = (h: ReturnType<typeof seed>, id = "event-1"): void => { h.fs.seed(`${ROOT}/${id}/identity.json`, JSON.stringify({ pid: PID, pidCreated: "born" })); };
+// A runner that died before it ran anything leaves a run with no identity.
+const runnerNeverRan = (h: ReturnType<typeof seed>, id = "event-1"): void => { h.fs.files.delete(`${ROOT}/${id}/identity.json`); };
 const noBuild = async (): Promise<never> => { throw new Error("a rig run never builds a shell launch"); };
 
 describe("exec core", () => {
@@ -85,7 +89,7 @@ describe("exec core", () => {
 	test("start writes a record and spawns a runner; status pages bytes and reads exit", async () => {
 		const h = seed();
 		let argv: readonly string[] = [];
-		h.runtime.process.spawnDetached = async (command) => { argv = command; return ok({ exited: false, exitCode: null, stderr: "", pid: PID }); };
+		h.runtime.process.spawnDetached = async (command) => { argv = command; confirmed(h); return ok({ exited: false, exitCode: null, stderr: "", pid: PID }); };
 		const started = await startExec(h.runtime, "bash", "/work", "echo hi");
 		expect(started.ok).toBe(true);
 		expect(argv.slice(-2)).toEqual(["exec-runner", "event-1"]);
@@ -203,6 +207,7 @@ describe("exec core", () => {
 	test("stale heartbeat is lost and unsafe ids are refused", async () => {
 		const h = seed();
 		await startExec(h.runtime, "bash", "/work", "echo hi");
+		runnerNeverRan(h);
 		h.runtime.clock.now = () => new Date(Date.parse(NOW) + EXEC_STALE_MS);
 		const state = await statusExec(h.runtime, "event-1", 0);
 		expect(state.ok && state.value).toMatchObject({ state: "ended", end: { kind: "lost" } });
@@ -286,6 +291,7 @@ describe("exec core", () => {
 	test("a stop request for a runner that never starts ends lost by the stale heartbeat", async () => {
 		const h = seed();
 		await startExec(h.runtime, "bash", "/work", "echo hi");
+		runnerNeverRan(h);
 		expect(await stopExec(h.runtime, "event-1")).toMatchObject({ ok: true, value: { stopping: true } });
 		h.runtime.clock.now = () => new Date(Date.parse(NOW) + EXEC_STALE_MS);
 		expect(await statusExec(h.runtime, "event-1", 0)).toMatchObject({ ok: true, value: { state: "ended", end: { kind: "lost" } } });
@@ -377,7 +383,7 @@ describe("exec core", () => {
 		const writeExclusive = h.fs.writeExclusive.bind(h.fs);
 		h.fs.writeExclusive = async (path, value) => { if (path.endsWith("/rig.lock")) lockCalls += 1; return writeExclusive(path, value); };
 		let hidden = false;
-		h.runtime.process.spawnDetached = async (_command, _grace, _limit, _path, options) => { hidden = options?.windowsHide === true; return ok({ exited: false, exitCode: null, stderr: "", pid: PID }); };
+		h.runtime.process.spawnDetached = async (_command, _grace, _limit, _path, options) => { hidden = options?.windowsHide === true; confirmed(h); return ok({ exited: false, exitCode: null, stderr: "", pid: PID }); };
 		await startExec(h.runtime, "bash", "/work", "echo hi");
 		await listExecs(h.runtime);
 		await statusExec(h.runtime, "event-1", 0);
@@ -402,6 +408,7 @@ describe("exec core", () => {
 	test("runner records identity before launch and a stop request makes the runner kill its members itself and end stopped", async () => {
 		const h = seed();
 		await startExec(h.runtime, "bash", "/work", "echo hi");
+		runnerNeverRan(h);
 		expect(h.fs.files.has(`${ROOT}/event-1/identity.json`)).toBe(false);
 		let closeChild: () => void = () => {};
 		let launched: () => void = () => {};

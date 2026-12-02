@@ -335,6 +335,8 @@ export const en = {
 		updateStateInvalidJson: (): string => "update state record is not valid JSON",
 		updateStateInvalidShape: (): string => "update state record has an invalid shape",
 		missingProcessId: (): string => "Missing process ID",
+		runnerNotConfirmed: (seconds: number): string => `The runner did not confirm its start within ${seconds} s and was closed`,
+		runnerEndedBeforeConfirm: (detail: string): string => `The runner ended before it confirmed its start${detail === "" ? "" : `: ${detail}`}`,
 		processIdentityUnavailable: (): string => "Process identity unavailable",
 		processStillRunningAfterKill: (): string => "the run's process is still running after the kill",
 		duplicateAssetTarget: (path: string): string => `Duplicate asset target: ${path}`,
