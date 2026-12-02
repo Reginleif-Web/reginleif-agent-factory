@@ -17,8 +17,9 @@ const WINDOWS_SEPARATOR = /\//gu;
 const backslashed = (path: string): string => path.replace(WINDOWS_SEPARATOR, "\\");
 
 // The Windows launcher: the Scheduled Task runs this file at logon; it starts `rig factory start`, which detaches the executor.
-export const launcherText = (executable: string, cli: string): string =>
-	`@echo off\r\n"${backslashed(executable)}" "${backslashed(cli)}" factory start\r\nexit /b %ERRORLEVEL%\r\n`;
+// `cli` is the script bun runs; null when the executable is a compiled rig, which takes the command directly.
+export const launcherText = (executable: string, cli: string | null): string =>
+	`@echo off\r\n"${backslashed(executable)}" ${cli === null ? "" : `"${backslashed(cli)}" `}factory start\r\nexit /b %ERRORLEVEL%\r\n`;
 
 // The task action is the launcher path with the quotes schtasks needs for a path that may hold spaces.
 export const taskCreateArguments = (launcher: string): string[] =>
@@ -29,14 +30,14 @@ export const taskQueryArguments = (): string[] => ["/Query", "/TN", AUTOSTART_TA
 
 // A systemd user service: started with the user's session, `rig factory start` detaches the executor, so the unit is a
 // one-shot that stays "active" after the start command returns.
-export const unitText = (executable: string, cli: string): string => [
+export const unitText = (executable: string, cli: string | null): string => [
 	"[Unit]",
 	"Description=Rig factory executor",
 	"",
 	"[Service]",
 	"Type=oneshot",
 	"RemainAfterExit=yes",
-	`ExecStart=${executable} ${cli} factory start`,
+	`ExecStart=${executable} ${cli === null ? "" : `${cli} `}factory start`,
 	"",
 	"[Install]",
 	"WantedBy=default.target",
@@ -66,7 +67,7 @@ const applyWindows = async (runtime: RuntimePorts, enabled: boolean, cli: string
 		const failed = await runProgram(runtime, "schtasks", taskDeleteArguments());
 		return failed === null ? apiOk("disabled") : failure(runtime, failed);
 	}
-	const written = await atomicWrite(runtime.fs, layout.launcher, launcherText(runtime.executablePath, cli), messagesFor(runtime.language));
+	const written = await atomicWrite(runtime.fs, layout.launcher, launcherText(runtime.executablePath, runtime.compiled ? null : cli), messagesFor(runtime.language));
 	if (!written.ok) return failure(runtime, written.error);
 	const failed = await runProgram(runtime, "schtasks", taskCreateArguments(layout.launcher));
 	return failed === null ? apiOk("enabled") : failure(runtime, failed);
@@ -81,7 +82,7 @@ const applyLinux = async (runtime: RuntimePorts, enabled: boolean, cli: string):
 		try { await runtime.fs.remove(path); } catch (error) { return failure(runtime, errorText(error)); }
 		return apiOk("disabled");
 	}
-	const written = await atomicWrite(runtime.fs, path, unitText(runtime.executablePath, cli), messagesFor(runtime.language));
+	const written = await atomicWrite(runtime.fs, path, unitText(runtime.executablePath, runtime.compiled ? null : cli), messagesFor(runtime.language));
 	if (!written.ok) return failure(runtime, written.error);
 	const reloaded = await runProgram(runtime, "systemctl", ["--user", "daemon-reload"]);
 	if (reloaded !== null) return failure(runtime, reloaded);

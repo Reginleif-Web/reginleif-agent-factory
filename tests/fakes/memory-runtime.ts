@@ -384,6 +384,7 @@ export const createMemoryRuntime = (platform: RuntimePorts["platform"] = "linux"
 		currentDirectory: "/repo",
 		resolvePath: (...parts) => normalize(parts.join("/")),
 		executablePath: "/bun/bun",
+		compiled: false,
 		pythonCommand: platform === "windows" ? "python" : "python3",
 		pathEnvironment: platform === "windows" ? "C:/bin" : "/usr/bin:/bin",
 		platform,

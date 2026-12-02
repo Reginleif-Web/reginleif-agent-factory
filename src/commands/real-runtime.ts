@@ -19,7 +19,8 @@ import { atomicWrite, toSlashPath } from "../file-system.js";
 import { DEFAULT_LANGUAGE, messagesFor } from "../messages.js";
 import { modeOf, resolveTarget, writeDurable, writeExclusiveAtomic } from "../node-file-operations.js";
 import { err, errorText, ok } from "../result.js";
-import { readStoredLanguage } from "../state.js";
+import { runningCompiled } from "../self-command.js";
+import { readState, readStoredLanguage } from "../state.js";
 import { PROCESS_SUCCESS_EXIT_CODE } from "../ports.js";
 import { runProcess, spawnDetached } from "./process-runner.js";
 import { countGroupMembers, groupMemberPids, PROCESS_TABLE_ARGUMENTS } from "./run-members.js";
@@ -82,7 +83,13 @@ export const createRealRuntime = async (options: RealRuntimeOptions = {}): Promi
 	const pathSeparator = platform === "windows" ? ";" : ":";
 	const additionalPaths = [join(home, ".local", "bin"), join(home, ".bun", "bin")];
 	const pathEnvironment = [...additionalPaths, process.env.PATH ?? ""].join(pathSeparator);
-	const processPorts = createProcessPorts(pathEnvironment, language);
+	const compiled = runningCompiled(Bun.main);
+	const repositoryRoot: RepositoryRoot = async () => {
+		if (!compiled) return ok(fileURLToPath(new URL("../..", import.meta.url)));
+		const state = await readState(fileSystem, dataRoot, startMessages);
+		return state.ok ? ok(state.value.paths.repo) : state;
+	};
+	const processPorts = createProcessPorts(pathEnvironment, language, repositoryRoot);
 	const processStart = await ownerStartTime(process.pid, processPorts, startMessages);
 	if (!processStart.ok) return err(startMessages.runtime.processStartUnknown(processStart.error));
 	if (processStart.value === null) return err(startMessages.runtime.processNotFound());
@@ -112,6 +119,7 @@ export const createRealRuntime = async (options: RealRuntimeOptions = {}): Promi
 		currentDirectory: process.cwd(),
 		resolvePath: (...parts) => toSlashPath(resolve(...parts)),
 		executablePath: process.execPath,
+		compiled,
 		pythonCommand,
 		pathEnvironment,
 		platform,
@@ -282,7 +290,11 @@ export const createFileSystem = (messages: Messages, hostKind: HostPlatform = ho
 	uniqueSuffix: () => `${Date.now()}-${randomUUID()}`,
 });
 
-const createProcessPorts = (pathEnvironment: string, language: Language): ProcessPorts => {
+// The repository's files that rig runs as programs (session_record.py) are read from disk. `bun src/cli.ts` finds them next to its own source;
+// a compiled rig has no source tree (import.meta.url points into its virtual folder), so it takes the repository the install recorded.
+type RepositoryRoot = () => Promise<Result<string>>;
+
+const createProcessPorts = (pathEnvironment: string, language: Language, repositoryRoot: RepositoryRoot): ProcessPorts => {
 	const messages = messagesFor(language);
 	const ports: ProcessPorts = {
 	run: (command: string, args: readonly string[], options?: ProcessOptions) => runProcess(pathEnvironment, command, args, messages, options),
@@ -375,7 +387,9 @@ const createProcessPorts = (pathEnvironment: string, language: Language): Proces
 	createdAt: async (pids: readonly number[]): Promise<Result<Record<string, string | null>>> => {
 		if (pids.length === 0) return ok({});
 		const python = hostPlatform() === "win32" ? "python" : "python3";
-		const script = fileURLToPath(new URL("../../base/hooks/session_record.py", import.meta.url));
+		const root = await repositoryRoot();
+		if (!root.ok) return root;
+		const script = join(root.value, "base", "hooks", "session_record.py");
 		const result = await ports.run(python, ["-I", script, "created-at", ...pids.map(String)]);
 		if (!result.ok) return result;
 		if (result.value.exitCode !== PROCESS_SUCCESS_EXIT_CODE) return err(result.value.stderr || messages.failure.processTableQueryFailed());

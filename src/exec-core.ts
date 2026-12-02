@@ -10,6 +10,7 @@ import { atomicWrite, joinPath } from "./file-system.js";
 import { messagesFor } from "./messages.js";
 import { apiFail, apiOk, ERROR_CODE_USAGE, EXEC_BAD_ID, EXEC_INVALID, EXEC_IO, EXEC_LAUNCH, EXEC_UNAVAILABLE, EXEC_UNKNOWN } from "./output.js";
 import { err, errorText } from "./result.js";
+import { rigCommand } from "./self-command.js";
 import { readState } from "./state.js";
 
 // The runner rewrites its heartbeat file this often (ms); the age of that file is how status judges a run is still alive.
@@ -235,7 +236,7 @@ const start = async (r: RuntimePorts, target: StartTarget): Promise<ApiResult<Js
 		const created = await r.fs.writeExclusive(file(r, id, "record.json"), JSON.stringify(record));
 		if (!created.ok) return apiFail(EXEC_IO, m.io(created.error));
 		if (!created.value) return apiFail(EXEC_INVALID, m.invalid());
-		const spawned = await r.process.spawnDetached([r.executablePath, r.resolvePath(state.value.paths.repo, "src", "cli.ts"), "exec-runner", id], 0, EXEC_RUNNER_STDERR_LIMIT, file(r, id, "runner-stderr"), { windowsHide: true });
+		const spawned = await r.process.spawnDetached(rigCommand(r, r.resolvePath(state.value.paths.repo, "src", "cli.ts"), ["exec-runner", id]), 0, EXEC_RUNNER_STDERR_LIMIT, file(r, id, "runner-stderr"), { windowsHide: true });
 		if (!spawned.ok || spawned.value.pid === undefined) { const reason = spawned.ok ? messagesFor(r.language).failure.missingProcessId() : spawned.error; await r.fs.writeExclusive(file(r, id, "exit.json"), JSON.stringify({ kind: "lost", code: null, at: r.clock.nowText(), reason: "start-failed" })); return apiFail(EXEC_LAUNCH, m.launch(reason)); }
 		const pid = spawned.value.pid;
 		const started: JsonValue = record.shell === "raf" ? { id, shell: "raf", pid, startedAt: record.startedAt } : { id, shell: record.shell, cwd: resolved, pid, startedAt: record.startedAt };
@@ -386,7 +387,7 @@ export const listExecs = async (r: RuntimePorts): Promise<ApiResult<{ runs: Summ
 const rigLaunch = async (r: RuntimePorts, args: readonly string[]): Promise<ApiResult<ShellLaunch>> => {
 	const state = await readState(r.fs, r.dataRoot, messagesFor(r.language));
 	if (!state.ok) return apiFail(EXEC_IO, messagesFor(r.language).exec.io(state.error));
-	return apiOk({ argv: [r.executablePath, r.resolvePath(state.value.paths.repo, "src", "cli.ts"), ...args], env: cleanEnvironment(r.environment.entries()), files: [] });
+	return apiOk({ argv: rigCommand(r, r.resolvePath(state.value.paths.repo, "src", "cli.ts"), args), env: cleanEnvironment(r.environment.entries()), files: [] });
 };
 
 const joinChunks = (chunks: Uint8Array[]): Uint8Array => {

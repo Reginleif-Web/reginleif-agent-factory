@@ -81,6 +81,9 @@ export type RuntimePorts = {
 	currentDirectory: string;
 	resolvePath(...parts: string[]): string;
 	executablePath: string;
+	// True when `executablePath` is rig itself, a program built with `bun build --compile`: it takes rig's arguments directly and has no
+	// script to name. False when it is `bun`, which takes the path of `src/cli.ts` first (see self-command.ts).
+	compiled: boolean;
 	pythonCommand: string;
 	pathEnvironment: string;
 	platform: Platform;

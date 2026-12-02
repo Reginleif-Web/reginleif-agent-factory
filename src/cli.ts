@@ -12,6 +12,7 @@ import { infoCommand } from "./commands/info.js";
 import { installRig } from "./commands/install.js";
 import { setLanguage, showLanguage } from "./commands/language.js";
 import { createRealRuntime, readRealLanguage } from "./commands/real-runtime.js";
+import { BROKER_COMMAND_ARGUMENT, runBroker } from "./commands/windows-spawn.js";
 import { readStatus } from "./commands/status.js";
 import { factoryArgumentsValid, isFactoryAction, runFactoryCommand, type FactoryAction } from "./commands/factory.js";
 import { superviseFactory } from "./factory-supervisor.js";
@@ -303,7 +304,13 @@ const execute = async (command: Command, context: CommandContext): Promise<Comma
 };
 
 if (import.meta.main) {
-	// Stdout is only the final JSON object; progress goes to stderr (src/output.ts).
-	const exitCode = await runCli(Bun.argv.slice(2), (line) => console.log(line), undefined, undefined, (event) => console.error(renderProgress(event)));
-	process.exitCode = exitCode;
+	const [first, second] = Bun.argv.slice(2);
+	if (first === BROKER_COMMAND_ARGUMENT) {
+		// The process WMI creates for a detached start whose caller's job forbids breakaway (windows-spawn.ts); it is no rig command and needs no runtime.
+		process.exitCode = second === undefined ? 1 : await runBroker(second);
+	} else {
+		// Stdout is only the final JSON object; progress goes to stderr (src/output.ts).
+		const exitCode = await runCli(Bun.argv.slice(2), (line) => console.log(line), undefined, undefined, (event) => console.error(renderProgress(event)));
+		process.exitCode = exitCode;
+	}
 }
