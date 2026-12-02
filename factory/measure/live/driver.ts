@@ -223,7 +223,14 @@ export async function runLive(options: LiveOptions): Promise<LiveSummary> {
 		}
 		// The worktree of a hung run is kept (the agent may still be using it); every other one is removed.
 		let workspacePath: string | null = null;
+		let changedFiles: readonly string[] | null = null;
 		if (prepared !== null) {
+			// The evidence that the agent wrote its files is read before the worktree goes away; a failed read is null, never an empty list.
+			try {
+				changedFiles = await prepared.changedFiles();
+			} catch {
+				changedFiles = null;
+			}
 			if (status === "watchdog") workspacePath = prepared.path;
 			else {
 				try {
@@ -254,6 +261,7 @@ export async function runLive(options: LiveOptions): Promise<LiveSummary> {
 			stop: stopResult,
 			stopMissed,
 			workspacePath,
+			changedFiles,
 			error,
 			watchdogCall,
 		};

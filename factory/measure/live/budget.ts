@@ -30,10 +30,14 @@ export interface StartRecord {
 
 interface BudgetFile {
 	readonly version: 1;
+	/** A lower cap for this file's package (a rerun with its own allowance); never above BUDGET_LIMIT. */
+	readonly limit?: number;
 	readonly started: readonly StartRecord[];
 }
 
 export interface Budget {
+	/** The cap of this file: its own `limit` when it has one, at most BUDGET_LIMIT. */
+	limit(): number;
 	spent(): number;
 	left(): number;
 	/** How many times `runId` was started (records in the file). */
@@ -58,20 +62,25 @@ function read(file: string): BudgetFile {
 	}
 	const started = (parsed as { started?: unknown } | null)?.started;
 	if (!Array.isArray(started) || !started.every(isStartRecord)) throw new Error(`the budget file ${file} is not a budget (no list of started runs); fix or remove it by hand`);
-	return { version: 1, started };
+	const limit = (parsed as { limit?: unknown }).limit;
+	if (limit !== undefined && !(Number.isInteger(limit) && (limit as number) >= 0)) throw new Error(`the budget file ${file} has a limit that is not a whole number of runs; fix or remove it by hand`);
+	return { version: 1, ...(limit === undefined ? {} : { limit: limit as number }), started };
 }
+
+const capOf = (file: BudgetFile): number => Math.min(file.limit ?? BUDGET_LIMIT, BUDGET_LIMIT);
 
 export function openBudget(file: string, writeJson: typeof writeJsonAtomic = writeJsonAtomic): Budget {
 	// Every call reads the file again: the file, not memory, is the counter.
 	return {
+		limit: () => capOf(read(file)),
 		spent: () => read(file).started.length,
-		left: () => Math.max(0, BUDGET_LIMIT - read(file).started.length),
+		left: () => Math.max(0, capOf(read(file)) - read(file).started.length),
 		startsOf: (runId) => read(file).started.filter((record) => record.runId === runId).length,
 		async spend(runId, atIso) {
 			const current = read(file);
-			if (current.started.length >= BUDGET_LIMIT) throw new BudgetExhausted(runId, current.started.length, BUDGET_LIMIT);
+			if (current.started.length >= capOf(current)) throw new BudgetExhausted(runId, current.started.length, capOf(current));
 			const attempt = current.started.filter((record) => record.runId === runId).length + 1;
-			await writeJson(file, { version: 1, started: [...current.started, { runId, attempt, at: atIso }] } satisfies BudgetFile);
+			await writeJson(file, { ...current, started: [...current.started, { runId, attempt, at: atIso }] } satisfies BudgetFile);
 			return attempt;
 		},
 	};

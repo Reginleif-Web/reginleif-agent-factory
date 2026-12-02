@@ -148,6 +148,8 @@ export class FakeAdapter implements AgentAdapter {
 export class FakeWorkspace implements WorkspacePort {
 	readonly prepared: string[] = [];
 	readonly disposed: string[] = [];
+	/** What every fake worktree reports as changed; `null` makes the read fail. */
+	changed: readonly string[] | null = ["calc.js"];
 	private readonly root: string;
 	constructor(root: string) {
 		this.root = root;
@@ -157,6 +159,10 @@ export class FakeWorkspace implements WorkspacePort {
 		this.prepared.push(run.id);
 		return {
 			path,
+			changedFiles: async () => {
+				if (this.changed === null) throw new Error("the worktree cannot be read");
+				return this.changed;
+			},
 			dispose: async () => {
 				this.disposed.push(run.id);
 			},

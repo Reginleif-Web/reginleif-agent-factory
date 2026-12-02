@@ -5,6 +5,7 @@ import { after, before, describe, it } from "node:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
+import { AdapterError } from "../adapters/api.ts";
 import type { AskChiefEngineerWiring } from "../control/activities/engineer-run.ts";
 import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
@@ -74,6 +75,15 @@ describe("the live engineer port on the real control path", () => {
 		assert.deepEqual(adapter.starts.map((start) => start.model), [MODEL]);
 		const answers = await admin`SELECT a.answer, a.step_kind FROM right_answers a JOIN right_requests r ON r.id = a.request_id JOIN task_runs t ON t.id = a.answer_run_id WHERE t.role = 'chief_engineer'`;
 		assert.deepEqual(answers.map((row) => [row.answer, row.step_kind]), [["grant", "chief_engineer"]]);
+	});
+
+	it("a failed adapter call is named in the failure with its message, not only the activity's bare reason code", async () => {
+		const adapter = new FakeEngineerAdapter();
+		adapter.say({ answer: "grant", clause_id: await clauseOf(), reason: "reading project files is allowed" });
+		(adapter as { collectResult: unknown }).collectResult = async () => { throw new AdapterError("Unclear", "the run record of the adapter is missing or unreadable"); };
+		const report = await portOf(adapter, makeClock()).askRightRequest(MODEL);
+		assert.equal(report.outcome, null);
+		assert.match(report.failure ?? "", /^the engineer gave no answer: adapter_error \(collectResult threw AdapterError: the run record of the adapter is missing or unreadable\)$/u);
 	});
 
 	it("the usage the adapter reports on collect goes into the report, as for the other roles; a run with no collect has none", async () => {
