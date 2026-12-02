@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus, totalmem } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { KeyResult, MeasuredInputs } from "./rules.ts";
-import { OWNER_SOURCE, sourceOf } from "./rules.ts";
+import { OWNER_SOURCE, OWNER_SOURCE_DEC2, sourceOf } from "./rules.ts";
 import { readSamples, type Sample } from "./samples.ts";
 import { summarize } from "./stats.ts";
 import { readWindows, secondsInWindows, type Window } from "./windows.ts";
@@ -33,6 +33,8 @@ export interface ReportInput {
 	readonly now?: Date;
 	/** A paragraph under the title: used by a draft written before the measurement could run. */
 	readonly banner?: string;
+	/** The section about the live runs (measure/live/merge.ts `liveSection`); absent when no live run is merged. */
+	readonly liveLines?: readonly string[];
 }
 
 /** A case whose slowest sample is more than this many times its median is listed with the load it ran under. */
@@ -84,6 +86,9 @@ export const renderReport = (input: ReportInput): string => {
 	lines.push("# Measurement of the start-required settings (package 11)", "");
 	if (input.banner !== undefined) lines.push(input.banner, "");
 	lines.push(`Report id: \`${input.reportId}\`. Every value written to the settings table carries the source \`${sourceOf({ ...input.values[0]!, status: "measured" }, input.reportId)}\` (measured or derived) or \`${OWNER_SOURCE}\` (an owner's choice), in the column \`settings.source\` (migration 0018).`, "");
+	if (input.inputs.gateTimeoutMs !== undefined || input.inputs.gpuMaxSeconds !== undefined || input.inputs.maxRunSecondsCeiling !== undefined) {
+		lines.push(`Owner decision of 2 Dec (source \`${OWNER_SOURCE_DEC2}\`): registry.gateTimeoutMs ${String(input.inputs.gateTimeoutMs)} ms, gpu.maxSeconds ${String(input.inputs.gpuMaxSeconds)} s, and the max_run_seconds ceiling ${String(input.inputs.maxRunSecondsCeiling)} s. The first two are settings rows with that source; the ceiling is a limit of the execution policy, not a settings row, and only sets act.MonitorExecution.S. The keys that depend on them (act.AskQuestionGate.S and .C, act.MonitorExecution.S, act.RunGpuJob.S and .H) are derived from them by the rules.`, "");
+	}
 	lines.push(`Machine: ${cpus().length} logical CPUs (${cpus()[0]?.model ?? "unknown"}), ${(totalmem() / 2 ** 30).toFixed(0)} GiB, ${process.platform}. Node ${process.version}. PostgreSQL ${input.stack.postgres}, the real Temporal server on wall-clock time (namespace \`${input.stack.temporalNamespace}\`), the real API, the real executor as its own process with real Git over a disposable repository of 2,000 files and a local bare remote, the stand-in agent under the real runner.`, "");
 	lines.push(`Status counts: ${Object.entries(counts).map(([status, n]) => `${status} ${n}`).join(", ")}.`, "");
 	lines.push("Regimes: `idle` is the run without added load; `busy` adds two processes that spin on one CPU core each and a third that writes to the stack's PostgreSQL as fast as it can. The rules use the busy figures; idle ones are recorded below. Both regimes ran under the machine's normal working load (section Machine load during the run): the figures, and every value derived from them, include it.", "");
@@ -117,6 +122,7 @@ export const renderReport = (input: ReportInput): string => {
 	lines.push("");
 
 	lines.push(...loadSection(input, names, samples, windows));
+	if (input.liveLines !== undefined) lines.push(...input.liveLines);
 
 	lines.push("## Stand-ins and limits of this run", "");
 	lines.push("- Artifact upload: the API has no handler for `POST /runs/{run_id}/artifacts` and `PUT /artifacts/{id}/content` (api.md lists them; `api/handlers` has none). UploadResults was timed against a stand-in that checksums the bytes and writes them to one file, so its S is without the server's own database work. Measure it again when the handlers exist.");

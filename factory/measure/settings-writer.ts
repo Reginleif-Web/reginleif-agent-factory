@@ -1,5 +1,5 @@
 // Writes the values of the measuring phase into the `settings` table, each with its source (migration 0018, `settings.source`):
-// `measure:<report id>` for a measured or derived value, `owner:2026-12-01` for an owner's choice. A pending or violated key is never
+// `measure:<report id>` for a measured or derived value, `owner:2026-12-01` for an owner's choice (`owner:2026-12-02` for registry.gateTimeoutMs and gpu.maxSeconds, rules.ts sourceOf). A pending or violated key is never
 // written (the Control Worker then refuses to start and names it, which is the right outcome). The target database is the caller's:
 // this module never chooses one, and the measuring runs hand it a disposable stack only.
 import { drizzle } from "drizzle-orm/postgres-js";

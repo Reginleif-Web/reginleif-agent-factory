@@ -23,7 +23,7 @@ import { SLEEPER, createMachineWorld, type MachineWorld } from "./machine-world.
 import { machineCases, type MachineCase } from "./machine-cases.ts";
 import { PreflightRefused, collectFacts, judge } from "./preflight.ts";
 import { regimeFromFile, monotonicSeconds } from "./recorder.ts";
-import { computeValues, type MeasuredInputs } from "./rules.ts";
+import { computeValues, OWNER_INPUTS, type MeasuredInputs } from "./rules.ts";
 import { createSampleSink, readSamples, secondsOf, type Regime, type SampleSink } from "./samples.ts";
 import { startMeasureStack, type MeasureStack } from "./stack.ts";
 import { hasWindow, readWindows, recordWindow, secondsInWindows } from "./windows.ts";
@@ -353,6 +353,8 @@ export const buildInputs = (files: { samples: string; windows: string }, factory
 		},
 		restartToFirstPollS: secondsOf(samples, "restart", "restart"),
 		worker,
+		// The owner's decision of 2 Dec: the three settings the plan named as unset (rules.ts OWNER_INPUTS).
+		...OWNER_INPUTS,
 	};
 };
 

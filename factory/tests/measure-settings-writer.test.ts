@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { controlSettingsProblems } from "../control/worker.ts";
 import { migrate } from "../db/migrate.ts";
 import { settingsRepo } from "../db/repo/settings.ts";
-import { OWNER_SOURCE, computeValues, type MeasuredInputs } from "../measure/rules.ts";
+import { OWNER_INPUTS, OWNER_SOURCE, computeValues, type MeasuredInputs } from "../measure/rules.ts";
 import { readWithSource, writeSettings } from "../measure/settings-writer.ts";
 import { connectBench, databaseBench } from "./database-bench.ts";
 
@@ -35,6 +35,7 @@ const full = (): MeasuredInputs => {
 		livenessJitterS: rising(0.05),
 		stopOrderS: { activityPath: rising(1), heartbeatPath: rising(8), killAndVerify: rising(0.5) },
 		restartToFirstPollS: rising(3).slice(0, 10),
+			...OWNER_INPUTS,
 		worker: { heartbeatMs: 15000, monitorPollMs: 2000, checkHeartbeatMs: 5000, checkTimeoutSeconds: 1800 },
 	};
 };
@@ -51,6 +52,10 @@ describe("the settings writer", () => {
 		assert.equal(stored["attempt.max"]?.value, 5);
 		assert.equal(stored["chiefEngineer.model"]?.value, "claude-opus-5-5");
 		assert.equal(stored["act.StartAgentExecution.S"], undefined);
+			const decided = await readWithSource(sql, ["registry.gateTimeoutMs", "gpu.maxSeconds", "act.RunGpuJob.S", "act.MonitorExecution.S"]);
+			assert.deepEqual([decided["registry.gateTimeoutMs"]?.value, decided["registry.gateTimeoutMs"]?.source], [5000, "owner:2026-12-02"]);
+			assert.deepEqual([decided["gpu.maxSeconds"]?.value, decided["gpu.maxSeconds"]?.source], [7200, "owner:2026-12-02"]);
+			assert.deepEqual([decided["act.RunGpuJob.S"]?.value, decided["act.MonitorExecution.S"]?.value], [7210, 7200], "the dependent keys are derived and written");
 	});
 
 	it("replaces the source on a rewrite and leaves the Control Worker's start check with only the pending keys", async () => {

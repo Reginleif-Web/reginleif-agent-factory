@@ -1,0 +1,107 @@
+// The merge of the live driver's saved runs into the inputs of the rules and into the report: which steps are samples of which activity,
+// what is left out (failed steps, runs that did not finish), and what the report section says. Pure functions over RunResult records and a
+// temporary folder; no process and no provider program is started.
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+
+import { liveLoadLines, liveSamples, liveSection, readLiveResults } from "../measure/live/merge.ts";
+import type { ActivityFamily, RunResult, StepKind, StepTiming, UsageSummary } from "../measure/live/types.ts";
+import { computeValues, type MeasuredInputs } from "../measure/rules.ts";
+
+const step = (runId: string, kind: StepKind, family: ActivityFamily | null, seconds: number, ok = true): StepTiming => ({ runId, kind, family, seconds, ok, at: "2026-12-02T10:00:00.000Z" });
+const usage = (tokensIn: number, tokensOut: number): UsageSummary => ({ provider: "claude", model: "haiku", source: "reported", wallSeconds: 10, tokensIn, tokensOut });
+
+const agentRun = (id: string, role: RunResult["role"], steps: StepTiming[], overrides: Partial<RunResult> = {}): RunResult => ({
+	runId: id, role, status: "finished", attempt: 1, model: "haiku", executionId: `measure-${id}-a1`, startedAt: "2026-12-02T10:00:00.000Z", endedAt: "2026-12-02T10:00:30.000Z",
+	wallSeconds: 30, families: ["StartAgentExecution", "MonitorExecution", "CollectResults"], steps, statusCalls: 3, outcome: "collected", usage: usage(100, 20), stop: null, stopMissed: false,
+	workspacePath: null, error: null, watchdogCall: null, ...overrides,
+});
+const engineerRun = (id: string, family: ActivityFamily, steps: StepTiming[], wallSeconds: number, overrides: Partial<RunResult> = {}): RunResult => ({
+	...agentRun(id, "chief_engineer", steps, { wallSeconds, families: [family], model: "claude-opus-5-5", executionId: null, statusCalls: 0, outcome: "answered", usage: null }), ...overrides,
+});
+
+describe("live merge: samples", () => {
+	it("takes start and collect steps of the agent runs, every step of an engineer run by its family, and the wall time of an engineer run", () => {
+		const live = liveSamples([
+			agentRun("I1", "implement", [step("I1", "validate", null, 0.5), step("I1", "start", "StartAgentExecution", 1.5), step("I1", "status", "MonitorExecution", 0.2), step("I1", "collect", "CollectResults", 0.7), step("I1", "cleanup", null, 0.1)]),
+			agentRun("R1", "review", [step("R1", "start", "StartAgentExecution", 2.5), step("R1", "collect", "CollectResults", 0.9)]),
+			engineerRun("C1", "AskChiefEngineer", [step("C1", "start", "AskChiefEngineer", 3), step("C1", "status", "AskChiefEngineer", 0.4), step("C1", "collect", "AskChiefEngineer", 0.6)], 41),
+			engineerRun("C3", "AnswerBlock", [step("C3", "collect", "AnswerBlock", 12)], 13),
+		]);
+		assert.deepEqual(live.StartAgentExecution, [1.5, 2.5]);
+		assert.deepEqual(live.CollectResults, [0.7, 0.9]);
+		assert.deepEqual(live.AskChiefEngineer, [3, 0.4, 0.6]);
+		assert.deepEqual(live.AnswerBlock, [12]);
+		assert.deepEqual(live.chiefEngineerRunS, [41, 13]);
+	});
+
+	it("leaves out failed steps and every step of a run that did not finish; a family with no sample is absent, never empty", () => {
+		const live = liveSamples([
+			agentRun("I1", "implement", [step("I1", "start", "StartAgentExecution", 9, false), step("I1", "collect", "CollectResults", 0.7)]),
+			agentRun("I2", "implement", [step("I2", "start", "StartAgentExecution", 1.1), step("I2", "collect", "CollectResults", 0.8)], { status: "failed" }),
+			engineerRun("C2", "AskChiefEngineer", [step("C2", "collect", "AskChiefEngineer", 5)], 6, { status: "watchdog" }),
+		]);
+		assert.deepEqual(live, { CollectResults: [0.7] });
+	});
+
+	it("feeds the rules: a measured value where samples exist, pending where they do not", () => {
+		const inputs = {
+			factoryRoot: join("base", "root"), localS: {}, machineS: {}, beatGapS: { MonitorExecution: [], RunAutomatedChecks: [] },
+			stopOrderS: { activityPath: [], heartbeatPath: [], killAndVerify: [] }, restartToFirstPollS: [],
+			worker: { heartbeatMs: 15000, monitorPollMs: 2000, checkHeartbeatMs: 5000, checkTimeoutSeconds: 1800 },
+			live: liveSamples([agentRun("I1", "implement", [step("I1", "start", "StartAgentExecution", 4), step("I1", "collect", "CollectResults", 2)]), engineerRun("C1", "AskChiefEngineer", [step("C1", "collect", "AskChiefEngineer", 1)], 40)]),
+		} as MeasuredInputs;
+		const results = new Map(computeValues(inputs).map((result) => [result.key, result]));
+		assert.equal(results.get("act.StartAgentExecution.S")?.status, "measured");
+		assert.equal(results.get("act.AskChiefEngineer.S")?.status, "measured");
+		assert.equal(results.get("chiefEngineer.maxSeconds")?.value, 200, "5 x the 40 s run, above the 120 s floor");
+		assert.equal(results.get("act.AnswerBlock.S")?.status, "pending");
+	});
+});
+
+describe("live merge: reading and section", () => {
+	let dir: string;
+	beforeEach(async () => {
+		dir = await mkdtemp(join(tmpdir(), "live-merge-"));
+	});
+	afterEach(async () => {
+		await rm(dir, { recursive: true, force: true });
+	});
+
+	it("reads runs/<id>.json in the order of the run ids, ignoring other files and the folder of old attempts", async () => {
+		await mkdir(join(dir, "runs"), { recursive: true });
+		await mkdir(join(dir, "runs-old"), { recursive: true });
+		for (const id of ["R1", "I2", "C1"]) await writeFile(join(dir, "runs", `${id}.json`), JSON.stringify(agentRun(id, "implement", [])));
+		await writeFile(join(dir, "runs", "notes.txt"), "x");
+		await writeFile(join(dir, "runs-old", "I2.a1-failed.json"), JSON.stringify(agentRun("I2", "implement", [])));
+		assert.deepEqual(readLiveResults(dir).map((run) => run.runId), ["I2", "R1", "C1"]);
+		assert.deepEqual(readLiveResults(join(dir, "nothing")), []);
+	});
+
+	it("states the load of the live runs from the watcher's files, and says plainly when there is none", async () => {
+		assert.deepEqual(liveLoadLines(dir), ["Load during the live runs: not recorded.", ""]);
+		const background = { cores: 16, meanCpuPercent: 30.5, peakCpuPercent: 55, busyProcesses: ["qemu-system-x86_64.exe 12%"], programs: ["qemu-system-x86_64.exe"] };
+		await writeFile(join(dir, "preflight.jsonl"), `${JSON.stringify({ at: "2026-12-02T10:00:00.000Z", ok: true, reasons: [], background })}\n`);
+		await writeFile(join(dir, "load.jsonl"), [{ cpuPercent: 20, windows: 1 }, { cpuPercent: 60, windows: 3 }].map((record) => JSON.stringify(record)).join("\n"));
+		const text = liveLoadLines(dir).join("\n");
+		assert.match(text, /16 logical CPUs, CPU mean 30\.5%, peak 55%.*qemu-system-x86_64\.exe/u);
+		assert.match(text, /2 readings, mean 40\.0%, highest 60%; most console windows seen at once: 3/u);
+	});
+
+	it("lists every run with its model, wall time and tokens, totals the tokens per role, and names a step far above its median with the run it belongs to", () => {
+		const lines = liveSection([
+			agentRun("I1", "implement", [step("I1", "start", "StartAgentExecution", 1), step("I1", "collect", "CollectResults", 1)], { usage: usage(1000, 200) }),
+			agentRun("I2", "implement", [step("I2", "start", "StartAgentExecution", 1), step("I2", "collect", "CollectResults", 1)], { usage: usage(3000, 400) }),
+			agentRun("I3", "implement", [step("I3", "start", "StartAgentExecution", 9), step("I3", "collect", "CollectResults", 1)], { usage: { ...usage(2000, 300), tokensOut: undefined } }),
+			engineerRun("C1", "AskChiefEngineer", [step("C1", "collect", "AskChiefEngineer", 2)], 20),
+		]).join("\n");
+		assert.match(lines, /\| I1 \| implement \| haiku \| finished \| 30\.000 \| 1000 \| 200 \|/u);
+		assert.match(lines, /\| C1 \| chief_engineer \| claude-opus-5-5 \| finished \| 20\.000 \| not recorded \| not recorded \|/u);
+		assert.match(lines, /implement: 3 runs, input 6000, output 600 tokens/u, "the run with no output figure adds nothing and is not counted as zero");
+		assert.match(lines, /\| StartAgentExecution \| 3 \| 1 \| 9 \| 9 \|/u);
+		assert.match(lines, /StartAgentExecution.*9\.0 times.*I3/u);
+	});
+});

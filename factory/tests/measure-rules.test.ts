@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
 import { allTimeoutKeys } from "../control/activity-catalog.ts";
-import { OWNER_SOURCE, checkInvariants, computeValues, sourceOf } from "../measure/rules.ts";
+import { OWNER_INPUTS, OWNER_SOURCE, OWNER_SOURCE_DEC2, checkInvariants, computeValues, sourceOf } from "../measure/rules.ts";
 import type { InvariantOptions, KeyResult, MeasuredInputs } from "../measure/rules.ts";
 import { p99OrMax, percentile, summarize } from "../measure/stats.ts";
 
@@ -208,6 +208,27 @@ test("rules: unset settings -> pending (gateTimeoutMs, gpu.maxSeconds, max_run_s
 	assert.equal(r.get("act.MonitorExecution.H")?.value, 15);
 });
 
+test("rules: the owner's three settings of 2 Dec are owner values with their own source, and the dependent keys derive from them", () => {
+	assert.deepEqual(OWNER_INPUTS, { gateTimeoutMs: 5000, gpuMaxSeconds: 7200, maxRunSecondsCeiling: 7200 });
+	assert.equal(OWNER_SOURCE_DEC2, "owner:2026-12-02");
+	const r = byKey(computeValues({ ...fullInputs(), ...OWNER_INPUTS }));
+	assert.equal(r.get("registry.gateTimeoutMs")?.value, 5000);
+	assert.equal(r.get("gpu.maxSeconds")?.value, 7200);
+	for (const key of ["registry.gateTimeoutMs", "gpu.maxSeconds"]) {
+		assert.equal(r.get(key)?.status, "owner", key);
+		assert.equal(sourceOf(r.get(key) as KeyResult, "rep1"), "owner:2026-12-02", key);
+	}
+	assert.equal(sourceOf(r.get("attempt.max") as KeyResult, "rep1"), "owner:2026-12-01", "the earlier owner values keep their source");
+	assert.equal(r.get("act.MonitorExecution.S")?.value, 7200);
+	assert.equal(r.get("act.RunGpuJob.S")?.value, 7210);
+	for (const key of ["act.AskQuestionGate.S", "act.AskQuestionGate.C", "act.RunGpuJob.H", "act.MonitorExecution.S"]) assert.notEqual(r.get(key)?.status, "pending", key);
+	assert.equal(r.get("invariants"), undefined, "the consistency checks pass");
+	const without = fullInputs();
+	delete without.gateTimeoutMs;
+	delete without.gpuMaxSeconds;
+	assert.equal(byKey(computeValues(without)).get("registry.gateTimeoutMs"), undefined, "no input, no owner row");
+});
+
 test("rules: a too-large gateTimeoutMs, missing samples and invalid samples report instead of throwing", () => {
 	const a = fullInputs();
 	a.gateTimeoutMs = 9000; // 9 + 1 = 10 >= 10
@@ -264,7 +285,7 @@ test("completeness: every catalog key and every start-required key has a result;
 	for (const key of ["retention.logSeconds", "retention.artifactSeconds", "retention.executionSeconds", "retention.sweepSeconds", "artifacts.root", "artifacts.maxBytes"]) {
 		assert.ok(map.has(key), `no result for ${key}`);
 	}
-	assert.equal(r.length, 84);
+	assert.equal(r.length, 86, "78 start-required + 6 owner keys + registry.gateTimeoutMs and gpu.maxSeconds (owner decision of 2 Dec)");
 	const startResults = startRequired.map((k) => map.get(k) as KeyResult);
 	const count = (status: string): number => startResults.filter((x) => x.status === status).length;
 	// plan section 3.5: T 29 (28 and ReadBlockFacts, the read split off ChooseBlockHandler) + L 5 measured, D 40 derived, O 4 owner; all full inputs, nothing pending
@@ -272,7 +293,7 @@ test("completeness: every catalog key and every start-required key has a result;
 	assert.equal(count("derived"), 40);
 	assert.equal(count("owner"), 4);
 	assert.equal(count("pending") + count("violation"), 0);
-	assert.equal(r.filter((x) => x.status === "owner").length, 10, "4 start-required + 6 owner keys");
+	assert.equal(r.filter((x) => x.status === "owner").length, 12, "4 start-required + 6 owner keys + the 2 settings of the owner's decision of 2 Dec");
 	// every numeric result passes the invariants on its own
 	const values: Record<string, unknown> = {};
 	for (const x of r) values[x.key] = x.value;

@@ -27,6 +27,15 @@ import { p99Label, p99OrMax, maximum } from "./stats.ts";
 
 /** Source label of the owner's choices (stored with the value). */
 export const OWNER_SOURCE = "owner:2026-12-01";
+/** Source label of the owner's decision of 2 Dec on the three settings the plan named as unset (stored with registry.gateTimeoutMs and gpu.maxSeconds). */
+export const OWNER_SOURCE_DEC2 = "owner:2026-12-02";
+/**
+ * The owner's decision of 2 Dec: registry.gateTimeoutMs 5000 ms, gpu.maxSeconds 7200 s, the max_run_seconds ceiling 7200 s. They are inputs of the rules
+ * (the dependent keys are derived from them). The ceiling is a limit of the execution policy, not a row of the settings table, so it has no key of its own.
+ */
+export const OWNER_INPUTS = { gateTimeoutMs: 5000, gpuMaxSeconds: 7200, maxRunSecondsCeiling: 7200 } as const;
+/** The settings keys among those inputs, which are written with OWNER_SOURCE_DEC2. */
+const OWNER_INPUT_KEYS = ["registry.gateTimeoutMs", "gpu.maxSeconds"] as const;
 
 export type ResultStatus = "measured" | "derived" | "owner" | "pending" | "violation";
 
@@ -229,7 +238,7 @@ export const checkInvariants = (values: Readonly<Record<string, unknown>>, optio
 /** The string stored with a value as its source: `measure:<reportId>` for measured and derived, OWNER_SOURCE for owner values. */
 export const sourceOf = (r: KeyResult, reportId: string): string => {
 	if (r.status === "measured" || r.status === "derived") return `measure:${reportId}`;
-	if (r.status === "owner") return OWNER_SOURCE;
+	if (r.status === "owner") return (OWNER_INPUT_KEYS as readonly string[]).includes(r.key) ? OWNER_SOURCE_DEC2 : OWNER_SOURCE;
 	throw new Error(`${r.key} has status ${r.status}: no value, no source`);
 };
 
@@ -469,10 +478,15 @@ export const computeValues = (inputs: MeasuredInputs): KeyResult[] => {
 	}
 	put(result("artifacts.root", "R-owner", "owner", join(inputs.factoryRoot, "artifacts"), { detail: `owner choice (${OWNER_SOURCE}): <factory root>/artifacts, factory root ${inputs.factoryRoot}` }));
 
+	for (const [key, value] of [["registry.gateTimeoutMs", inputs.gateTimeoutMs], ["gpu.maxSeconds", inputs.gpuMaxSeconds]] as const) {
+		if (positive(value)) put(result(key, "R-owner", "owner", value, { detail: `owner choice (${OWNER_SOURCE_DEC2}): ${value}` }));
+	}
+
 	// --- order: the start-required list, then the owner keys that need no measurement ---
 	const order = [
 		...allTimeoutKeys(), silenceKey, intervalKey, stopKey, "chiefEngineer.model", "chiefEngineer.maxSeconds", "attempt.max", "rework.maxRounds", "autoFix.max",
 		"retention.logSeconds", "retention.artifactSeconds", "retention.executionSeconds", "retention.sweepSeconds", "artifacts.root", "artifacts.maxBytes",
+		...OWNER_INPUT_KEYS.filter((key) => results.has(key)),
 	];
 	const list = order.map((key) => {
 		const r = results.get(key);

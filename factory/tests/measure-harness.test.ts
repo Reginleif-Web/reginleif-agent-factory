@@ -194,6 +194,7 @@ describe("inputs and report", () => {
 		const inputs = buildInputs(files, join(base, "factory"), { heartbeatMs: 15000, monitorPollMs: 2000, checkHeartbeatMs: 5000, checkTimeoutSeconds: 1800 });
 		assert.equal(inputs.localS.PrepareTask?.length, 200);
 		assert.deepEqual(inputs.stopOrderS.activityPath, [2, 2, 2]);
+		assert.deepEqual([inputs.gateTimeoutMs, inputs.gpuMaxSeconds, inputs.maxRunSecondsCeiling], [5000, 7200, 7200], "the owner's decision of 2 Dec is an input of every report");
 		const values = computeValues(inputs);
 		const prepareTask = values.find((result) => result.key === "act.PrepareTask.S");
 		assert.equal(prepareTask?.status, "measured");
@@ -203,6 +204,17 @@ describe("inputs and report", () => {
 		assert.match(text, /measure:t1/);
 		assert.match(text, /- a finding/);
 		assert.match(text, /no handler for `POST \/runs\/\{run_id\}\/artifacts`/);
+		assert.doesNotMatch(text, /## Live runs/, "no live section without live runs");
+	});
+
+	it("carries the live section and the live values into the report when live runs are given", async () => {
+		const base = await dir();
+		const files = { samples: join(base, "s.jsonl"), windows: join(base, "w.jsonl"), findings: join(base, "f.log") };
+		const inputs = { ...buildInputs(files, join(base, "factory"), { heartbeatMs: 15000, monitorPollMs: 2000, checkHeartbeatMs: 5000, checkTimeoutSeconds: 1800 }), live: { StartAgentExecution: [3, 4] } };
+		const values = computeValues(inputs);
+		assert.equal(values.find((result) => result.key === "act.StartAgentExecution.S")?.status, "measured");
+		const text = renderReport({ reportId: "t3", values, inputs, files, stack: { postgres: "16", temporalNamespace: "ns" }, liveLines: ["## Live runs", "", "a live line"] });
+		assert.match(text, /## Live runs\n\na live line/);
 	});
 });
 

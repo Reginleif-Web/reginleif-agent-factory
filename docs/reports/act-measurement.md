@@ -2,9 +2,11 @@
 
 Report id: `act-measurement-2026-12-02`. Every value written to the settings table carries the source `measure:act-measurement-2026-12-02` (measured or derived) or `owner:2026-12-01` (an owner's choice), in the column `settings.source` (migration 0018).
 
+Owner decision of 2 Dec (source `owner:2026-12-02`): registry.gateTimeoutMs 5000 ms, gpu.maxSeconds 7200 s, and the max_run_seconds ceiling 7200 s. The first two are settings rows with that source; the ceiling is a limit of the execution policy, not a settings row, and only sets act.MonitorExecution.S. The keys that depend on them (act.AskQuestionGate.S and .C, act.MonitorExecution.S, act.RunGpuJob.S and .H) are derived from them by the rules.
+
 Machine: 24 logical CPUs (13th Gen Intel(R) Core(TM) i7-13700KF), 64 GiB, win32. Node v24.16.0. PostgreSQL 16, the real Temporal server on wall-clock time (namespace `af-measure`), the real API, the real executor as its own process with real Git over a disposable repository of 2,000 files and a local bare remote, the stand-in agent under the real runner.
 
-Status counts: measured 29, derived 31, pending 14, owner 10.
+Status counts: measured 31, derived 36, pending 7, owner 12.
 
 Regimes: `idle` is the run without added load; `busy` adds two processes that spin on one CPU core each and a third that writes to the stack's PostgreSQL as fast as it can. The rules use the busy figures; idle ones are recorded below. Both regimes ran under the machine's normal working load (section Machine load during the run): the figures, and every value derived from them, include it.
 
@@ -37,8 +39,8 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `act.LoadSettings.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.003756; clamp(ceil(5 x 0.003756 = 0.018782), 2, 9) = 2 |
 | `act.RecordPrecedent.S` | `2` | measured | R-S-local | 100 | p99 of 100 | busy | p99 of 100 = 0.004605; clamp(ceil(5 x 0.004605 = 0.023024), 2, 9) = 2 |
 | `act.RecordPrecedent.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.AskQuestionGate.S` | - | pending | R-derived-by-setting | 0 | n/a | n/a | pending: registry.gateTimeoutMs is unset BLOCKED: registry.gateTimeoutMs is unset |
-| `act.AskQuestionGate.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AskQuestionGate.S is pending: registry.gateTimeoutMs is unset BLOCKED: act.AskQuestionGate.S is pending: registry.gateTimeoutMs is unset |
+| `act.AskQuestionGate.S` | - | pending | R-derived-by-setting | 0 | n/a | n/a | pending: registry-search timing samples (AskQuestionGate DB margin) are missing BLOCKED: registry-search timing samples (AskQuestionGate DB margin) are missing |
+| `act.AskQuestionGate.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AskQuestionGate.S is pending: registry-search timing samples (AskQuestionGate DB margin) are missing BLOCKED: act.AskQuestionGate.S is pending: registry-search timing samples (AskQuestionGate DB margin) are missing |
 | `act.ReadBlockFacts.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.009825; clamp(ceil(5 x 0.009825 = 0.049127), 2, 9) = 2 |
 | `act.ChooseBlockHandler.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.000022; clamp(ceil(5 x 0.000022 = 0.000112), 2, 9) = 2 |
 | `act.CaptureRegulationVersion.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.004615; clamp(ceil(5 x 0.004615 = 0.023073), 2, 9) = 2 |
@@ -52,18 +54,18 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `act.PrepareWorkspace.C` | `123` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 11 = 123 |
 | `act.InspectWorkspace.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.621461; max(10, ceil(5 x 0.621461 = 3.107304)) = 10 |
 | `act.InspectWorkspace.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.StartAgentExecution.S` | - | pending | R-S-live | 0 | n/a | n/a | pending: live samples of StartAgentExecution are missing BLOCKED: live samples of StartAgentExecution are missing |
+| `act.StartAgentExecution.S` | `10` | measured | R-S-live | 8 | 3 x max of 8 | n/a | max(10, ceil(3 x max 1.01 = 3.03)) = 10 |
 | `act.StartAgentExecution.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.StartAgentExecution.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.StartAgentExecution.S is pending: live samples of StartAgentExecution are missing BLOCKED: act.StartAgentExecution.S is pending: live samples of StartAgentExecution are missing |
-| `act.MonitorExecution.S` | - | pending | R-derived-by-setting | 0 | n/a | n/a | pending: the max_run_seconds ceiling is unset BLOCKED: the max_run_seconds ceiling is unset |
+| `act.StartAgentExecution.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
+| `act.MonitorExecution.S` | `7200` | derived | R-derived-by-setting | 0 | n/a | n/a | longest run the policy allows (max_run_seconds ceiling 7200); no margin: S >= the ceiling |
 | `act.MonitorExecution.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.MonitorExecution.H` | `15` | measured | R-H | 268 | p99 of 268 | busy | beat gap p99 of 268 = 2.333277; max(15, ceil(5 x 2.333277 = 11.666385)) = 15; SDK throttle point: H - min(0.8 x H, 60) = 3 >= gap 2.333277 |
 | `act.StopExecution.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.470007; max(10, ceil(5 x 0.470007 = 2.350033)) = 10 |
 | `act.StopExecution.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.StopExecution.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
-| `act.CollectResults.S` | - | pending | R-S-live | 0 | n/a | n/a | pending: live samples of CollectResults are missing BLOCKED: live samples of CollectResults are missing |
+| `act.CollectResults.S` | `10` | measured | R-S-live | 8 | 3 x max of 8 | n/a | max(10, ceil(3 x max 0.005 = 0.015)) = 10 |
 | `act.CollectResults.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.CollectResults.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.CollectResults.S is pending: live samples of CollectResults are missing BLOCKED: act.CollectResults.S is pending: live samples of CollectResults are missing |
+| `act.CollectResults.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
 | `act.UploadResults.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.411119; max(10, ceil(5 x 0.411119 = 2.055593)) = 10 |
 | `act.UploadResults.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.UploadResults.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
@@ -77,9 +79,9 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `act.CleanupWorkspace.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.SweepExecutionFolders.S` | `10` | measured | R-S-machine | 15 | max of 15 | busy | max of 15 = 0.934835; max(10, ceil(5 x 0.934835 = 4.674177)) = 10 |
 | `act.SweepExecutionFolders.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.RunGpuJob.S` | - | pending | R-derived-by-setting | 0 | n/a | n/a | pending: gpu.maxSeconds is unset BLOCKED: gpu.maxSeconds is unset |
+| `act.RunGpuJob.S` | `7210` | derived | R-derived-by-setting | 0 | n/a | n/a | gpu.maxSeconds 7200 + margin 10 (the R-S-machine floor) = 7210 |
 | `act.RunGpuJob.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.RunGpuJob.H` | - | pending | R-derived-by-setting | 0 | n/a | n/a | pending: gpu.maxSeconds is unset BLOCKED: gpu.maxSeconds is unset |
+| `act.RunGpuJob.H` | `26` | derived | R-derived-by-setting | 0 | n/a | n/a | no GPU beat is measured (no generator adapter): the larger of the measured heartbeat timeouts, max(15, 26) = 26; gpu.maxSeconds 7200 is set |
 | `act.ReconcileMachine.S` | `10` | measured | R-S-machine | 25 | max of 25 | busy | max of 25 = 0.014447; max(10, ceil(5 x 0.014447 = 0.072235)) = 10 |
 | `act.MachineLiveness.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.011984; clamp(ceil(5 x 0.011984 = 0.059919), 2, 9) = 2 |
 | `liveness.silenceSeconds` | `45` | measured | R-liveness | 306 | p99 of 306 | busy | jitter p99 of 306 = 3.074304; heartbeatMs 15000; max(3 x 15 = 45, 15 + 5 x 3.074304 = 30.37152) = 45; ceil -> 45 |
@@ -96,24 +98,19 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `retention.sweepSeconds` | `3600` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 3600 |
 | `artifacts.root` | `C:\Users\Mikhail\.raf\factory\artifacts` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): <factory root>/artifacts, factory root C:\Users\Mikhail\.raf\factory |
 | `artifacts.maxBytes` | `268435456` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 268435456 |
+| `registry.gateTimeoutMs` | `5000` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-02): 5000 |
+| `gpu.maxSeconds` | `7200` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-02): 7200 |
 
 ## Not written yet
 
 The Control Worker refuses to start while any of these is unset, and says which. They are not written.
 
-- `act.AskQuestionGate.S` (pending): registry.gateTimeoutMs is unset
-- `act.AskQuestionGate.C` (pending): act.AskQuestionGate.S is pending: registry.gateTimeoutMs is unset
+- `act.AskQuestionGate.S` (pending): registry-search timing samples (AskQuestionGate DB margin) are missing
+- `act.AskQuestionGate.C` (pending): act.AskQuestionGate.S is pending: registry-search timing samples (AskQuestionGate DB margin) are missing
 - `act.AskChiefEngineer.S` (pending): live samples of AskChiefEngineer are missing
 - `act.AskChiefEngineer.C` (pending): act.AskChiefEngineer.S is pending: live samples of AskChiefEngineer are missing
 - `act.AnswerBlock.S` (pending): live samples of AnswerBlock are missing
 - `act.AnswerBlock.C` (pending): act.AnswerBlock.S is pending: live samples of AnswerBlock are missing
-- `act.StartAgentExecution.S` (pending): live samples of StartAgentExecution are missing
-- `act.StartAgentExecution.C` (pending): act.StartAgentExecution.S is pending: live samples of StartAgentExecution are missing
-- `act.MonitorExecution.S` (pending): the max_run_seconds ceiling is unset
-- `act.CollectResults.S` (pending): live samples of CollectResults are missing
-- `act.CollectResults.C` (pending): act.CollectResults.S is pending: live samples of CollectResults are missing
-- `act.RunGpuJob.S` (pending): gpu.maxSeconds is unset
-- `act.RunGpuJob.H` (pending): gpu.maxSeconds is unset
 - `chiefEngineer.maxSeconds` (pending): live samples of the chief engineer run (wall seconds) are missing
 
 ## Samples, idle against busy
@@ -234,6 +231,48 @@ Cases with a large spread (slowest sample more than 3 times the median):
 - ChooseBlockHandler S, idle: max 0.000 s against median 0.000 s (11.0 times). Load of the case: CPU mean 13%, max 16%; busiest outside the run: vmmemWSL 4.5%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.4%.
 - UploadResults S, idle: max 0.442 s against median 0.051 s (8.7 times). Load of the case: CPU mean 13%, max 16%; busiest outside the run: qemu-system-x86_64.exe 2.7%, vmmemWSL 1.5%, System 0.7%, MsMpEng.exe 0.6%.
 - UploadResults S, busy: max 0.416 s against median 0.046 s (9.1 times). Load of the case: CPU mean 26%, max 28%; busiest outside the run: vmmemWSL 4.2%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 1.2%, MsMpEng.exe 0.6%.
+
+## Live runs
+
+Real Claude runs through the real adapter, the real `raf exec` runner and the real `claude` program, on an invented tiny repository; the chief engineer runs go through the real Control Worker steps over a disposable database. A step is a sample of its activity only when it succeeded and its run finished. Tokens are what the adapter reports; a figure it did not report is not counted as zero.
+
+| Run | Role | Model | Status | Wall s | Tokens in | Tokens out | Outcome |
+|---|---|---|---|---|---|---|---|
+| I1 | implement | haiku | finished | 32.032 | 333939 | 2853 | collected |
+| I2 | implement | haiku | finished | 31.686 | 335311 | 3008 | schemaFinding |
+| I3 | implement | haiku | finished | 33.823 | 384430 | 3423 | schemaFinding |
+| I4 | implement | haiku | finished | 22.472 | 284832 | 69 | died |
+| R1 | review | haiku | finished | 23.228 | 284835 | 1303 | review |
+| R2 | review | haiku | finished | 25.204 | 285330 | 1767 | review |
+| S1 | settle | haiku | finished | 21.087 | 236546 | 1263 | settled |
+| P1 | plan | haiku | finished | 18.744 | 93405 | 1111 | schemaFinding |
+| C1 | chief_engineer | claude-opus-5-5 | failed | 19.381 | not recorded | not recorded | the engineer gave no answer: run_failed |
+
+Tokens per role (sum of the figures the adapter gave; the count says how many runs gave one):
+
+- implement: 4 runs, input 1338512, output 9353 tokens (given by 4 and 4 of the runs).
+- review: 2 runs, input 570165, output 3070 tokens (given by 2 and 2 of the runs).
+- settle: 1 runs, input 236546, output 1263 tokens (given by 1 and 1 of the runs).
+- plan: 1 runs, input 93405, output 1111 tokens (given by 1 and 1 of the runs).
+- chief_engineer: 1 runs, input not recorded, output not recorded tokens (given by 0 and 0 of the runs).
+
+Samples of the live activities, seconds:
+
+| Sample | n | Median | p95 | Max |
+|---|---|---|---|---|
+| StartAgentExecution | 8 | 0.997 | 1.010 | 1.010 |
+| CollectResults | 8 | 0.002 | 0.005 | 0.005 |
+| AskChiefEngineer | 0 | - | - | - |
+| AnswerBlock | 0 | - | - | - |
+| chiefEngineerRunS | 0 | - | - | - |
+
+Live samples with a large spread (slowest more than 3 times the median):
+
+None.
+
+Background load at the start of the live runs (2026-12-02T09:53:34.852Z): 24 logical CPUs, CPU mean 6.6%, peak 12%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: qemu-system-x86_64 (pid 17520) 44 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; svchost#63 (pid 2484) 11 percent CPU; WmiPrvSE#3 (pid 20444) 11 percent CPU; System (pid 4) 11 percent CPU; svchost#41 (pid 4812) 5 percent CPU; dwm (pid 2052) 5 percent CPU.
+
+Machine CPU use over the live runs (the runs' own processes included): 57 readings, mean 7.9%, highest 15%; most console windows seen at once: 1.
 
 ## Stand-ins and limits of this run
 
