@@ -182,6 +182,12 @@ answers with `allow_agent` or fixes the cause; a review with no other provider w
 ## Worktrees
 
 - One task owns one worktree and one branch; reuse for a new attempt and for rework; a child task gets its own.
+- A worktree an agent works in is never under a system temp root (TEMP, TMP, TMPDIR, `%LOCALAPPDATA%\Temp`, the OS temp
+  directory). Factory agents are ordinary Rig sessions and load the owner's global hooks, and one of them
+  (system-temp-guard) refuses every write under system temp, so an agent there could write nothing. The work root
+  (`worktreesRoot` of `worker.json`) is checked at worker start and each worktree in PrepareWorkspace, after realpath and,
+  on Windows, case folding; a path under a temp root is refused with an error naming both paths. The live measurement
+  harness keeps its repository and worktrees in `<out>/work`, never in os.tmpdir().
 - Before each start the worker records a baseline: HEAD, branch, `git status --porcelain`, and the list of untracked
   files. After the run it records the same and the diff; changes are what differs from the baseline.
 - Rig's `project-tmp` hook (SessionStart) changes the worktree in two places: it creates `<project>/.tmp/` and writes

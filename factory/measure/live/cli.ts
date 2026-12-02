@@ -10,6 +10,7 @@ import type { LiveClock } from "./clock.ts";
 import { BUDGET_LIMIT, openBudget } from "./budget.ts";
 import { budgetPathOf, interruptedRuns, LiveRefused, resultPathOf, runLive, type LiveSummary } from "./driver.ts";
 import { DEFAULT_HAIKU_MODEL, selectRuns } from "./runs.ts";
+import { liveWorkDirOf } from "./workspace.ts";
 import type { EngineerPort, RunSpec, StopInjector, WorkspacePort } from "./types.ts";
 
 export const EXIT_OK = 0;
@@ -33,7 +34,7 @@ export interface CliPorts {
 	readonly clock: LiveClock;
 	readonly print: (line: string) => void;
 	/** Builds the ports; async because the engineer's needs a database connection. */
-	readonly compose: (options: { readonly factoryRoot: string; readonly models: readonly string[]; readonly engineerModel?: string }) => ComposedPorts | Promise<ComposedPorts>;
+	readonly compose: (options: { readonly factoryRoot: string; readonly workDir: string; readonly models: readonly string[]; readonly engineerModel?: string }) => ComposedPorts | Promise<ComposedPorts>;
 }
 
 export function exitCodeOf(summary: LiveSummary): number {
@@ -113,7 +114,7 @@ export async function runCli(argv: readonly string[], ports: CliPorts): Promise<
 
 	let composed: ComposedPorts;
 	try {
-		composed = await ports.compose({ factoryRoot, models: [...(runs.some((run) => run.modelFrom === "haiku") ? [haikuModel] : []), ...(runs.some((run) => run.modelFrom === "engineer") && engineerModel !== undefined ? [engineerModel] : [])], ...(runs.some((run) => run.role === "chief_engineer") && engineerModel !== undefined ? { engineerModel } : {}) });
+		composed = await ports.compose({ factoryRoot, workDir: liveWorkDirOf(out), models: [...(runs.some((run) => run.modelFrom === "haiku") ? [haikuModel] : []), ...(runs.some((run) => run.modelFrom === "engineer") && engineerModel !== undefined ? [engineerModel] : [])], ...(runs.some((run) => run.role === "chief_engineer") && engineerModel !== undefined ? { engineerModel } : {}) });
 	} catch (error) {
 		ports.print(`refused: the real adapter cannot be built: ${error instanceof Error ? error.message : String(error)}`);
 		return EXIT_REFUSED;

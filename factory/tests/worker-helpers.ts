@@ -299,6 +299,8 @@ export async function makeWorld(t: TestContext, options: { env?: NodeJS.ProcessE
 			runtime: () => ({ heartbeat: () => undefined, signal: undefined, previousDetails: () => undefined }),
 			wait: async () => undefined,
 			processEnv: options.env ?? process.env,
+				// The scratch world is under os.tmpdir() and runs scripted runners, no real agent: the temp-root check is off here only.
+				tempRoots: [],
 		}),
 		machine: (ports = {}) => createMachine({ settings, factoryRoot, releaseDir, version: "test" }, { ...world.ports(), ...ports }),
 		script: (executionId, steps, report = REPORT) => {

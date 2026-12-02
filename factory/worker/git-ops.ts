@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { readGitCredential, type CredentialStore } from "./credentials.ts";
 import { captureBaseline, cleanupWorktree, computeChanges, createWorktree, GitLayerError, publishBranch, resolveInside, type GitCredential, type GitCredentialProvider, type GitLayerPaths } from "./git/index.ts";
+import { assertNotUnderSystemTemp } from "./git/system-temp.ts";
 import type { GitOps } from "./git-gate.ts";
 import type { RepositorySetting } from "./settings.ts";
 
@@ -21,7 +22,7 @@ export function branchUrl(remoteUrl: string, branch: string): string {
 	return /^https?:\/\//u.test(trimmed) ? `${trimmed}/tree/${branch}` : `${trimmed}#refs/heads/${branch}`;
 }
 
-export function createGitOps(options: { readonly repositories: readonly RepositorySetting[]; readonly worktreesRoot: string; readonly sealRoot: string; readonly credentials: CredentialStore }): GitOps & { branchUrlOf(repoUrl: string, target: string, branch: string): string } {
+export function createGitOps(options: { readonly repositories: readonly RepositorySetting[]; readonly worktreesRoot: string; readonly sealRoot: string; readonly credentials: CredentialStore; readonly tempRoots?: readonly string[] }): GitOps & { branchUrlOf(repoUrl: string, target: string, branch: string): string } {
 	const provider = credentialProvider(options.credentials);
 	const repo = (repoUrl: string): RepositorySetting => {
 		const found = options.repositories.find((item) => item.url === repoUrl);
@@ -34,7 +35,11 @@ export function createGitOps(options: { readonly repositories: readonly Reposito
 	};
 	return {
 		worktreePathFor: (key) => join(options.worktreesRoot, key),
-		prepare: (repoUrl, request) => createWorktree(pathsOf(repoUrl), request),
+		prepare: async (repoUrl, request) => {
+			// The worktree an agent works in is never under a system temp root (system-temp.ts).
+			assertNotUnderSystemTemp(join(options.worktreesRoot, request.key), "the worktree", options.tempRoots);
+			return createWorktree(pathsOf(repoUrl), request);
+		},
 		baseline: (repoUrl, worktreePath) => captureBaseline(worktreePath, pathsOf(repoUrl)),
 		changes: (repoUrl, worktreePath, baseline) => computeChanges(worktreePath, baseline, pathsOf(repoUrl)),
 		publish: (repoUrl, request) => publishBranch(pathsOf(repoUrl), request, provider),
