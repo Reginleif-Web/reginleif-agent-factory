@@ -14,12 +14,12 @@ operation takes an `executionId` created on the server; the adapter keeps its fa
 |---|---|
 | `getCapabilities` | What the adapter declares (roles, tools, kinds of work, resume, cancel, usage numbers) joined with what `validateEnvironment` verified. A declared but unchecked capability is reported as unverified and is not used for routing. |
 | `validateEnvironment` | Checks tool paths from machine settings, the account allowlist, model gates (spec 6.5 inputs), network to the provider, free disk. Returns a list of named checks with pass, fail or `unknown`. Side-effect free. |
-| `start` | Writes the intent file first, then launches through the runner, returns the launch id. A second call with the same `executionId` never starts a second agent. The call carries the run's `role` (`implement`, `review`, `settle` or `plan`) and the `agentId` it runs as (machine contract 3); the role picks the run's own worktree and agent, so a review or settling run never reuses the implementer's. A worker on contract 2 stays supported and ignores the two fields. |
+| `start` | Writes the intent file first, then launches through the runner, returns the launch id. A second call with the same `executionId` never starts a second agent. The call carries the run's `role` (`implement`, `review`, `settle` or `plan`) and the `agentId` it runs as (machine contract 3); the role picks the run's own worktree and agent, so a review or settling run never reuses the implementer's. A worker on contract 2 stays supported and ignores the two fields. The chief engineer's runs (a local activity of the Control Worker, never the machine contract) have their own roles, `decide_right` and `decide_block`: what each must answer with differs from a task run's report (below, "The answer of each role"). |
 | `attach` | Looks the run up and returns one of five outcomes of the architecture's recovery table: `collect`, `attach`, `died` (new attempt), `start`, `unclear` (BLOCKED `execution`, D16, handled first by the chief engineer). |
 | `getStatus` | State (starting, running, exited, lost), usage so far, time of last output. Read only. |
 | `streamOutput` | Output chunks from a byte offset, so a restart or a retry resumes and never repeats. |
 | `cancel` | Idempotent. Stops the run by process identity (pid plus creation time), returns whether the end is confirmed; "not confirmed" keeps the task in CANCELLING until the machine confirms or the owner uses `force_close` (D21). The same kill by identity (the whole process tree of the `execution_id`) executes the `stop_run` order of the control component: a stop of one run, a stop of all runs of a project or of the factory, the end of a right held by a run's sandbox profile, and the critical reaction (one order for each live run of the agent; personnel.md, Critical). |
-| `collectResult` | Reads the execution folder, validates the report schema (below), computes usage, returns the typed run outcome (machine contract 2 and 3: `collected`, `schemaFinding`, `died`, `limit` with the reset time, `question`, `unclear`, `review`, `settled`; temporal.md "Run outcome"). |
+| `collectResult` | Reads the execution folder, validates the report schema (below), computes usage, returns the typed run outcome (machine contract 2 and 3: `collected`, `schemaFinding`, `died`, `limit` with the reset time, `question`, `unclear`, `review`, `settled`; temporal.md "Run outcome"; and `decision` for an engineer role, which never crosses the machine contract). |
 | `cleanup` | Removes provider leftovers (temp, caches, supervisor job folder after upload). Never touches a worktree. |
 
 **Rights at start (G7, G13-G17, D31, governance.md "Rights").** `start` receives a profile that the server computes from
@@ -89,6 +89,45 @@ The agent's final report is one JSON document validated by `collectResult`:
   it into REWORK_REQUIRED (one round) or BLOCKED.
 - Changed files and commits are recomputed from Git by the worker, not trusted from the report; a difference is stored
   as `deviation`.
+
+### The answer of each role
+
+What a run's final message must be is stated once per role, in `factory/contracts/role-answers.ts`, and the role list is
+`factory/contracts/run-roles.ts`. The shape of the answer was once promised in three independent places (the role's
+prompt, the adapter's task file, the outcome parser) and they drifted: the chief engineer was asked for a decision by its
+prompt and for a planner's report by the task file, and ended in a schema finding that no instruction could have prevented.
+Now:
+
+| Role | Run by | The final message | Outcome |
+|---|---|---|---|
+| `implement` | a worker (machine contract) | the report of spec 10.1 (`finalStatus`, `testResults`, ...), and `findingAnswers` in a rework | `collected` |
+| `plan` | a worker | the same report fields and `proposals`, at least one child task | `collected` |
+| `review` | a worker | `verdict` and `findings` | `review` |
+| `settle` | a worker | one `outcomes` entry per disputed finding | `settled` |
+| `decide_right` | the Control Worker (`AskChiefEngineer`) | one decision object: `grant` with `clause_id`, `refuse`, or `call_owner`, with a `reason` | `decision` |
+| `decide_block` | the Control Worker (`AnswerBlock`) | one object: a `choice` of the block's kind or an `answer` text, a `reason`, `clause_ids`, an `operation` when the answer would do a dangerous one | `decision` |
+
+- **One schema per role.** The task file the agent reads ("How to finish", the same text in the Claude and the Codex adapter)
+  is generated from that schema (`answerInstructions`: the shape with each field's type, limits, description and whether it
+  is optional, then the rules about content the shape cannot say). The outcome parser of both adapters
+  (`fromFinalMessage`) reads the final message with the same schema. A field changes in one place or not at all. A role's own
+  prompt (the chief engineer's two prompts) states no shape; it points to "How to finish".
+- **A role that cannot ask** (the engineer has no tools to open an inquiry) is not shown the `question` shape, and a
+  question object is no answer of its role. The other roles may end with the `question` object instead of their answer.
+- **The engineer's roles never cross the machine contract.** `StartAgentExecution` names the four machine roles; the engineer
+  runs through the adapter from the Control Worker. Their outcome `decision` carries the object the schema accepted; the
+  activity then applies its own checks (rights/chief-engineer.ts, rights/blocks.ts), which are code, not the model's say.
+  The database needs no new value: the engineer's run row is already `chief_engineer` (`task_runs.role`).
+- **Finding the object (exact rule).** The answer is the JSON object of the last message: the last fenced block (```json or a
+  bare fence) that parses to an object, else the whole message when it is one object, else the text from the first `{` to the
+  last `}`. Text around the object is ignored; an array, a bare value, or two unfenced objects are no answer. Nothing about the
+  content is loosened by this: the object is then validated in full, and an unknown field, a missing field or an empty
+  required string is a schema finding that names the field.
+- **Drift check.** `tests/role-answers.test.ts` holds golden answers and field lists of every role, written by hand: it fails
+  when an instruction, a task file of either adapter, a prompt or the parser says something the contract does not (and its
+  own mutation check proves it fails). It also replays the real final messages of the first live run through the parsers.
+- **Adding a role.** Add it to `run-roles.ts`, give it a row in `ROLE_ANSWERS` and an outcome in `adapters/claude/outcome.ts`
+  (the type check requires both), and a golden entry in the test.
 
 Automated checks (`RunAutomatedChecks`) run on the worker, by the workflow's decision, with commands from the project
 profile, not from the agent. For each: command, working directory, exit code, duration, log (kept as a file, large

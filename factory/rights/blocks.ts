@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { BlockDecision } from '../contracts/role-answers.ts';
 import type { BlockKind } from '../contracts/states.ts';
 import { isDangerousOperation, type Operation } from './chief-engineer.ts';
 
@@ -83,19 +83,19 @@ export type BlockSaid = {
   operation?: Operation;
 };
 
-const saidSchema = z.strictObject({
-  choice: z.string().min(1).max(100).optional(),
-  answer: z.string().min(1).max(8000).optional(),
-  reason: z.string().min(1).max(2000),
-  clause_ids: z.array(z.string().min(1).max(200)).max(20).optional(),
-  operation: z.strictObject({ action: z.string().min(1).max(200), target: z.string().max(500) }).optional(),
-});
-
 /** The engineer's answer is one JSON object; anything else is no answer (the block keeps waiting), never a guess. */
 export function parseBlockSaid(text: string): BlockSaid | undefined {
   let value: unknown;
   try { value = JSON.parse(text); } catch { return undefined; }
-  const parsed = saidSchema.safeParse(value);
+  return blockSaidOf(value);
+}
+
+/**
+ * The same, for the object the run's adapter collected. The shape is `BlockDecision` (contracts/role-answers.ts): the schema the
+ * engineer's task file describes (the role `decide_block`) and the adapter's parser read, so this reads exactly what was asked for.
+ */
+export function blockSaidOf(value: unknown): BlockSaid | undefined {
+  const parsed = BlockDecision.safeParse(value);
   if (!parsed.success) return undefined;
   const data = parsed.data;
   return {

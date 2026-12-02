@@ -4,16 +4,22 @@
 // (runner-boundary.ts) and never holds a login or a credential: it starts only the unmodified provider program.
 import { z } from "zod";
 
-import type { ActivityErrorKind, CollectOutcomeValue } from "../contracts/machine-activities.ts";
+import type { ActivityErrorKind } from "../contracts/machine-activities.ts";
+import type { AdapterOutcomeValue } from "../contracts/role-answers.ts";
+import { RUN_ROLES, type RunRole } from "../contracts/run-roles.ts";
 import type { Right } from "../rights/check.ts";
 
 export type { Right };
 export { checkClock, checkDisk, checkGit, checkRepository, commonChecks, parseVersion, versionAtLeast } from "./common-checks.ts";
 export type { CommonChecksInput } from "./common-checks.ts";
 
-/** The run's role (machine contract 3): it picks the run's own worktree and agent; a review never reuses the implementer's. */
-export const RUN_ROLES = ["implement", "review", "settle", "plan"] as const;
-export type RunRole = (typeof RUN_ROLES)[number];
+/**
+ * The run's role. A machine role (machine contract 3) picks the run's own worktree and agent; a review never reuses the
+ * implementer's. An engineer role is a run of the chief engineer. The list is `contracts/run-roles.ts`, and what each role must
+ * answer with is `contracts/role-answers.ts`.
+ */
+export { RUN_ROLES };
+export type { RunRole };
 
 export type AttachOutcome = "collect" | "attach" | "died" | "start" | "unclear";
 export type RunState = "starting" | "running" | "exited" | "lost";
@@ -93,7 +99,8 @@ export interface CancelResult {
 }
 
 export interface CollectedRun {
-	readonly outcome: CollectOutcomeValue;
+	/** The machine contract's outcomes, and `decision` for a run of an engineer role (which never crosses the machine contract). */
+	readonly outcome: AdapterOutcomeValue;
 	readonly usage: UsageReport;
 }
 

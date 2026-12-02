@@ -114,6 +114,8 @@ describe("every non-dangerous block and agent question is answered by the engine
 		adapter.say({ choice: "retry", reason: "once" });
 		const first = await answer(task);
 		assert.equal(first.outcome, "answered");
+		// the run's role says what the engineer decides, so what its task file asks it to answer with (contracts/role-answers.ts)
+		assert.equal(adapter.starts.at(-1)!.role, "decide_block");
 		const starts = adapter.starts.length;
 		for (let repeat = 0; repeat < 3; repeat++) assert.deepEqual(await answer(task), { outcome: "none", reason: "in_flight" });
 		assert.equal(adapter.starts.length, starts);

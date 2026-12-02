@@ -2,6 +2,7 @@
 // module: pure data and types, no clock, no randomness, no I/O, so it bundles with the workflow code and the tests use it too.
 import type { RefusalCode } from "../control/activities/refusal.ts";
 import { CONTRACT_VERSION } from "../contracts/contract-version.ts";
+import type { MachineRunRole } from "../contracts/run-roles.ts";
 import type { TaskProjection } from "../db/repo/decisions.ts";
 
 /** The 16 states of the architecture table (architecture.md, task state machine). */
@@ -136,7 +137,7 @@ export interface TaskState {
 }
 
 /** The role a run has on the machine (the contract's `role`): the implementer's work, a review, the settling of a disputed review, a plan. */
-export type RunRole = "implement" | "review" | "settle" | "plan";
+export type RunRole = MachineRunRole;
 
 /** A live run that is not the implementer's (see `TaskState.sideRuns`). */
 export interface SideRun {

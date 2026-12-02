@@ -119,7 +119,15 @@ export function parseStream(text: string, final = true): StreamSummary {
 	return { events, malformedLines: malformed, truncatedTail, sessionId: result?.sessionId ?? sessionId, model, result, usage, rateLimitResetsAt: resetsAt };
 }
 
-/** The first JSON object in the text of a final message: a fenced block (the last one wins), the whole text, or the widest braces. */
+/**
+ * The JSON object a final message holds. The rule is exact; the first step that yields a JSON object (not an array, not a bare
+ * value) wins:
+ *   1. the fenced blocks (```json or a bare ```), the last block first: the first whose content parses to an object;
+ *   2. the whole message, trimmed, when it is one JSON object;
+ *   3. the text from the first `{` to the last `}`.
+ * Text before or after the object is ignored; two objects in one message are read as the last fenced one, else as no object (step 3
+ * then spans both and does not parse). The role's instruction asks for step 1's form (contracts/role-answers.ts).
+ */
 export function extractJsonObject(text: string): unknown {
 	const candidates: string[] = [];
 	for (const match of text.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/giu)) candidates.unshift(match[1] ?? "");

@@ -4,7 +4,7 @@ import type { Repo } from "../../db/repo/index.ts";
 import { RightAnswerRefusedError } from "../../db/repo/rights.ts";
 import type { SettingsReader } from "../../db/repo/settings.ts";
 import { regulationClauseIds } from "../../registry/regulation.ts";
-import { buildEngineerPrompt, isDangerousOperation, parseEngineerAnswer, regulationHasClauses, type EngineerAnswer } from "../../rights/chief-engineer.ts";
+import { buildEngineerPrompt, engineerAnswerOf, isDangerousOperation, regulationHasClauses, type EngineerAnswer } from "../../rights/chief-engineer.ts";
 import { answerState, recordEngineerAnswer, repeatRefusal } from "../../rights/requests.ts";
 import { runEngineer, type AskChiefEngineerWiring, type WaitReason } from "./engineer-run.ts";
 
@@ -86,14 +86,14 @@ export const AskChiefEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, 
 
 	// 4. The engineer's run (engineer-run.ts): unassigned, over its limit, suspended or not routable means the request waits.
 	const run = await runEngineer(repo, db, wiring, {
-		key: `ask-chief-engineer|${request.id}`, taskId: request.handlingTaskId, missingTask: "a right request names its handling task",
+		role: "decide_right", key: `ask-chief-engineer|${request.id}`, taskId: request.handlingTaskId, missingTask: "a right request names its handling task",
 		prompt: () => promptFor(repo, request),
 	}, now);
 	if (run.kind === "waiting") return { outcome: "waiting", reason: run.reason };
 	if (run.kind === "pending") return { outcome: "pending", executionId: run.executionId };
 
-	// The engineer's answer is the one action line of its report: a JSON object (rights/chief-engineer.ts); nothing else counts.
-	const answer = run.actions.length === 1 ? parseEngineerAnswer(run.actions[0]!) : undefined;
+	// The engineer's answer is its decision object (role `decide_right`, rights/chief-engineer.ts); nothing else counts.
+	const answer = engineerAnswerOf(run.decision);
 	if (!answer) {
 		await run.finish("failed", "unusable_answer");
 		return { outcome: "waiting", reason: "unusable_answer" };

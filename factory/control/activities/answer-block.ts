@@ -7,7 +7,7 @@ import { joinTransaction, type Repo } from "../../db/repo/index.ts";
 import { findSecret } from "../../lib/secret-scan.ts";
 import { regulationClauseIds } from "../../registry/regulation.ts";
 import { buildBlockPrompt } from "../../rights/block-answers.ts";
-import { blockHandler, checkBlockSaid, engineerChoices, parseBlockSaid, type BlockSaid, type BlockVerdict } from "../../rights/blocks.ts";
+import { blockHandler, checkBlockSaid, blockSaidOf, engineerChoices, type BlockSaid, type BlockVerdict } from "../../rights/blocks.ts";
 import { runEngineer, type AskChiefEngineerWiring, type WaitReason } from "./engineer-run.ts";
 
 // AnswerBlock (D28: a local activity of the Control Worker; governance.md "Blocks and questions"): the chief engineer answers a BLOCKED
@@ -71,13 +71,13 @@ export const AnswerBlock = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 	const step = ledger.length + 1;
 
 	const run = await runEngineer(repo, db, wiring, {
-		key: `answer-block|${task.id}|${step}`, taskId: task.id, missingTask: "a block answer names its task", prompt: () => promptFor(repo, task, kind),
+		role: "decide_block", key: `answer-block|${task.id}|${step}`, taskId: task.id, missingTask: "a block answer names its task", prompt: () => promptFor(repo, task, kind),
 	}, now);
 	if (run.kind === "waiting") return { outcome: "waiting", reason: run.reason };
 	if (run.kind === "pending") return { outcome: "pending", executionId: run.executionId };
 
-	// The engineer's answer is the one action line of its report: a JSON object (rights/blocks.ts); nothing else counts.
-	const said = run.actions.length === 1 ? parseBlockSaid(run.actions[0]!) : undefined;
+	// The engineer's answer is its decision object (role `decide_block`, rights/blocks.ts); nothing else counts.
+	const said = blockSaidOf(run.decision);
 	const verdict: BlockVerdict = said ? checkBlockSaid(kind, said) : { ok: "unusable" };
 	if (verdict.ok === "unusable" || !said) {
 		await run.finish("failed", "unusable_answer");

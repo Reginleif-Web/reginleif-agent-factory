@@ -4,7 +4,7 @@
 import * as path from "node:path";
 
 import type { RunRole } from "../api.ts";
-import { QUESTION_SHAPE, REPORT_SHAPES } from "../claude/launch.ts";
+import { finishSection } from "../claude/launch.ts";
 import type { CodexProfile } from "./profile.ts";
 
 /** Everything the adapter writes lives here, so the execution folder's layout is never touched. */
@@ -52,11 +52,7 @@ export function taskDocument(role: RunRole, prompt: string, profile: CodexProfil
 		"",
 		`You work inside one worktree, in a ${profile.sandbox} sandbox. Work only there. You may not push, publish, change Git remotes or configuration, or reset or delete branches: the worker does that after the owner decides.`,
 		"",
-		"## How to finish",
-		"",
-		REPORT_SHAPES[role],
-		"",
-		QUESTION_SHAPE,
+		finishSection(role),
 		"",
 		FINAL_MESSAGE_NOTE,
 		"",

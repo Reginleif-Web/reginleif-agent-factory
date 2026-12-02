@@ -1,10 +1,11 @@
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { MACHINE_RUN_ROLES } from '../../contracts/run-roles.ts';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { reviewFindingOutcomes, taskReviews } from '../schema/reviews.ts';
 import { taskArtifacts, taskEvents, taskRuns } from '../schema/runs.ts';
 
-/** The run roles of the machine contract (adapters/api.ts RUN_ROLES, kept here so the database layer imports no adapter). */
-const MACHINE_ROLES = ['implement', 'review', 'settle', 'plan'] as const;
+/** The run roles of the machine contract (contracts/run-roles.ts). */
+const MACHINE_ROLES = MACHINE_RUN_ROLES;
 export type MachineRole = (typeof MACHINE_ROLES)[number];
 
 export const taskReadRepo = (db: PostgresJsDatabase<any>) => ({

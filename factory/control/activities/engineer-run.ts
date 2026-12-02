@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { randomUUID } from "node:crypto";
+import type { EngineerRunRole } from "../../contracts/run-roles.ts";
 import { AdapterError, type AgentAdapter } from "../../adapters/api.ts";
 import type { Repo } from "../../db/repo/index.ts";
 import { taskRuns } from "../../db/schema/runs.ts";
@@ -31,6 +32,8 @@ export interface AskChiefEngineerWiring {
 }
 
 export interface EngineerRunSpec {
+	/** The role of the run: what the engineer decides, and so what its answer must look like (contracts/role-answers.ts). */
+	readonly role: EngineerRunRole;
 	/** What the run is for, stable across calls: `ask-chief-engineer|<request>` or `answer-block|<task>|<step>`. */
 	readonly key: string;
 	/** The task the run belongs to (database.md: the handling task of a request, or the BLOCKED task). */
@@ -46,7 +49,8 @@ export type EngineerRunResult =
 		readonly kind: "collected";
 		readonly runId: string;
 		readonly agentId: string;
-		readonly actions: readonly string[];
+		/** The decision object the run's role asked for, as the adapter read it with that role's schema; the caller applies its own checks. */
+		readonly decision: Readonly<Record<string, unknown>>;
 		/** Ends the run row once the caller has used (or refused) the report. */
 		readonly finish: (status: "finished" | "failed", errorCode?: string) => Promise<void>;
 	};
@@ -86,7 +90,7 @@ export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 	const adapter = wiring.adapter;
 	let starting = true;
 	try {
-		await adapter.start({ executionId, role: "plan", agentId, worktreePath: wiring.scratchDir(executionId), prompt: await spec.prompt(), model: wiring.model, rights: [], maxSeconds: wiring.maxSeconds });
+		await adapter.start({ executionId, role: spec.role, agentId, worktreePath: wiring.scratchDir(executionId), prompt: await spec.prompt(), model: wiring.model, rights: [], maxSeconds: wiring.maxSeconds });
 		starting = false;
 		// The adapter ran: an outage notice of an earlier refusal is over.
 		await resolveEngineerAdapterNotice(db, now);
@@ -106,12 +110,17 @@ export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 			await record("failed", { errorCode: "limit", ...(outcome.waitSeconds === null ? {} : { limitWaitSeconds: outcome.waitSeconds }) });
 			return { kind: "waiting", reason: "engineer_limit" };
 		}
-		if (outcome.status !== "collected") {
+		// The engineer's final message did not hold the decision its role asked for: an unusable answer, the same as one code refuses.
+		if (outcome.status === "schemaFinding") {
+			await record("failed", { errorCode: "unusable_answer" });
+			return { kind: "waiting", reason: "unusable_answer" };
+		}
+		if (outcome.status !== "decision") {
 			await record(outcome.status === "unclear" ? "unclear" : "died", { errorCode: outcome.status });
 			return { kind: "waiting", reason: "run_failed" };
 		}
 		return {
-			kind: "collected", runId: runRow.id, agentId, actions: outcome.report.actions,
+			kind: "collected", runId: runRow.id, agentId, decision: outcome.decision,
 			finish: async (status, errorCode) => { await record(status, errorCode === undefined ? {} : { errorCode }); },
 		};
 	} catch (error) {

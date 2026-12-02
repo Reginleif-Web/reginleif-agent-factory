@@ -19,6 +19,8 @@ export const ROLE_CEILING: Record<RunRole, SandboxMode> = {
 	plan: "read-only",
 	review: "read-only",
 	settle: "read-only",
+	decide_right: "read-only",
+	decide_block: "read-only",
 };
 
 export interface CodexProfile {

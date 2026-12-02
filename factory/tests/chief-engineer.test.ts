@@ -146,7 +146,8 @@ describe("chief-engineer: the model's answer, checked by the code", () => {
 		assert.equal(adapter.starts.length, 1);
 		assert.match(adapter.starts[0]!.prompt, /<DATA>/);
 		assert.deepEqual(adapter.starts[0]!.rights, []);
-		assert.equal(adapter.starts[0]!.role, "plan");
+		// the run's role says what the engineer decides, so what its task file asks it to answer with (contracts/role-answers.ts)
+		assert.equal(adapter.starts[0]!.role, "decide_right");
 		assert.deepEqual(await ask(request), pending);
 		assert.equal(adapter.starts.length, 1, "a second call while the run lives starts nothing");
 		adapter.say({ answer: "grant", clause_id: clauseRead, reason: "the clause on reading covers it" });

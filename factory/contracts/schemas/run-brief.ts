@@ -1,10 +1,11 @@
 import { z } from 'zod';
+import { MACHINE_RUN_ROLES } from '../run-roles.ts';
 
 // `GET /runs/{execution_id}/brief` (api.md, "Worker and artifact endpoints"): what the machine that holds an execution needs to
 // carry it out. The keys are snake_case like every other worker route (api.md, Resource shapes); the worker's client
 // (worker/client.ts) maps them to its own camelCase types. The server computes every field from its records, the worker decides
 // none of it, and no field is a secret (the scan of lib/secret-scan.ts runs over the free text).
-export const runBriefRoles = ['implement', 'review', 'settle', 'plan'] as const;
+export const runBriefRoles = MACHINE_RUN_ROLES;
 
 export const briefRightSchema = z.strictObject({
   action: z.string().min(1), target: z.string().min(1), conditions: z.record(z.string(), z.unknown()).nullable(),

@@ -5,13 +5,17 @@
 //   exited with code zero, no result event (cut or unreadable stream)   -> schemaFinding (the report is missing, rework or BLOCKED)
 //   result event of a usage limit (or a refused rate limit)             -> limit, waitSeconds from the reset time or null
 //   result event with an error                                          -> died
-//   result event that succeeded                                         -> the final message is read by role:
+//   result event that succeeded                                         -> the final message is read by role (contracts/role-answers.ts):
 //     implement / plan: the report of spec 10.1 (or a question)         -> collected | question | schemaFinding
 //     review: verdict and findings                                      -> review
 //     settle: one outcome per finding                                   -> settled
+//     decide_right / decide_block: the chief engineer's decision        -> decision
+// The schema a role's answer is read with is the one its instruction was generated from (`answerInstructions`), so the parser
+// asks for nothing the agent was not told.
 import { z } from "zod";
 
-import { AgentReport, CollectOutcome, ReviewFinding, type CollectOutcomeValue } from "../../contracts/machine-activities.ts";
+import type { CollectOutcomeValue } from "../../contracts/machine-activities.ts";
+import { AdapterOutcome, QuestionAnswer, ROLE_ANSWERS, type AdapterOutcomeValue, type RoleAnswerOf } from "../../contracts/role-answers.ts";
 import type { RunRole } from "../api.ts";
 import type { ExitRecord } from "../runner-boundary.ts";
 import { detectLimit, extractJsonObject, type StreamSummary } from "./stream.ts";
@@ -32,13 +36,19 @@ export function redact(text: string, max = 400): string {
 	return out.length > max ? `${out.slice(0, max)}...` : out;
 }
 
-const Question = z.strictObject({ status: z.literal("question"), question: z.string().min(1), inquiryId: z.string().min(1), tokenId: z.string().min(1) });
-const ReviewReport = z.strictObject({ verdict: z.enum(["pass", "fail", "inconclusive"]), findings: z.array(ReviewFinding) });
-const SettleReport = z.strictObject({ outcomes: z.array(z.strictObject({ key: z.string().min(1), outcome: z.enum(["confirmed", "dismissed"]), reason: z.string() })) });
-
 const issuesOf = (error: z.ZodError): string[] => error.issues.slice(0, 20).map((issue) => `${issue.path.join(".") || "report"}: ${issue.message}`.slice(0, 300));
 
 const finding = (...findings: string[]): CollectOutcomeValue => ({ status: "schemaFinding", findings });
+
+/** What each role's accepted answer stands for. A role added to `ROLE_ANSWERS` must be added here: the type check requires it. */
+const OUTCOME_OF: { readonly [R in RunRole]: (answer: RoleAnswerOf<R>) => AdapterOutcomeValue } = {
+	implement: (report) => ({ status: "collected", report }),
+	plan: (report) => ({ status: "collected", report }),
+	review: (review) => ({ status: "review", verdict: review.verdict, findings: review.findings }),
+	settle: (settled) => ({ status: "settled", outcomes: settled.outcomes }),
+	decide_right: (decision) => ({ status: "decision", decision }),
+	decide_block: (decision) => ({ status: "decision", decision }),
+};
 
 export interface OutcomeInput {
 	readonly role: RunRole;
@@ -48,34 +58,30 @@ export interface OutcomeInput {
 	readonly now: Date;
 }
 
-/** The outcome a final message stands for, by role; shared by every adapter whose agent ends with the JSON report (the Codex adapter too). */
-export function fromFinalMessage(role: RunRole, text: string | null, sessionId: string | null): CollectOutcomeValue {
-	if (text === null || text.trim() === "") return finding("the final message is empty: no report");
+/**
+ * The outcome a final message stands for, by role; shared by every adapter whose agent ends with the JSON answer of its role (the
+ * Codex adapter too). The object is found by `extractJsonObject` (its rule is exact and documented there) and read with the schema
+ * the role's instruction was generated from; nothing about its content is loosened here.
+ */
+export function fromFinalMessage(role: RunRole, text: string | null, sessionId: string | null): AdapterOutcomeValue {
+	if (text === null || text.trim() === "") return finding("the final message is empty: no answer");
 	const object = extractJsonObject(text);
-	if (object === null) return finding("the final message holds no JSON report");
-	if (typeof object === "object" && (object as { status?: unknown }).status === "question") {
-		const question = Question.safeParse(object);
+	if (object === null) return finding("the final message holds no JSON object");
+	const spec = ROLE_ANSWERS[role];
+	if (spec.question && (object as { status?: unknown }).status === "question") {
+		const question = QuestionAnswer.safeParse(object);
 		if (!question.success) return finding(...issuesOf(question.error));
 		if (sessionId === null) return finding("a question needs a session to resume, and the stream names none");
 		return { status: "question", question: question.data.question, inquiryId: question.data.inquiryId, tokenId: question.data.tokenId, sessionRef: sessionId };
 	}
-	if (role === "review") {
-		const review = ReviewReport.safeParse(object);
-		return review.success ? { status: "review", verdict: review.data.verdict, findings: review.data.findings } : finding(...issuesOf(review.error));
-	}
-	if (role === "settle") {
-		const settled = SettleReport.safeParse(object);
-		return settled.success ? { status: "settled", outcomes: settled.data.outcomes } : finding(...issuesOf(settled.error));
-	}
-	const report = AgentReport.safeParse(object);
-	if (!report.success) return finding(...issuesOf(report.error));
-	if (role === "plan" && (report.data.proposals === undefined || report.data.proposals.length === 0)) return finding("proposals: a planner run must propose at least one child task");
-	return { status: "collected", report: report.data };
+	const answer = spec.schema.safeParse(object);
+	if (!answer.success) return finding(...issuesOf(answer.error));
+	return (OUTCOME_OF[role] as (value: unknown) => AdapterOutcomeValue)(answer.data);
 }
 
-export function mapOutcome(input: OutcomeInput): CollectOutcomeValue {
+export function mapOutcome(input: OutcomeInput): AdapterOutcomeValue {
 	const { exit, summary } = input;
-	const outcome = ((): CollectOutcomeValue => {
+	const outcome = ((): AdapterOutcomeValue => {
 		if (exit.reason !== "exited") return { status: "died", reason: redact(`the runner ended the run: ${exit.reason}${exit.detail ? ` (${exit.detail})` : ""}`) };
 		const limit = detectLimit(summary);
 		if (limit !== null) {
@@ -91,6 +97,6 @@ export function mapOutcome(input: OutcomeInput): CollectOutcomeValue {
 		return fromFinalMessage(input.role, summary.result.text, summary.sessionId);
 	})();
 	// The contract is the last word: an outcome that does not parse is a finding, never returned as it is.
-	const checked = CollectOutcome.safeParse(outcome);
+	const checked = AdapterOutcome.safeParse(outcome);
 	return checked.success ? checked.data : finding(...issuesOf(checked.error));
 }

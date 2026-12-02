@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 
 import { writeFileExclusive } from "../deploy/owned-write.ts";
-import type { RunRole } from "../adapters/api.ts";
+import { MACHINE_RUN_ROLES, type MachineRunRole } from "../contracts/run-roles.ts";
 
 const isAbsent = (error: unknown): boolean => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
 
@@ -58,14 +58,14 @@ export const WorktreeEntrySchema = z.object({
 	branch: z.string().min(1),
 	repoUrl: z.string().min(1),
 	provider: z.enum(["claude", "codex"]),
-	role: z.enum(["implement", "review", "settle", "plan"]),
+	role: z.enum(MACHINE_RUN_ROLES),
 	runId: z.string().min(1),
 	taskId: z.string().min(1),
 	/** Git's state of the worktree before the agent started: the changes of a run are computed against it. */
 	baseline: baselineSchema,
 	registeredAt: z.string(),
 });
-export type WorktreeEntry = z.output<typeof WorktreeEntrySchema> & { readonly role: RunRole };
+export type WorktreeEntry = z.output<typeof WorktreeEntrySchema> & { readonly role: MachineRunRole };
 
 export interface Ledger {
 	/** Records the run once, before the agent is launched. A repeat of the same execution keeps the first record. */

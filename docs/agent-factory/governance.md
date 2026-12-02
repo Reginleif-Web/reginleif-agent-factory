@@ -186,7 +186,8 @@ a right already held (role, record, live grant) is answered at once and makes no
 `call_owner` by the code itself (a `code` step, not final: it puts the request on the owner's list and the owner's step
 follows); a repeat of a refused request in the same task gets the same refusal. The rest goes to a fresh Claude run that sees the
 request, the task, the role, the active regulation, and nothing else. It has no tools, and the request's text is data
-for it, not instruction. It answers `grant` with the clause it stands on, `refuse` with the reason, or `call_owner`.
+for it, not instruction. It answers `grant` with the clause it stands on, `refuse` with the reason, or `call_owner`, as one
+decision object of its own run role `decide_right` (agent-adapters.md, "The answer of each role"), never as a task report.
 Code then checks the answer: a grant needs an active clause that covers the action, stays off the owner's list, is no
 wider than the request, and is not for the chief engineer's own run. Otherwise the code
 records `refuse` with the failed check as its reason, and the owner is not called: a failed check is routine. While the

@@ -146,6 +146,8 @@ export function executionActivities(deps: MachineDeps): {
 			await deps.gate.guarded(entry.worktreePath, async () => undefined);
 			const collected = await adapter.collectResult(input.executionId);
 			const usage = estimatedUsage(collected.usage);
+			// A machine run never has an engineer role (the contract's role list is the machine roles): a decision here is a fault of the adapter.
+			if (collected.outcome.status === "decision") return { status: "unclear" as const, reason: "the run ended with a decision, which only a chief engineer run has", usage };
 			if (collected.outcome.status !== "collected") return { ...collected.outcome, usage };
 			const changes = await deps.git.changes(entry.worktreePath, entry.baseline);
 			const report = AgentReport.parse({
