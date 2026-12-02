@@ -8,7 +8,9 @@ import type { KeyResult, MeasuredInputs } from "./rules.ts";
 import { OWNER_SOURCE, sourceOf } from "./rules.ts";
 import { readSamples, type Sample } from "./samples.ts";
 import { summarize } from "./stats.ts";
-import { readWindows, secondsInWindows } from "./windows.ts";
+import { readWindows, secondsInWindows, type Window } from "./windows.ts";
+import { readLoads, type CaseLoad } from "./case-load.ts";
+import type { BackgroundLoad } from "./preflight.ts";
 
 /** Where the report lives: the repository's docs folder, next to the other measurement reports. */
 export const REPORT_PATH = fileURLToPath(new URL("../../docs/reports/act-measurement.md", import.meta.url));
@@ -26,12 +28,52 @@ export interface ReportInput {
 	readonly reportId: string;
 	readonly values: readonly KeyResult[];
 	readonly inputs: MeasuredInputs;
-	readonly files: { readonly samples: string; readonly windows: string; readonly findings: string };
+	readonly files: { readonly samples: string; readonly windows: string; readonly findings: string; readonly loads?: string; readonly preflight?: string };
 	readonly stack: { readonly postgres: string; readonly temporalNamespace: string };
 	readonly now?: Date;
 	/** A paragraph under the title: used by a draft written before the measurement could run. */
 	readonly banner?: string;
 }
+
+/** A case whose slowest sample is more than this many times its median is listed with the load it ran under. */
+export const SPREAD_LIMIT = 3;
+
+const topCell = (load: CaseLoad): string => (load.top.length === 0 ? "none" : load.top.map((item) => `${item.name} ${item.cpuPercent.toFixed(1)}%`).join(", "));
+
+/** The load section: the machine at the start, the load of every case, and the cases with a large spread. */
+const loadSection = (input: ReportInput, names: readonly string[], samples: readonly Sample[], windows: readonly Window[]): string[] => {
+	const lines: string[] = ["## Machine load during the run", ""];
+	lines.push("The measurements ran under the machine's normal working load, by the owner's decision (2 Dec): the timeouts must hold in real conditions, so an Android emulator, game engines and other agents' programs were not stopped. The pre-flight refused only battery power and another test or measurement run; background load was recorded, never a reason to refuse. The values above include this load; the margins of the rules R-* are applied on top of it.", "");
+	const starts = input.files.preflight === undefined || !existsSync(input.files.preflight) ? [] : readFileSync(input.files.preflight, "utf8").split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as { at: string; background: BackgroundLoad });
+	if (starts.length === 0) lines.push("No pre-flight record (the run skipped the pre-flight).", "");
+	for (const start of starts) {
+		const b = start.background;
+		lines.push(`At start (${start.at}): ${b.cores} logical CPUs; CPU load samples ${b.cpuLoads.map((value) => value.toFixed(0)).join(", ")} percent (mean ${b.meanCpuPercent.toFixed(1)}, peak ${b.peakCpuPercent.toFixed(0)}). Programs open that load a machine: ${b.programs.length === 0 ? "none of the named ones" : b.programs.join(", ")}. Busiest processes: ${b.busyProcesses.length === 0 ? "none above 3 percent" : b.busyProcesses.join("; ")}.`, "");
+	}
+	const loads = input.files.loads === undefined ? [] : readLoads(input.files.loads);
+	const loadOf = (label: string, regime: string): CaseLoad | undefined => loads.filter((record) => record.label === label && record.regime === regime).at(-1)?.load;
+	if (loads.length > 0) {
+		lines.push("Per case: the machine's CPU use over the case (mean and the highest 2-second reading; it includes this run's own processes and the busy-regime spinners), the mean use by processes outside this run, and the five busiest processes outside it (share of the whole machine; a process that started and ended inside the case is not seen). The Docker Desktop processes and `vmmemWSL` carry this run's own PostgreSQL and Temporal containers, so they are part of the measured stack and not background load.", "", "| Case | Regime | CPU mean | CPU max | Outside the run, mean | Busiest outside the run |", "|---|---|---|---|---|---|");
+		for (const record of loads) lines.push(`| ${record.label} | ${record.regime} | ${record.load.cpuMeanPercent.toFixed(0)}% | ${record.load.cpuMaxPercent.toFixed(0)}% | ${record.load.otherMeanPercent.toFixed(1)}% | ${cell(topCell(record.load))} |`);
+		lines.push("");
+	}
+	const spread: string[] = [];
+	for (const name of names) {
+		const kind = name === "MonitorExecution" || name === "RunAutomatedChecks" ? "gap" : "S";
+		for (const regime of ["idle", "busy"] as const) {
+			const seconds = secondsInWindows(samples, windows, name, kind, regime);
+			if (seconds.length < 2) continue;
+			const s = summarize(seconds);
+			if (s.median > 0 && s.max / s.median > SPREAD_LIMIT) {
+				const load = loadOf(name, regime);
+				spread.push(`- ${name} ${kind === "gap" ? "heartbeat gap" : "S"}, ${regime}: max ${num(s.max)} s against median ${num(s.median)} s (${(s.max / s.median).toFixed(1)} times). ${load === undefined ? "No load record." : `Load of the case: CPU mean ${load.cpuMeanPercent.toFixed(0)}%, max ${load.cpuMaxPercent.toFixed(0)}%; busiest outside the run: ${topCell(load)}.`}`);
+			}
+		}
+	}
+	lines.push(`Cases with a large spread (slowest sample more than ${SPREAD_LIMIT} times the median):`, "");
+	lines.push(...(spread.length === 0 ? ["None."] : spread), "");
+	return lines;
+};
 
 export const renderReport = (input: ReportInput): string => {
 	const samples: Sample[] = readSamples(input.files.samples);
@@ -44,7 +86,7 @@ export const renderReport = (input: ReportInput): string => {
 	lines.push(`Report id: \`${input.reportId}\`. Every value written to the settings table carries the source \`${sourceOf({ ...input.values[0]!, status: "measured" }, input.reportId)}\` (measured or derived) or \`${OWNER_SOURCE}\` (an owner's choice), in the column \`settings.source\` (migration 0018).`, "");
 	lines.push(`Machine: ${cpus().length} logical CPUs (${cpus()[0]?.model ?? "unknown"}), ${(totalmem() / 2 ** 30).toFixed(0)} GiB, ${process.platform}. Node ${process.version}. PostgreSQL ${input.stack.postgres}, the real Temporal server on wall-clock time (namespace \`${input.stack.temporalNamespace}\`), the real API, the real executor as its own process with real Git over a disposable repository of 2,000 files and a local bare remote, the stand-in agent under the real runner.`, "");
 	lines.push(`Status counts: ${Object.entries(counts).map(([status, n]) => `${status} ${n}`).join(", ")}.`, "");
-	lines.push("Regimes: `idle` is a quiet machine (the pre-flight refuses to start otherwise); `busy` adds two processes that spin on one CPU core each and a third that writes to the stack's PostgreSQL as fast as it can. The rules use the busy figures; idle ones are recorded below.", "");
+	lines.push("Regimes: `idle` is the run without added load; `busy` adds two processes that spin on one CPU core each and a third that writes to the stack's PostgreSQL as fast as it can. The rules use the busy figures; idle ones are recorded below. Both regimes ran under the machine's normal working load (section Machine load during the run): the figures, and every value derived from them, include it.", "");
 
 	lines.push("## Values", "", "| Key | Value | Status | Rule | n | Statistic | Regime | How |", "|---|---|---|---|---|---|---|---|");
 	for (const result of input.values) {
@@ -73,6 +115,8 @@ export const renderReport = (input: ReportInput): string => {
 		lines.push(`| ${label} | ${statLine(flat(key, kind, "idle"))} | ${statLine(flat(key, kind, "busy"))} |`);
 	}
 	lines.push("");
+
+	lines.push(...loadSection(input, names, samples, windows));
 
 	lines.push("## Stand-ins and limits of this run", "");
 	lines.push("- Artifact upload: the API has no handler for `POST /runs/{run_id}/artifacts` and `PUT /artifacts/{id}/content` (api.md lists them; `api/handlers` has none). UploadResults was timed against a stand-in that checksums the bytes and writes them to one file, so its S is without the server's own database work. Measure it again when the handlers exist.");

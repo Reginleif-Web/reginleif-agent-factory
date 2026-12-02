@@ -1,5 +1,5 @@
 // `node measure/main.ts --out <dir> [--phases local,machine,gaps,restart,stop] [--scale 1] [--report-id <id>]`: the 28 test-program measurements
-// (measure/program.ts). Exit codes: 0 done, 1 failed, 2 bad arguments, 3 watchdog, 5 the pre-flight refused (the machine is not idle).
+// (measure/program.ts). Exit codes: 0 done, 1 failed, 2 bad arguments, 3 watchdog, 5 the pre-flight refused (battery power, or another test or measurement run in progress; working load never refuses).
 import { parseCliArgs, reportCliFailure, UsageError } from "../deploy/cli-args.ts";
 import { PHASES, runProgram, type Phase } from "./program.ts";
 import { PreflightRefused } from "./preflight.ts";

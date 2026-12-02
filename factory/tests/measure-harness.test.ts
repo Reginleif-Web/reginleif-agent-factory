@@ -8,6 +8,7 @@ import { describe, it, after } from "node:test";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { disposeScratch, makeScratch } from "./scratch.ts";
 import { judge, DEFAULT_POLICY, type PreflightFacts } from "../measure/preflight.ts";
+import { createCaseLoadMeter, readLoads, recordLoad, topProcesses, type CpuTimes, type ProcSnapshot } from "../measure/case-load.ts";
 import { activityRecorder, jitterOf, recordingRuntime, regimeFromFile } from "../measure/recorder.ts";
 import { createSampleSink, readSamples, secondsOf } from "../measure/samples.ts";
 import { hasWindow, readWindows, recordWindow, secondsInWindows } from "../measure/windows.ts";
@@ -54,15 +55,98 @@ describe("pre-flight", () => {
 	it("accepts a quiet machine and ignores the processes of the run itself", () => {
 		assert.equal(judge(quiet, DEFAULT_POLICY, new Set([10])).ok, true);
 	});
-	it("refuses a busy CPU, a peak, battery, a refused program and another test run, and names what runs", () => {
-		assert.match(judge({ ...quiet, cpuLoads: [40, 50, 45] }).reasons.join(), /CPU is busy/);
-		assert.match(judge({ ...quiet, cpuLoads: [2, 2, 60, 2] }).reasons.join(), /peaks at 60/);
+	it("refuses battery power and another test or measurement run, and names what runs", () => {
 		assert.match(judge({ ...quiet, onBattery: true }).reasons.join(), /battery/);
-		assert.match(judge({ ...quiet, processes: [{ name: "Unity.exe", pid: 7, command: "" }] }).reasons.join(), /Unity\.exe \(pid 7\)/);
-		const other = judge({ ...quiet, processes: [{ name: "node.exe", pid: 99, command: "node --test --test-concurrency=1 tests/a.test.ts" }] });
-		assert.equal(other.ok, false);
-		assert.match(other.running.join(), /pid 99/);
-		assert.equal(judge({ ...quiet, cpuLoads: [] }).ok, false);
+		for (const command of ["node --test --test-concurrency=1 tests/a.test.ts", "node measure/main.ts --out x", "node measure/live/main.ts --out y", "tsc --noEmit"]) {
+			const other = judge({ ...quiet, processes: [{ name: "node.exe", pid: 99, command }] });
+			assert.equal(other.ok, false, command);
+			assert.match(other.running.join(), /pid 99/);
+		}
+	});
+	it("does not refuse working load: a busy CPU, a peak, an emulator or an engine only go into the record", () => {
+		const loaded = judge({
+			...quiet,
+			cpuLoads: [60, 85, 70],
+			busiest: [{ name: "qemu-system-x86_64", pid: 7, command: "qemu-system-x86_64 -avd x", cpuPercent: 40 }],
+			processes: [...quiet.processes, { name: "qemu-system-x86_64.exe", pid: 7, command: "qemu-system-x86_64.exe -avd Pixel -no-snapshot" }, { name: "Unity.exe", pid: 8, command: "Unity.exe -projectPath x" }, { name: "UnrealEditor.exe", pid: 9, command: "UnrealEditor.exe x.uproject" }],
+		}, DEFAULT_POLICY, new Set([10]));
+		assert.equal(loaded.ok, true);
+		assert.deepEqual(loaded.reasons, []);
+		assert.deepEqual(loaded.background.programs, ["qemu-system-x86_64.exe (pid 7)", "Unity.exe (pid 8)", "UnrealEditor.exe (pid 9)"]);
+		assert.match(loaded.background.busyProcesses.join(), /qemu-system-x86_64 \(pid 7\) 40 percent/);
+		assert.equal(loaded.background.peakCpuPercent, 85);
+		assert.ok(Math.abs(loaded.background.meanCpuPercent - 71.666) < 0.01);
+		assert.equal(judge({ ...quiet, cpuLoads: [] }, DEFAULT_POLICY, new Set([10])).ok, true);
+	});
+	it("does not count the launcher shell of the run, nor the processes below it, as another run; its other children still count", () => {
+		const processes = [
+			{ name: "powershell.exe", pid: 20, ppid: 1, command: "powershell -Command node measure/main.ts --out x" },
+			{ name: "node.exe", pid: 21, ppid: 20, command: "node measure/main.ts --out x" },
+			{ name: "node.exe", pid: 22, ppid: 21, command: "node measure/main.ts child" },
+			{ name: "node.exe", pid: 30, ppid: 1, command: "node measure/main.ts --out other" },
+		];
+		const verdict = judge({ ...quiet, processes }, DEFAULT_POLICY, new Set([21]));
+		assert.equal(verdict.ok, false);
+		assert.deepEqual(verdict.running, ["pid 30 node measure/main.ts --out other"]);
+		assert.equal(judge({ ...quiet, processes: processes.slice(0, 3) }, DEFAULT_POLICY, new Set([21])).ok, true);
+	});
+});
+
+describe("load of a case", () => {
+	const snap = (atMs: number, procs: { pid: number; ppid: number; name: string; cpuSeconds: number }[]): ProcSnapshot => ({ atMs, procs: procs.map((p) => ({ ...p, command: `${p.name} cmd` })) });
+	it("reports the machine's CPU mean and peak and the five busiest processes outside the run's tree", async () => {
+		const readings: CpuTimes[] = [{ idle: 0, total: 0 }, { idle: 90, total: 100 }, { idle: 100, total: 200 }, { idle: 150, total: 300 }];
+		const snapshots = [
+			snap(0, [{ pid: 1, ppid: 0, name: "run.exe", cpuSeconds: 1 }, { pid: 2, ppid: 1, name: "spin.exe", cpuSeconds: 0 }, { pid: 10, ppid: 0, name: "qemu.exe", cpuSeconds: 100 }, { pid: 11, ppid: 0, name: "idle.exe", cpuSeconds: 5 }]),
+			snap(10_000, [{ pid: 1, ppid: 0, name: "run.exe", cpuSeconds: 3 }, { pid: 2, ppid: 1, name: "spin.exe", cpuSeconds: 10 }, { pid: 10, ppid: 0, name: "qemu.exe", cpuSeconds: 120 }, { pid: 11, ppid: 0, name: "idle.exe", cpuSeconds: 5 }, { pid: 12, ppid: 0, name: "new.exe", cpuSeconds: 4 }]),
+		];
+		const meter = createCaseLoadMeter({ cpuTimes: () => readings.shift() as CpuTimes, procs: async () => snapshots.shift() as ProcSnapshot, cores: 4, rootPid: 1 });
+		await meter.start();
+		meter.sample();
+		meter.sample();
+		const load = await meter.finish();
+		assert.equal(load.cpuSamples, 3);
+		assert.equal(load.cpuMaxPercent, 90);
+		assert.ok(Math.abs(load.cpuMeanPercent - (1 - 150 / 300) * 100) < 1e-9);
+		// Outside the run: qemu used 20 s and new.exe 4 s over 10 s on 4 cores, the run's own run.exe and spin.exe not counted.
+		assert.deepEqual(load.top.map((item) => [item.name, Number(item.cpuPercent.toFixed(1))]), [["qemu.exe", 50], ["new.exe", 10]]);
+		assert.ok(Math.abs(load.otherMeanPercent - 60) < 1e-9);
+	});
+	it("takes the five busiest and leaves the rest", () => {
+		const before = snap(0, Array.from({ length: 8 }, (_, i) => ({ pid: 100 + i, ppid: 0, name: `p${i}.exe`, cpuSeconds: 0 })));
+		const after = snap(1000, Array.from({ length: 8 }, (_, i) => ({ pid: 100 + i, ppid: 0, name: `p${i}.exe`, cpuSeconds: i + 1 })));
+		const { top } = topProcesses(before, after, 1, new Set());
+		assert.deepEqual(top.map((item) => item.name), ["p7.exe", "p6.exe", "p5.exe", "p4.exe", "p3.exe"]);
+	});
+	it("never counts the System Idle Process (pid 0, the CPU's idle time) as a busy process", () => {
+		const before = snap(0, [{ pid: 0, ppid: 0, name: "System Idle Process", cpuSeconds: 0 }, { pid: 5, ppid: 0, name: "work.exe", cpuSeconds: 0 }]);
+		const after = snap(10_000, [{ pid: 0, ppid: 0, name: "System Idle Process", cpuSeconds: 200 }, { pid: 5, ppid: 0, name: "work.exe", cpuSeconds: 10 }]);
+		const { top, otherPercent } = topProcesses(before, after, 24, new Set());
+		assert.deepEqual(top.map((item) => item.name), ["work.exe"]);
+		assert.ok(Math.abs(otherPercent - (10 / 10 / 24) * 100) < 1e-9);
+	});
+	it("records and reads back the loads of cases", async () => {
+		const file = join(await dir(), "loads.jsonl");
+		const load = { cpuMeanPercent: 12, cpuMaxPercent: 30, cpuSamples: 4, otherMeanPercent: 5, top: [] };
+		recordLoad(file, { label: "A", regime: "busy", from: "2026-01-01T00:00:00.000Z", to: "2026-01-01T00:00:01.000Z", load });
+		assert.deepEqual(readLoads(file).map((record) => [record.label, record.load.cpuMaxPercent]), [["A", 30]]);
+	});
+	it("the report states the working load, lists the load of each case and names a case with a spread above 3", async () => {
+		const base = await dir();
+		const files = { samples: join(base, "s.jsonl"), windows: join(base, "w.jsonl"), findings: join(base, "f.log"), loads: join(base, "l.jsonl"), preflight: join(base, "p.jsonl") };
+		const sink = createSampleSink(files.samples);
+		for (let i = 0; i < 20; i++) sink.add({ key: "PrepareTask", kind: "S", seconds: i === 19 ? 1 : 0.1, regime: "busy", at: "2026-01-01T00:00:01.000Z" });
+		recordWindow(files.windows, { case: "PrepareTask", regime: "busy", from: "2026-01-01T00:00:00.000Z", to: "2026-01-01T00:00:02.000Z" });
+		recordLoad(files.loads, { label: "PrepareTask", regime: "busy", from: "2026-01-01T00:00:00.000Z", to: "2026-01-01T00:00:02.000Z", load: { cpuMeanPercent: 41, cpuMaxPercent: 77, cpuSamples: 1, otherMeanPercent: 22, top: [{ name: "qemu-system-x86_64.exe", pid: 7, cpuPercent: 18.5, command: "" }] } });
+		const verdict = judge({ cpuLoads: [10, 20], busiest: [], processes: [{ name: "qemu-system-x86_64.exe", pid: 7, command: "" }], onBattery: false, cores: 16 });
+		writeFileSync(files.preflight, `${JSON.stringify({ at: "2026-01-01T00:00:00.000Z", ok: true, reasons: [], background: verdict.background })}\n`);
+		const inputs = buildInputs(files, join(base, "factory"), { heartbeatMs: 15000, monitorPollMs: 2000, checkHeartbeatMs: 5000, checkTimeoutSeconds: 1800 });
+		const text = renderReport({ reportId: "t2", values: computeValues(inputs), inputs, files, stack: { postgres: "16", temporalNamespace: "ns" } });
+		assert.match(text, /normal working load/);
+		assert.match(text, /include this load/);
+		assert.match(text, /qemu-system-x86_64\.exe \(pid 7\)/);
+		assert.match(text, /\| PrepareTask \| busy \| 41% \| 77% \| 22\.0% \| qemu-system-x86_64\.exe 18\.5% \|/);
+		assert.match(text, /PrepareTask S, busy: max 1 s against median 0\.100 s \(10\.0 times\)\. Load of the case: CPU mean 41%/);
 	});
 });
 

@@ -1,6 +1,6 @@
 // The test program of the measuring phase (package 11): the 28 measurements that need no model, on one disposable stack.
 //   node measure/program.ts --out <dir> [--phases local,machine,gaps,restart,stop] [--scale 1] [--report-id <id>] [--engine-only]
-// Order: pre-flight (refuses a busy machine) -> stack -> local activities (idle, then busy) -> machine activities -> heartbeat gaps and
+// Order: pre-flight (refuses battery power and another test or measurement run; records the working load) -> stack -> local activities (idle, then busy) -> machine activities -> heartbeat gaps and
 // liveness jitter -> restart to first poll -> stop orders -> the rules (rules.ts) -> the report draft. Every sample is appended to
 // `<out>/samples.jsonl` as it happens and every finished case writes its window to `<out>/windows.jsonl`, so a rerun with the same
 // `--out` resumes at the first case without a window. A progress line goes to `<out>/progress.log` every 30 s, and a call older than 6
@@ -16,11 +16,12 @@ import { createStopRunEffect, temporalStop } from "../control/stop-run-effect.ts
 import { CONTRACT_VERSION } from "../contracts/contract-version.ts";
 import { parseWorkerSettings } from "../worker/settings.ts";
 import { startControlChild, writeStackSettings, type ControlChild } from "./control-child.ts";
+import { recordLoad, startCaseLoad } from "./case-load.ts";
 import { startLoad, type Load } from "./load.ts";
 import { localCases, type LocalCase } from "./local-cases.ts";
 import { SLEEPER, createMachineWorld, type MachineWorld } from "./machine-world.ts";
 import { machineCases, type MachineCase } from "./machine-cases.ts";
-import { PreflightRefused, collectFacts, judge, preflight } from "./preflight.ts";
+import { PreflightRefused, collectFacts, judge } from "./preflight.ts";
 import { regimeFromFile, monotonicSeconds } from "./recorder.ts";
 import { computeValues, type MeasuredInputs } from "./rules.ts";
 import { createSampleSink, readSamples, secondsOf, type Regime, type SampleSink } from "./samples.ts";
@@ -51,7 +52,7 @@ export interface ProgramOptions {
 
 interface Context {
 	readonly options: ProgramOptions;
-	readonly files: { samples: string; windows: string; progress: string; regime: string; findings: string };
+	readonly files: { samples: string; windows: string; progress: string; regime: string; findings: string; loads: string; preflight: string };
 	readonly sink: SampleSink;
 	stack: MeasureStack;
 	world: MachineWorld;
@@ -87,20 +88,27 @@ const runCase = async (context: Context, regime: Regime, item: { name: string; s
 	if (hasWindow(readWindows(context.files.windows), item.name, regime)) { log(context, `skip ${item.name} ${regime}: already measured`); return; }
 	context.setRegime(regime);
 	context.progress = { phase: context.progress.phase, item: `${item.name} ${regime}` };
+	const meter = await startCaseLoad();
 	const from = new Date().toISOString();
 	let failed = 0;
-	for (let k = 0; k < item.samples; k++) {
-		context.progress = { ...context.progress, item: `${item.name} ${regime} ${k + 1}/${item.samples}` };
-		try {
-			await guarded(context, `${item.name} sample ${k}`, item.run(offset + k));
-		} catch (error) {
-			if (String(error).startsWith("Error: WATCHDOG")) throw error;
-			failed += 1;
-			finding(context, `${item.name} (${regime}) sample ${k} failed: ${error instanceof Error ? error.message : String(error)}`);
-			if (failed > Math.max(2, item.samples * MAX_FAILED_SHARE)) throw new Error(`${item.name}: ${failed} of ${k + 1} samples failed, the case does not work`);
+	try {
+		for (let k = 0; k < item.samples; k++) {
+			context.progress = { ...context.progress, item: `${item.name} ${regime} ${k + 1}/${item.samples}` };
+			try {
+				await guarded(context, `${item.name} sample ${k}`, item.run(offset + k));
+			} catch (error) {
+				if (String(error).startsWith("Error: WATCHDOG")) throw error;
+				failed += 1;
+				finding(context, `${item.name} (${regime}) sample ${k} failed: ${error instanceof Error ? error.message : String(error)}`);
+				if (failed > Math.max(2, item.samples * MAX_FAILED_SHARE)) throw new Error(`${item.name}: ${failed} of ${k + 1} samples failed, the case does not work`);
+			}
 		}
+	} catch (error) {
+		await meter.finish().catch(() => undefined);
+		throw error;
 	}
-	recordWindow(context.files.windows, { case: item.name, regime, from, to: new Date().toISOString() });
+	const to = new Date().toISOString();	recordLoad(context.files.loads, { label: item.name, regime, from, to, load: await meter.finish() });
+	recordWindow(context.files.windows, { case: item.name, regime, from, to });
 	log(context, `done ${item.name} ${regime}: ${item.samples - failed} samples`);
 };
 
@@ -181,6 +189,8 @@ const gapsPhase = async (context: Context): Promise<void> => {
 		if (hasWindow(readWindows(context.files.windows), "MonitorExecution", regime)) return;
 		context.setRegime(regime);
 		const arrivalsFrom = context.world.proxy.heartbeatArrivals.length;
+		const meter = await startCaseLoad();
+		context.stack.cleanups.add(() => meter.finish().then(() => undefined));
 		const from = new Date().toISOString();
 		const ids = await context.world.seedExecutions(2 * concurrent);
 		// One after the other: two PrepareWorkspace calls at once on one repository fail on the lock of `.git/config` (a finding of this run, findings.log), and what is timed here is the heartbeat, not the worktree.
@@ -203,6 +213,8 @@ const gapsPhase = async (context: Context): Promise<void> => {
 		for (const item of monitors) await context.workers.machine(context.world.queue, "StopExecution", { contractVersion: CONTRACT_VERSION, executionId: item.executionId });
 		await guarded(context, `heartbeat run ${regime}`, Promise.all(runs), 3600_000);
 		const to = new Date().toISOString();
+		const load = await meter.finish();
+		for (const key of ["MonitorExecution", "RunAutomatedChecks"]) recordLoad(context.files.loads, { label: key, regime, from, to, load });
 		for (const key of ["MonitorExecution", "RunAutomatedChecks"]) recordWindow(context.files.windows, { case: key, regime, from, to });
 		// The arrival gaps of the executor's heartbeat at the API, minus the nominal period; an arrival earlier than nominal is no lateness.
 		const arrivals = context.world.proxy.heartbeatArrivals.slice(arrivalsFrom);
@@ -226,6 +238,9 @@ const LONG_BEATS = 75;
 
 const restartPhase = async (context: Context): Promise<void> => {
 	const wanted = Math.max(2, Math.round(10 * context.options.scale));
+	const meter = await startCaseLoad();
+	context.stack.cleanups.add(() => meter.finish().then(() => undefined));
+	const from = new Date().toISOString();
 	for (let k = 0; k < wanted; k++) {
 		if (readSamples(context.files.samples).filter((sample) => sample.key === "restart").length > k) continue;
 		await context.world.stopExecutor();
@@ -235,6 +250,7 @@ const restartPhase = async (context: Context): Promise<void> => {
 		context.sink.add({ key: "restart", kind: "restart", seconds, regime: "idle" });
 		context.progress = { phase: "restart", item: `${k + 1}/${wanted}` };
 	}
+	recordLoad(context.files.loads, { label: "restart", regime: "idle", from, to: new Date().toISOString(), load: await meter.finish() });
 	log(context, "done restart to first poll");
 };
 
@@ -248,6 +264,9 @@ const stopPhase = async (context: Context): Promise<void> => {
 	const wanted = Math.max(2, Math.round(40 * context.options.scale));
 	context.load = startLoad({ pgUrl: context.stack.urls.migrator });
 	context.setRegime("busy");
+	const meter = await startCaseLoad();
+	context.stack.cleanups.add(() => meter.finish().then(() => undefined));
+	const from = new Date().toISOString();
 	try {
 		for (const path of ["activity", "heartbeat"] as const) {
 			const key = `order:${path}`;
@@ -294,6 +313,7 @@ const stopPhase = async (context: Context): Promise<void> => {
 			await control?.stop();
 			log(context, `done ${key}`);
 		}
+		recordLoad(context.files.loads, { label: "stop orders", regime: "busy", from, to: new Date().toISOString(), load: await meter.finish() });
 	} finally {
 		await context.load.stop();
 		context.load = undefined;
@@ -339,13 +359,15 @@ export const buildInputs = (files: { samples: string; windows: string }, factory
 export const runProgram = async (options: ProgramOptions, ownPids: ReadonlySet<number> = new Set([process.pid])): Promise<{ values: ReturnType<typeof computeValues> }> => {
 	const out = resolve(options.out);
 	mkdirSync(out, { recursive: true });
-	const files = { samples: join(out, "samples.jsonl"), windows: join(out, "windows.jsonl"), progress: join(out, "progress.log"), regime: join(out, "regime.txt"), findings: join(out, "findings.log") };
+	const files = { samples: join(out, "samples.jsonl"), windows: join(out, "windows.jsonl"), progress: join(out, "progress.log"), regime: join(out, "regime.txt"), findings: join(out, "findings.log"), loads: join(out, "loads.jsonl"), preflight: join(out, "preflight.jsonl") };
 	writeFileSync(files.regime, "idle");
 	const sink = createSampleSink(files.samples);
 	if (!options.skipPreflight) {
-		const facts = await collectFacts();
-		const verdict = judge(facts, undefined, ownPids);
-		appendFileSync(files.progress, `${new Date().toISOString()} preflight ${verdict.ok ? "ok" : "REFUSED"} cpu ${verdict.meanCpuPercent.toFixed(1)} percent; running: ${verdict.running.join(" | ")}\n`);
+		const verdict = judge(await collectFacts(), undefined, ownPids);
+		const { background } = verdict;
+		appendFileSync(files.progress, `${new Date().toISOString()} preflight ${verdict.ok ? "ok" : "REFUSED"}; background cpu mean ${background.meanCpuPercent.toFixed(1)} percent, peak ${background.peakCpuPercent.toFixed(0)}; programs: ${background.programs.join(", ") || "none"}; busy: ${background.busyProcesses.join(" | ") || "none"}\n`);
+		// The background load is recorded whether the run goes on or not: it goes into the report.
+		appendFileSync(files.preflight, `${JSON.stringify({ at: new Date().toISOString(), ok: verdict.ok, reasons: verdict.reasons, background })}\n`);
 		if (!verdict.ok) throw new PreflightRefused(verdict);
 	}
 	const stack = await startMeasureStack();

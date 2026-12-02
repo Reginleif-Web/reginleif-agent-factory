@@ -15,7 +15,7 @@ Get-CimInstance Win32_Process | ForEach-Object { $commands[[int]$_.ProcessId] = 
 $busy = @($perf | ForEach-Object {
   [pscustomobject]@{ name = $_.Name; pid = [int]$_.IDProcess; cpuPercent = [double]$_.PercentProcessorTime; command = [string]$commands[[int]$_.IDProcess] }
 })
-$all = @(Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ name = [string]$_.Name; pid = [int]$_.ProcessId; command = [string]$_.CommandLine } })
+$all = @(Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ name = [string]$_.Name; pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; command = [string]$_.CommandLine } })
 $battery = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
 $onBattery = $null
 if ($battery) { $onBattery = -not (@($battery | Where-Object { $_.BatteryStatus -eq 2 -or $_.BatteryStatus -eq 6 -or $_.BatteryStatus -eq 7 -or $_.BatteryStatus -eq 8 -or $_.BatteryStatus -eq 9 }).Count -gt 0) }

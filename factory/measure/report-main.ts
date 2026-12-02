@@ -13,7 +13,7 @@ import { computeValues } from "./rules.ts";
 try {
 	const { values } = parseCliArgs(process.argv.slice(2), { flags: { "--out": "value", "--report-id": "value", "--banner": "value", "--to": "value" }, required: ["--out"] });
 	const out = resolve(values["--out"] as string);
-	const files = { samples: join(out, "samples.jsonl"), windows: join(out, "windows.jsonl"), findings: join(out, "findings.log") };
+	const files = { samples: join(out, "samples.jsonl"), windows: join(out, "windows.jsonl"), findings: join(out, "findings.log"), loads: join(out, "loads.jsonl"), preflight: join(out, "preflight.jsonl") };
 	const worker = parseWorkerSettings({ machineId: "m", name: "n", api: { baseUrl: "http://127.0.0.1:1" }, temporal: { address: "x:1", tls: null }, credentials: {}, rafHomes: [out], worktreesRoot: out, repositories: [{ url: "u", path: out, remotes: {} }] });
 	const inputs = buildInputs(files, join(homedir(), ".raf", "factory"), { heartbeatMs: worker.heartbeatMs, monitorPollMs: worker.monitorPollMs, checkHeartbeatMs: worker.checkHeartbeatMs, checkTimeoutSeconds: worker.checkTimeoutSeconds });
 	const results = computeValues(inputs);

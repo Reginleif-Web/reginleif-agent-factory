@@ -1,91 +1,90 @@
 # Measurement of the start-required settings (package 11)
 
-STATUS: DRAFT. No measurement has run yet: the pre-flight refused to start because this machine was not idle (the Android emulator was running and the CPU was above 15 percent). Every key that needs a sample is therefore pending; the owner values of 1 December are set. The harness itself was exercised on a trial stack at a small scale (all 28 measurements ran end to end), but those figures are not measurements and are not used here. Run the full program on an idle machine: node measure/main.ts --out <dir> --report-id act-measurement-2026-12-01.
-
-Report id: `act-measurement-2026-12-01`. Every value written to the settings table carries the source `measure:act-measurement-2026-12-01` (measured or derived) or `owner:2026-12-01` (an owner's choice), in the column `settings.source` (migration 0018).
+Report id: `act-measurement-2026-12-02`. Every value written to the settings table carries the source `measure:act-measurement-2026-12-02` (measured or derived) or `owner:2026-12-01` (an owner's choice), in the column `settings.source` (migration 0018).
 
 Machine: 24 logical CPUs (13th Gen Intel(R) Core(TM) i7-13700KF), 64 GiB, win32. Node v24.16.0. PostgreSQL 16, the real Temporal server on wall-clock time (namespace `af-measure`), the real API, the real executor as its own process with real Git over a disposable repository of 2,000 files and a local bare remote, the stand-in agent under the real runner.
 
-Status counts: pending 72, derived 1, owner 9.
+Status counts: measured 29, derived 31, pending 14, owner 10.
 
-Regimes: `idle` is a quiet machine (the pre-flight refuses to start otherwise); `busy` adds two processes that spin on one CPU core each and a third that writes to the stack's PostgreSQL as fast as it can. The rules use the busy figures; idle ones are recorded below.
+Regimes: `idle` is the run without added load; `busy` adds two processes that spin on one CPU core each and a third that writes to the stack's PostgreSQL as fast as it can. The rules use the busy figures; idle ones are recorded below. Both regimes ran under the machine's normal working load (section Machine load during the run): the figures, and every value derived from them, include it.
 
 ## Values
 
 | Key | Value | Status | Rule | n | Statistic | Regime | How |
 |---|---|---|---|---|---|---|---|
-| `act.PrepareTask.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of PrepareTask are missing BLOCKED: busy-regime samples of PrepareTask are missing |
-| `act.PrepareTask.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.PrepareTask.S is pending: busy-regime samples of PrepareTask are missing BLOCKED: act.PrepareTask.S is pending: busy-regime samples of PrepareTask are missing |
-| `act.ResolveDependencies.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of ResolveDependencies are missing BLOCKED: busy-regime samples of ResolveDependencies are missing |
-| `act.ResolveDependencies.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.ResolveDependencies.S is pending: busy-regime samples of ResolveDependencies are missing BLOCKED: act.ResolveDependencies.S is pending: busy-regime samples of ResolveDependencies are missing |
-| `act.SelectAgent.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of SelectAgent are missing BLOCKED: busy-regime samples of SelectAgent are missing |
-| `act.SelectAgent.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.SelectAgent.S is pending: busy-regime samples of SelectAgent are missing BLOCKED: act.SelectAgent.S is pending: busy-regime samples of SelectAgent are missing |
-| `act.ReadDecision.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of ReadDecision are missing BLOCKED: busy-regime samples of ReadDecision are missing |
-| `act.ReadDecision.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.ReadDecision.S is pending: busy-regime samples of ReadDecision are missing BLOCKED: act.ReadDecision.S is pending: busy-regime samples of ReadDecision are missing |
-| `act.RecordDecisionOutcome.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of RecordDecisionOutcome are missing BLOCKED: busy-regime samples of RecordDecisionOutcome are missing |
-| `act.RecordDecisionOutcome.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.RecordDecisionOutcome.S is pending: busy-regime samples of RecordDecisionOutcome are missing BLOCKED: act.RecordDecisionOutcome.S is pending: busy-regime samples of RecordDecisionOutcome are missing |
-| `act.PersistTaskEvent.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of PersistTaskEvent are missing BLOCKED: busy-regime samples of PersistTaskEvent are missing |
-| `act.PersistTaskEvent.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.PersistTaskEvent.S is pending: busy-regime samples of PersistTaskEvent are missing BLOCKED: act.PersistTaskEvent.S is pending: busy-regime samples of PersistTaskEvent are missing |
-| `act.NotifyUser.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of NotifyUser are missing BLOCKED: busy-regime samples of NotifyUser are missing |
-| `act.NotifyUser.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.NotifyUser.S is pending: busy-regime samples of NotifyUser are missing BLOCKED: act.NotifyUser.S is pending: busy-regime samples of NotifyUser are missing |
-| `act.CreateChildTasks.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of CreateChildTasks are missing BLOCKED: busy-regime samples of CreateChildTasks are missing |
-| `act.CreateChildTasks.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.CreateChildTasks.S is pending: busy-regime samples of CreateChildTasks are missing BLOCKED: act.CreateChildTasks.S is pending: busy-regime samples of CreateChildTasks are missing |
-| `act.RequestReview.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of RequestReview are missing BLOCKED: busy-regime samples of RequestReview are missing |
-| `act.RequestReview.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.RequestReview.S is pending: busy-regime samples of RequestReview are missing BLOCKED: act.RequestReview.S is pending: busy-regime samples of RequestReview are missing |
-| `act.RecordRun.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of RecordRun are missing BLOCKED: busy-regime samples of RecordRun are missing |
-| `act.RecordRun.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.RecordRun.S is pending: busy-regime samples of RecordRun are missing BLOCKED: act.RecordRun.S is pending: busy-regime samples of RecordRun are missing |
-| `act.RecordReview.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of RecordReview are missing BLOCKED: busy-regime samples of RecordReview are missing |
-| `act.RecordReview.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.RecordReview.S is pending: busy-regime samples of RecordReview are missing BLOCKED: act.RecordReview.S is pending: busy-regime samples of RecordReview are missing |
-| `act.LoadSettings.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of LoadSettings are missing BLOCKED: busy-regime samples of LoadSettings are missing |
-| `act.RecordPrecedent.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of RecordPrecedent are missing BLOCKED: busy-regime samples of RecordPrecedent are missing |
-| `act.RecordPrecedent.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.RecordPrecedent.S is pending: busy-regime samples of RecordPrecedent are missing BLOCKED: act.RecordPrecedent.S is pending: busy-regime samples of RecordPrecedent are missing |
+| `act.PrepareTask.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.005987; clamp(ceil(5 x 0.005987 = 0.029937), 2, 9) = 2 |
+| `act.PrepareTask.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
+| `act.ResolveDependencies.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.012126; clamp(ceil(5 x 0.012126 = 0.060632), 2, 9) = 2 |
+| `act.ResolveDependencies.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
+| `act.SelectAgent.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.013008; clamp(ceil(5 x 0.013008 = 0.065042), 2, 9) = 2 |
+| `act.SelectAgent.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
+| `act.ReadDecision.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.007611; clamp(ceil(5 x 0.007611 = 0.038054), 2, 9) = 2 |
+| `act.ReadDecision.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
+| `act.RecordDecisionOutcome.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.003754; clamp(ceil(5 x 0.003754 = 0.018769), 2, 9) = 2 |
+| `act.RecordDecisionOutcome.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
+| `act.PersistTaskEvent.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.006447; clamp(ceil(5 x 0.006447 = 0.032236), 2, 9) = 2 |
+| `act.PersistTaskEvent.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 (outage pace: at least 1 s) |
+| `act.NotifyUser.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.007668; clamp(ceil(5 x 0.007668 = 0.03834), 2, 9) = 2 |
+| `act.NotifyUser.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
+| `act.CreateChildTasks.S` | `2` | measured | R-S-local | 100 | p99 of 100 | busy | p99 of 100 = 0.072761; clamp(ceil(5 x 0.072761 = 0.363805), 2, 9) = 2 |
+| `act.CreateChildTasks.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
+| `act.RequestReview.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.003679; clamp(ceil(5 x 0.003679 = 0.018397), 2, 9) = 2 |
+| `act.RequestReview.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
+| `act.RecordRun.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.020579; clamp(ceil(5 x 0.020579 = 0.102896), 2, 9) = 2 |
+| `act.RecordRun.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
+| `act.RecordReview.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.005915; clamp(ceil(5 x 0.005915 = 0.029574), 2, 9) = 2 |
+| `act.RecordReview.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
+| `act.LoadSettings.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.003756; clamp(ceil(5 x 0.003756 = 0.018782), 2, 9) = 2 |
+| `act.RecordPrecedent.S` | `2` | measured | R-S-local | 100 | p99 of 100 | busy | p99 of 100 = 0.004605; clamp(ceil(5 x 0.004605 = 0.023024), 2, 9) = 2 |
+| `act.RecordPrecedent.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
 | `act.AskQuestionGate.S` | - | pending | R-derived-by-setting | 0 | n/a | n/a | pending: registry.gateTimeoutMs is unset BLOCKED: registry.gateTimeoutMs is unset |
 | `act.AskQuestionGate.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AskQuestionGate.S is pending: registry.gateTimeoutMs is unset BLOCKED: act.AskQuestionGate.S is pending: registry.gateTimeoutMs is unset |
-| `act.ChooseBlockHandler.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of ChooseBlockHandler are missing BLOCKED: busy-regime samples of ChooseBlockHandler are missing |
-| `act.CaptureRegulationVersion.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of CaptureRegulationVersion are missing BLOCKED: busy-regime samples of CaptureRegulationVersion are missing |
-| `act.CaptureRegulationVersion.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.CaptureRegulationVersion.S is pending: busy-regime samples of CaptureRegulationVersion are missing BLOCKED: act.CaptureRegulationVersion.S is pending: busy-regime samples of CaptureRegulationVersion are missing |
+| `act.ReadBlockFacts.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.009825; clamp(ceil(5 x 0.009825 = 0.049127), 2, 9) = 2 |
+| `act.ChooseBlockHandler.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.000022; clamp(ceil(5 x 0.000022 = 0.000112), 2, 9) = 2 |
+| `act.CaptureRegulationVersion.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.004615; clamp(ceil(5 x 0.004615 = 0.023073), 2, 9) = 2 |
+| `act.CaptureRegulationVersion.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
 | `act.AskChiefEngineer.S` | - | pending | R-S-live | 0 | n/a | n/a | pending: live samples of AskChiefEngineer are missing BLOCKED: live samples of AskChiefEngineer are missing |
 | `act.AskChiefEngineer.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AskChiefEngineer.S is pending: live samples of AskChiefEngineer are missing BLOCKED: act.AskChiefEngineer.S is pending: live samples of AskChiefEngineer are missing |
 | `act.AnswerBlock.S` | - | pending | R-S-live | 0 | n/a | n/a | pending: live samples of AnswerBlock are missing BLOCKED: live samples of AnswerBlock are missing |
 | `act.AnswerBlock.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AnswerBlock.S is pending: live samples of AnswerBlock are missing BLOCKED: act.AnswerBlock.S is pending: live samples of AnswerBlock are missing |
-| `act.PrepareWorkspace.S` | - | pending | R-S-machine | 0 | n/a | n/a | pending: busy-regime samples of PrepareWorkspace are missing BLOCKED: busy-regime samples of PrepareWorkspace are missing |
-| `act.PrepareWorkspace.Q` | - | pending | R-Q | 0 | n/a | n/a | pending: liveness.silenceSeconds is not computed BLOCKED: liveness.silenceSeconds is not computed |
-| `act.PrepareWorkspace.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.PrepareWorkspace.S is pending: busy-regime samples of PrepareWorkspace are missing BLOCKED: act.PrepareWorkspace.S is pending: busy-regime samples of PrepareWorkspace are missing |
-| `act.InspectWorkspace.S` | - | pending | R-S-machine | 0 | n/a | n/a | pending: busy-regime samples of InspectWorkspace are missing BLOCKED: busy-regime samples of InspectWorkspace are missing |
-| `act.InspectWorkspace.Q` | - | pending | R-Q | 0 | n/a | n/a | pending: liveness.silenceSeconds is not computed BLOCKED: liveness.silenceSeconds is not computed |
+| `act.PrepareWorkspace.S` | `11` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 2.175709; max(10, ceil(5 x 2.175709 = 10.878545)) = 11 |
+| `act.PrepareWorkspace.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
+| `act.PrepareWorkspace.C` | `123` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 11 = 123 |
+| `act.InspectWorkspace.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.621461; max(10, ceil(5 x 0.621461 = 3.107304)) = 10 |
+| `act.InspectWorkspace.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.StartAgentExecution.S` | - | pending | R-S-live | 0 | n/a | n/a | pending: live samples of StartAgentExecution are missing BLOCKED: live samples of StartAgentExecution are missing |
-| `act.StartAgentExecution.Q` | - | pending | R-Q | 0 | n/a | n/a | pending: liveness.silenceSeconds is not computed BLOCKED: liveness.silenceSeconds is not computed |
+| `act.StartAgentExecution.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.StartAgentExecution.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.StartAgentExecution.S is pending: live samples of StartAgentExecution are missing BLOCKED: act.StartAgentExecution.S is pending: live samples of StartAgentExecution are missing |
 | `act.MonitorExecution.S` | - | pending | R-derived-by-setting | 0 | n/a | n/a | pending: the max_run_seconds ceiling is unset BLOCKED: the max_run_seconds ceiling is unset |
-| `act.MonitorExecution.Q` | - | pending | R-Q | 0 | n/a | n/a | pending: liveness.silenceSeconds is not computed BLOCKED: liveness.silenceSeconds is not computed |
-| `act.MonitorExecution.H` | - | pending | R-H | 0 | n/a | n/a | pending: beat-gap samples of MonitorExecution are missing BLOCKED: beat-gap samples of MonitorExecution are missing |
-| `act.StopExecution.S` | - | pending | R-S-machine | 0 | n/a | n/a | pending: busy-regime samples of StopExecution are missing BLOCKED: busy-regime samples of StopExecution are missing |
-| `act.StopExecution.Q` | - | pending | R-Q | 0 | n/a | n/a | pending: liveness.silenceSeconds is not computed BLOCKED: liveness.silenceSeconds is not computed |
-| `act.StopExecution.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.StopExecution.S is pending: busy-regime samples of StopExecution are missing BLOCKED: act.StopExecution.S is pending: busy-regime samples of StopExecution are missing |
+| `act.MonitorExecution.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
+| `act.MonitorExecution.H` | `15` | measured | R-H | 268 | p99 of 268 | busy | beat gap p99 of 268 = 2.333277; max(15, ceil(5 x 2.333277 = 11.666385)) = 15; SDK throttle point: H - min(0.8 x H, 60) = 3 >= gap 2.333277 |
+| `act.StopExecution.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.470007; max(10, ceil(5 x 0.470007 = 2.350033)) = 10 |
+| `act.StopExecution.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
+| `act.StopExecution.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
 | `act.CollectResults.S` | - | pending | R-S-live | 0 | n/a | n/a | pending: live samples of CollectResults are missing BLOCKED: live samples of CollectResults are missing |
-| `act.CollectResults.Q` | - | pending | R-Q | 0 | n/a | n/a | pending: liveness.silenceSeconds is not computed BLOCKED: liveness.silenceSeconds is not computed |
+| `act.CollectResults.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.CollectResults.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.CollectResults.S is pending: live samples of CollectResults are missing BLOCKED: act.CollectResults.S is pending: live samples of CollectResults are missing |
-| `act.UploadResults.S` | - | pending | R-S-machine | 0 | n/a | n/a | pending: busy-regime samples of UploadResults are missing BLOCKED: busy-regime samples of UploadResults are missing |
-| `act.UploadResults.Q` | - | pending | R-Q | 0 | n/a | n/a | pending: liveness.silenceSeconds is not computed BLOCKED: liveness.silenceSeconds is not computed |
-| `act.UploadResults.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.UploadResults.S is pending: busy-regime samples of UploadResults are missing BLOCKED: act.UploadResults.S is pending: busy-regime samples of UploadResults are missing |
+| `act.UploadResults.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.411119; max(10, ceil(5 x 0.411119 = 2.055593)) = 10 |
+| `act.UploadResults.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
+| `act.UploadResults.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
 | `act.RunAutomatedChecks.S` | `1810` | derived | R-derived-by-setting | 0 | n/a | n/a | checkTimeoutSeconds 1800 + margin 10 (the R-S-machine floor) = 1810 |
-| `act.RunAutomatedChecks.Q` | - | pending | R-Q | 0 | n/a | n/a | pending: liveness.silenceSeconds is not computed BLOCKED: liveness.silenceSeconds is not computed |
-| `act.RunAutomatedChecks.H` | - | pending | R-H | 0 | n/a | n/a | pending: beat-gap samples of RunAutomatedChecks are missing BLOCKED: beat-gap samples of RunAutomatedChecks are missing |
-| `act.PublishArtifacts.S` | - | pending | R-S-machine | 0 | n/a | n/a | pending: busy-regime samples of PublishArtifacts are missing BLOCKED: busy-regime samples of PublishArtifacts are missing |
-| `act.PublishArtifacts.Q` | - | pending | R-Q | 0 | n/a | n/a | pending: liveness.silenceSeconds is not computed BLOCKED: liveness.silenceSeconds is not computed |
-| `act.PublishArtifacts.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.PublishArtifacts.S is pending: busy-regime samples of PublishArtifacts are missing BLOCKED: act.PublishArtifacts.S is pending: busy-regime samples of PublishArtifacts are missing |
-| `act.CleanupWorkspace.S` | - | pending | R-S-machine | 0 | n/a | n/a | pending: busy-regime samples of CleanupWorkspace are missing BLOCKED: busy-regime samples of CleanupWorkspace are missing |
-| `act.CleanupWorkspace.Q` | - | pending | R-Q | 0 | n/a | n/a | pending: liveness.silenceSeconds is not computed BLOCKED: liveness.silenceSeconds is not computed |
-| `act.SweepExecutionFolders.S` | - | pending | R-S-machine | 0 | n/a | n/a | pending: busy-regime samples of SweepExecutionFolders are missing BLOCKED: busy-regime samples of SweepExecutionFolders are missing |
-| `act.SweepExecutionFolders.Q` | - | pending | R-Q | 0 | n/a | n/a | pending: liveness.silenceSeconds is not computed BLOCKED: liveness.silenceSeconds is not computed |
+| `act.RunAutomatedChecks.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
+| `act.RunAutomatedChecks.H` | `26` | measured | R-H | 296 | p99 of 296 | busy | beat gap p99 of 296 = 5.01494; max(15, ceil(5 x 5.01494 = 25.0747)) = 26; SDK throttle point: H - min(0.8 x H, 60) = 5.2 >= gap 5.01494 |
+| `act.PublishArtifacts.S` | `10` | measured | R-S-machine | 50 | max of 50 | busy | max of 50 = 1.157484; max(10, ceil(5 x 1.157484 = 5.78742)) = 10 |
+| `act.PublishArtifacts.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
+| `act.PublishArtifacts.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
+| `act.CleanupWorkspace.S` | `13` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 2.51148; max(10, ceil(5 x 2.51148 = 12.557399)) = 13 |
+| `act.CleanupWorkspace.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
+| `act.SweepExecutionFolders.S` | `10` | measured | R-S-machine | 15 | max of 15 | busy | max of 15 = 0.934835; max(10, ceil(5 x 0.934835 = 4.674177)) = 10 |
+| `act.SweepExecutionFolders.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.RunGpuJob.S` | - | pending | R-derived-by-setting | 0 | n/a | n/a | pending: gpu.maxSeconds is unset BLOCKED: gpu.maxSeconds is unset |
-| `act.RunGpuJob.Q` | - | pending | R-Q | 0 | n/a | n/a | pending: liveness.silenceSeconds is not computed BLOCKED: liveness.silenceSeconds is not computed |
+| `act.RunGpuJob.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.RunGpuJob.H` | - | pending | R-derived-by-setting | 0 | n/a | n/a | pending: gpu.maxSeconds is unset BLOCKED: gpu.maxSeconds is unset |
-| `act.ReconcileMachine.S` | - | pending | R-S-machine | 0 | n/a | n/a | pending: busy-regime samples of ReconcileMachine are missing BLOCKED: busy-regime samples of ReconcileMachine are missing |
-| `act.MachineLiveness.S` | - | pending | R-S-local | 0 | n/a | n/a | pending: busy-regime samples of MachineLiveness are missing BLOCKED: busy-regime samples of MachineLiveness are missing |
-| `liveness.silenceSeconds` | - | pending | R-liveness | 0 | n/a | n/a | pending: liveness arrival jitter samples are missing BLOCKED: liveness arrival jitter samples are missing |
-| `liveness.intervalSeconds` | - | pending | R-liveness | 0 | n/a | n/a | pending: liveness.silenceSeconds is pending: liveness arrival jitter samples are missing BLOCKED: liveness.silenceSeconds is pending: liveness arrival jitter samples are missing |
-| `stop.orderSeconds` | - | pending | R-stop | 0 | n/a | n/a | pending: activity-path stop samples are missing BLOCKED: activity-path stop samples are missing |
+| `act.ReconcileMachine.S` | `10` | measured | R-S-machine | 25 | max of 25 | busy | max of 25 = 0.014447; max(10, ceil(5 x 0.014447 = 0.072235)) = 10 |
+| `act.MachineLiveness.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.011984; clamp(ceil(5 x 0.011984 = 0.059919), 2, 9) = 2 |
+| `liveness.silenceSeconds` | `45` | measured | R-liveness | 306 | p99 of 306 | busy | jitter p99 of 306 = 3.074304; heartbeatMs 15000; max(3 x 15 = 45, 15 + 5 x 3.074304 = 30.37152) = 45; ceil -> 45 |
+| `liveness.intervalSeconds` | `15` | derived | R-liveness | 0 | n/a | n/a | ceil(liveness.silenceSeconds 45 / 3) = 15 |
+| `stop.orderSeconds` | `167` | measured | R-stop | 80 | max of 40 (activity), max of 40 (heartbeat) | busy | p99 activity path 55.598796, heartbeat path 18.925366; ceil(3 x 55.598796) = 167; floor heartbeatMs 15000 / 1000 + p99 kill-and-verify 0.470007 -> 16; max = 167 |
 | `chiefEngineer.model` | `claude-opus-5-5` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): claude-opus-5-5 |
 | `chiefEngineer.maxSeconds` | - | pending | R-chief | 0 | n/a | n/a | pending: live samples of the chief engineer run (wall seconds) are missing BLOCKED: live samples of the chief engineer run (wall seconds) are missing |
 | `attempt.max` | `5` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 5 |
@@ -96,82 +95,25 @@ Regimes: `idle` is a quiet machine (the pre-flight refuses to start otherwise); 
 | `retention.executionSeconds` | `604800` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 604800 |
 | `retention.sweepSeconds` | `3600` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 3600 |
 | `artifacts.root` | `C:\Users\Mikhail\.raf\factory\artifacts` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): <factory root>/artifacts, factory root C:\Users\Mikhail\.raf\factory |
+| `artifacts.maxBytes` | `268435456` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 268435456 |
 
 ## Not written yet
 
 The Control Worker refuses to start while any of these is unset, and says which. They are not written.
 
-- `act.PrepareTask.S` (pending): busy-regime samples of PrepareTask are missing
-- `act.PrepareTask.C` (pending): act.PrepareTask.S is pending: busy-regime samples of PrepareTask are missing
-- `act.ResolveDependencies.S` (pending): busy-regime samples of ResolveDependencies are missing
-- `act.ResolveDependencies.C` (pending): act.ResolveDependencies.S is pending: busy-regime samples of ResolveDependencies are missing
-- `act.SelectAgent.S` (pending): busy-regime samples of SelectAgent are missing
-- `act.SelectAgent.C` (pending): act.SelectAgent.S is pending: busy-regime samples of SelectAgent are missing
-- `act.ReadDecision.S` (pending): busy-regime samples of ReadDecision are missing
-- `act.ReadDecision.C` (pending): act.ReadDecision.S is pending: busy-regime samples of ReadDecision are missing
-- `act.RecordDecisionOutcome.S` (pending): busy-regime samples of RecordDecisionOutcome are missing
-- `act.RecordDecisionOutcome.C` (pending): act.RecordDecisionOutcome.S is pending: busy-regime samples of RecordDecisionOutcome are missing
-- `act.PersistTaskEvent.S` (pending): busy-regime samples of PersistTaskEvent are missing
-- `act.PersistTaskEvent.C` (pending): act.PersistTaskEvent.S is pending: busy-regime samples of PersistTaskEvent are missing
-- `act.NotifyUser.S` (pending): busy-regime samples of NotifyUser are missing
-- `act.NotifyUser.C` (pending): act.NotifyUser.S is pending: busy-regime samples of NotifyUser are missing
-- `act.CreateChildTasks.S` (pending): busy-regime samples of CreateChildTasks are missing
-- `act.CreateChildTasks.C` (pending): act.CreateChildTasks.S is pending: busy-regime samples of CreateChildTasks are missing
-- `act.RequestReview.S` (pending): busy-regime samples of RequestReview are missing
-- `act.RequestReview.C` (pending): act.RequestReview.S is pending: busy-regime samples of RequestReview are missing
-- `act.RecordRun.S` (pending): busy-regime samples of RecordRun are missing
-- `act.RecordRun.C` (pending): act.RecordRun.S is pending: busy-regime samples of RecordRun are missing
-- `act.RecordReview.S` (pending): busy-regime samples of RecordReview are missing
-- `act.RecordReview.C` (pending): act.RecordReview.S is pending: busy-regime samples of RecordReview are missing
-- `act.LoadSettings.S` (pending): busy-regime samples of LoadSettings are missing
-- `act.RecordPrecedent.S` (pending): busy-regime samples of RecordPrecedent are missing
-- `act.RecordPrecedent.C` (pending): act.RecordPrecedent.S is pending: busy-regime samples of RecordPrecedent are missing
 - `act.AskQuestionGate.S` (pending): registry.gateTimeoutMs is unset
 - `act.AskQuestionGate.C` (pending): act.AskQuestionGate.S is pending: registry.gateTimeoutMs is unset
-- `act.ChooseBlockHandler.S` (pending): busy-regime samples of ChooseBlockHandler are missing
-- `act.CaptureRegulationVersion.S` (pending): busy-regime samples of CaptureRegulationVersion are missing
-- `act.CaptureRegulationVersion.C` (pending): act.CaptureRegulationVersion.S is pending: busy-regime samples of CaptureRegulationVersion are missing
 - `act.AskChiefEngineer.S` (pending): live samples of AskChiefEngineer are missing
 - `act.AskChiefEngineer.C` (pending): act.AskChiefEngineer.S is pending: live samples of AskChiefEngineer are missing
 - `act.AnswerBlock.S` (pending): live samples of AnswerBlock are missing
 - `act.AnswerBlock.C` (pending): act.AnswerBlock.S is pending: live samples of AnswerBlock are missing
-- `act.PrepareWorkspace.S` (pending): busy-regime samples of PrepareWorkspace are missing
-- `act.PrepareWorkspace.Q` (pending): liveness.silenceSeconds is not computed
-- `act.PrepareWorkspace.C` (pending): act.PrepareWorkspace.S is pending: busy-regime samples of PrepareWorkspace are missing
-- `act.InspectWorkspace.S` (pending): busy-regime samples of InspectWorkspace are missing
-- `act.InspectWorkspace.Q` (pending): liveness.silenceSeconds is not computed
 - `act.StartAgentExecution.S` (pending): live samples of StartAgentExecution are missing
-- `act.StartAgentExecution.Q` (pending): liveness.silenceSeconds is not computed
 - `act.StartAgentExecution.C` (pending): act.StartAgentExecution.S is pending: live samples of StartAgentExecution are missing
 - `act.MonitorExecution.S` (pending): the max_run_seconds ceiling is unset
-- `act.MonitorExecution.Q` (pending): liveness.silenceSeconds is not computed
-- `act.MonitorExecution.H` (pending): beat-gap samples of MonitorExecution are missing
-- `act.StopExecution.S` (pending): busy-regime samples of StopExecution are missing
-- `act.StopExecution.Q` (pending): liveness.silenceSeconds is not computed
-- `act.StopExecution.C` (pending): act.StopExecution.S is pending: busy-regime samples of StopExecution are missing
 - `act.CollectResults.S` (pending): live samples of CollectResults are missing
-- `act.CollectResults.Q` (pending): liveness.silenceSeconds is not computed
 - `act.CollectResults.C` (pending): act.CollectResults.S is pending: live samples of CollectResults are missing
-- `act.UploadResults.S` (pending): busy-regime samples of UploadResults are missing
-- `act.UploadResults.Q` (pending): liveness.silenceSeconds is not computed
-- `act.UploadResults.C` (pending): act.UploadResults.S is pending: busy-regime samples of UploadResults are missing
-- `act.RunAutomatedChecks.Q` (pending): liveness.silenceSeconds is not computed
-- `act.RunAutomatedChecks.H` (pending): beat-gap samples of RunAutomatedChecks are missing
-- `act.PublishArtifacts.S` (pending): busy-regime samples of PublishArtifacts are missing
-- `act.PublishArtifacts.Q` (pending): liveness.silenceSeconds is not computed
-- `act.PublishArtifacts.C` (pending): act.PublishArtifacts.S is pending: busy-regime samples of PublishArtifacts are missing
-- `act.CleanupWorkspace.S` (pending): busy-regime samples of CleanupWorkspace are missing
-- `act.CleanupWorkspace.Q` (pending): liveness.silenceSeconds is not computed
-- `act.SweepExecutionFolders.S` (pending): busy-regime samples of SweepExecutionFolders are missing
-- `act.SweepExecutionFolders.Q` (pending): liveness.silenceSeconds is not computed
 - `act.RunGpuJob.S` (pending): gpu.maxSeconds is unset
-- `act.RunGpuJob.Q` (pending): liveness.silenceSeconds is not computed
 - `act.RunGpuJob.H` (pending): gpu.maxSeconds is unset
-- `act.ReconcileMachine.S` (pending): busy-regime samples of ReconcileMachine are missing
-- `act.MachineLiveness.S` (pending): busy-regime samples of MachineLiveness are missing
-- `liveness.silenceSeconds` (pending): liveness arrival jitter samples are missing
-- `liveness.intervalSeconds` (pending): liveness.silenceSeconds is pending: liveness arrival jitter samples are missing
-- `stop.orderSeconds` (pending): activity-path stop samples are missing
 - `chiefEngineer.maxSeconds` (pending): live samples of the chief engineer run (wall seconds) are missing
 
 ## Samples, idle against busy
@@ -180,28 +122,131 @@ Seconds, taken inside the window of the case that measures the activity (the set
 
 | Metric | Idle | Busy |
 |---|---|---|
-| Worker heartbeat lateness at the API (arrival gap minus 1 s) | no samples | no samples |
-| Stop order to confirmation, activity path | no samples | no samples |
-| Stop order to confirmation, heartbeat path | no samples | no samples |
-| Worker restart to first poll | no samples | no samples |
+| PrepareTask S | n 200; median 0.003 s; p95 0.004 s; p99 0.007 s; max 0.029 s | n 200; median 0.003 s; p95 0.004 s; p99 0.006 s; max 0.007 s |
+| ResolveDependencies S | n 200; median 0.008 s; p95 0.010 s; p99 0.011 s; max 0.012 s | n 200; median 0.008 s; p95 0.010 s; p99 0.012 s; max 0.030 s |
+| SelectAgent S | n 200; median 0.008 s; p95 0.011 s; p99 0.014 s; max 0.024 s | n 200; median 0.009 s; p95 0.011 s; p99 0.013 s; max 0.015 s |
+| ReadDecision S | n 200; median 0.004 s; p95 0.005 s; p99 0.007 s; max 0.008 s | n 200; median 0.005 s; p95 0.005 s; p99 0.008 s; max 0.011 s |
+| RecordDecisionOutcome S | n 200; median 0.002 s; p95 0.002 s; p99 0.004 s; max 0.007 s | n 200; median 0.002 s; p95 0.002 s; p99 0.004 s; max 0.006 s |
+| PersistTaskEvent S | n 200; median 0.004 s; p95 0.006 s; p99 0.007 s; max 0.007 s | n 200; median 0.004 s; p95 0.005 s; p99 0.006 s; max 0.009 s |
+| NotifyUser S | n 200; median 0.002 s; p95 0.003 s; p99 0.003 s; max 0.008 s | n 200; median 0.002 s; p95 0.003 s; p99 0.008 s; max 0.010 s |
+| CreateChildTasks S | n 100; median 0.044 s; p95 0.052 s; p99 0.060 s; max 0.063 s | n 100; median 0.050 s; p95 0.058 s; p99 0.073 s; max 0.717 s |
+| RequestReview S | n 200; median 0.003 s; p95 0.004 s; p99 0.006 s; max 0.007 s | n 200; median 0.003 s; p95 0.003 s; p99 0.004 s; max 0.004 s |
+| RecordRun S | n 200; median 0.008 s; p95 0.019 s; p99 0.022 s; max 0.023 s | n 200; median 0.008 s; p95 0.019 s; p99 0.021 s; max 0.022 s |
+| RecordReview S | n 200; median 0.004 s; p95 0.005 s; p99 0.006 s; max 0.006 s | n 200; median 0.004 s; p95 0.005 s; p99 0.006 s; max 0.010 s |
+| LoadSettings S | n 200; median 0.002 s; p95 0.002 s; p99 0.002 s; max 0.003 s | n 200; median 0.002 s; p95 0.002 s; p99 0.004 s; max 0.005 s |
+| RecordPrecedent S | n 100; median 0.003 s; p95 0.004 s; p99 0.005 s; max 0.114 s | n 100; median 0.003 s; p95 0.004 s; p99 0.005 s; max 0.006 s |
+| ReadBlockFacts S | n 200; median 0.004 s; p95 0.008 s; p99 0.009 s; max 0.010 s | n 200; median 0.005 s; p95 0.009 s; p99 0.010 s; max 0.010 s |
+| ChooseBlockHandler S | n 200; median 0.000 s; p95 0.000 s; p99 0.000 s; max 0.000 s | n 200; median 0.000 s; p95 0.000 s; p99 0.000 s; max 0.000 s |
+| CaptureRegulationVersion S | n 200; median 0.003 s; p95 0.004 s; p99 0.005 s; max 0.005 s | n 200; median 0.003 s; p95 0.004 s; p99 0.005 s; max 0.005 s |
+| MachineLiveness S | n 200; median 0.007 s; p95 0.010 s; p99 0.012 s; max 0.014 s | n 200; median 0.008 s; p95 0.010 s; p99 0.012 s; max 0.014 s |
+| PrepareWorkspace S | n 100; median 1.818 s; p95 1.910 s; p99 1.974 s; max 2.094 s | n 100; median 1.973 s; p95 2.087 s; p99 2.176 s; max 2.189 s |
+| InspectWorkspace S | n 100; median 0.516 s; p95 0.564 s; p99 0.604 s; max 0.615 s | n 100; median 0.553 s; p95 0.579 s; p99 0.621 s; max 0.682 s |
+| StopExecution S | n 100; median 0.379 s; p95 0.419 s; p99 0.445 s; max 0.447 s | n 100; median 0.410 s; p95 0.440 s; p99 0.470 s; max 0.494 s |
+| UploadResults S | n 100; median 0.051 s; p95 0.407 s; p99 0.416 s; max 0.442 s | n 100; median 0.046 s; p95 0.394 s; p99 0.411 s; max 0.416 s |
+| PublishArtifacts S | n 50; median 0.900 s; p95 0.970 s; p99 1.198 s; max 1.198 s | n 50; median 1.075 s; p95 1.145 s; p99 1.157 s; max 1.157 s |
+| CleanupWorkspace S | n 100; median 1.692 s; p95 2.213 s; p99 2.251 s; max 2.252 s | n 100; median 1.817 s; p95 2.474 s; p99 2.511 s; max 2.590 s |
+| SweepExecutionFolders S | n 15; median 0.726 s; p95 0.834 s; p99 0.834 s; max 0.834 s | n 15; median 0.752 s; p95 0.935 s; p99 0.935 s; max 0.935 s |
+| ReconcileMachine S | n 25; median 0.009 s; p95 0.011 s; p99 0.011 s; max 0.011 s | n 25; median 0.010 s; p95 0.012 s; p99 0.014 s; max 0.014 s |
+| MonitorExecution heartbeat gap | n 28; median 2.289 s; p95 2.302 s; p99 2.302 s; max 2.302 s | n 268; median 2.301 s; p95 2.321 s; p99 2.333 s; max 2.339 s |
+| RunAutomatedChecks heartbeat gap | n 28; median 5.001 s; p95 5.012 s; p99 5.012 s; max 5.012 s | n 296; median 5.002 s; p95 5.014 s; p99 5.015 s; max 5.015 s |
+| Worker heartbeat lateness at the API (arrival gap minus 1 s) | n 89; median 0.012 s; p95 0.077 s; p99 3.126 s; max 3.126 s | n 306; median 0.012 s; p95 1.052 s; p99 3.074 s; max 10.137 s |
+| Stop order to confirmation, activity path | no samples | n 40; median 1.012 s; p95 24.269 s; p99 55.599 s; max 55.599 s |
+| Stop order to confirmation, heartbeat path | no samples | n 40; median 11.112 s; p95 12.166 s; p99 18.925 s; max 18.925 s |
+| Worker restart to first poll | n 10; median 1.042 s; p95 1.083 s; p99 1.083 s; max 1.083 s | no samples |
+
+## Machine load during the run
+
+The measurements ran under the machine's normal working load, by the owner's decision (2 Dec): the timeouts must hold in real conditions, so an Android emulator, game engines and other agents' programs were not stopped. The pre-flight refused only battery power and another test or measurement run; background load was recorded, never a reason to refuse. The values above include this load; the margins of the rules R-* are applied on top of it.
+
+At start (2026-12-02T06:09:18.158Z): 24 logical CPUs; CPU load samples 23, 17, 20, 31, 11 percent (mean 20.4, peak 31). Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: qemu-system-x86_64 (pid 17520) 48 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; System (pid 4) 16 percent CPU; Docker Desktop#3 (pid 20668) 16 percent CPU: "C:\Program Files\Docker\Docker\frontend\Docker Desktop.exe" --type=renderer --user-data-dir="C:\Users\Mikh...; explorer (pid 2536) 16 percent CPU: C:\WINDOWS\Explorer.EXE; Docker Desktop#1 (pid 12360) 10 percent CPU: "C:\Program Files\Docker\Docker\frontend\Docker Desktop.exe" --type=gpu-process --user-data-dir="C:\Users\M...; WmiPrvSE#3 (pid 5380) 10 percent CPU; vmmemWSL (pid 23492) 5 percent CPU; DCv2 (pid 19900) 5 percent CPU: "C:\Program Files\WindowsApps\9426MICRO-STARINTERNATION.MSICenter_2.0.76.0_x64__kzh8wxbdkxb8p\DCv2\DCv2.exe...; NVDisplay.Container (pid 3052) 5 percent CPU; netsimd (pid 16572) 5 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\netsimd.exe --host-dns=192.168.2.2,fd1c:5fad:aa1c::1; csrss#1 (pid 1588) 5 percent CPU; steam (pid 16440) 5 percent CPU: "C:\Program Files (x86)\Steam\steam.exe" -silent.
+
+Per case: the machine's CPU use over the case (mean and the highest 2-second reading; it includes this run's own processes and the busy-regime spinners), the mean use by processes outside this run, and the five busiest processes outside it (share of the whole machine; a process that started and ended inside the case is not seen). The Docker Desktop processes and `vmmemWSL` carry this run's own PostgreSQL and Temporal containers, so they are part of the measured stack and not background load.
+
+| Case | Regime | CPU mean | CPU max | Outside the run, mean | Busiest outside the run |
+|---|---|---|---|---|---|
+| PrepareTask | idle | 17% | 19% | 12.9% | vmmemWSL 6.9%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.5% |
+| PrepareTask | busy | 30% | 32% | 15.3% | vmmemWSL 7.4%, qemu-system-x86_64.exe 2.4%, MsMpEng.exe 1.7%, com.docker.backend.exe 1.5% |
+| ResolveDependencies | idle | 15% | 17% | 11.9% | vmmemWSL 6.4%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.8% |
+| ResolveDependencies | busy | 26% | 33% | 14.2% | vmmemWSL 7.0%, qemu-system-x86_64.exe 2.4%, com.docker.backend.exe 2.1%, MsMpEng.exe 1.2% |
+| SelectAgent | idle | 15% | 17% | 11.6% | vmmemWSL 6.3%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.7% |
+| SelectAgent | busy | 29% | 31% | 16.1% | vmmemWSL 9.6%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 1.3%, com.docker.backend.exe 1.1% |
+| ReadDecision | idle | 15% | 16% | 11.8% | vmmemWSL 6.0%, qemu-system-x86_64.exe 2.9%, MsMpEng.exe 1.3%, com.docker.backend.exe 0.5% |
+| ReadDecision | busy | 28% | 29% | 16.3% | vmmemWSL 9.5%, qemu-system-x86_64.exe 2.9%, MsMpEng.exe 1.7%, com.docker.backend.exe 0.7% |
+| RecordDecisionOutcome | idle | 19% | 21% | 13.7% | vmmemWSL 7.1%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.5%, Memory Compression 0.7% |
+| RecordDecisionOutcome | busy | 29% | 30% | 16.8% | vmmemWSL 9.9%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.9%, com.docker.backend.exe 0.9% |
+| PersistTaskEvent | idle | 15% | 15% | 12.1% | vmmemWSL 5.9%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 1.3%, com.docker.backend.exe 0.4% |
+| PersistTaskEvent | busy | 28% | 32% | 15.1% | vmmemWSL 8.0%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.5%, com.docker.backend.exe 1.3% |
+| NotifyUser | idle | 15% | 15% | 11.2% | vmmemWSL 5.1%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.4%, com.docker.backend.exe 0.3% |
+| NotifyUser | busy | 29% | 36% | 16.8% | vmmemWSL 8.2%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 2.6%, MsMpEng.exe 1.5% |
+| CreateChildTasks | idle | 11% | 13% | 8.5% | vmmemWSL 3.9%, qemu-system-x86_64.exe 2.4%, com.docker.backend.exe 0.9%, MsMpEng.exe 0.5% |
+| CreateChildTasks | busy | 26% | 28% | 13.7% | vmmemWSL 5.8%, qemu-system-x86_64.exe 2.6%, com.docker.backend.exe 2.0%, MsMpEng.exe 1.3% |
+| RequestReview | idle | 17% | 19% | 13.2% | vmmemWSL 6.0%, qemu-system-x86_64.exe 3.1%, MsMpEng.exe 2.3%, com.docker.backend.exe 0.5% |
+| RequestReview | busy | 28% | 29% | 15.4% | vmmemWSL 7.7%, qemu-system-x86_64.exe 3.0%, MsMpEng.exe 1.7%, com.docker.backend.exe 1.3% |
+| RecordRun | idle | 15% | 16% | 12.1% | vmmemWSL 5.6%, qemu-system-x86_64.exe 3.1%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.7% |
+| RecordRun | busy | 28% | 29% | 15.1% | vmmemWSL 7.8%, qemu-system-x86_64.exe 3.0%, com.docker.backend.exe 1.7%, MsMpEng.exe 1.3% |
+| RecordReview | idle | 12% | 17% | 10.1% | vmmemWSL 4.3%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 1.1%, browser.exe 0.4% |
+| RecordReview | busy | 29% | 30% | 16.2% | vmmemWSL 7.8%, qemu-system-x86_64.exe 3.0%, com.docker.backend.exe 1.6%, MsMpEng.exe 1.4% |
+| LoadSettings | idle | 14% | 20% | 10.6% | vmmemWSL 5.4%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 0.9%, com.docker.backend.exe 0.5% |
+| LoadSettings | busy | 26% | 32% | 14.3% | vmmemWSL 6.8%, qemu-system-x86_64.exe 2.6%, com.docker.backend.exe 2.4%, MsMpEng.exe 1.0% |
+| RecordPrecedent | idle | 13% | 13% | 10.0% | vmmemWSL 4.9%, qemu-system-x86_64.exe 2.5%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.5% |
+| RecordPrecedent | busy | 29% | 29% | 16.3% | vmmemWSL 8.7%, qemu-system-x86_64.exe 2.9%, MsMpEng.exe 1.4%, com.docker.backend.exe 1.4% |
+| ReadBlockFacts | idle | 11% | 16% | 8.5% | vmmemWSL 3.5%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 0.6%, com.docker.backend.exe 0.4% |
+| ReadBlockFacts | busy | 28% | 29% | 15.9% | vmmemWSL 9.5%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.3%, com.docker.backend.exe 1.0% |
+| ChooseBlockHandler | idle | 13% | 16% | 9.9% | vmmemWSL 4.5%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.4% |
+| ChooseBlockHandler | busy | 26% | 28% | 14.1% | vmmemWSL 8.4%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 1.3%, com.docker.backend.exe 0.7% |
+| CaptureRegulationVersion | idle | 11% | 16% | 8.8% | vmmemWSL 3.5%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 0.7%, com.docker.backend.exe 0.5% |
+| CaptureRegulationVersion | busy | 28% | 30% | 15.3% | vmmemWSL 7.8%, qemu-system-x86_64.exe 3.0%, com.docker.backend.exe 1.6%, MsMpEng.exe 1.2% |
+| MachineLiveness | idle | 14% | 15% | 11.2% | vmmemWSL 5.6%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.7% |
+| MachineLiveness | busy | 30% | 32% | 16.8% | vmmemWSL 7.8%, com.docker.backend.exe 3.6%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.1% |
+| PrepareWorkspace | idle | 17% | 25% | 11.4% | MsMpEng.exe 4.7%, qemu-system-x86_64.exe 2.6%, SearchIndexer.exe 0.9%, vmmemWSL 0.8% |
+| PrepareWorkspace | busy | 29% | 34% | 15.0% | MsMpEng.exe 4.6%, vmmemWSL 3.9%, qemu-system-x86_64.exe 2.7%, SearchIndexer.exe 0.9% |
+| InspectWorkspace | idle | 14% | 17% | 8.6% | MsMpEng.exe 2.8%, qemu-system-x86_64.exe 2.5%, vmmemWSL 1.2%, System 0.5% |
+| InspectWorkspace | busy | 27% | 31% | 12.8% | vmmemWSL 4.0%, MsMpEng.exe 3.2%, qemu-system-x86_64.exe 2.6%, com.docker.backend.exe 0.8% |
+| StopExecution | idle | 16% | 21% | 9.9% | MsMpEng.exe 3.5%, qemu-system-x86_64.exe 2.8%, vmmemWSL 0.9%, System 0.6% |
+| StopExecution | busy | 28% | 39% | 14.0% | vmmemWSL 4.2%, MsMpEng.exe 3.6%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 0.7% |
+| UploadResults | idle | 13% | 16% | 7.1% | qemu-system-x86_64.exe 2.7%, vmmemWSL 1.5%, System 0.7%, MsMpEng.exe 0.6% |
+| UploadResults | busy | 26% | 28% | 10.5% | vmmemWSL 4.2%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 1.2%, MsMpEng.exe 0.6% |
+| PublishArtifacts | idle | 14% | 20% | 8.8% | MsMpEng.exe 3.1%, qemu-system-x86_64.exe 2.7%, vmmemWSL 0.8%, SearchIndexer.exe 0.5% |
+| PublishArtifacts | busy | 27% | 35% | 13.2% | vmmemWSL 4.1%, MsMpEng.exe 3.3%, qemu-system-x86_64.exe 2.5%, com.docker.backend.exe 0.7% |
+| CleanupWorkspace | idle | 14% | 20% | 8.7% | MsMpEng.exe 2.9%, qemu-system-x86_64.exe 2.7%, vmmemWSL 0.7%, System 0.5% |
+| CleanupWorkspace | busy | 27% | 33% | 12.9% | vmmemWSL 3.6%, MsMpEng.exe 3.1%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 1.0% |
+| SweepExecutionFolders | idle | 18% | 23% | 13.8% | MsMpEng.exe 6.9%, qemu-system-x86_64.exe 2.7%, vmmemWSL 1.0%, System 0.9% |
+| SweepExecutionFolders | busy | 32% | 34% | 18.5% | MsMpEng.exe 8.0%, vmmemWSL 3.5%, qemu-system-x86_64.exe 2.8%, System 1.2% |
+| ReconcileMachine | idle | 15% | 15% | 9.7% | vmmemWSL 4.0%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.3%, com.docker.backend.exe 0.5% |
+| ReconcileMachine | busy | 29% | 29% | 16.8% | vmmemWSL 8.7%, qemu-system-x86_64.exe 3.2%, svchost.exe 1.5%, MsMpEng.exe 1.2% |
+| MonitorExecution | idle | 10% | 20% | 6.1% | qemu-system-x86_64.exe 2.8%, MsMpEng.exe 0.9%, vmmemWSL 0.7%, System 0.4% |
+| RunAutomatedChecks | idle | 10% | 20% | 6.1% | qemu-system-x86_64.exe 2.8%, MsMpEng.exe 0.9%, vmmemWSL 0.7%, System 0.4% |
+| MonitorExecution | busy | 23% | 40% | 9.5% | vmmemWSL 3.7%, qemu-system-x86_64.exe 2.5%, MsMpEng.exe 0.9%, com.docker.backend.exe 0.8% |
+| RunAutomatedChecks | busy | 23% | 40% | 9.5% | vmmemWSL 3.7%, qemu-system-x86_64.exe 2.5%, MsMpEng.exe 0.9%, com.docker.backend.exe 0.8% |
+| restart | idle | 9% | 11% | 5.5% | qemu-system-x86_64.exe 2.4%, vmmemWSL 0.8%, com.docker.backend.exe 0.4%, svchost.exe 0.4% |
+| stop orders | busy | 26% | 53% | 13.2% | vmmemWSL 6.0%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.3%, com.docker.backend.exe 1.2% |
+
+Cases with a large spread (slowest sample more than 3 times the median):
+
+- PrepareTask S, idle: max 0.029 s against median 0.003 s (8.5 times). Load of the case: CPU mean 17%, max 19%; busiest outside the run: vmmemWSL 6.9%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.5%.
+- ResolveDependencies S, busy: max 0.030 s against median 0.008 s (3.6 times). Load of the case: CPU mean 26%, max 33%; busiest outside the run: vmmemWSL 7.0%, qemu-system-x86_64.exe 2.4%, com.docker.backend.exe 2.1%, MsMpEng.exe 1.2%.
+- RecordDecisionOutcome S, idle: max 0.007 s against median 0.002 s (4.4 times). Load of the case: CPU mean 19%, max 21%; busiest outside the run: vmmemWSL 7.1%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.5%, Memory Compression 0.7%.
+- RecordDecisionOutcome S, busy: max 0.006 s against median 0.002 s (3.7 times). Load of the case: CPU mean 29%, max 30%; busiest outside the run: vmmemWSL 9.9%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.9%, com.docker.backend.exe 0.9%.
+- NotifyUser S, idle: max 0.008 s against median 0.002 s (3.6 times). Load of the case: CPU mean 15%, max 15%; busiest outside the run: vmmemWSL 5.1%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.4%, com.docker.backend.exe 0.3%.
+- NotifyUser S, busy: max 0.010 s against median 0.002 s (4.1 times). Load of the case: CPU mean 29%, max 36%; busiest outside the run: vmmemWSL 8.2%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 2.6%, MsMpEng.exe 1.5%.
+- CreateChildTasks S, busy: max 0.717 s against median 0.050 s (14.3 times). Load of the case: CPU mean 26%, max 28%; busiest outside the run: vmmemWSL 5.8%, qemu-system-x86_64.exe 2.6%, com.docker.backend.exe 2.0%, MsMpEng.exe 1.3%.
+- RecordPrecedent S, idle: max 0.114 s against median 0.003 s (38.1 times). Load of the case: CPU mean 13%, max 13%; busiest outside the run: vmmemWSL 4.9%, qemu-system-x86_64.exe 2.5%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.5%.
+- ChooseBlockHandler S, idle: max 0.000 s against median 0.000 s (11.0 times). Load of the case: CPU mean 13%, max 16%; busiest outside the run: vmmemWSL 4.5%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.4%.
+- UploadResults S, idle: max 0.442 s against median 0.051 s (8.7 times). Load of the case: CPU mean 13%, max 16%; busiest outside the run: qemu-system-x86_64.exe 2.7%, vmmemWSL 1.5%, System 0.7%, MsMpEng.exe 0.6%.
+- UploadResults S, busy: max 0.416 s against median 0.046 s (9.1 times). Load of the case: CPU mean 26%, max 28%; busiest outside the run: vmmemWSL 4.2%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 1.2%, MsMpEng.exe 0.6%.
 
 ## Stand-ins and limits of this run
 
 - Artifact upload: the API has no handler for `POST /runs/{run_id}/artifacts` and `PUT /artifacts/{id}/content` (api.md lists them; `api/handlers` has none). UploadResults was timed against a stand-in that checksums the bytes and writes them to one file, so its S is without the server's own database work. Measure it again when the handlers exist.
 - The pull request step of PublishArtifacts is not timed (it needs a real private GitHub repository); only the push to a local bare remote is.
-- RecordPrecedent and CaptureRegulationVersion are in the catalog and built by factories, but `createControlActivities` does not register them with the Control Worker; they were timed through the driver's own worker with the same factories. A workflow that calls them today would find no activity. RecordPrecedent writes through RegistryService and does not embed (the embedding is the API's background pass), so its S is a database write, not the embedder's 110 ms.
+- RecordPrecedent writes through RegistryService and does not embed (the embedding is the API's background pass), so its S is a database write, not the embedder's 110 ms.
 - The stop-order phase calls the real stop effect (`createStopRunEffect`, `temporalStop`) in the driver's process against the real Control Worker process (which serves the workflow that carries the order to the machine) and the real executor; the relay's own outbox loop is not in the timing.
 - Heartbeat gaps are taken at the activity's own heartbeat call (the SDK offers no interceptor for it in this version); the SDK's throttle only spaces what it forwards, so the accepted gaps are at least these.
 - The Temporal server runs in a container: Q (queue wait) was recorded as observed only, from the server's scheduled time, and is not an input of any rule. R-Q uses the restart-to-first-poll time.
 
 ## Findings of the run
 
-- Concurrent PrepareWorkspace on one repository: two calls at once, one failed with `git config --local failed (255): error: could not lock config file .git/config: File exists`. The worker's Git layer does not serialize worktree creation per repository (seen in the harness trial; the full run repeats it as a probe).
-- The liveness pass (MachineLiveness) over 50 `workers` rows is serial and its tail grew under the busy regime: in the harness trial p99 was 2.9 s and the maximum 7.0 s against 0.25 s idle, so 5 x p99 broke the 10 s workflow-task bound (the rule reports a violation, never a clamp). The trial machine was not idle (an Android emulator was running), so the figures are not measurements; the full run decides. The pass flips every worker's state in its own transaction in turn.
-- RecordPrecedent and CaptureRegulationVersion are in the activity catalog but not registered by `createControlActivities`: the Control Worker does not serve them. Nothing in the workflows calls them yet.
-- RecordPrecedent returns a registry row with a bigint `row_version`, which a Temporal JSON result cannot carry; the measured wrapper returns only {id, kind, status}.
-- ChooseBlockHandler is described as pure, but the wired activity reads the chief engineer setting, agents, workers and the policy.
-- The API has no handler for `POST /runs/{run_id}/artifacts` and `PUT /artifacts/{id}/content`, so UploadResults cannot succeed against the real API today.
-- The pre-flight refused the full run: the Android emulator (qemu-system-x86_64.exe) of this machine was running and the CPU was above the limit; nothing of this run is a measurement yet.
+None recorded.
 
-Sample file: `E:\Github\reginleif-agent-factory\.tmp\act-measure-real\samples.jsonl`. The sample and window files of one run hold everything above.
+
+Sample file: `E:\Github\reginleif-agent-factory\.tmp\p4m-run\samples.jsonl`. The sample and window files of one run hold everything above.
