@@ -38,6 +38,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { attributesPin, inertGitArgs, type ObjectFormat } from "../../lib/git-inert.ts";
+import { type LockMode, withRepository } from "./repo-lock.ts";
 
 /**
  * Error codes of the Git layer. `retry` is the class of temporal.md "Retry classes" the activity layer maps to:
@@ -191,6 +192,32 @@ const NETWORK_SUBCOMMANDS = new Set(["push", "ls-remote", "fetch", "pull", "clon
 
 export const subcommandOf = (args: readonly string[]): string | undefined => args.find((a) => !a.startsWith("-"));
 
+/** Subcommands that only read (with `GIT_OPTIONAL_LOCKS=0` even `status` takes no index lock). Every other subcommand is a writer until listed here. */
+const READ_SUBCOMMANDS = new Set(["rev-parse", "show-ref", "merge-base", "status", "ls-files", "cat-file", "log", "diff"]);
+
+/**
+ * `shared` for a call that reads the repository's shared state, `exclusive` for one that may write it (config, refs, the
+ * worktree registry). Decided from the arguments alone and defaulting to `exclusive`: a subcommand, or a form of one, that
+ * this table does not know as a read takes the exclusive lock (repo-lock.ts), so adding a new kind of call can only cost
+ * parallelism, never reintroduce the race. `config` reads only with a getter flag, `worktree` only as `list`, and
+ * `symbolic-ref` only with at most the name to read (a second name sets it, `-d` deletes it).
+ */
+export function gitAccess(args: readonly string[]): LockMode {
+	const sub = subcommandOf(args);
+	if (sub === undefined) return "exclusive";
+	const rest = args.slice(args.indexOf(sub) + 1);
+	const positional = rest.filter((a) => !a.startsWith("-"));
+	if (sub === "config") return rest.some((a) => ["--get", "--get-all", "--get-regexp", "--list", "-l"].includes(a)) ? "shared" : "exclusive";
+	if (sub === "worktree") return positional[0] === "list" ? "shared" : "exclusive";
+	if (sub === "symbolic-ref") return positional.length <= 1 && !rest.some((a) => a === "-d" || a === "--delete") ? "shared" : "exclusive";
+	return READ_SUBCOMMANDS.has(sub) ? "shared" : "exclusive";
+}
+
+/** The key of one repository's lock: its real top-level directory, the same for every path that reaches it. */
+async function repositoryKey(repoRoot: string): Promise<string> {
+	return fs.realpath(repoRoot).catch(() => path.resolve(repoRoot));
+}
+
 export interface GitResult {
 	readonly code: number;
 	readonly stdout: string;
@@ -209,13 +236,17 @@ export async function runGit(args: readonly string[], opts: RunGitOptions, seams
 	}
 	const cwd = path.resolve(opts.cwd);
 	const safe = [cwd, opts.policy.repoRoot];
-	const format = await assertConfigSafe(cwd, opts.policy, safe);
-	await seams.afterCheck?.();
-	const result = await spawnGit(args, cwd, safe, { env: attributesPin(format), timeoutMs: opts.timeoutMs });
-	if (result.code !== 0 && !(opts.okCodes ?? []).includes(result.code)) {
-		throw new GitLayerError("GitFailed", `git ${args.slice(0, 2).join(" ")} failed (${result.code}): ${result.stderr.trim().slice(0, 500)}`, { code: result.code });
-	}
-	return result;
+	// The whole call, the config guard's reads included, runs under the repository's lock (repo-lock.ts): a call that may write shared state
+	// alone, the others together. The lock is taken here and nowhere else, so no caller can run Git on the repository without it.
+	return withRepository(await repositoryKey(opts.policy.repoRoot), gitAccess(args), async () => {
+		const format = await assertConfigSafe(cwd, opts.policy, safe);
+		await seams.afterCheck?.();
+		const result = await spawnGit(args, cwd, safe, { env: attributesPin(format), timeoutMs: opts.timeoutMs });
+		if (result.code !== 0 && !(opts.okCodes ?? []).includes(result.code)) {
+			throw new GitLayerError("GitFailed", `git ${args.slice(0, 2).join(" ")} failed (${result.code}): ${result.stderr.trim().slice(0, 500)}`, { code: result.code });
+		}
+		return result;
+	}, args);
 }
 
 // ---- agent-writable config guard ---------------------------------------------------------------------------------

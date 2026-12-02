@@ -46,6 +46,8 @@ const SHELL_ALLOWED: Record<string, string[]> = {
 	"rights/chief-engineer.ts": ["'Emergency erase of the text'"],
 	// The arguments the Git layer must refuse (a test passes them to runGit and expects ForbiddenGitOperation).
 	"tests/worker-git.test.ts": ['["push", "--force", "origin", "task/one"],', '["worktree", "remove", "--force", "x"],'],
+	// The table of calls that write shared state, handed to `gitAccess` (a pure function that names the lock a call takes), never run.
+	"tests/worker-git-parallel.test.ts": ['["worktree", "remove", "--", "p"],', '["worktree", "prune"],'],
 	// The only Git calls that remove: a worktree directory the worker made, asked only after its recorded identity matched
 	// (removeOwnedWorktree), and the pruning of stale records, asked only when every one of them is a worktree the worker recorded
 	// (pruneOwnedRegistrations). Neither takes --force.

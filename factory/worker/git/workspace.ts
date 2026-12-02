@@ -23,7 +23,6 @@ import {
 	validateRemoteName,
 	validateRev,
 } from "./hardening.ts";
-import { serializedPerRepository } from "./repo-lock.ts";
 
 /** The worker's own remote credential, looked up per remote URL. Never exposed to an agent; `null` means none needed. */
 export interface GitCredentialProvider {
@@ -167,9 +166,10 @@ async function sameBase(paths: GitLayerPaths, recorded: string, baseRef: string,
 export async function createWorktree(paths: GitLayerPaths, req: { key: string; branch: string; baseRef: string }): Promise<WorktreeInfo> {
 	validateKey(req.key);
 	validateBranch(req.branch);
-	const repositoryKey = await assertRepo(paths);
-	// The writes of the repository's shared config (identity and base of the branch) go one after the other: Git's config lock is not waited for (repo-lock.ts).
-	const writeConfig = (key: string, value: string): Promise<unknown> => serializedPerRepository(repositoryKey, () => repoGit(paths, ["config", "--local", key, value]));
+	await assertRepo(paths);
+	// Identity and base of the branch go into the repository's shared config. `runGit` takes the repository's exclusive lock for every call that writes
+	// shared state (config, worktree add), so this and the other calls need no queue of their own (repo-lock.ts).
+	const writeConfig = (key: string, value: string): Promise<unknown> => repoGit(paths, ["config", "--local", key, value]);
 	await fs.mkdir(paths.worktreesRoot, { recursive: true });
 	const resolved = await resolveCommit(paths, req.baseRef);
 	const wtPath = await resolveInside(paths.worktreesRoot, req.key);
