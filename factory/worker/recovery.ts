@@ -66,9 +66,12 @@ export async function inspectUnclear(ports: RecoveryPorts, executionId: string, 
 	if (marker.kind === "ok") {
 		const identity = await identityState(ports.table, { pid: marker.value.pid, createdAt: marker.value.createdAt });
 		evidence.push(`runner process: ${identity}`);
+		// The exit file is read again after the table, whatever the table said: it is the authority (see ExecutionFolder.classify).
+		const after = await store.readExit();
+		if (after.kind === "ok") return { action: "collect", state: { state: "finished", exit: after.value }, evidence };
 		// The exit file must be known to be absent (not merely unreadable) before "gone" means "died".
-		if (identity === "alive" && exit.kind === "absent") return { action: "attach", state: { state: "running", marker: marker.value }, evidence };
-		if ((identity === "gone" || identity === "recycled") && exit.kind === "absent") {
+		if (identity === "alive" && exit.kind === "absent" && after.kind === "absent") return { action: "attach", state: { state: "running", marker: marker.value }, evidence };
+		if ((identity === "gone" || identity === "recycled") && exit.kind === "absent" && after.kind === "absent") {
 			return { action: "died", state: { state: "died", marker: marker.value, unit: null }, evidence };
 		}
 	}

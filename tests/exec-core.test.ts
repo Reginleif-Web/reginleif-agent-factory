@@ -241,6 +241,18 @@ describe("exec core", () => {
 		expect(h.fs.files.get(`${ROOT}/event-1/exit.json`)).toBe(recorded);
 	});
 
+	test("an end the runner writes while the process table is read wins over an unreadable table", async () => {
+		const h = seed();
+		await startExec(h.runtime, "bash", "/work", "echo hi");
+		h.fs.seed(`${ROOT}/event-1/identity.json`, JSON.stringify({ pid: PID, pidCreated: "born" }));
+		h.runtime.clock.now = () => new Date(Date.parse(NOW) + EXEC_STALE_MS);
+		h.runtime.process.createdAt = async () => {
+			h.fs.seed(`${ROOT}/event-1/exit.json`, JSON.stringify({ kind: "exit", code: 0, at: NOW }));
+			return err("the start time of an exiting process cannot be read");
+		};
+		expect(await statusExec(h.runtime, "event-1", 0)).toMatchObject({ ok: true, value: { state: "ended", end: { kind: "exit", code: 0 } } });
+	});
+
 	test("stop of a lost run kills the runner's leftover process group on POSIX only, and never a reused pid's", async () => {
 		for (const [platform, held, expected] of [["linux", undefined, [PID]], ["darwin", undefined, [PID]], ["windows", undefined, []], ["linux", "other", []]] as const) {
 			const h = seed(platform);

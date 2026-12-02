@@ -111,6 +111,8 @@ const START_TIME_UNREADABLE = 2;
  * A process that ends between Get-Process finding it and StartTime reading it answers 2 as well (the runner of a live run ends this way, a few
  * milliseconds after it writes its exit file: the engineer run C3 of 2 Dec was read as `Unclear` exactly then). That is not "cannot be read": the
  * next question finds the pid free. So an answer of 2 is asked once more; only two answers of 2 in a row are unreadable.
+ * The second question is only for the case with no exit file (a process that ends while it is read, so that gone is told from unreadable):
+ * a run that has an exit file never reaches this read (ExecutionFolder.classify decides from the file first and again after the table).
  */
 export async function windowsCreationTime(pid: number, runner: Runner = run): Promise<CreationTime> {
   const script = `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if (-not $p) { exit 0 }; try { $p.StartTime.ToUniversalTime().ToString('o') } catch { exit ${START_TIME_UNREADABLE} }; exit 0`;

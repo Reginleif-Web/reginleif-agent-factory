@@ -220,7 +220,8 @@ const summary = async (r: RuntimePorts, record: RecordData): Promise<ApiResult<S
 		if (Number.isFinite(timestamp) && r.clock.now().getTime() - timestamp < EXEC_STALE_MS) return apiOk({ ...base, state: "running" });
 		// A stale heartbeat alone is never an end (machine sleep, a long stall): the run is lost only when the runner is gone, and that is recorded once.
 		const runner = await runnerState(r, record.id);
-		if (!runner.ok) return runner;
+		// The exit file is the authority: a table that cannot be read while the runner is exiting must not hide an end written meanwhile.
+		if (!runner.ok) return await r.fs.stat(exitPath) !== null ? summary(r, record) : runner;
 		if (runner.value.alive) return apiOk({ ...base, state: "running" });
 		const recorded = await recordLost(r, record.id, "process-gone");
 		if (!recorded.ok) return recorded;

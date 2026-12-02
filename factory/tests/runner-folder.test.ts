@@ -149,6 +149,52 @@ test('classify: an exit file means finished, whatever the process table says', a
   assert.equal(state.state, 'finished');
 });
 
+test('classify: a valid exit file is decided without asking the process table at all', async (t) => {
+  const root = await makeRoot(t);
+  const folder = new ExecutionFolder(root, 'e1');
+  await folder.ensureDir();
+  await writeFile(folder.markerPath, marker());
+  await writeFile(folder.exitPath, exitRecord);
+  let asked = 0;
+  const state = await folder.classify({
+    creationTime: async () => {
+      asked += 1;
+      return { kind: 'unreadable', error: 'must not be asked' };
+    },
+  });
+  assert.equal(state.state, 'finished');
+  assert.equal(asked, 0);
+});
+
+test('classify: the exit file written while the table is read wins over every answer of the table (engineer run C3)', async (t) => {
+  for (const answer of ['unreadable', 'alive', 'gone'] as const) {
+    const root = await makeRoot(t);
+    const folder = new ExecutionFolder(root, 'e1');
+    await folder.ensureDir();
+    await writeFile(folder.markerPath, marker());
+    // The runner writes its end during the read of its own process, which then reads as the table answers.
+    const state = await folder.classify({
+      creationTime: async () => {
+        await writeFile(folder.exitPath, exitRecord);
+        return answer === 'unreadable' ? { kind: 'unreadable', error: 'start time of an exiting process' } : answer === 'alive' ? { kind: 'ok', createdAt: 'c1' } : { kind: 'gone' };
+      },
+    });
+    assert.equal(state.state, 'finished', answer);
+  }
+});
+
+test('classify: no exit file and an unreadable table is unclear; no exit file and a gone process is died', async (t) => {
+  const root = await makeRoot(t);
+  const folder = new ExecutionFolder(root, 'e1');
+  await folder.ensureDir();
+  await writeFile(folder.markerPath, marker());
+  const table = new FakeTable();
+  table.unreadable = true;
+  assert.equal((await folder.classify(table)).state, 'unclear');
+  table.unreadable = false;
+  assert.equal((await folder.classify(table)).state, 'died');
+});
+
 test('classify: marker and the same pid with the same creation time means running', async (t) => {
   const root = await makeRoot(t);
   const folder = new ExecutionFolder(root, 'e1');

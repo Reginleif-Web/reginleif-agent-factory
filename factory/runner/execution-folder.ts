@@ -314,13 +314,17 @@ export class ExecutionFolder {
     if (marker.kind !== 'ok') return { state: 'unclear', reason: `marker: ${marker.kind}: ${marker.error}` };
 
     const alive = await identityState(table, { pid: marker.value.pid, createdAt: marker.value.createdAt });
-    if (alive === 'unreadable') return { state: 'unclear', reason: 'process table unreadable' };
-    if (alive === 'alive') return { state: 'running', marker: marker.value };
 
-    // Re-read the exit: the runner may have finished between the first read and the process check.
+    // The exit file is the authority and is read once more after the process table, whatever the table answered: the runner writes it a
+    // few milliseconds before its process ends, so a table read of a process that is exiting can fail ("unreadable") or still say
+    // "alive" while the exit file already exists (engineer run C3). The table only decides running / died / unclear while there is no exit.
+    // The file is written atomically (owned-write.ts), so an existing file is whole: one that does not parse is corruption, `unclear`.
     const again = await this.readExit();
     if (again.kind === 'ok') return { state: 'finished', exit: again.value };
     if (again.kind !== 'absent') return { state: 'unclear', reason: `exit file: ${again.kind}: ${again.error}` };
+
+    if (alive === 'unreadable') return { state: 'unclear', reason: 'process table unreadable' };
+    if (alive === 'alive') return { state: 'running', marker: marker.value };
 
     const unit = await this.readUnit();
     return { state: 'died', marker: marker.value, unit: unit.kind === 'ok' ? unit.value : null };
