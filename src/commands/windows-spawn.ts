@@ -8,6 +8,7 @@ import { dlopen, FFIType, ptr } from "bun:ffi";
 
 import { DEFAULT_LANGUAGE, isLanguage, messagesFor } from "../messages.js";
 import { err, errorText, ok } from "../result.js";
+import { runningCompiled } from "../self-command.js";
 
 // Detached processes on Windows that outlive the job of whoever starts them.
 //
@@ -75,6 +76,12 @@ const BROKER_COMMAND_VARIABLE = "RIG_BROKER_COMMAND";
 // One line, no double quotes: the command line of the process to create comes from the environment variable.
 const BROKER_POWERSHELL = `$s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=[uint16]0}; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$env:${BROKER_COMMAND_VARIABLE}; ProcessStartupInformation=$s}; if ($r.ReturnValue -ne 0) { [Console]::Error.WriteLine('Win32_Process.Create returned ' + $r.ReturnValue); exit 1 }`;
 const BROKER_SCRIPT = fileURLToPath(new URL("./windows-spawn-broker.ts", import.meta.url));
+// A compiled rig has no script file to hand to itself, so its broker is the first argument of its own command line (cli.ts runs it before parsing a command).
+export const BROKER_COMMAND_ARGUMENT = "spawn-broker";
+
+// The program and arguments that start the broker for the spec file: `bun <broker script> <spec>`, or `<compiled rig> spawn-broker <spec>`.
+export const brokerArguments = (compiled: boolean, executable: string, specPath: string): string[] =>
+	compiled ? [executable, BROKER_COMMAND_ARGUMENT, specPath] : [executable, BROKER_SCRIPT, specPath];
 
 export type DetachedOutcome = { exited: boolean; exitCode: number | null; stderr: string; pid?: number };
 
@@ -272,7 +279,7 @@ const spawnThroughBroker = async (request: DetachedRequest): Promise<Result<Deta
 		cleanup();
 		const spec: BrokerSpec = { request, resultPath };
 		writeFileSync(specPath, JSON.stringify(spec));
-		const brokerCommand = [process.execPath, BROKER_SCRIPT, specPath].map(quoteWindowsArgument).join(" ");
+		const brokerCommand = brokerArguments(runningCompiled(Bun.main), process.execPath, specPath).map(quoteWindowsArgument).join(" ");
 		const created = await runBrokerLauncher(brokerCommand, messages);
 		if (!created.ok) return created;
 		const deadline = Date.now() + request.graceMs + BROKER_START_ALLOWANCE_MS;

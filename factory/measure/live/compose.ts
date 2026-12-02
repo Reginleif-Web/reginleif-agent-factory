@@ -1,8 +1,8 @@
 // The REAL composition of the live driver: reads `<factory root>/worker.json`, builds the Claude adapter exactly the way the
 // worker (worker/machine.ts) and the chief engineer (control/engineer-wiring.ts) do, over the real `raf exec` runner and the real
 // `claude` program, and the real git workspace. Only main.ts imports this file; no test does, because building the adapter is
-// harmless but USING it starts a paid provider program. Needs on the machine: worker.json with a `claude` block (claudePath, rigPath,
-// allowedAccounts, allowedModels listing the haiku alias and the engineer model), rafHomes, worktreesRoot, one repository. The engineer
+// harmless but USING it starts a paid provider program. Needs on the machine: worker.json with a `claude` block (claudePath, rigPath, the program
+// `bun build --compile src/cli.ts` makes: it runs as it is, no forwarding launcher is needed; allowedAccounts, allowedModels listing the haiku alias and the engineer model), rafHomes, worktreesRoot, one repository. The engineer
 // runs (C1 to C4) also need the database of a measurement stack (engineer-compose.ts).
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

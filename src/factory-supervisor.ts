@@ -5,6 +5,7 @@ import { atomicWrite } from "./file-system.js";
 import { messagesFor } from "./messages.js";
 import { apiFail, apiOk, FACTORY_LAUNCH, FACTORY_NOT_INSTALLED } from "./output.js";
 import { cliPath } from "./factory-autostart.js";
+import { rigCommand } from "./self-command.js";
 import { isAlive, processesOf, readIdentity, removeFile, START_ORDER, startProcess, startProcesses, withProcessLock } from "./factory-executor.js";
 import type { StartOutcome } from "./factory-executor.js";
 import { completePendingSetup, readPendingSetup } from "./factory-provision.js";
@@ -243,7 +244,7 @@ export const ensureSupervisor = async (runtime: RuntimePorts, layout: FactoryLay
 		await removeFile(runtime, layout.supervisor.stop);
 		await removeFile(runtime, layout.supervisor.identity);
 		await removeFile(runtime, layout.supervisorState);
-		const spawned = await runtime.process.spawnDetached([runtime.executablePath, cli, "factory", "supervise"], SUPERVISOR_START_GRACE_MS, STDERR_LIMIT, layout.supervisor.stderr, { windowsHide: true });
+		const spawned = await runtime.process.spawnDetached(rigCommand(runtime, cli, ["factory", "supervise"]), SUPERVISOR_START_GRACE_MS, STDERR_LIMIT, layout.supervisor.stderr, { windowsHide: true });
 		if (!spawned.ok) return supervisorLaunchFailure(runtime, spawned.error);
 		const { exited, exitCode, stderr, pid } = spawned.value;
 		if (exited || pid === undefined) return supervisorLaunchFailure(runtime, stderr === "" ? String(exitCode) : stderr);
