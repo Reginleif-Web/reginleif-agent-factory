@@ -6,12 +6,13 @@ import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
+import { RUN_ROLES } from "../../contracts/run-roles.ts";
 import { decide, type Decision } from "./permission.ts";
 import type { ClaudeProfile } from "./profile.ts";
 
 const profileSchema = z.object({
 	version: z.literal(1),
-	role: z.enum(["implement", "review", "settle", "plan"]),
+	role: z.enum(RUN_ROLES),
 	allowedTools: z.array(z.string()),
 	disallowedTools: z.array(z.string()),
 	writeDirs: z.array(z.string()),

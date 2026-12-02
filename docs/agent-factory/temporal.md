@@ -71,7 +71,7 @@ Main path by state (all moves follow the architecture's table; each arrow is one
 ### Runs, their roles and their ids
 
 Every run is a first-class run: an implementer run, a review run, a settling run and a planner run each have a `role`
-in the machine contract (`StartAgentExecution` carries `role`: `implement`, `review`, `settle` or `plan`, and the
+in the machine contract (`StartAgentExecution` carries `role`: `implement`, `review`, `settle` or `plan` (contracts/run-roles.ts; the chief engineer's runs have their own roles, `decide_right` and `decide_block`, and never cross this contract), and the
 `agentId` it runs as), their own execution id and their own record in the workflow state. The implementer's run is the
 `executionId` and machine above; a review or settling run lives in `sideRuns` (execution id to role, agent and machine)
 from its start to its confirmed end, written as a lifecycle event (`side_run_started`, `side_run_ended`). The review run

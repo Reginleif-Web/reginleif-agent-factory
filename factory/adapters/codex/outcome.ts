@@ -10,7 +10,7 @@
 // A job whose supervisor was found dead is `lost`: its status is what `wait` would make of it (a valid last report, else blocked).
 // Why `blocked` is `died` and not `unclear`: the agent (or the supervisor) said what stopped it, so the run is understood; a new
 // attempt may find the cause repaired, and the attempts are bounded by `attempt.max`.
-import { CollectOutcome, type CollectOutcomeValue } from "../../contracts/machine-activities.ts";
+import { AdapterOutcome, type AdapterOutcomeValue } from "../../contracts/role-answers.ts";
 import type { RunRole } from "../api.ts";
 import { fromFinalMessage, redact } from "../claude/outcome.ts";
 import { extractJsonObject } from "../claude/stream.ts";
@@ -24,7 +24,7 @@ export interface CodexOutcomeInput {
 	readonly now: Date;
 }
 
-const finding = (...findings: string[]): CollectOutcomeValue => ({ status: "schemaFinding", findings });
+const finding = (...findings: string[]): AdapterOutcomeValue => ({ status: "schemaFinding", findings });
 
 /** What follows `Blocked by:` in the report, up to the next heading. */
 export function blockedCause(report: string | null): string | null {
@@ -40,9 +40,9 @@ const isQuestionObject = (text: string | null): boolean => {
 	return typeof object === "object" && object !== null && (object as { status?: unknown }).status === "question";
 };
 
-export function mapJobOutcome(input: CodexOutcomeInput): CollectOutcomeValue {
+export function mapJobOutcome(input: CodexOutcomeInput): AdapterOutcomeValue {
 	const { view, role, report } = input;
-	const outcome = ((): CollectOutcomeValue => {
+	const outcome = ((): AdapterOutcomeValue => {
 		switch (view.status) {
 			case "done": {
 				const outcome = fromFinalMessage(role, report, view.job);
@@ -72,6 +72,6 @@ export function mapJobOutcome(input: CodexOutcomeInput): CollectOutcomeValue {
 		}
 	})();
 	// The contract is the last word: an outcome that does not parse is a finding, never returned as it is.
-	const checked = CollectOutcome.safeParse(outcome);
+	const checked = AdapterOutcome.safeParse(outcome);
 	return checked.success ? checked.data : finding(...checked.error.issues.slice(0, 20).map((issue) => `${issue.path.join(".") || "report"}: ${issue.message}`.slice(0, 300)));
 }

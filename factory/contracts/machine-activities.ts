@@ -4,6 +4,7 @@
 import { z } from "zod";
 
 import { CONTRACT_VERSION } from "./contract-version.ts";
+import { MACHINE_RUN_ROLES } from "./run-roles.ts";
 
 /** Version of these contracts, carried in every activity input (temporal.md, Migrations): one constant, shared with the workflow. */
 export { CONTRACT_VERSION };
@@ -80,21 +81,58 @@ const nonNegInt = z.number().int().nonnegative();
 const version = z.literal(CONTRACT_VERSION);
 const checkStatus = z.enum(["passed", "failed", "not_run"]);
 
-/** The agent's final report (spec 10.1) as `collectResult` validates it; changed files and commits are recomputed by the worker. */
+/**
+ * One check the agent claims to have run. A check that did not run (`not_run`) has no log, so its `logRef` is absent, and an empty
+ * string there is read as absent (the model is never made to invent a value); for every other status the log reference is required
+ * and not empty. The rule is in the schema, and its description is what the agent's instruction says about the field.
+ */
+const TestResult = z.preprocess(
+	(value) => {
+		if (typeof value !== "object" || value === null) return value;
+		const entry = value as Record<string, unknown>;
+		if (entry.status !== "not_run" || entry.logRef !== "") return value;
+		const { logRef: _empty, ...rest } = entry;
+		return rest;
+	},
+	z.strictObject({
+		checkId: ref.describe("a short name of the check"),
+		command: ref.describe("the command you ran, or would have run"),
+		exitCode: z.number().int().nullable().describe("the exit code, null when the check did not run"),
+		status: checkStatus,
+		logRef: z.string().min(1).optional().describe('where the output of the run is kept: a file path or a short note; required and not empty when status is "passed" or "failed"; leave it out when status is "not_run" (there is no log), and write no value in its place'),
+	}).refine((entry) => entry.status === "not_run" || entry.logRef !== undefined, { path: ["logRef"], message: 'a check that ran ("passed" or "failed") needs a logRef' }),
+);
+
+/**
+ * The agent's final report (spec 10.1) as `collectResult` validates it; changed files and commits are recomputed by the worker.
+ * The descriptions are part of the contract: the instruction an agent is given for its report is made from this schema
+ * (role-answers.ts), so a description here is what the agent reads about the field.
+ */
 export const AgentReport = z.strictObject({
-	actions: z.array(z.string()),
-	changedFiles: z.array(z.string()),
-	commits: z.array(z.strictObject({ hash: ref, subject: z.string() })),
-	testResults: z.array(z.strictObject({ checkId: ref, command: ref, exitCode: z.number().int().nullable(), status: checkStatus, logRef: ref })),
-	artifacts: z.array(z.strictObject({ kind: ref, path: ref, hash: ref })),
-	problems: z.array(z.string()),
-	uncheckedScenarios: z.array(z.string()),
-	requirementDeviations: z.array(z.string()),
-	finalStatus: z.enum(["done", "partial", "failed"]),
+	actions: z.array(z.string()).describe("what you did, one short sentence each"),
+	changedFiles: z.array(z.string()).describe("paths of the files you changed (the worker recomputes this from Git)"),
+	commits: z.array(z.strictObject({ hash: ref, subject: z.string() })).describe("the commits you made (the worker recomputes this from Git)"),
+	testResults: z.array(TestResult).describe("the checks you ran yourself; an empty list is valid (the worker runs the project's checks itself)"),
+	artifacts: z.array(z.strictObject({ kind: ref, path: ref, hash: ref.describe("the content hash of the file") })).describe("files the task named as outputs besides the code changes; usually an empty list"),
+	problems: z.array(z.string()).describe("what went wrong or blocked you; an empty list when nothing did"),
+	uncheckedScenarios: z.array(z.string()).describe("scenarios of the task that you did not check"),
+	requirementDeviations: z.array(z.string()).describe("where the work differs from the requirements, and why"),
+	finalStatus: z.enum(["done", "partial", "failed"]).describe('"done": all of the task is done; "partial": a part is; "failed": none is, or you were blocked'),
 	/** Only a planner run fills it: the child task proposals CreateChildTasks takes (temporal.md "Planning"). */
-	proposals: z.array(z.strictObject({ id: ref, title: z.string(), requirements: z.string(), covers: z.array(z.string()), dependsOn: z.array(ref).optional() })).optional(),
+	proposals: z.array(z.strictObject({
+		id: ref.describe("a short id of this proposal, unique within the plan"),
+		title: z.string(),
+		requirements: z.string().describe("what the child task must achieve, as the task text the implementer will get"),
+		covers: z.array(z.string()).describe("the requirements of the parent task this child task covers"),
+		dependsOn: z.array(ref).optional().describe("ids of the proposals of this plan that must be accepted first"),
+	})).optional().describe("one entry per child task"),
 	/** Only an implementer's rework run fills it: one answer per defect the review found (temporal.md "Review findings", D25). */
-	findingAnswers: z.array(z.strictObject({ key: ref, answer: z.enum(["accepted", "disputed"]), scope: z.enum(["technical", "requirements"]), reason: z.string() })).optional(),
+	findingAnswers: z.array(z.strictObject({
+		key: ref.describe("the key of the finding"),
+		answer: z.enum(["accepted", "disputed"]),
+		scope: z.enum(["technical", "requirements"]),
+		reason: z.string(),
+	})).optional().describe("one entry for every finding of the section \"Findings to answer\" of the task data; leave it out when the task data has no such section"),
 });
 
 /**
@@ -118,7 +156,11 @@ export const RunUsage = z.strictObject({
 export type RunUsageValue = z.infer<typeof RunUsage>;
 
 /** A finding of a reviewer run: `key` is stable within the review, `kind` decides whether it blocks (D25). */
-export const ReviewFinding = z.strictObject({ key: ref, kind: z.enum(["defect", "requirement_change", "suggestion"]), text: z.string() });
+export const ReviewFinding = z.strictObject({
+	key: ref.describe("a short stable id of the finding, the same wording if you find it again"),
+	kind: z.enum(["defect", "requirement_change", "suggestion"]).describe('"defect": the work is wrong and must be fixed; "requirement_change": the requirements need changing; "suggestion": an improvement that does not block'),
+	text: z.string().describe("what is wrong or could be better, and where"),
+});
 
 /**
  * Result of CollectResults and of the adapter's collectResult (contract 2). A report or a schema finding, and the typed outcomes
@@ -171,7 +213,7 @@ export const MACHINE_CONTRACTS = {
 		remember: null,
 	}),
 	StartAgentExecution: contract({
-		input: z.strictObject({ contractVersion: version, executionId: ref, worktreePath: ref, role: z.enum(["implement", "review", "settle", "plan"]), agentId: ref }),
+		input: z.strictObject({ contractVersion: version, executionId: ref, worktreePath: ref, role: z.enum(MACHINE_RUN_ROLES), agentId: ref }),
 		output: z.strictObject({ launchId: ref }),
 		heartbeat: null,
 		errors: ["HeartbeatTimeout", "ValidationError", "PermissionDenied", "BudgetExceeded", "BadInput"],

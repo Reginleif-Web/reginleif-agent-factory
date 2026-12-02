@@ -8,11 +8,14 @@ import { z } from "zod";
 
 import { StartInputSchema } from "../adapters/api.ts";
 import { ActivityError, CONTRACT_VERSION } from "../contracts/machine-activities.ts";
+import { MACHINE_RUN_ROLES } from "../contracts/run-roles.ts";
 import { artifactUploadRequestSchema } from "../contracts/schemas/index.ts";
 import { runBriefSchema } from "../contracts/schemas/run-brief.ts";
 
 /** What the server knows about a run and the worker needs to carry it out. The worker decides none of it. */
 export const RunBriefSchema = StartInputSchema.pick({ role: true, agentId: true, prompt: true, model: true, rights: true, maxSeconds: true, extraNetworkHosts: true }).extend({
+	/** A run of a task on this machine has a machine role; the chief engineer's roles never reach a worker. */
+	role: z.enum(MACHINE_RUN_ROLES),
 	/** The server's run id: the key of the artifact routes. */
 	runId: z.string().min(1),
 	taskId: z.string().min(1),
