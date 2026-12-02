@@ -15,6 +15,8 @@ const TEST_BASE = `"use strict";\nconst test = require("node:test");\nconst asse
 const CALC_DONE = `"use strict";\n\nfunction add(a, b) {\n\treturn a + b;\n}\n\nmodule.exports = { add };\n`;
 const TEST_DONE = `"use strict";\nconst test = require("node:test");\nconst assert = require("node:assert/strict");\nconst { add } = require("./calc.js");\n\ntest("add adds two numbers", () => {\n\tassert.equal(add(2, 3), 5);\n});\n`;
 
+const PACKAGE_JSON = `{\n\t"private": true,\n\t"type": "commonjs"\n}\n`;
+
 const GIT_FLAGS = ["-c", "user.name=measure", "-c", "user.email=measure@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-c", "init.defaultBranch=main"];
 
 /** Runs git with no shell; a nonzero exit rejects with git's own message. */
@@ -68,7 +70,10 @@ export function createGitWorkspace(options: { readonly baseDir: string; readonly
 		await git(repo, ["init", "-q", "-b", "main"]);
 		await writeFile(join(repo, "calc.js"), CALC_BASE);
 		await writeFile(join(repo, "calc.test.js"), TEST_BASE);
-		await git(repo, ["add", "calc.js", "calc.test.js"]);
+		// The work folder lies under a repository whose package.json says "type": "module" (the live run's own output folder); without a package.json of its own
+		// node reads the CommonJS files here as modules and `node --test` fails on `require` (found in the live rerun of 2 Dec).
+		await writeFile(join(repo, "package.json"), PACKAGE_JSON);
+		await git(repo, ["add", "calc.js", "calc.test.js", "package.json"]);
 		await git(repo, ["commit", "-q", "-m", "first commit: an empty calc module"]);
 		await git(repo, ["remote", "add", "origin", remote]);
 		await git(repo, ["push", "-q", "origin", "main"]);
@@ -91,8 +96,15 @@ export function createGitWorkspace(options: { readonly baseDir: string; readonly
 				await git(path, ["add", "calc.js", "calc.test.js"]);
 				await git(path, ["commit", "-q", "-m", "add add(a, b) with a test"]);
 			}
+			const seed = (await git(path, ["rev-parse", "HEAD"])).trim();
 			return {
 				path,
+				async changedFiles() {
+					// Tracked files that differ from the seed commit, then the files git does not track yet (a new file the agent wrote).
+					const tracked = await git(path, ["diff", "--name-only", seed]);
+					const untracked = await git(path, ["ls-files", "--others", "--exclude-standard"]);
+					return [...new Set([...tracked.split("\n"), ...untracked.split("\n")].map((line) => line.trim()).filter((line) => line !== ""))].sort();
+				},
 				async dispose() {
 					// The worktree folder goes through its owner; its record in the repository goes with the repository at close.
 					// The branch is dropped by its ref (git refuses to delete a branch whose worktree record is still there).

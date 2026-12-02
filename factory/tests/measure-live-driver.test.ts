@@ -131,6 +131,17 @@ describe("live driver", () => {
 			assert.deepEqual(h.workspace.disposed, ["I1", "I2"]);
 		});
 
+		it("saves what the agent changed in its worktree, read before the worktree is removed; an unreadable worktree is null, an engineer run has none", async () => {
+			h.workspace.changed = ["calc.js", "calc.test.js"];
+			await h.drive({ runs: runsById(["I1", "C1"]) });
+			assert.deepEqual(readResult(h, "I1").changedFiles, ["calc.js", "calc.test.js"]);
+			assert.equal(readResult(h, "C1").changedFiles, null);
+			h.workspace.changed = null;
+			await h.drive({ runs: runsById(["I2"]) });
+			assert.equal(readResult(h, "I2").changedFiles, null);
+			assert.equal(readResult(h, "I2").status, "finished");
+		});
+
 		it("an engineer run that gives no answer is saved as failed, its steps kept (the failed one is no healthy sample)", async () => {
 			h.engineer.failure = "the engineer gave no answer: engineer_unavailable";
 			const summary = await h.drive({ runs: runsById(["C1"]) });
@@ -176,6 +187,20 @@ describe("live driver", () => {
 			const before = readFileSync(budgetPathOf(h.outDir), "utf8");
 			await assert.rejects(budget.spend("R13", "2026-01-01T00:00:01.000Z"), (error: unknown) => error instanceof BudgetExhausted && error.spent === 12 && error.limit === 12);
 			assert.equal(readFileSync(budgetPathOf(h.outDir), "utf8"), before);
+		});
+
+		it("a budget file may carry a lower cap for a rerun (its own allowance), and never a higher one; the cap survives every start", async () => {
+			await writeJsonAtomic(budgetPathOf(h.outDir), { version: 1, limit: 2, started: [] });
+			const summary = await h.drive({ runs: runsById(["I1", "I2", "I3"]) });
+			assert.equal(summary.stoppedBy, "budget");
+			assert.equal(summary.results.length, 2);
+			assert.equal(openBudget(budgetPathOf(h.outDir)).limit(), 2);
+			assert.equal(openBudget(budgetPathOf(h.outDir)).left(), 0);
+			assert.equal(h.adapter.starts.some((start) => start.executionId.startsWith("measure-I3")), false);
+			await writeJsonAtomic(budgetPathOf(h.outDir), { version: 1, limit: 99, started: [] });
+			assert.equal(openBudget(budgetPathOf(h.outDir)).limit(), BUDGET_LIMIT);
+			await writeJsonAtomic(budgetPathOf(h.outDir), { version: 1, limit: -1, started: [] });
+			assert.throws(() => openBudget(budgetPathOf(h.outDir)).limit(), /not a whole number/u);
 		});
 
 		it("spends the budget before the run starts: a crash inside start still counts", async () => {

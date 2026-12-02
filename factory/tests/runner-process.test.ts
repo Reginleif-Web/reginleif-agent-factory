@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { ExecutionFolder } from '../runner/execution-folder.ts';
-import { identityOf, identityState, killIdentity, systemProcessControl, systemProcessTable } from '../runner/identity.ts';
+import { identityOf, identityState, killIdentity, systemProcessControl, systemProcessTable, windowsCreationTime } from '../runner/identity.ts';
 import { makeRoot, realSpec } from './runner-harness.ts';
 import { eventuallyDead, exited, isAlive, untilFile } from './runner-wait.ts';
 
@@ -31,6 +31,29 @@ test('real process table: a stable creation time for a live process, gone for on
   await exited(child);
   assert.deepEqual(await systemProcessTable.creationTime(pid), { kind: 'gone' });
   assert.equal(await identityState(systemProcessTable, { pid: process.pid, createdAt: `${self.createdAt}-other` }), 'recycled');
+});
+
+test('Windows process table: a process that ends between the lookup and the start-time read is gone on the second question, not unreadable; two unreadable answers in a row stay unreadable', async () => {
+  const answers = (...list: { code: number; stdout: string; stderr: string }[]) => {
+    const calls: number[] = [];
+    const runner = async () => {
+      calls.push(calls.length);
+      return list[Math.min(calls.length - 1, list.length - 1)] as { code: number; stdout: string; stderr: string };
+    };
+    return { runner, calls };
+  };
+  const unreadable = { code: 2, stdout: '', stderr: '' };
+  const first = answers(unreadable, { code: 0, stdout: '', stderr: '' });
+  assert.deepEqual(await windowsCreationTime(4242, first.runner), { kind: 'gone' });
+  assert.equal(first.calls.length, 2);
+  const alive = answers(unreadable, { code: 0, stdout: '2026-12-02T11:04:33.2580000Z\n', stderr: '' });
+  assert.deepEqual(await windowsCreationTime(4242, alive.runner), { kind: 'ok', createdAt: '2026-12-02T11:04:33.2580000Z' });
+  const stuck = answers(unreadable);
+  assert.deepEqual(await windowsCreationTime(4242, stuck.runner), { kind: 'unreadable', error: 'powershell exit 2' });
+  assert.equal(stuck.calls.length, 2, 'asked twice, not more');
+  const plain = answers({ code: 0, stdout: '2026-12-02T11:04:33.2580000Z', stderr: '' });
+  await windowsCreationTime(4242, plain.runner);
+  assert.equal(plain.calls.length, 1, 'a clean answer is not asked again');
 });
 
 test('F9: a runner killed in the middle of a run leaves marker, partial output and the agent, and no result; recovery finds and kills the agent', async (t) => {

@@ -6,7 +6,7 @@ Owner decision of 2 Dec (source `owner:2026-12-02`): registry.gateTimeoutMs 5000
 
 Machine: 24 logical CPUs (13th Gen Intel(R) Core(TM) i7-13700KF), 64 GiB, win32. Node v24.16.0. PostgreSQL 16, the real Temporal server on wall-clock time (namespace `af-measure`), the real API, the real executor as its own process with real Git over a disposable repository of 2,000 files and a local bare remote, the stand-in agent under the real runner.
 
-Status counts: measured 31, derived 38, pending 5, owner 12.
+Status counts: measured 34, derived 40, owner 12.
 
 Regimes: `idle` is the run without added load; `busy` adds two processes that spin on one CPU core each and a third that writes to the stack's PostgreSQL as fast as it can. The rules use the busy figures; idle ones are recorded below. Both regimes ran under the machine's normal working load (section Machine load during the run): the figures, and every value derived from them, include it.
 
@@ -45,16 +45,16 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `act.ChooseBlockHandler.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.000022; clamp(ceil(5 x 0.000022 = 0.000112), 2, 9) = 2 |
 | `act.CaptureRegulationVersion.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.004615; clamp(ceil(5 x 0.004615 = 0.023073), 2, 9) = 2 |
 | `act.CaptureRegulationVersion.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.AskChiefEngineer.S` | - | pending | R-S-live | 0 | n/a | n/a | pending: live samples of AskChiefEngineer are missing BLOCKED: live samples of AskChiefEngineer are missing |
-| `act.AskChiefEngineer.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AskChiefEngineer.S is pending: live samples of AskChiefEngineer are missing BLOCKED: act.AskChiefEngineer.S is pending: live samples of AskChiefEngineer are missing |
-| `act.AnswerBlock.S` | - | pending | R-S-live | 0 | n/a | n/a | pending: live samples of AnswerBlock are missing BLOCKED: live samples of AnswerBlock are missing |
-| `act.AnswerBlock.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AnswerBlock.S is pending: live samples of AnswerBlock are missing BLOCKED: act.AnswerBlock.S is pending: live samples of AnswerBlock are missing |
+| `act.AskChiefEngineer.S` | `6` | measured | R-S-live | 7 | 3 x max of 7 | n/a | max(2, ceil(3 x max 1.84 = 5.52)) = 6 |
+| `act.AskChiefEngineer.C` | `18` | derived | R-C | 0 | n/a | n/a | 3 x S 6 = 18 |
+| `act.AnswerBlock.S` | `6` | measured | R-S-live | 16 | 3 x max of 16 | n/a | max(2, ceil(3 x max 1.786 = 5.358)) = 6 |
+| `act.AnswerBlock.C` | `18` | derived | R-C | 0 | n/a | n/a | 3 x S 6 = 18 |
 | `act.PrepareWorkspace.S` | `11` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 2.175709; max(10, ceil(5 x 2.175709 = 10.878545)) = 11 |
 | `act.PrepareWorkspace.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.PrepareWorkspace.C` | `123` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 11 = 123 |
 | `act.InspectWorkspace.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.621461; max(10, ceil(5 x 0.621461 = 3.107304)) = 10 |
 | `act.InspectWorkspace.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.StartAgentExecution.S` | `10` | measured | R-S-live | 8 | 3 x max of 8 | n/a | max(10, ceil(3 x max 1.01 = 3.03)) = 10 |
+| `act.StartAgentExecution.S` | `10` | measured | R-S-live | 8 | 3 x max of 8 | n/a | max(10, ceil(3 x max 1.819 = 5.457)) = 10 |
 | `act.StartAgentExecution.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.StartAgentExecution.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
 | `act.MonitorExecution.S` | `7200` | derived | R-derived-by-setting | 0 | n/a | n/a | longest run the policy allows (max_run_seconds ceiling 7200); no margin: S >= the ceiling |
@@ -63,7 +63,7 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `act.StopExecution.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.470007; max(10, ceil(5 x 0.470007 = 2.350033)) = 10 |
 | `act.StopExecution.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.StopExecution.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
-| `act.CollectResults.S` | `10` | measured | R-S-live | 8 | 3 x max of 8 | n/a | max(10, ceil(3 x max 0.005 = 0.015)) = 10 |
+| `act.CollectResults.S` | `10` | measured | R-S-live | 8 | 3 x max of 8 | n/a | max(10, ceil(3 x max 0.016 = 0.048)) = 10 |
 | `act.CollectResults.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
 | `act.CollectResults.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
 | `act.UploadResults.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.411119; max(10, ceil(5 x 0.411119 = 2.055593)) = 10 |
@@ -88,7 +88,7 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `liveness.intervalSeconds` | `15` | derived | R-liveness | 0 | n/a | n/a | ceil(liveness.silenceSeconds 45 / 3) = 15 |
 | `stop.orderSeconds` | `167` | measured | R-stop | 80 | max of 40 (activity), max of 40 (heartbeat) | busy | p99 activity path 55.598796, heartbeat path 18.925366; ceil(3 x 55.598796) = 167; floor heartbeatMs 15000 / 1000 + p99 kill-and-verify 0.470007 -> 16; max = 167 |
 | `chiefEngineer.model` | `claude-opus-5-5` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): claude-opus-5-5 |
-| `chiefEngineer.maxSeconds` | - | pending | R-chief | 0 | n/a | n/a | pending: live samples of the chief engineer run (wall seconds) are missing BLOCKED: live samples of the chief engineer run (wall seconds) are missing |
+| `chiefEngineer.maxSeconds` | `120` | measured | R-chief | 3 | 5 x max of 3 | n/a | max(120, ceil(5 x max 18.047 = 90.235)) = 120 |
 | `attempt.max` | `5` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 5 |
 | `rework.maxRounds` | `5` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 5 |
 | `autoFix.max` | `2` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 2 |
@@ -103,13 +103,7 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 
 ## Not written yet
 
-The Control Worker refuses to start while any of these is unset, and says which. They are not written.
-
-- `act.AskChiefEngineer.S` (pending): live samples of AskChiefEngineer are missing
-- `act.AskChiefEngineer.C` (pending): act.AskChiefEngineer.S is pending: live samples of AskChiefEngineer are missing
-- `act.AnswerBlock.S` (pending): live samples of AnswerBlock are missing
-- `act.AnswerBlock.C` (pending): act.AnswerBlock.S is pending: live samples of AnswerBlock are missing
-- `chiefEngineer.maxSeconds` (pending): live samples of the chief engineer run (wall seconds) are missing
+Every key has a value.
 
 ## Samples, idle against busy
 
@@ -242,41 +236,59 @@ Real Claude runs through the real adapter, the real `raf exec` runner and the re
 
 | Run | Role | Model | Status | Wall s | Tokens in | Tokens out | Outcome |
 |---|---|---|---|---|---|---|---|
-| I1 | implement | haiku | finished | 32.032 | 333939 | 2853 | collected |
-| I2 | implement | haiku | finished | 31.686 | 335311 | 3008 | schemaFinding |
-| I3 | implement | haiku | finished | 33.823 | 384430 | 3423 | schemaFinding |
-| I4 | implement | haiku | finished | 22.472 | 284832 | 69 | died |
+| I1 | implement | haiku | finished | 33.374 | 441734 | 3027 | collected |
+| I2 | implement | haiku | finished | 39.856 | 493830 | 3660 | collected |
+| I3 | implement | haiku | finished | 34.792 | 441148 | 3442 | collected |
+| I4 | implement | haiku | finished | 23.571 | 290777 | 53 | died |
 | R1 | review | haiku | finished | 23.228 | 284835 | 1303 | review |
 | R2 | review | haiku | finished | 25.204 | 285330 | 1767 | review |
 | S1 | settle | haiku | finished | 21.087 | 236546 | 1263 | settled |
 | P1 | plan | haiku | finished | 18.744 | 93405 | 1111 | schemaFinding |
-| C1 | chief_engineer | claude-opus-5-5 | failed | 19.381 | not recorded | not recorded | the engineer gave no answer: run_failed |
+| C1 | chief_engineer | claude-opus-5-5 | finished | 15.717 | 93925 | 327 | answered |
+| C3 | chief_engineer | claude-opus-5-5 | finished | 18.047 | 94479 | 492 | answered |
+| C4 | chief_engineer | claude-opus-5-5 | finished | 17.857 | 94465 | 501 | answered |
 
 Tokens per role (sum of the figures the adapter gave; the count says how many runs gave one):
 
-- implement: 4 runs, input 1338512, output 9353 tokens (given by 4 and 4 of the runs).
+- implement: 4 runs, input 1667489, output 10182 tokens (given by 4 and 4 of the runs).
 - review: 2 runs, input 570165, output 3070 tokens (given by 2 and 2 of the runs).
 - settle: 1 runs, input 236546, output 1263 tokens (given by 1 and 1 of the runs).
 - plan: 1 runs, input 93405, output 1111 tokens (given by 1 and 1 of the runs).
-- chief_engineer: 1 runs, input not recorded, output not recorded tokens (given by 0 and 0 of the runs).
+- chief_engineer: 3 runs, input 282869, output 1320 tokens (given by 3 and 3 of the runs).
 
 Samples of the live activities, seconds:
 
 | Sample | n | Median | p95 | Max |
 |---|---|---|---|---|
-| StartAgentExecution | 8 | 0.997 | 1.010 | 1.010 |
-| CollectResults | 8 | 0.002 | 0.005 | 0.005 |
-| AskChiefEngineer | 0 | - | - | - |
-| AnswerBlock | 0 | - | - | - |
-| chiefEngineerRunS | 0 | - | - | - |
+| StartAgentExecution | 8 | 1.010 | 1.819 | 1.819 |
+| CollectResults | 8 | 0.002 | 0.016 | 0.016 |
+| AskChiefEngineer | 7 | 0.340 | 1.840 | 1.840 |
+| AnswerBlock | 16 | 0.323 | 1.786 | 1.786 |
+| chiefEngineerRunS | 3 | 17.857 | 18.047 | 18.047 |
 
 Live samples with a large spread (slowest more than 3 times the median):
 
-None.
+- CollectResults: max 0.016 s against median 0.002 s (8.0 times); the slowest sample is from run I1.
+- AskChiefEngineer: max 1.840 s against median 0.340 s (5.4 times); the slowest sample is from run C1.
+- AnswerBlock: max 1.786 s against median 0.323 s (5.5 times); the slowest sample is from run C4.
 
 Background load at the start of the live runs (2026-12-02T09:53:34.852Z): 24 logical CPUs, CPU mean 6.6%, peak 12%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: qemu-system-x86_64 (pid 17520) 44 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; svchost#63 (pid 2484) 11 percent CPU; WmiPrvSE#3 (pid 20444) 11 percent CPU; System (pid 4) 11 percent CPU; svchost#41 (pid 4812) 5 percent CPU; dwm (pid 2052) 5 percent CPU.
 
 Machine CPU use over the live runs (the runs' own processes included): 64 readings, mean 7.7%, highest 15%; most console windows seen at once: 1.
+
+Background load at the start of the live runs (2026-12-02T10:55:12.197Z): 24 logical CPUs, CPU mean 39.4%, peak 53%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: MsMpEng (pid 5116) 442 percent CPU; node#6 (pid 16452) 79 percent CPU: node  ../.tmp/stress.ts 30 24 ; qemu-system-x86_64 (pid 17520) 42 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; System (pid 4) 15 percent CPU; WmiPrvSE#3 (pid 20960) 10 percent CPU; csrss#1 (pid 1588) 10 percent CPU; conhost#30 (pid 1616) 5 percent CPU; bun#4 (pid 12384) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts; bun#2 (pid 17824) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts; gamingservices (pid 6280) 5 percent CPU.
+
+Background load at the start of the live runs (2026-12-02T10:56:44.964Z): 24 logical CPUs, CPU mean 38.4%, peak 47%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: MsMpEng (pid 5116) 326 percent CPU; qemu-system-x86_64 (pid 17520) 63 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; node#6 (pid 16452) 21 percent CPU: node  ../.tmp/stress.ts 30 24 ; csrss#1 (pid 1588) 15 percent CPU; WmiPrvSE#3 (pid 27636) 10 percent CPU; dwm (pid 2052) 10 percent CPU; System (pid 4) 10 percent CPU; vmmemWSL (pid 23492) 5 percent CPU; svchost#46 (pid 5020) 5 percent CPU; claude (pid 4012) 5 percent CPU: C:/Users/Mikhail/.local/bin/claude.exe --dangerously-load-development-channels plugin:telegram-hub@telegram...; gamingservices (pid 6280) 5 percent CPU; bun#4 (pid 12384) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts.
+
+Background load at the start of the live runs (2026-12-02T11:01:03.848Z): 24 logical CPUs, CPU mean 9.8%, peak 18%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: svchost#63 (pid 2484) 91 percent CPU; qemu-system-x86_64 (pid 17520) 53 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; MsMpEng (pid 5116) 26 percent CPU; WmiPrvSE#3 (pid 26852) 10 percent CPU.
+
+Background load at the start of the live runs (2026-12-02T11:04:30.221Z): 24 logical CPUs, CPU mean 16.0%, peak 18%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: vmmemWSL (pid 23492) 103 percent CPU; qemu-system-x86_64 (pid 17520) 54 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; claude (pid 4012) 10 percent CPU: C:/Users/Mikhail/.local/bin/claude.exe --dangerously-load-development-channels plugin:telegram-hub@telegram...; System (pid 4) 5 percent CPU; wsl#3 (pid 23900) 5 percent CPU: C:\WINDOWS\System32\wsl.exe -d docker-desktop -e /usr/bin/vpnkit-bridge --pid-file=/run/vpnkit-bridge.pid g...; WmiPrvSE#3 (pid 26852) 5 percent CPU.
+
+Background load at the start of the live runs (2026-12-02T11:18:00.541Z): 24 logical CPUs, CPU mean 10.6%, peak 19%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: MsMpEng (pid 5116) 45 percent CPU; qemu-system-x86_64 (pid 17520) 28 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; svchost#65 (pid 5072) 22 percent CPU; WmiPrvSE#3 (pid 22120) 11 percent CPU; System (pid 4) 11 percent CPU; node#8 (pid 11748) 11 percent CPU: C:\nvm4w\nodejs\node.exe --use-largepages=off --trace-event-file-pattern=node_trace.${rotation}.log --v8-po...; svchost#1 (pid 1268) 5 percent CPU; lsass (pid 1756) 5 percent CPU; browser#6 (pid 22740) 5 percent CPU: "C:\Program Files\Yandex\YandexBrowser\Application\browser.exe" --type=renderer --user-id=F607DA7B-53A5-413....
+
+Background load at the start of the live runs (2026-12-02T11:19:00.966Z): 24 logical CPUs, CPU mean 7.0%, peak 20%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: qemu-system-x86_64 (pid 17520) 70 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; vmmemWSL (pid 23492) 10 percent CPU; System (pid 4) 5 percent CPU; WmiPrvSE#3 (pid 22120) 5 percent CPU.
+
+Machine CPU use over the live runs (the runs' own processes included): 81 readings, mean 25.5%, highest 43%; most console windows seen at once: 1.
 
 ## Stand-ins and limits of this run
 

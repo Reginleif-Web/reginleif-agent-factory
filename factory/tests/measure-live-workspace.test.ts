@@ -2,7 +2,8 @@
 // remote, calc.js and calc.test.js, a first commit, and one worktree per run. No provider program is started here.
 import assert from "node:assert/strict";
 import { execFileSyncHidden as execFileSync } from "../process-hygiene/hidden-process.ts";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -65,6 +66,36 @@ describe("git workspace", () => {
 		assert.doesNotMatch(readFileSync(join(second.path, "calc.js"), "utf8"), /function add/u);
 		await first.dispose();
 		await second.dispose();
+	});
+
+	it("reports what the agent changed since the seed: a modified tracked file and a new file, nothing for an untouched worktree", async () => {
+		workspace = make();
+		const untouched = await workspace.prepare(run("I1"), 1);
+		assert.deepEqual(await untouched.changedFiles(), []);
+		const seeded = await workspace.prepare(run("R1"), 1);
+		assert.deepEqual(await seeded.changedFiles(), [], "the seed commit of a review run is not the agent's change");
+		writeFileSync(join(untouched.path, "calc.js"), "module.exports = { add: (a, b) => a + b };\n");
+		writeFileSync(join(untouched.path, "extra.js"), "\n");
+		assert.deepEqual(await untouched.changedFiles(), ["calc.js", "extra.js"]);
+		await untouched.dispose();
+		await seeded.dispose();
+	});
+
+	it("`node --test` runs in a worktree even when the work folder lies under a package whose type is module", async () => {
+		await writeFile(join(scratch.path, "package.json"), JSON.stringify({ type: "module" }));
+		workspace = createGitWorkspace({ baseDir: join(scratch.path, "work"), tempRoots: [] });
+		const seeded = await workspace.prepare(run("R1"), 1);
+		const base = await workspace.prepare(run("I1"), 1);
+		for (const prepared of [seeded, base]) {
+			// execFileSync throws on a nonzero exit, which is what a failing `node --test` gives. NODE_TEST_CONTEXT is removed: inside a test run a nested
+			// `node --test` would not run the tests at all and answer 0.
+			const env = { ...process.env };
+			delete env.NODE_TEST_CONTEXT;
+			const output = execFileSync("node", ["--test"], { cwd: prepared.path, encoding: "utf8", windowsHide: true, env });
+			assert.match(output, /(?:pass|# pass) 1\b/u);
+		}
+		await seeded.dispose();
+		await base.dispose();
 	});
 
 	it("close removes the whole folder", async () => {

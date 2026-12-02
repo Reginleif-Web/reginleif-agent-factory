@@ -50,17 +50,26 @@ export function createEngineerPort(deps: EngineerPortDeps): EngineerPort {
 		// Usage comes from the same place as for the other roles: the UsageReport of adapter.collectResult. The engineer activities do not
 		// hand it back, so the adapter of this run's wiring is watched; the report of the last collectResult is the run's usage.
 		let reported: UsageReport | null = null;
+		// The activity folds an adapter error into a bare reason code (`adapter_error`), losing its message; the watched adapter keeps the message
+		// of every failed call so a failed run says which call failed and why (a run that failed once on a live machine left only the code).
+		const adapterTrouble: string[] = [];
 		const watched = new Proxy(deps.wiring.adapter, {
 			get: (target, property) => {
 				const member = Reflect.get(target, property, target) as unknown;
-				if (property !== "collectResult" || typeof member !== "function") return typeof member === "function" ? member.bind(target) : member;
+				if (typeof member !== "function") return member;
 				return async (...args: unknown[]) => {
-					const collected = (await member.apply(target, args)) as CollectedRun;
-					reported = collected.usage;
-					return collected;
+					try {
+						const value = await member.apply(target, args);
+						if (property === "collectResult") reported = (value as CollectedRun).usage;
+						return value;
+					} catch (error) {
+						adapterTrouble.push(`${String(property)} threw ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`.slice(0, 500));
+						throw error;
+					}
 				};
 			},
 		});
+		const troubleText = (): string => (adapterTrouble.length === 0 ? "" : ` (${adapterTrouble.join("; ")})`);
 		const wiring: AskChiefEngineerWiring = { ...deps.wiring, adapter: watched, model };
 		const usageOf = (): UsageSummary | null => (reported === null ? null : summarizeUsage(reported));
 		const steps: EngineerStepTiming[] = [];
@@ -82,7 +91,7 @@ export function createEngineerPort(deps: EngineerPortDeps): EngineerPort {
 			steps.push({ kind: "collect", seconds, ok: answer.kind === "answered" });
 			return answer.kind === "answered"
 				? { steps, outcome: "answered", usage: usageOf() }
-				: { steps, outcome: null, usage: usageOf(), failure: `the engineer gave no answer: ${answer.why}` };
+				: { steps, outcome: null, usage: usageOf(), failure: `the engineer gave no answer: ${answer.why}${troubleText()}` };
 		}
 		return { steps, outcome: null, usage: usageOf(), failure: `the engineer run did not end within ${deps.wiring.maxSeconds} s plus ${OVERRUN_GRACE_SECONDS} s` };
 	};

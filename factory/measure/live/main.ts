@@ -5,9 +5,12 @@ import { runCli } from "./cli.ts";
 import { systemLiveClock } from "./clock.ts";
 import { composeLive } from "./compose.ts";
 
-process.exitCode = await runCli(process.argv.slice(2), {
+const code = await runCli(process.argv.slice(2), {
 	env: process.env,
 	clock: systemLiveClock,
 	print: (line) => console.log(line),
 	compose: (options) => composeLive({ ...options, env: process.env }),
 });
+// A failed or abandoned run leaves its database connections and worktree open on purpose (the lead looks at them); the process must still end, or a
+// watcher waiting for its exit waits forever (the C3 run of 2 Dec left the driver alive after it had printed its result).
+process.exit(code);

@@ -2,11 +2,11 @@
 // what is left out (failed steps, runs that did not finish), and what the report section says. Pure functions over RunResult records and a
 // temporary folder; no process and no provider program is started.
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { liveLoadLines, liveSamples, liveSection, readLiveResults } from "../measure/live/merge.ts";
+import { liveDirsOf, liveLoadLines, liveSamples, liveSection, readLiveResults, readLiveResultsOf } from "../measure/live/merge.ts";
 import type { ActivityFamily, RunResult, StepKind, StepTiming, UsageSummary } from "../measure/live/types.ts";
 import { computeValues, type MeasuredInputs } from "../measure/rules.ts";
 import type { OwnedDir } from "../deploy/owned.ts";
@@ -84,12 +84,32 @@ describe("live merge: reading and section", () => {
 		assert.deepEqual(readLiveResults(join(dir, "nothing")), []);
 	});
 
+	it("merges several folders: a later folder wins, a #selection takes only those runs, a failed rerun never brings back the replaced run", async () => {
+		const second = join(dir, "second");
+		for (const [folder, ids] of [[dir, ["I1", "R1", "C1"]], [second, ["I1"]]] as const) {
+			await mkdir(join(folder, "runs"), { recursive: true });
+			for (const id of ids) await writeFile(join(folder, "runs", `${id}.json`), JSON.stringify(agentRun(id, "implement", [], { wallSeconds: folder === dir ? 1 : 2, status: folder === second && id === "I1" ? "failed" : "finished" })));
+		}
+		const both = readLiveResultsOf(`${dir},${second}`);
+		assert.deepEqual(both.map((run) => [run.runId, run.wallSeconds]), [["I1", 2], ["R1", 1], ["C1", 1]]);
+		const selected = readLiveResultsOf(`${dir}#R1,${second}`);
+		assert.deepEqual(selected.map((run) => run.runId), ["I1", "R1"], "only R1 is taken from the first folder");
+		assert.equal(selected[0]?.status, "failed", "the old I1 is not brought back by the failed rerun");
+		assert.deepEqual(readLiveResultsOf(`${dir}#R1+C1`).map((run) => run.runId), ["R1", "C1"]);
+		assert.throws(() => readLiveResultsOf(`${dir}#R9`), /unknown or missing run ids/u);
+		assert.throws(() => readLiveResultsOf(`${dir}#`), /unknown or missing run ids/u);
+		assert.deepEqual(liveDirsOf(`${dir}#R1,${second}`), [resolve(dir), resolve(second)]);
+	});
+
 	it("states the load of the live runs from the watcher's files, and says plainly when there is none", async () => {
 		assert.deepEqual(liveLoadLines(dir), ["Load during the live runs: not recorded.", ""]);
 		const background = { cores: 16, meanCpuPercent: 30.5, peakCpuPercent: 55, busyProcesses: ["qemu-system-x86_64.exe 12%"], programs: ["qemu-system-x86_64.exe"] };
 		await writeFile(join(dir, "preflight.jsonl"), `${JSON.stringify({ at: "2026-12-02T10:00:00.000Z", ok: true, reasons: [], background })}\n`);
 		await writeFile(join(dir, "load.jsonl"), [{ cpuPercent: 20, windows: 1 }, { cpuPercent: 60, windows: 3 }].map((record) => JSON.stringify(record)).join("\n"));
+		const refused = { ...background, meanCpuPercent: 99.9 };
+		await appendFile(join(dir, "preflight.jsonl"), `${JSON.stringify({ at: "2026-12-02T10:01:00.000Z", ok: false, reasons: ["another test run is in progress"], background: refused })}\n`);
 		const text = liveLoadLines(dir).join("\n");
+		assert.doesNotMatch(text, /99\.9/u, "a refused pre-flight started no run");
 		assert.match(text, /16 logical CPUs, CPU mean 30\.5%, peak 55%.*qemu-system-x86_64\.exe/u);
 		assert.match(text, /2 readings, mean 40\.0%, highest 60%; most console windows seen at once: 3/u);
 	});

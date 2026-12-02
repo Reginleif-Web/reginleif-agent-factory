@@ -100,12 +100,23 @@ async function linuxCreationTime(pid: number): Promise<CreationTime> {
   }
 }
 
-async function windowsCreationTime(pid: number): Promise<CreationTime> {
-  // Exit codes are explicit: Get-Process on an absent pid leaves `$?` false, which would make powershell exit 1 and
-  // read as unreadable. 0 with no output = no such process; 2 = the process exists but its start time cannot be read.
-  const script = `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if (-not $p) { exit 0 }; try { $p.StartTime.ToUniversalTime().ToString('o') } catch { exit 2 }; exit 0`;
+type Runner = typeof run;
+
+/** Exit code of the script below for "the process exists but its start time cannot be read". */
+const START_TIME_UNREADABLE = 2;
+
+/**
+ * One question to the process table. Exit codes are explicit: Get-Process on an absent pid leaves `$?` false, which would make powershell exit 1 and
+ * read as unreadable. 0 with no output = no such process; 2 = the process exists but its start time cannot be read.
+ * A process that ends between Get-Process finding it and StartTime reading it answers 2 as well (the runner of a live run ends this way, a few
+ * milliseconds after it writes its exit file: the engineer run C3 of 2 Dec was read as `Unclear` exactly then). That is not "cannot be read": the
+ * next question finds the pid free. So an answer of 2 is asked once more; only two answers of 2 in a row are unreadable.
+ */
+export async function windowsCreationTime(pid: number, runner: Runner = run): Promise<CreationTime> {
+  const script = `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if (-not $p) { exit 0 }; try { $p.StartTime.ToUniversalTime().ToString('o') } catch { exit ${START_TIME_UNREADABLE} }; exit 0`;
   try {
-    const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]);
+    let out = await runner('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]);
+    if (out.code === START_TIME_UNREADABLE) out = await runner('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]);
     if (out.code !== 0) return { kind: 'unreadable', error: out.stderr.trim() || `powershell exit ${out.code}` };
     const text = out.stdout.trim();
     return text === '' ? { kind: 'gone' } : { kind: 'ok', createdAt: text };

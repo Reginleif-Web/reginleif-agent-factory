@@ -83,6 +83,8 @@ export interface RunResult {
 	readonly stopMissed: boolean;
 	/** Where the run's worktree is; kept after a watchdog so the lead can look at it. */
 	readonly workspacePath: string | null;
+	/** What the agent changed in its worktree, read just before the worktree was removed (paths, tracked changes against the seed and untracked files); null when it could not be read or the run had no worktree. The proof that a run wrote its files. */
+	readonly changedFiles?: readonly string[] | null;
 	readonly error: string | null;
 	/** Set on a watchdog result: the name of the call that was abandoned. */
 	readonly watchdogCall: string | null;
@@ -91,6 +93,8 @@ export interface RunResult {
 /** A prepared disposable git worktree of one run. */
 export interface PreparedWorkspace {
 	readonly path: string;
+	/** The paths the run changed since the worktree was prepared (modified, added or untracked). */
+	changedFiles(): Promise<readonly string[]>;
 	dispose(): Promise<void>;
 }
 

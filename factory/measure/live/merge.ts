@@ -7,7 +7,7 @@
 //   chiefEngineerRunS    wall time of a whole engineer run (the 5 x max of it is `chiefEngineer.maxSeconds`)
 // For an engineer run each step is one bounded call of the real activity (engineer-port.ts), so each is one sample of that activity.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { MeasuredInputs } from "../rules.ts";
 import { SPREAD_LIMIT } from "../report.ts";
@@ -39,6 +39,38 @@ export function readLiveResults(outDir: string): RunResult[] {
 		.map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as RunResult)
 		.sort((a, b) => rank(a.runId) - rank(b.runId) || a.runId.localeCompare(b.runId));
 }
+
+/**
+ * The runs of several live folders as one set, for a rerun that replaces only the invalid runs of an earlier package. `spec` is a comma-separated list
+ * of folders; a folder may end in `#R1+R2` to take only those runs from it (an earlier folder's runs that were rerun are left out that way, so a failed
+ * rerun can never bring back the invalid one). A later folder wins over an earlier one for the same run id. A name after `#` that is no known run id is refused.
+ */
+export function readLiveResultsOf(spec: string): RunResult[] {
+	const byId = new Map<string, RunResult>();
+	for (const { dir, only } of parseLiveSpec(spec)) {
+		for (const run of readLiveResults(dir)) {
+			if (only === null || only.includes(run.runId)) byId.set(run.runId, run);
+		}
+	}
+	const rank = (id: string): number => {
+		const at = RUN_IDS.indexOf(id);
+		return at === -1 ? RUN_IDS.length : at;
+	};
+	return [...byId.values()].sort((a, b) => rank(a.runId) - rank(b.runId) || a.runId.localeCompare(b.runId));
+}
+
+/** The folders (made absolute) and run selections a `--live` value names; refuses an empty selection or one with an unknown run id. */
+export function parseLiveSpec(spec: string): { dir: string; only: string[] | null }[] {
+	return spec.split(",").map((item) => item.trim()).filter((item) => item !== "").map((part) => {
+		const at = part.indexOf("#");
+		const only = at === -1 ? null : part.slice(at + 1).split("+").map((id) => id.trim()).filter((id) => id !== "");
+		if (only !== null && (only.length === 0 || only.some((id) => !RUN_IDS.includes(id)))) throw new Error(`live folder "${part}": unknown or missing run ids (known: ${RUN_IDS.join(", ")})`);
+		return { dir: resolve(at === -1 ? part : part.slice(0, at)), only };
+	});
+}
+
+/** The folders a `--live` value names, without the run selections. */
+export const liveDirsOf = (spec: string): string[] => parseLiveSpec(spec).map((part) => part.dir);
 
 /** The samples with the run each came from. */
 function sampleEntries(results: readonly RunResult[]): Map<SampleName, Entry[]> {
@@ -88,7 +120,8 @@ export function liveLoadLines(outDir: string): string[] {
 		const file = join(outDir, name);
 		return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as T) : [];
 	};
-	const starts = read<{ at: string; background: { cores: number; meanCpuPercent: number; peakCpuPercent: number; busyProcesses: readonly string[]; programs: readonly string[] } }>("preflight.jsonl");
+	// A pre-flight that refused to start (`ok` false: another test run was in progress) started no run, so it is no load a run ran under.
+	const starts = read<{ at: string; ok?: boolean; background: { cores: number; meanCpuPercent: number; peakCpuPercent: number; busyProcesses: readonly string[]; programs: readonly string[] } }>("preflight.jsonl").filter((start) => start.ok !== false);
 	const loads = read<LiveLoadRecord>("load.jsonl");
 	if (starts.length === 0 && loads.length === 0) return ["Load during the live runs: not recorded.", ""];
 	const lines: string[] = [];

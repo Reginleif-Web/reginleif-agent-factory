@@ -46,11 +46,11 @@ export function exitCodeOf(summary: LiveSummary): number {
 }
 
 /** The statement of what the runs cost, printed before anything starts. Estimated, not measured (measurement plan section 4, cost class). */
-export function costStatement(runs: readonly RunSpec[], budgetLeft: number): string[] {
+export function costStatement(runs: readonly RunSpec[], budgetLeft: number, budgetLimit: number = BUDGET_LIMIT): string[] {
 	return [
 		`Cost: ${runs.length} short live runs on the cheapest model (haiku for the agent roles), about a few hundred thousand tokens in total (estimated, not measured).`,
 		"They run on the owner's subscription, no API key is spent; the chief engineer runs cost more only if a larger model is named.",
-		`Budget: ${budgetLeft} of ${BUDGET_LIMIT} starts left in this package.`,
+		`Budget: ${budgetLeft} of ${budgetLimit} starts left in this package.`,
 	];
 }
 
@@ -104,7 +104,7 @@ export async function runCli(argv: readonly string[], ports: CliPorts): Promise<
 	try {
 		const budget = openBudget(budgetFile);
 		const todo = runs.filter((run) => !existsSync(resultPathOf(out, run.id)));
-		for (const line of costStatement(todo, budget.left())) ports.print(line);
+		for (const line of costStatement(todo, budget.left(), budget.limit())) ports.print(line);
 		const interrupted = interruptedRuns(out, budget, runs);
 		if (interrupted.length > 0) ports.print(`interrupted runs (spent, no saved result): ${interrupted.join(", ")}`);
 	} catch (error) {
@@ -134,7 +134,7 @@ export async function runCli(argv: readonly string[], ports: CliPorts): Promise<
 			retryInterrupted: values["retry-interrupted"] === true,
 		});
 		const code = exitCodeOf(summary);
-		ports.print(`ran ${summary.results.length}, skipped ${summary.skipped.length}, stopped by ${summary.stoppedBy ?? "nothing"}, budget spent ${summary.budgetSpent} of ${BUDGET_LIMIT}; exit ${code}`);
+		ports.print(`ran ${summary.results.length}, skipped ${summary.skipped.length}, stopped by ${summary.stoppedBy ?? "nothing"}, budget spent ${summary.budgetSpent} of ${openBudget(budgetFile).limit()}; exit ${code}`);
 		// A clean finish removes the private repository; after a watchdog or a failure it stays for the lead to look at.
 		if (code === EXIT_OK) await composed.close();
 		return code;
