@@ -19,6 +19,7 @@ import { createGitHubPullRequests, type PullRequests } from "./pull-requests.ts"
 import type { RecoveryPorts } from "./recovery.ts";
 import { claudeSettingsFor, launcherFor } from "./claude-wiring.ts";
 import { createProcessKiller, openExecutionStore } from "./runner-wiring.ts";
+import { assertNotUnderSystemTemp } from "./git/system-temp.ts";
 import { layoutOf, type FactoryLayout, type WorkerSettings } from "./settings.ts";
 import { createLedger, createResultStore, type ResultStore } from "./state.ts";
 
@@ -44,6 +45,8 @@ export interface MachinePorts {
 	/** Waits between the polls that verify a kill; tests pass an immediate one. */
 	readonly wait?: (ms: number) => Promise<void>;
 	readonly processEnv?: Readonly<Record<string, string | undefined>>;
+	/** System temp roots the work root and every worktree must stay out of; production: `systemTempRoots()`. A test whose folders are under os.tmpdir() and runs no agent passes `[]`. */
+	readonly tempRoots?: readonly string[];
 }
 
 export interface Machine {
@@ -70,6 +73,8 @@ const errorText =(error: unknown): string => (error instanceof Error ? error.mes
 
 export function createMachine(options: { readonly settings: WorkerSettings; readonly factoryRoot: string; readonly releaseDir: string; readonly version: string }, ports: MachinePorts): Machine {
 	const { settings } = options;
+	// The work root of the agents' worktrees (system-temp.ts): refused at start, before anything is built on it.
+	assertNotUnderSystemTemp(settings.worktreesRoot, "the worktrees root (worktreesRoot of worker.json)", ports.tempRoots);
 	const layout = layoutOf(options.factoryRoot);
 	const table = ports.table ?? systemProcessTable;
 	const control = ports.control ?? systemProcessControl;
@@ -131,7 +136,7 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 	const results = ports.results ?? createResultStore(layout.results);
 	const recovery: RecoveryPorts = { open, launcher, table, control, adapters };
 	const gate = createGitGate({ ledger, recovery, wait: ports.wait });
-	const ops = ports.gitOps ?? createGitOps({ repositories: settings.repositories, worktreesRoot: settings.worktreesRoot, sealRoot: layout.seal, credentials: ports.credentials });
+	const ops = ports.gitOps ?? createGitOps({ repositories: settings.repositories, worktreesRoot: settings.worktreesRoot, sealRoot: layout.seal, credentials: ports.credentials, tempRoots: ports.tempRoots });
 	const git = createGatedGit(ops, gate, ledger);
 	const pullRequests = ports.pullRequests ?? createGitHubPullRequests({ ghPath: settings.ghPath, repositories: settings.repositories, credentials: ports.credentials, configDir: layout.gh });
 

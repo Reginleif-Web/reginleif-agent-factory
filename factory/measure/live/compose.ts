@@ -18,6 +18,7 @@ import { systemLiveClock } from "./clock.ts";
 import { composeEngineer, type ComposedEngineer } from "./engineer-compose.ts";
 import { notWiredYet } from "./engineer-port.ts";
 import type { EngineerPort, StopInjector, WorkspacePort } from "./types.ts";
+import { assertNotUnderSystemTemp } from "../../worker/git/system-temp.ts";
 import { createGitWorkspace } from "./workspace.ts";
 
 export interface ComposedLive {
@@ -31,6 +32,8 @@ export interface ComposedLive {
 
 export interface ComposeOptions {
 	readonly factoryRoot: string;
+	/** Where the private repository and the agents' worktrees go (`liveWorkDirOf(--out)`); never under a system temp root. */
+	readonly workDir: string;
 	/** Models the runs will use; each must be in `claude.allowedModels` of worker.json. */
 	readonly models: readonly string[];
 	/** The engineer's model (`--engineer-model`); present when engineer runs are selected. */
@@ -43,6 +46,8 @@ export interface ComposeOptions {
 const RELEASE_DIR = fileURLToPath(new URL("../../..", import.meta.url));
 
 export async function composeLive(options: ComposeOptions): Promise<ComposedLive> {
+	// Refused before anything is built or spent: an agent could write nothing in a worktree under a system temp root.
+	assertNotUnderSystemTemp(options.workDir, "the live work folder (under --out)");
 	const layout = layoutOf(options.factoryRoot);
 	const worker = parseWorkerSettings(JSON.parse(readFileSync(layout.settings, "utf8")));
 	const claude = claudeSettingsFor(worker, layout, RELEASE_DIR);
@@ -66,7 +71,7 @@ export async function composeLive(options: ComposeOptions): Promise<ComposedLive
 		serverTime: async () => new Date(),
 		freeDiskBytes,
 	});
-	const workspace = createGitWorkspace();
+	const workspace = createGitWorkspace({ baseDir: options.workDir });
 	return {
 		adapter,
 		engineer: engineer?.port ?? notWiredYet,

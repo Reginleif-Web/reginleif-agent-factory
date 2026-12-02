@@ -1,13 +1,13 @@
-// The real workspace port: a private git repository under os.tmpdir() with a bare remote beside it (nothing real is a target),
+// The real workspace port: a private git repository under the run's own work folder (liveWorkDirOf, never os.tmpdir()) with a bare remote beside it (nothing real is a target),
 // holding calc.js, calc.test.js and a first commit. Each run gets its own disposable worktree on its own branch; a review or settle
 // run gets one that already has the finished `add` change as a second commit, so there is a diff to review. Uses the git command
 // line only (no provider program), with fixed author settings so the user's git configuration never decides anything.
 import { execFileHidden as execFile } from "../../process-hygiene/hidden-process.ts";
 import { mkdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { OwnedDir } from "../../deploy/owned.ts";
+import { assertNotUnderSystemTemp } from "../../worker/git/system-temp.ts";
 import type { PreparedWorkspace, RunSpec, WorkspacePort } from "./types.ts";
 
 const CALC_BASE = `"use strict";\n\nmodule.exports = {};\n`;
@@ -27,6 +27,9 @@ function git(cwd: string, args: readonly string[]): Promise<string> {
 	});
 }
 
+/** The default layout of the harness: the workspaces live in `<out>/work`, beside the results, outside every system temp root. */
+export const liveWorkDirOf = (outDir: string): string => join(outDir, "work");
+
 export interface GitWorkspace extends WorkspacePort {
 	/** The folder holding the repository, its remote and the worktrees; null before the first run. */
 	root(): string | null;
@@ -45,13 +48,16 @@ async function removeOwned(dir: OwnedDir): Promise<void> {
 
 // Every folder here is created as an OwnedDir (deploy/owned.ts, identity recorded at creation) and goes away only through it:
 // the worktrees of finished runs are subfolders of the one private root, and close removes the whole root, so no git command
-// has to take a worktree away. `baseDir` is the parent folder of the private root (default: os.tmpdir()).
-export function createGitWorkspace(options: { readonly baseDir?: string } = {}): GitWorkspace {
+// has to take a worktree away. `baseDir` is the parent folder of the private root: always given, never os.tmpdir(): the agent's
+// worktrees are under it, and the owner's global hooks refuse every write under a system temp root (worker/git/system-temp.ts).
+// `tempRoots` is for a test that runs no agent; production leaves it out.
+export function createGitWorkspace(options: { readonly baseDir: string; readonly tempRoots?: readonly string[] }): GitWorkspace {
 	let rootDir: OwnedDir | null = null;
 	let ready: Promise<{ root: OwnedDir; repo: string; worktrees: OwnedDir }> | null = null;
 
 	const init = async (): Promise<{ root: OwnedDir; repo: string; worktrees: OwnedDir }> => {
-		const parent = options.baseDir ?? tmpdir();
+		const parent = options.baseDir;
+		assertNotUnderSystemTemp(parent, "the live workspace folder", options.tempRoots);
 		await mkdir(parent, { recursive: true });
 		const root = await OwnedDir.make(parent, "measure-live-");
 		rootDir = root;

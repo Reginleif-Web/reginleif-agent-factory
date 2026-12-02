@@ -1,6 +1,7 @@
 // The command line of the live driver on fake ports: refusals, the cost statement before anything starts, exit codes.
 // `compose` is a fake: the real composition (compose.ts) is never imported by a test.
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { openBudget } from "../measure/live/budget.ts";
@@ -11,7 +12,7 @@ import { makeHarness, type Harness } from "./measure-live-helpers.ts";
 describe("live driver command line", () => {
 	let h: Harness;
 	let printed: string[];
-	let composed: { factoryRoot: string; models: readonly string[]; engineerModel?: string }[];
+	let composed: { factoryRoot: string; workDir: string; models: readonly string[]; engineerModel?: string }[];
 	let closed: number;
 	beforeEach(async () => {
 		h = await makeHarness();
@@ -59,7 +60,7 @@ describe("live driver command line", () => {
 		assert.equal(code, EXIT_OK);
 		assert.match(printed[0] as string, /^Cost: 12 short live runs on the cheapest model/u);
 		assert.ok(printed.some((line) => line === "Budget: 12 of 12 starts left in this package."));
-		assert.deepEqual(composed, [{ factoryRoot: h.dir, models: ["haiku-test", "engineer-test"], engineerModel: "engineer-test" }]);
+		assert.deepEqual(composed, [{ factoryRoot: h.dir, workDir: join(h.outDir, "work"), models: ["haiku-test", "engineer-test"], engineerModel: "engineer-test" }]);
 		assert.equal(openBudget(budgetPathOf(h.outDir)).spent(), 12);
 		assert.equal(closed, 1);
 	});
