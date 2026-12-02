@@ -2,14 +2,15 @@
 // what is left out (failed steps, runs that did not finish), and what the report section says. Pure functions over RunResult records and a
 // temporary folder; no process and no provider program is started.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { liveLoadLines, liveSamples, liveSection, readLiveResults } from "../measure/live/merge.ts";
 import type { ActivityFamily, RunResult, StepKind, StepTiming, UsageSummary } from "../measure/live/types.ts";
 import { computeValues, type MeasuredInputs } from "../measure/rules.ts";
+import type { OwnedDir } from "../deploy/owned.ts";
+import { disposeScratch, makeScratch } from "./scratch.ts";
 
 const step = (runId: string, kind: StepKind, family: ActivityFamily | null, seconds: number, ok = true): StepTiming => ({ runId, kind, family, seconds, ok, at: "2026-12-02T10:00:00.000Z" });
 const usage = (tokensIn: number, tokensOut: number): UsageSummary => ({ provider: "claude", model: "haiku", source: "reported", wallSeconds: 10, tokensIn, tokensOut });
@@ -63,12 +64,14 @@ describe("live merge: samples", () => {
 });
 
 describe("live merge: reading and section", () => {
+	let scratch: OwnedDir;
 	let dir: string;
 	beforeEach(async () => {
-		dir = await mkdtemp(join(tmpdir(), "live-merge-"));
+		scratch = await makeScratch("live-merge-");
+		dir = scratch.path;
 	});
 	afterEach(async () => {
-		await rm(dir, { recursive: true, force: true });
+		await disposeScratch(scratch);
 	});
 
 	it("reads runs/<id>.json in the order of the run ids, ignoring other files and the folder of old attempts", async () => {

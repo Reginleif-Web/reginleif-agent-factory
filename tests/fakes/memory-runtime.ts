@@ -329,7 +329,15 @@ export const createMemoryRuntime = (platform: RuntimePorts["platform"] = "linux"
 		fs,
 		assetFs,
 		process: {
-			spawnDetached: async (_command, _graceMs, _stderrLimit, _stderrPath, _options) => ok({ exited: false, exitCode: null, stderr: "", pid: 100 }),
+			// A runner started by `exec start` confirms itself by writing its identity.json first; the fake stands in for that (a test of an
+			// unconfirmed start overrides spawnDetached).
+			spawnDetached: async (command, _graceMs, _stderrLimit, _stderrPath, _options) => {
+				const at = command.indexOf("exec-runner");
+				const id = at >= 0 ? command[at + 1] : undefined;
+				const runDir = id === undefined ? undefined : [...fs.directories].find((path) => path.endsWith(`/exec/${id}`));
+				if (runDir !== undefined) fs.seed(`${runDir}/identity.json`, JSON.stringify({ pid: 100, pidCreated: "born" }));
+				return ok({ exited: false, exitCode: null, stderr: "", pid: 100 });
+			},
 			runStreaming: async () => streamed(0),
 			runMembers: async () => ok(0),
 			killRunMembers: async () => ok(undefined),

@@ -320,6 +320,8 @@ export const ru: Messages = {
 		updateStateInvalidJson: (): string => "запись состояния обновления не является корректным JSON",
 		updateStateInvalidShape: (): string => "запись состояния обновления имеет неверную структуру",
 		missingProcessId: (): string => "Нет идентификатора процесса",
+		runnerNotConfirmed: (seconds: number): string => `Исполнитель не подтвердил запуск за ${seconds} с и был закрыт`,
+		runnerEndedBeforeConfirm: (detail: string): string => `Исполнитель завершился, не подтвердив запуск${detail === "" ? "" : `: ${detail}`}`,
 		processIdentityUnavailable: (): string => "Не удалось определить идентичность процесса",
 		processStillRunningAfterKill: (): string => "процесс запуска всё ещё работает после завершения",
 		duplicateAssetTarget: (path: string): string => `Повторяющаяся цель ассета: ${path}`,

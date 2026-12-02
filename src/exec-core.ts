@@ -27,6 +27,16 @@ export const EXEC_LOG_CHUNK_BYTES = 64 * 1024;
 export const EXEC_WAIT_POLL_MS = 250;
 // Keep startup diagnostics bounded to the same 64 KiB diagnostic budget independently of log paging.
 const EXEC_RUNNER_STDERR_LIMIT = 64 * 1024;
+// A start is reported only after the runner has written its identity.json (its first act, before any shell is launched). This is how
+// long the start waits for it, counted in poll sleeps of the injected clock. A compiled raf or a Bun start on a loaded Windows machine
+// takes a few seconds; 20 s is a generous estimate, not a measurement. Past it the runner is closed and the start fails.
+export const EXEC_START_CONFIRM_MS = 20_000;
+export const EXEC_START_POLL_MS = 250;
+// Whether the runner process still lives is looked at every this-many polls (one process-table query each), not every poll.
+const EXEC_START_LIVENESS_EVERY = 4;
+const MS_PER_SECOND = 1000;
+// The diagnosis taken from a runner's stderr is cut to this many characters.
+const EXEC_DETAIL_LIMIT = 300;
 // How often the runner checks whether a run still holds a process after its command has exited. The wait for the last
 // process is not busy: this bounds the delay of the recorded end (at most this long after the last process is gone)
 // against the cost of a check (one `ps` start per check on POSIX); one second is far below the heartbeat interval.
@@ -115,6 +125,53 @@ const load = async (r: RuntimePorts, id: string): Promise<ApiResult<RecordData>>
 const readIdentity = async (r: RuntimePorts, id: string): Promise<ApiResult<unknown>> => {
 	try { return apiOk(JSON.parse(await r.fs.readText(file(r, id, "identity.json")))); }
 	catch (error) { return missing(error) ? apiOk(undefined) : io(r, error); }
+};
+
+// Whether the process the start spawned still exists under the creation time recorded right after the spawn.
+const sameProcess = async (r: RuntimePorts, pid: number, born: string): Promise<boolean> => {
+	const created = await r.process.createdAt([pid]);
+	return created.ok && created.value[pid] === born;
+};
+
+const runnerDetail = async (r: RuntimePorts, id: string): Promise<string> => {
+	try {
+		const ended: unknown = JSON.parse(await r.fs.readText(file(r, id, "exit.json")));
+		if (object(ended) && typeof ended.reason === "string") return ended.reason;
+	} catch { /* No readable end: the stderr below is what is left. */ }
+	try { return (await r.fs.readText(file(r, id, "runner-stderr"))).trim().slice(0, EXEC_DETAIL_LIMIT); } catch { return ""; }
+};
+
+// Waits for the runner's own confirmation: identity.json. Null when it came; otherwise why the start failed (the runner wrote an
+// end, its process vanished, or the bound passed). The identity is read first on every poll, so a runner that confirmed and then
+// ended at once still counts as started.
+const awaitRunner = async (r: RuntimePorts, id: string, pid: number, born: string | null): Promise<string | null> => {
+	const f = messagesFor(r.language).failure;
+	for (let waited = 0; waited <= EXEC_START_CONFIRM_MS; waited += EXEC_START_POLL_MS) {
+		const identity = await readIdentity(r, id);
+		if (identity.ok && validIdentity(identity.value)) return null;
+		if (await r.fs.stat(file(r, id, "exit.json")) !== null) return f.runnerEndedBeforeConfirm(await runnerDetail(r, id));
+		if (born !== null && waited > 0 && (waited / EXEC_START_POLL_MS) % EXEC_START_LIVENESS_EVERY === 0 && !(await sameProcess(r, pid, born))) return f.runnerEndedBeforeConfirm(await runnerDetail(r, id));
+		await r.clock.sleep(EXEC_START_POLL_MS);
+	}
+	return f.runnerNotConfirmed(EXEC_START_CONFIRM_MS / MS_PER_SECOND);
+};
+
+// A start that was not confirmed: the runner is closed by pid (only while the process still has the creation time recorded at the
+// spawn, so a reused pid is never touched), the run gets a lost end, and the start fails.
+const abandonStart = async (r: RuntimePorts, id: string, pid: number, born: string | null, reason: string): Promise<ApiResult<JsonValue>> => {
+	const m = messagesFor(r.language);
+	let stuck = false;
+	if (born !== null && await sameProcess(r, pid, born)) {
+		const killed = r.platform === "windows" ? await r.process.killTree(pid, true) : await r.process.killGroup(pid);
+		let gone = false;
+		for (let waited = 0; killed.ok && !gone && waited <= EXEC_STOP_GRACE_MS; waited += EXEC_START_POLL_MS) {
+			gone = !(await sameProcess(r, pid, born));
+			if (!gone) await r.clock.sleep(EXEC_START_POLL_MS);
+		}
+		stuck = !gone;
+	}
+	try { await recordLost(r, id, "start-failed"); } catch { /* The stale heartbeat ends the run as lost. */ }
+	return apiFail(EXEC_LAUNCH, m.exec.launch(stuck ? `${reason}; ${m.failure.processStillRunningAfterKill()}` : reason));
 };
 
 // The runner is alive only while a process with its pid and creation time exists. `absent` means no process holds the pid at all.
@@ -239,6 +296,10 @@ const start = async (r: RuntimePorts, target: StartTarget): Promise<ApiResult<Js
 		const spawned = await r.process.spawnDetached(rigCommand(r, r.resolvePath(state.value.paths.repo, "src", "cli.ts"), ["exec-runner", id]), 0, EXEC_RUNNER_STDERR_LIMIT, file(r, id, "runner-stderr"), { windowsHide: true });
 		if (!spawned.ok || spawned.value.pid === undefined) { const reason = spawned.ok ? messagesFor(r.language).failure.missingProcessId() : spawned.error; await r.fs.writeExclusive(file(r, id, "exit.json"), JSON.stringify({ kind: "lost", code: null, at: r.clock.nowText(), reason: "start-failed" })); return apiFail(EXEC_LAUNCH, m.launch(reason)); }
 		const pid = spawned.value.pid;
+		const bornAt = await r.process.createdAt([pid]);
+		const born = bornAt.ok ? bornAt.value[pid] ?? null : null;
+		const unconfirmed = await awaitRunner(r, id, pid, born);
+		if (unconfirmed !== null) return await abandonStart(r, id, pid, born, unconfirmed);
 		const started: JsonValue = record.shell === "raf" ? { id, shell: "raf", pid, startedAt: record.startedAt } : { id, shell: record.shell, cwd: resolved, pid, startedAt: record.startedAt };
 		return apiOk(started);
 	} catch (error) { return io(r, error); }
