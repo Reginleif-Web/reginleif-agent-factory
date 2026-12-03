@@ -28,29 +28,40 @@ lock at boot is wrong; `raf station setup-autologon` runs `raf station install` 
 
 `decideLock` (`src/station-lock.ts`) is one pure rule, evaluated in this order:
 
-1. A decision was already made for this boot: no lock (`boot-already-handled`).
+1. A decision was already made for this boot (the marker holds this boot's id): no lock (`boot-already-handled`). Never taken
+   when the boot id could not be read.
 2. Autologon is off in the registry: no lock (`autologon-off`). Nobody was signed in automatically.
 3. Autologon names another user than the one now signing in: no lock (`other-user`).
-4. Uptime is not below the window: no lock (`late-logon`).
+4. The boot id could not be read: lock (`boot-unknown`).
 5. Otherwise lock (`boot-logon`).
 
-An unreadable autologon state counts as on: a spare PIN costs less than an open desktop.
+An unreadable autologon state counts as on, and an unreadable boot id counts as a new boot: a spare PIN costs less than an open
+desktop. With an unreadable boot id nothing identifies the boot, so every logon locks until the log can be read again.
+
+The lock fails closed on the settings file too: the rule reads no setting, so a `station/config.json` that is refused (bad JSON, not
+an object, an unknown key such as the removed `lockBootWindowMinutes`, a value out of bounds or of the wrong type) does not stop
+it. The lock is decided as usual and the answer carries the refusal in `configError`. The restore, which does read the settings,
+keeps refusing on such a file: not launching is the safe side there.
 
 The signal. With autologon on, Windows shows no sign-in screen, so the first logon of a boot is the autologon and nobody can sign
-in before it. The marker `station/lock-state.json` (the boot's start, the decision) makes every later logon of the same boot,
-a manual sign-in after a sign-out included, a non-event whatever the uptime. Uptime alone was rejected: a sign-in inside the
-window but after the autologon would be locked again. The window is only the second line, for a first logon that comes long
-after the boot (autologon failed, someone signed in later). The boot is identified by `now - uptime`; two runs of one boot
-agree within `BOOT_TOLERANCE_MS` (15 s), a different boot starts a whole shutdown and start later. The tolerance is a judgment,
-and small on purpose: too wide merges two boots in a row and a logon escapes the lock, while a clock step beyond it only means a
-later logon inside the window is judged once more (one extra lock of a manual sign-in).
+in before it. The marker `station/lock-state.json` (the boot id, the decision) makes every later logon of the same boot, a manual
+sign-in after a sign-out included, a non-event whatever the time. There is no uptime window: the first logon of a boot is the
+autologon however long the boot's servicing took, so a window only wrongly left such a logon unlocked.
 
-Numbers (all judgments for a home PC, none measured, each a setting): the window is 60 minutes (`lockBootWindowMinutes`),
-generous because Windows can spend many minutes on boot-time servicing after an update before the autologon happens.
+The boot identity (`src/station-boot.ts`). Uptime cannot identify a boot: with Fast Startup (which stays on) "Shut down" followed
+by power-on resumes a hibernated kernel, the uptime keeps counting, yet the user session was logged off, Autologon signs in again
+and the logon task fires. The identity is the newest event 27 of `Microsoft-Windows-Kernel-Boot` in the System log, which Windows
+writes once per start of the kernel with the boot type: 0x0 cold start (a restart is one too), 0x1 start from the Fast Startup
+image, 0x2 resume from hibernation. Read on the owner's PC: 43 events with type 0x0 and 158 with 0x1 since the log began, one per
+boot; Kernel-General event 12 is written only for cold starts, so it is not enough. A sign-out followed by a sign-in writes none.
+The id is the record number and the event's time together (`72000@2026-12-03T02:53:58.9858191Z`: the record numbers start over
+when the log is cleared), the event's time is "when the kernel started". It is read with `wevtutil qe System` (the query names
+the provider and event 27, newest first, one event, XML) through the hidden process port; reading the System log needs no
+administrator rights (checked as a non-elevated user). A failed query, an empty answer or an answer that does not parse is
+"unknown". The marker compares the id as a string, so there is no tolerance to tune.
 
-Fast Startup is turned off by the setup (`HiberbootEnabled` = 0). Windows keeps counting uptime across a "Shut down" with Fast
-Startup, so a power-on after a shutdown would not look like a boot; a restart, an update reboot and a power cut are real boots
-either way. The setup records the old value and the undo puts it back.
+Fast Startup is the owner's setting: the setup neither reads, changes nor records it, and `HiberbootEnabled` appears nowhere in
+the station code.
 
 The lock call is `rundll32.exe user32.dll,LockWorkStation` through the hidden process port. The record is written after the
 lock, and a failed lock writes nothing, so the next logon of the boot tries again.
@@ -64,8 +75,10 @@ in this order (the first failing one is the reported reason):
 1. No process of it is running now (else `running`).
 2. It has at least one process file in `sessions/<id>/processes/`. The SessionEnd hook deletes its own process file, so a session
    with none was closed cleanly (else `clean-end`).
-3. A process of it was created before this boot, so it died with the reboot (else `not-before-boot`). A process with no creation
-   time proves nothing and does not count.
+3. A process of it was created before this boot, so it died with the reboot or the shutdown (else `not-before-boot`). "This boot"
+   is the time of the boot identity's event (the start of the kernel), not `now - uptime`: with Fast Startup the uptime goes
+   on across a shutdown, so by it the sessions would look newer than the boot and nothing would be restored. A process with no
+   creation time proves nothing and does not count.
 4. The owner did not end it through rig after its newest process started (else `owner-ended`). `raf session stop`, `cleanup` and
    `mode` kill the process, so its process file stays and looks like a reboot casualty; they write
    `sessions/<id>/owner-ended.json` (`src/session-owner-end.ts`, written at the two places that kill a session: `endSession` and the
@@ -82,8 +95,10 @@ How. Each session is launched with the same code as `raf session run <id>` (`run
 account lookup and mode from the transcript), one after another: `runSession` returns once the session registered (up to 90 s),
 then `restoreGapSeconds` pass before the next. Before the first launch, with the telegram feature on, the restore waits up to
 `hubWaitMinutes` for the hub's task to be running (the Telegram plugin needs a hub to register with) and launches anyway after that,
-reporting `hub: not-running`. A restore is once per boot: `station/restore-state.json` holds the boot, written before the first
-launch (a restore cut off by a second reboot belongs to the old boot); `--force` ignores it, `--dry-run` shows the selection and
+reporting `hub: not-running`. A restore is once per boot: `station/restore-state.json` holds the boot id, written before the first
+launch (a restore cut off by a second reboot belongs to the old boot); when the boot id cannot be read the restore refuses
+(`station-boot`) and launches nothing, because without it neither the casualties of the boot nor a repeat can be told;
+`--force` ignores it, `--dry-run` shows the selection and
 changes nothing. Each restored session gets one event, `session-restored`, in `~/.raf/events.jsonl`, which the hub forwards to the
 owner in Telegram like every Rig event; a failed launch gets `session-restore-failed` (warn) and the next session still starts.
 
@@ -96,7 +111,6 @@ owner in Telegram like every Rig event; a failed launch gets `session-restore-fa
 | `restoreMax` | 6 (0 turns the restore off) | Judgment: a handful of working sessions on one home PC, each a terminal and a Claude process; the cap stops a backlog from starting at once |
 | `restoreMaxAgeHours` | 48 | Judgment: a session idle over a weekend is still the owner's; older ones are old work |
 | `restoreGapSeconds` | 5 | Judgment: `runSession` already waits for each registration; the gap only spreads CPU and network load |
-| `lockBootWindowMinutes` | 60 | Judgment, see the lock |
 | `hubWaitMinutes` | 5 | Judgment: the hub's task starts at the same logon, seconds to a minute is normal |
 
 ## The one-time setup
@@ -107,8 +121,7 @@ Setup reads three registry values (`reg query ... /v name`, never the Winlogon k
 printed), and starts the script through **one** UAC prompt only if something needs doing. The script, elevated:
 
 1. sets `DevicePasswordLessBuildVersion` to 0 ("only allow Windows Hello sign-in" off) when it is on;
-2. sets `HiberbootEnabled` to 0 (Fast Startup off), see the lock;
-3. downloads Autologon from `https://download.sysinternals.com/files/AutoLogon.zip` into a fresh folder under Program Files (only
+2. downloads Autologon from `https://download.sysinternals.com/files/AutoLogon.zip` into a fresh folder under Program Files (only
    administrators can write there, so nothing can swap the program between the check and the start), checks that
    the Authenticode signature is valid and the signer is Microsoft Corporation, and starts the program **with no arguments**.
    The owner accepts the license and types the password into Autologon's own window. The password never reaches a command line,
@@ -123,7 +136,7 @@ first change records the old values once in `station/setup.json` (a retry never 
 
 Undo. Autologon 3.1 has no command-line switch to disable autologon (its usage line is `autologon <user> <domain> <password>`,
 checked in the binary; Disable exists only as a button). So `--undo` sets `AutoAdminLogon` to 0 (what the Disable button resets),
-removes a plain `DefaultPassword` value if some tool left one, puts the two values above back from the record, removes the two
+removes a plain `DefaultPassword` value if some tool left one, puts the Hello-only value back from the record, removes the two
 tasks, and opens Autologon so the owner presses Disable, which wipes the stored password. Until then Windows may still hold the
 encrypted password, though it is no longer used. The factory's task is not touched.
 
@@ -138,18 +151,22 @@ other file) and `raf station checklist ru` prints it. The steps, in English (`ra
 4. The Microsoft Autologon window opens. Accept the license, check that the user name is yours, type the password of your Windows
    account (not the PIN) and press Enable. The password goes only into that window; Windows stores it encrypted.
 5. Close the Autologon window. The command prints what it set: autologon must show as on.
-6. Restart the PC once to check: it must sign in by itself and lock the screen within seconds. Unlock it with your PIN. In a couple
+6. Restart the PC once to check, then shut it down and power it on once more (Fast Startup stays on, and that start must work
+   too): each time it must sign in by itself and lock the screen within seconds. Unlock it with your PIN. In a couple
    of minutes the Telegram hub, the factory and your Claude sessions come back by themselves.
 7. To undo everything: `raf station setup-autologon --undo` (the Autologon window opens again: press Disable).
 
 ## Tests
 
-With a fake registry, Scheduled Tasks, lock call, elevated step and clock (`tests/fakes/station-world.ts`): the lock decision
-table and a mutation check on it (ten broken copies of the rule, each must fail the table); boot autologon locks and a manual
-sign-in does not (`tests/station-lock.test.ts`); the selection rule, order, cap, gap, hub wait, once-per-boot, dry run and the
-owner's end marker (`tests/station-restore.test.ts`); the tasks' XML, the setup's idempotence, undo, retry and a canary password
-that must appear in no argument, file, answer or event (`tests/station-setup.test.ts`); the script's rules on its text and
-PowerShell's parser (`tests/station-script.test.ts`).
+With a fake registry, System event log, Scheduled Tasks, lock call, elevated step and clock (`tests/fakes/station-world.ts`; the
+fake log models what each kind of start does to the event and to the uptime): the lock decision table and a mutation check on it
+(nine broken copies of the rule, each must fail the table); a cold boot locks, a Fast Startup start locks, a restart locks, a
+manual sign-in after a sign-out does not, an unreadable log locks, each kind of refused settings file still locks, and a boot identity taken from the uptime alone fails the Fast
+Startup start (`tests/station-lock.test.ts`); the selection rule, order, cap, gap, hub wait, once-per-boot, dry run, the owner's
+end marker, the restore across a Fast Startup start and after a restart, and the refusal on an unreadable log
+(`tests/station-restore.test.ts`); the tasks' XML, the setup's idempotence, undo, retry, that Fast Startup is never touched,
+and a canary password that must appear in no argument, file, answer or event (`tests/station-setup.test.ts`); the script's rules
+on its text and PowerShell's parser (`tests/station-script.test.ts`).
 
 Not covered by a test, because it needs the real machine: a real reboot with autologon, the lock appearing before the shell, `wt.exe`
 opening in a locked session, `conhost --headless` under Task Scheduler at logon, and a SessionEnd hook that does or does not run when

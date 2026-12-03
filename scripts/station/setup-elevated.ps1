@@ -1,9 +1,9 @@
 # The one elevated step of `raf station setup-autologon` (docs/superpowers/specs/station-autostart-design.md, "The one-time setup").
 # `raf` starts it through a single UAC prompt; nothing else of the setup needs administrator rights.
 #
-# Setup: turns off "only allow Windows Hello sign-in" (DevicePasswordLessBuildVersion = 0), turns off Fast Startup (HiberbootEnabled = 0,
-#        so that a power-on after a shutdown is a real boot), then opens Microsoft's Sysinternals Autologon for the owner to type the password.
-# Undo:  sets AutoAdminLogon to 0, removes a plain DefaultPassword value if some tool left one, puts the two values above back as they were,
+# Setup: turns off "only allow Windows Hello sign-in" (DevicePasswordLessBuildVersion = 0), then opens Microsoft's Sysinternals Autologon
+#        for the owner to type the password. Fast Startup is left as it is (the lock and the restore identify the boot by the System log).
+# Undo:  sets AutoAdminLogon to 0, removes a plain DefaultPassword value if some tool left one, puts the Hello-only value back as it was,
 #        then opens Autologon so the owner can press Disable, which also removes the password Windows stored as an LSA secret.
 #
 # The password is typed into Autologon's own window and only there: this script never receives, reads, prints or passes it. Autologon is
@@ -16,17 +16,14 @@ param(
     [Parameter(Mandatory = $true)][ValidateSet('Setup', 'Undo')][string]$Mode,
     [Parameter(Mandatory = $true)][string]$UserName,
     [switch]$DisablePasswordless,
-    [switch]$DisableFastStartup,
     [switch]$RunAutologon,
     # Undo only: the value to put back ('' leaves the registry as it is).
-    [string]$RestorePasswordless = '',
-    [string]$RestoreFastStartup = ''
+    [string]$RestorePasswordless = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $Winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
 $PasswordlessKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device'
-$PowerKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
 $AutologonUrl = 'https://download.sysinternals.com/files/AutoLogon.zip'
 $ToolFolder = Join-Path $env:ProgramFiles 'raf-station\autologon'
 
@@ -73,7 +70,6 @@ function Test-AutologonOn {
 
 if ($Mode -eq 'Setup') {
     if ($DisablePasswordless) { Set-RegistryDword $PasswordlessKey 'DevicePasswordLessBuildVersion' 0 }
-    if ($DisableFastStartup) { Set-RegistryDword $PowerKey 'HiberbootEnabled' 0 }
     if ($RunAutologon) {
         $program = Get-AutologonProgram
         Start-Process -FilePath $program -Wait
@@ -91,7 +87,6 @@ try {
     exit 4
 }
 if ($RestorePasswordless -ne '') { Set-RegistryDword $PasswordlessKey 'DevicePasswordLessBuildVersion' ([int]$RestorePasswordless) }
-if ($RestoreFastStartup -ne '') { Set-RegistryDword $PowerKey 'HiberbootEnabled' ([int]$RestoreFastStartup) }
 if ($RunAutologon) {
     $program = Get-AutologonProgram
     Start-Process -FilePath $program -Wait

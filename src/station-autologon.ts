@@ -30,7 +30,6 @@ export type SetupSummary = {
 	// Whether the elevated step ran; false when everything was already as asked (a repeat changes nothing).
 	elevation: "done" | "not-needed";
 	helloOnlySignIn: { before: number | null; after: number | null };
-	fastStartup: { before: number | null; after: number | null };
 	autologon: { before: boolean | "unknown"; after: boolean | "unknown"; user: string | null };
 	tasks: StationTasksStatus;
 	notes: string[];
@@ -41,13 +40,12 @@ const psQuote = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 const argument = (value: string): string => psQuote(`"${value}"`);
 
 // The PowerShell text that runs the script elevated, waits for it, and ends with its exit code (9 when the prompt was declined or could not start).
-export const elevatedCommand = (script: string, user: string, mode: "Setup" | "Undo", flags: readonly string[], restore: { passwordless: number | null; fastStartup: number | null }): string => {
+export const elevatedCommand = (script: string, user: string, mode: "Setup" | "Undo", flags: readonly string[], restore: { passwordless: number | null }): string => {
 	const items = [
 		psQuote("-NoProfile"), psQuote("-ExecutionPolicy"), psQuote("Bypass"), psQuote("-File"), argument(script.replaceAll("/", "\\")),
 		psQuote("-Mode"), psQuote(mode), psQuote("-UserName"), argument(user),
 		...flags.map(psQuote),
 		...(restore.passwordless === null ? [] : [psQuote("-RestorePasswordless"), psQuote(String(restore.passwordless))]),
-		...(restore.fastStartup === null ? [] : [psQuote("-RestoreFastStartup"), psQuote(String(restore.fastStartup))]),
 	];
 	return [
 		"$ErrorActionPreference = 'Stop'; try { $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden",
@@ -81,29 +79,26 @@ export const setupAutologon = async (runtime: RuntimePorts, undo: boolean): Prom
 	const before = await readSignInSettings(runtime);
 	const record = await readStationState(runtime, SETUP_RECORD);
 	const recordedPasswordless = record === null ? null : dwordOrNull(record.passwordlessBefore);
-	const recordedFastStartup = record === null ? null : dwordOrNull(record.fastStartupBefore);
 	const autologonBefore = wasOn(before, user);
 
 	let flags: string[];
-	let restore = { passwordless: null as number | null, fastStartup: null as number | null };
+	let restore = { passwordless: null as number | null };
 	if (undo) {
 		// Autologon is switched off unless it is known to be off; a stored value is put back only where it differs now.
 		flags = autologonBefore === true ? ["-RunAutologon"] : [];
-		if (recordedPasswordless !== null && before.passwordless !== recordedPasswordless) restore = { ...restore, passwordless: recordedPasswordless };
-		if (recordedFastStartup !== null && before.fastStartup !== recordedFastStartup) restore = { ...restore, fastStartup: recordedFastStartup };
+		if (recordedPasswordless !== null && before.passwordless !== recordedPasswordless) restore = { passwordless: recordedPasswordless };
 	} else {
 		flags = [];
 		if (before.passwordless !== null && before.passwordless !== 0) flags.push("-DisablePasswordless");
-		if (before.fastStartup !== 0) flags.push("-DisableFastStartup");
 		if (autologonBefore !== true) flags.push("-RunAutologon");
 	}
-	const needsElevation = undo ? autologonBefore !== false || restore.passwordless !== null || restore.fastStartup !== null : flags.length > 0;
+	const needsElevation = undo ? autologonBefore !== false || restore.passwordless !== null : flags.length > 0;
 
 	const notes: string[] = [];
 	if (needsElevation) {
 		// What the settings were before the first change, kept once: a repeat must not record its own earlier changes as the originals.
 		if (!undo && record === null) {
-			const saved = await writeStationState(runtime, SETUP_RECORD, { passwordlessBefore: before.passwordless, fastStartupBefore: before.fastStartup, savedAt: runtime.clock.nowText() });
+			const saved = await writeStationState(runtime, SETUP_RECORD, { passwordlessBefore: before.passwordless, savedAt: runtime.clock.nowText() });
 			if (!saved.ok) return apiFail(STATION_SETUP, m.io(saved.error));
 		}
 		const run = await runtime.process.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", elevatedCommand(script, user, undo ? "Undo" : "Setup", flags, restore)], { timeoutMs: ELEVATED_TIMEOUT_MS });
@@ -137,7 +132,6 @@ export const setupAutologon = async (runtime: RuntimePorts, undo: boolean): Prom
 		user,
 		elevation: needsElevation ? "done" : "not-needed",
 		helloOnlySignIn: { before: before.passwordless, after: after.passwordless },
-		fastStartup: { before: before.fastStartup, after: after.fastStartup },
 		autologon: { before: autologonBefore, after: autologonAfter, user: after.autologon.user },
 		tasks: tasks.value,
 		notes,

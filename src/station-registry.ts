@@ -1,12 +1,11 @@
 import type { RuntimePorts } from "./ports.js";
 
-// Reads of the three registry places the unattended station depends on. Reads only: the writes need administrator rights and live in
+// Reads of the two registry places the unattended station depends on. Reads only: the writes need administrator rights and live in
 // scripts/station/setup-elevated.ps1, the one elevated step. Every read names one value with `/v`, so a query never prints a neighbour
 // such as `DefaultPassword` (the Winlogon key can hold one), and no code here reads or asks for a password.
 
 export const WINLOGON_KEY = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
 export const PASSWORDLESS_KEY = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\PasswordLess\\Device";
-export const POWER_KEY = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power";
 const REG_TIMEOUT_MS = 10_000;
 const VALUE_LINE = /^\s+\S+\s+(REG_[A-Z_]+)(?:\s+(.*))?$/;
 
@@ -39,13 +38,12 @@ export const readAutologon = async (runtime: RuntimePorts): Promise<AutologonSta
 	return { enabled: flag.error === null ? flag.value === "1" : "unknown", user: user.error === null ? user.value : null };
 };
 
-export type SignInSettings = { passwordless: number | null; fastStartup: number | null; autologon: AutologonState };
+export type SignInSettings = { passwordless: number | null; autologon: AutologonState };
 
 export const readSignInSettings = async (runtime: RuntimePorts): Promise<SignInSettings> => {
-	const [passwordless, fastStartup, autologon] = await Promise.all([
+	const [passwordless, autologon] = await Promise.all([
 		readRegistryValue(runtime, PASSWORDLESS_KEY, "DevicePasswordLessBuildVersion"),
-		readRegistryValue(runtime, POWER_KEY, "HiberbootEnabled"),
 		readAutologon(runtime),
 	]);
-	return { passwordless: dwordOf(passwordless.value), fastStartup: dwordOf(fastStartup.value), autologon };
+	return { passwordless: dwordOf(passwordless.value), autologon };
 };

@@ -35,16 +35,15 @@ describe("scripts/station/setup-elevated.ps1", () => {
 		expect(text.indexOf("Get-AuthenticodeSignature")).toBeLessThan(text.indexOf("Start-Process -FilePath $program"));
 	});
 
-	test("the registry writes are the three the spec names", () => {
+	test("the registry writes are the ones the spec names, and Fast Startup is not among them", () => {
 		const writes = code.filter((line) => /Set-RegistryDword \$|Set-ItemProperty|Remove-ItemProperty/.test(line) && !line.includes("function"));
 		expect(writes.map((line) => line.trim().replace(/\s+/g, " "))).toEqual([
 			"if ($DisablePasswordless) { Set-RegistryDword $PasswordlessKey 'DevicePasswordLessBuildVersion' 0 }",
-			"if ($DisableFastStartup) { Set-RegistryDword $PowerKey 'HiberbootEnabled' 0 }",
 			"Set-ItemProperty -Path $Winlogon -Name 'AutoAdminLogon' -Value '0'",
 			"Remove-ItemProperty -Path $Winlogon -Name 'DefaultPassword' -ErrorAction SilentlyContinue",
 			"if ($RestorePasswordless -ne '') { Set-RegistryDword $PasswordlessKey 'DevicePasswordLessBuildVersion' ([int]$RestorePasswordless) }",
-			"if ($RestoreFastStartup -ne '') { Set-RegistryDword $PowerKey 'HiberbootEnabled' ([int]$RestoreFastStartup) }",
 		]);
+		expect(code.join("\n")).not.toMatch(/Hiberboot|FastStartup|PowerKey/i);
 	});
 
 	test.skipIf(process.platform !== "win32")("PowerShell's parser accepts it", () => {

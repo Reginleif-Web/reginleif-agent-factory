@@ -1,34 +1,32 @@
 import type { LockDecision, LockInputs } from "../src/station-lock.js";
+import type { StationWorld } from "./fakes/station-world.js";
 
 import { describe, expect, test } from "bun:test";
 
-import { BOOT_TOLERANCE_MS } from "../src/station-config.js";
+import { readBootIdentity } from "../src/station-boot.js";
 import { decideLock, LOCK_STATE_FILE, lockAtBoot } from "../src/station-lock.js";
 import { WINLOGON_KEY } from "../src/station-registry.js";
 import { BOOT_ZERO, createStationWorld, STATION_ROOT, STATION_USER } from "./fakes/station-world.js";
-import type { StationWorld } from "./fakes/station-world.js";
 
 const MINUTE = 60_000;
-const WINDOW = 60 * MINUTE;
+const HOUR = 60 * MINUTE;
 
-const base: LockInputs = { autologon: true, autologonUser: STATION_USER, currentUser: STATION_USER, uptimeMs: 90_000, windowMs: WINDOW, bootStartMs: BOOT_ZERO, previousBootStartMs: null };
+const base: LockInputs = { autologon: true, autologonUser: STATION_USER, currentUser: STATION_USER, bootId: "72000@boot-a", previousBootId: null };
 
 // The cases of the rule, each with the answer a person would give. The mutation check below runs the same table against deliberately
 // broken copies of the rule: every copy must fail at least one case, or the table says nothing about that part of the rule.
 const CASES: Array<{ name: string; input: Partial<LockInputs>; expected: LockDecision }> = [
-	{ name: "the boot's own autologon locks", input: {}, expected: { lock: true, reason: "boot-logon" } },
-	{ name: "a manual sign-in later in the same boot does not lock", input: { uptimeMs: 3 * 60 * MINUTE, previousBootStartMs: BOOT_ZERO }, expected: { lock: false, reason: "boot-already-handled" } },
-	{ name: "a manual sign-in minutes after the autologon, inside the window, does not lock", input: { uptimeMs: 5 * MINUTE, previousBootStartMs: BOOT_ZERO + 2_000 }, expected: { lock: false, reason: "boot-already-handled" } },
-	{ name: "a logon that comes long after the boot does not lock", input: { uptimeMs: 3 * 60 * MINUTE }, expected: { lock: false, reason: "late-logon" } },
-	{ name: "a logon exactly at the window's end is late", input: { uptimeMs: WINDOW }, expected: { lock: false, reason: "late-logon" } },
-	{ name: "a logon one millisecond inside the window locks (a long update boot)", input: { uptimeMs: WINDOW - 1 }, expected: { lock: true, reason: "boot-logon" } },
+	{ name: "the first logon of a boot locks", input: {}, expected: { lock: true, reason: "boot-logon" } },
+	{ name: "a manual sign-in later in the same boot does not lock, whatever the time", input: { previousBootId: "72000@boot-a" }, expected: { lock: false, reason: "boot-already-handled" } },
+	{ name: "a new boot is judged again even though the last boot was handled", input: { previousBootId: "71000@boot-old" }, expected: { lock: true, reason: "boot-logon" } },
+	{ name: "the same record number at another time is another boot (the log was cleared)", input: { previousBootId: "72000@boot-b" }, expected: { lock: true, reason: "boot-logon" } },
 	{ name: "autologon switched off: nothing was automatic, no lock", input: { autologon: false }, expected: { lock: false, reason: "autologon-off" } },
 	{ name: "autologon configured for another user does not lock this one", input: { autologonUser: "someone-else" }, expected: { lock: false, reason: "other-user" } },
 	{ name: "the user name compares without case", input: { autologonUser: STATION_USER.toUpperCase() }, expected: { lock: true, reason: "boot-logon" } },
 	{ name: "an unreadable autologon state locks: a spare PIN costs less than an open desktop", input: { autologon: "unknown", autologonUser: null }, expected: { lock: true, reason: "boot-logon" } },
-	{ name: "a new boot is judged again even though the last boot was handled", input: { previousBootStartMs: BOOT_ZERO - 2 * 60 * MINUTE }, expected: { lock: true, reason: "boot-logon" } },
-	{ name: "the same boot differs by less than the tolerance after a clock step", input: { previousBootStartMs: BOOT_ZERO - (BOOT_TOLERANCE_MS - 1) }, expected: { lock: false, reason: "boot-already-handled" } },
-	{ name: "a boot just beyond the tolerance is another boot (a restart right after a restart)", input: { previousBootStartMs: BOOT_ZERO - BOOT_TOLERANCE_MS }, expected: { lock: true, reason: "boot-logon" } },
+	{ name: "an unreadable boot locks", input: { bootId: null }, expected: { lock: true, reason: "boot-unknown" } },
+	{ name: "an unreadable boot is never taken for the handled one", input: { bootId: null, previousBootId: null }, expected: { lock: true, reason: "boot-unknown" } },
+	{ name: "an unreadable boot with autologon off still does not lock", input: { bootId: null, autologon: false }, expected: { lock: false, reason: "autologon-off" } },
 ];
 
 describe("the lock decision", () => {
@@ -36,15 +34,14 @@ describe("the lock decision", () => {
 
 	// Each broken copy drops or distorts one part of the rule.
 	const MUTANTS: Record<string, (input: LockInputs) => LockDecision> = {
-		"ignores the marker of the boot": (input) => decideLock({ ...input, previousBootStartMs: null }),
+		"ignores the marker of the boot": (input) => decideLock({ ...input, previousBootId: null }),
 		"ignores that autologon is off": (input) => decideLock({ ...input, autologon: true }),
 		"ignores whose autologon it is": (input) => decideLock({ ...input, autologonUser: null }),
-		"ignores the uptime bound": (input) => decideLock({ ...input, uptimeMs: 0 }),
-		"takes the window's end as inside": (input) => decideLock({ ...input, uptimeMs: input.uptimeMs === input.windowMs ? input.uptimeMs - 1 : input.uptimeMs }),
 		"never locks": (input) => ({ lock: false, reason: decideLock(input).reason }),
 		"always locks": (input) => ({ lock: true, reason: decideLock(input).reason }),
-		"compares the boot start exactly": (input) => decideLock({ ...input, previousBootStartMs: input.previousBootStartMs === null ? null : input.previousBootStartMs === input.bootStartMs ? input.previousBootStartMs : input.previousBootStartMs + BOOT_TOLERANCE_MS * 2 }),
-		"widens the boot tolerance to an hour": (input) => decideLock({ ...input, previousBootStartMs: input.previousBootStartMs !== null && Math.abs(input.previousBootStartMs - input.bootStartMs) < 60 * MINUTE ? input.bootStartMs : input.previousBootStartMs }),
+		"treats an unreadable boot as handled": (input) => decideLock({ ...input, bootId: input.bootId ?? "unreadable", previousBootId: input.bootId === null ? "unreadable" : input.previousBootId }),
+		"treats an unreadable boot as no boot to lock for": (input) => (input.bootId === null && input.autologon !== false ? { lock: false, reason: "boot-unknown" } : decideLock(input)),
+		"compares the record number only": (input) => decideLock({ ...input, bootId: input.bootId?.split("@")[0] ?? null, previousBootId: input.previousBootId?.split("@")[0] ?? null }),
 		"treats an unreadable autologon state as off": (input) => decideLock({ ...input, autologon: input.autologon === "unknown" ? false : input.autologon }),
 	};
 	for (const [name, mutant] of Object.entries(MUTANTS)) {
@@ -58,89 +55,208 @@ describe("the lock decision", () => {
 	}
 });
 
-const advance = (world: StationWorld, ms: number): void => { world.clock.now += ms; world.host.uptime += ms; };
+const advance = (world: StationWorld, ms: number): void => { world.clock.now += ms; };
 const autologonOn = (world: StationWorld): void => { world.setReg(WINLOGON_KEY, "AutoAdminLogon", "1"); world.setReg(WINLOGON_KEY, "DefaultUserName", STATION_USER); };
+const record = (world: StationWorld): Record<string, unknown> => JSON.parse(world.harness.fs.files.get(`${STATION_ROOT}/station/${LOCK_STATE_FILE}`) ?? "{}") as Record<string, unknown>;
+
+describe("the boot identity", () => {
+	test("it is the newest Kernel-Boot event 27 of the System log: record number and time, read with no administrator tool", async () => {
+		const world = createStationWorld();
+		const boot = await readBootIdentity(world.runtime);
+		expect(boot).toEqual({ id: "72000@2026-12-03T09:00:00.0001234Z", atMs: BOOT_ZERO });
+		const call = world.calls.find((entry) => entry.startsWith("wevtutil "));
+		expect(call).toContain("qe System");
+		expect(call).toContain("Microsoft-Windows-Kernel-Boot");
+		expect(call).toContain("EventID=27");
+		expect(call).toContain("/c:1 /rd:true");
+		// A later start is the newest event, and the identity moves with it.
+		advance(world, HOUR);
+		world.boot("fast-startup");
+		const later = await readBootIdentity(world.runtime);
+		expect(later?.atMs).toBe(BOOT_ZERO + 2 * MINUTE + HOUR);
+		expect(later?.id).not.toBe(boot?.id);
+	});
+
+	test("a failing query, an empty log and an unparsable answer are all unknown", async () => {
+		const failing = createStationWorld();
+		failing.eventLog.readable = false;
+		expect(await readBootIdentity(failing.runtime)).toBeNull();
+		const empty = createStationWorld();
+		empty.eventLog.events.length = 0;
+		expect(await readBootIdentity(empty.runtime)).toBeNull();
+		const garbled = createStationWorld();
+		const run = garbled.runtime.process.run;
+		garbled.runtime.process.run = async (command, args, options) => (command === "wevtutil" ? { ok: true, value: { stdout: "<Event><System><EventRecordID>5</EventRecordID></System></Event>", stderr: "", exitCode: 0 } } : run(command, args, options));
+		expect(await readBootIdentity(garbled.runtime)).toBeNull();
+	});
+});
 
 describe("lock at boot", () => {
-	test("the boot's autologon locks once, hidden, and a manual sign-in later in the day does not lock again", async () => {
+	test("a cold boot locks once, and a manual sign-in later in the day does not lock again", async () => {
 		const world = createStationWorld();
 		autologonOn(world);
-		const first = await lockAtBoot(world.runtime, world.host);
-		expect(first).toEqual({ ok: true, value: { locked: true, reason: "boot-logon", uptimeSeconds: 120 } });
+		const first = await lockAtBoot(world.runtime);
+		expect(first).toEqual({ ok: true, value: { locked: true, reason: "boot-logon", bootId: "72000@2026-12-03T09:00:00.0001234Z", configError: null } });
 		expect(world.locks).toBe(1);
-		// The owner signs out and signs in with the PIN eight hours later, same boot.
-		advance(world, 8 * 60 * MINUTE);
-		const manual = await lockAtBoot(world.runtime, world.host);
-		expect(manual).toMatchObject({ ok: true, value: { locked: false, reason: "boot-already-handled" } });
-		expect(world.locks).toBe(1);
-	});
-
-	test("a sign-in a few minutes after the autologon, inside the window, is not locked either", async () => {
-		const world = createStationWorld();
-		autologonOn(world);
-		await lockAtBoot(world.runtime, world.host);
-		advance(world, 4 * MINUTE);
-		expect(await lockAtBoot(world.runtime, world.host)).toMatchObject({ ok: true, value: { locked: false } });
+		expect(record(world)).toMatchObject({ bootId: "72000@2026-12-03T09:00:00.0001234Z", bootAt: "2026-12-03T09:00:00.000Z", locked: true, reason: "boot-logon" });
+		// The owner signs out and signs in with the PIN eight hours later, same boot: no event was written, nothing changes.
+		advance(world, 8 * HOUR);
+		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: false, reason: "boot-already-handled" } });
+		advance(world, 20 * MINUTE);
+		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: false, reason: "boot-already-handled" } });
 		expect(world.locks).toBe(1);
 	});
 
-	test("the next boot locks again", async () => {
+	test("a start from the Fast Startup image locks, though the uptime kept counting and the user was signed out", async () => {
 		const world = createStationWorld();
 		autologonOn(world);
-		await lockAtBoot(world.runtime, world.host);
-		// A reboot an hour later: the clock moves on, the uptime starts over.
-		world.clock.now += 60 * MINUTE;
-		world.host.uptime = 90_000;
-		expect(await lockAtBoot(world.runtime, world.host)).toMatchObject({ ok: true, value: { locked: true } });
+		await lockAtBoot(world.runtime);
+		// "Shut down" in the evening, power on the next morning: the kernel resumes from the image, Autologon signs in, the task fires.
+		advance(world, 9 * HOUR);
+		world.boot("fast-startup");
+		advance(world, 30_000);
+		expect(world.uptimeMs()).toBeGreaterThan(9 * HOUR);
+		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: true, reason: "boot-logon" } });
+		expect(world.locks).toBe(2);
+		// And the owner's later sign-in of that boot is still a non-event.
+		advance(world, 3 * HOUR);
+		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: false, reason: "boot-already-handled" } });
 		expect(world.locks).toBe(2);
 	});
 
-	test("a first logon that comes long after the boot is not locked and is recorded as the boot's first logon", async () => {
+	test("a restart locks, and so does the next cold boot, however soon", async () => {
 		const world = createStationWorld();
 		autologonOn(world);
-		advance(world, 5 * 60 * MINUTE);
-		expect(await lockAtBoot(world.runtime, world.host)).toMatchObject({ ok: true, value: { locked: false, reason: "late-logon" } });
-		expect(world.locks).toBe(0);
-		expect(JSON.parse(world.harness.fs.files.get(`${STATION_ROOT}/station/${LOCK_STATE_FILE}`) ?? "{}")).toMatchObject({ locked: false, reason: "late-logon" });
+		await lockAtBoot(world.runtime);
+		advance(world, 5 * MINUTE);
+		world.boot("restart");
+		advance(world, 40_000);
+		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: true } });
+		advance(world, 2 * MINUTE);
+		world.boot("cold");
+		advance(world, 40_000);
+		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: true } });
+		expect(world.locks).toBe(3);
+	});
+
+	test("a first logon long after the boot still locks: the boot's own autologon is the only first logon there is", async () => {
+		const world = createStationWorld();
+		autologonOn(world);
+		advance(world, 5 * HOUR);
+		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: true, reason: "boot-logon" } });
+	});
+
+	test("an unreadable System log locks, records no boot, and locks again at the next logon", async () => {
+		const world = createStationWorld();
+		autologonOn(world);
+		world.eventLog.readable = false;
+		expect(await lockAtBoot(world.runtime)).toEqual({ ok: true, value: { locked: true, reason: "boot-unknown", bootId: null, configError: null } });
+		expect(record(world)).toMatchObject({ bootId: null, locked: true, reason: "boot-unknown" });
+		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: true, reason: "boot-unknown" } });
+		expect(world.locks).toBe(2);
+		// The log comes back: the next logon is judged by the boot again and is the first one of it.
+		world.eventLog.readable = true;
+		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: true, reason: "boot-logon" } });
+		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: false, reason: "boot-already-handled" } });
+	});
+
+	test("mutation check: a boot identity taken from the uptime alone fails the Fast Startup start", async () => {
+		// The old rule: this boot began at now - uptime. It is right for a cold boot and a restart and wrong for a start from the image.
+		const uptimeBoot = (world: StationWorld) => async () => {
+			const atMs = world.clock.now - world.uptimeMs();
+			return { id: String(Math.round(atMs / 15_000)), atMs };
+		};
+		const scenario = async (readBoot?: (world: StationWorld) => ReturnType<typeof uptimeBoot>): Promise<boolean[]> => {
+			const world = createStationWorld();
+			autologonOn(world);
+			const read = readBoot === undefined ? undefined : readBoot(world);
+			const answers: boolean[] = [];
+			const logon = async () => {
+				const result = await lockAtBoot(world.runtime, read);
+				answers.push(result.ok && result.value.locked);
+			};
+			await logon();
+			advance(world, 9 * HOUR);
+			world.boot("fast-startup");
+			advance(world, 30_000);
+			await logon();
+			advance(world, 3 * HOUR);
+			world.boot("restart");
+			advance(world, 30_000);
+			await logon();
+			return answers;
+		};
+		expect(await scenario()).toEqual([true, true, true]);
+		expect(await scenario(uptimeBoot)).toEqual([true, false, true]);
 	});
 
 	test("without autologon, or with another user's, a sign-in is never locked", async () => {
 		const off = createStationWorld();
-		expect(await lockAtBoot(off.runtime, off.host)).toMatchObject({ ok: true, value: { locked: false, reason: "autologon-off" } });
+		expect(await lockAtBoot(off.runtime)).toMatchObject({ ok: true, value: { locked: false, reason: "autologon-off" } });
 		const other = createStationWorld();
 		other.setReg(WINLOGON_KEY, "AutoAdminLogon", "1");
 		other.setReg(WINLOGON_KEY, "DefaultUserName", "someone-else");
-		expect(await lockAtBoot(other.runtime, other.host)).toMatchObject({ ok: true, value: { locked: false, reason: "other-user" } });
+		expect(await lockAtBoot(other.runtime)).toMatchObject({ ok: true, value: { locked: false, reason: "other-user" } });
 		expect(off.locks + other.locks).toBe(0);
 	});
 
-	test("the window is a setting", async () => {
-		const world = createStationWorld();
-		autologonOn(world);
-		world.harness.fs.seed(`${STATION_ROOT}/station/config.json`, JSON.stringify({ lockBootWindowMinutes: 1 }));
-		expect(await lockAtBoot(world.runtime, world.host)).toMatchObject({ ok: true, value: { locked: false, reason: "late-logon" } });
+	// Fail closed: a settings file the station refuses must not leave the autologon desktop open. The lock reads no setting, so each kind of
+	// refusal still locks, once per boot, and the outcome carries the reason it was refused. Reverting to an early return on a refused
+	// file fails every one of these (checked by hand when the test was written).
+	const BAD_CONFIGS: Array<{ kind: string; text: string; mentions: string }> = [
+		{ kind: "bad JSON", text: "{ not json", mentions: "station/config.json" },
+		{ kind: "not an object", text: "[1, 2]", mentions: "one JSON object" },
+		{ kind: "an unknown key (a setting of the old rule)", text: JSON.stringify({ lockBootWindowMinutes: 1 }), mentions: "lockBootWindowMinutes" },
+		{ kind: "a value out of bounds", text: JSON.stringify({ restoreMax: -1 }), mentions: "restoreMax" },
+		{ kind: "a value of the wrong type", text: JSON.stringify({ restoreGapSeconds: "5" }), mentions: "restoreGapSeconds" },
+	];
+	for (const { kind, text, mentions } of BAD_CONFIGS) {
+		test(`a settings file with ${kind} still locks the boot's autologon, and says why it was refused`, async () => {
+			const world = createStationWorld();
+			autologonOn(world);
+			world.harness.fs.seed(`${STATION_ROOT}/station/config.json`, text);
+			const result = await lockAtBoot(world.runtime);
+			expect(result).toMatchObject({ ok: true, value: { locked: true, reason: "boot-logon" } });
+			expect(result.ok && result.value.configError).toContain(mentions);
+			expect(world.locks).toBe(1);
+			expect(record(world)).toMatchObject({ locked: true, reason: "boot-logon" });
+			// The marker works as usual: a later sign-in of the same boot is a non-event.
+			expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: false, reason: "boot-already-handled" } });
+			expect(world.locks).toBe(1);
+		});
+	}
+
+	test("a refused settings file does not turn the other rules off: autologon off does not lock, an unknown boot still does", async () => {
+		const off = createStationWorld();
+		off.harness.fs.seed(`${STATION_ROOT}/station/config.json`, "{ not json");
+		expect(await lockAtBoot(off.runtime)).toMatchObject({ ok: true, value: { locked: false, reason: "autologon-off" } });
+		const unknown = createStationWorld();
+		unknown.harness.fs.seed(`${STATION_ROOT}/station/config.json`, "{ not json");
+		unknown.eventLog.readable = false;
+		autologonOn(unknown);
+		expect(await lockAtBoot(unknown.runtime)).toMatchObject({ ok: true, value: { locked: true, reason: "boot-unknown" } });
 	});
 
 	test("a lock call that fails is an error, and nothing is recorded, so the next logon of the boot tries again", async () => {
 		const world = createStationWorld();
 		autologonOn(world);
 		world.options.lockExit = 1;
-		expect(await lockAtBoot(world.runtime, world.host)).toMatchObject({ ok: false, error: { code: "station-lock" } });
+		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: false, error: { code: "station-lock" } });
 		expect(world.harness.fs.files.has(`${STATION_ROOT}/station/${LOCK_STATE_FILE}`)).toBe(false);
 		world.options.lockExit = 0;
-		expect(await lockAtBoot(world.runtime, world.host)).toMatchObject({ ok: true, value: { locked: true } });
+		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: true } });
 	});
 
 	test("it reads the two Winlogon values by name and never asks for the password", async () => {
 		const world = createStationWorld();
 		world.seedDefaults();
 		autologonOn(world);
-		await lockAtBoot(world.runtime, world.host);
+		await lockAtBoot(world.runtime);
 		expect(world.reads.sort()).toEqual([`${WINLOGON_KEY} AutoAdminLogon`, `${WINLOGON_KEY} DefaultUserName`].sort());
 	});
 
 	test("it refuses to run outside Windows", async () => {
 		const world = createStationWorld();
-		expect(await lockAtBoot({ ...world.runtime, platform: "linux" }, world.host)).toMatchObject({ ok: false, error: { code: "station-unsupported" } });
+		expect(await lockAtBoot({ ...world.runtime, platform: "linux" })).toMatchObject({ ok: false, error: { code: "station-unsupported" } });
 	});
 });

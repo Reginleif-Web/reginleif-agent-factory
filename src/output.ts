@@ -65,6 +65,7 @@ export const FACTORY_OWNER = "factory-owner";
 // the lock, and the one-time sign-in setup.
 export const STATION_UNSUPPORTED = "station-unsupported";
 export const STATION_CONFIG = "station-config";
+export const STATION_BOOT = "station-boot";
 export const STATION_TASKS = "station-tasks";
 export const STATION_LOCK = "station-lock";
 export const STATION_SETUP = "station-setup";

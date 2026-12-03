@@ -91,7 +91,7 @@ const seedSession = (world: StationWorld, n: number, options: { startedMs?: numb
 const launches = (world: StationWorld) => {
 	const started: string[] = [];
 	const launch = async (_runtime: unknown, session: { id: string }) => { started.push(session.id); return apiOk({}); };
-	return { started, launch: launch as Parameters<typeof restoreSessions>[3] };
+	return { started, launch: launch as Parameters<typeof restoreSessions>[2] };
 };
 const eventTexts = (world: StationWorld): Array<{ type: string; text: string }> =>
 	(world.harness.fs.files.get(`${STATION_ROOT}/events.jsonl`) ?? "").split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as { type: string; text: string });
@@ -101,7 +101,7 @@ describe("restoring after a reboot", () => {
 		const world = createStationWorld();
 		const [a, b, c] = [seedSession(world, 1), seedSession(world, 2), seedSession(world, 3)];
 		const { started, launch } = launches(world);
-		const result = await restoreSessions(world.runtime, world.host, { dryRun: false, force: false }, launch);
+		const result = await restoreSessions(world.runtime, { dryRun: false, force: false }, launch);
 		expect(result).toMatchObject({ ok: true, value: { status: "done", restored: [a, b, c], failed: [] } });
 		expect(started).toEqual([a, b, c]);
 		// The default gap, 5 s, between launches and not before the first.
@@ -117,7 +117,7 @@ describe("restoring after a reboot", () => {
 		world.harness.fs.seed(`${STATION_ROOT}/station/config.json`, JSON.stringify({ restoreMax: 2 }));
 		for (const n of [1, 2, 3, 4]) seedSession(world, n);
 		const { started, launch } = launches(world);
-		const result = await restoreSessions(world.runtime, world.host, { dryRun: false, force: false }, launch);
+		const result = await restoreSessions(world.runtime, { dryRun: false, force: false }, launch);
 		expect(started).toEqual([ID(1), ID(2)]);
 		expect(result).toMatchObject({ ok: true, value: { skipped: [{ id: ID(3), reason: "over-cap" }, { id: ID(4), reason: "over-cap" }], config: { restoreMax: 2 } } });
 	});
@@ -128,7 +128,7 @@ describe("restoring after a reboot", () => {
 		seedSession(world, 2);
 		const started: string[] = [];
 		const launch = async (_runtime: unknown, session: { id: string }) => { started.push(session.id); return session.id === ID(1) ? apiFail("launch-failed", "no terminal") : apiOk({}); };
-		const result = await restoreSessions(world.runtime, world.host, { dryRun: false, force: false }, launch as Parameters<typeof restoreSessions>[3]);
+		const result = await restoreSessions(world.runtime, { dryRun: false, force: false }, launch as Parameters<typeof restoreSessions>[2]);
 		expect(started).toEqual([ID(1), ID(2)]);
 		expect(result).toMatchObject({ ok: true, value: { restored: [ID(2)], failed: [{ id: ID(1), code: "launch-failed" }] } });
 		expect(eventTexts(world).map((event) => event.type)).toEqual(["session-restore-failed", "session-restored"]);
@@ -138,16 +138,66 @@ describe("restoring after a reboot", () => {
 		const world = createStationWorld();
 		seedSession(world, 1);
 		const { started, launch } = launches(world);
-		await restoreSessions(world.runtime, world.host, { dryRun: false, force: false }, launch);
-		expect(await restoreSessions(world.runtime, world.host, { dryRun: false, force: false }, launch)).toMatchObject({ ok: true, value: { status: "already-restored", restored: [] } });
+		await restoreSessions(world.runtime, { dryRun: false, force: false }, launch);
+		expect(await restoreSessions(world.runtime, { dryRun: false, force: false }, launch)).toMatchObject({ ok: true, value: { status: "already-restored", restored: [] } });
 		expect(started).toHaveLength(1);
-		await restoreSessions(world.runtime, world.host, { dryRun: false, force: true }, launch);
+		await restoreSessions(world.runtime, { dryRun: false, force: true }, launch);
 		expect(started).toHaveLength(2);
 		world.clock.now += 3 * HOUR;
-		world.host.uptime = 90_000;
+		world.boot("restart");
 		// The new boot: the old process files predate it, so the same session is open at shutdown again.
-		await restoreSessions(world.runtime, world.host, { dryRun: false, force: false }, launch);
+		await restoreSessions(world.runtime, { dryRun: false, force: false }, launch);
 		expect(started).toHaveLength(3);
+	});
+
+	test("across a Fast Startup resume, the sessions open at shutdown are restored though the uptime says they started after the boot", async () => {
+		const world = createStationWorld();
+		// The machine cold-started at BOOT_ZERO; the owner opened these during the day, and "Shut down" logged the user off at +10 h.
+		const open = seedSession(world, 1, { processStartedMs: BOOT_ZERO + 30 * MINUTE, activityMs: BOOT_ZERO + 9 * HOUR });
+		const closed = seedSession(world, 2, { processStartedMs: null });
+		world.clock.now = BOOT_ZERO + 10 * HOUR;
+		// Power on the next morning: the kernel resumes from the image (the uptime goes on), Autologon signs in, the task fires.
+		world.clock.now += 12 * HOUR;
+		world.boot("fast-startup");
+		world.clock.now += 40_000;
+		// A session that started after the resume, of this boot, and left its file behind, is not a casualty of it.
+		const afterResume = seedSession(world, 3, { processStartedMs: world.clock.now - 10_000, activityMs: world.clock.now - 5_000 });
+		const { started, launch } = launches(world);
+		const dry = await restoreSessions(world.runtime, { dryRun: true, force: false }, launch);
+		expect(dry).toMatchObject({ ok: true, value: { status: "dry-run", selected: [open] } });
+		expect(dry.ok && dry.value.skipped).toEqual(expect.arrayContaining([{ id: closed, reason: "clean-end" }, { id: afterResume, reason: "not-before-boot" }]));
+		// The same selection by the old rule (this boot began at now - uptime) would have lost the session: it started after that.
+		expect(world.uptimeMs()).toBeGreaterThan(22 * HOUR);
+		expect(BOOT_ZERO + 30 * MINUTE).toBeGreaterThan(world.clock.now - world.uptimeMs());
+		const real = await restoreSessions(world.runtime, { dryRun: false, force: false }, launch);
+		expect(real).toMatchObject({ ok: true, value: { status: "done", restored: [open] } });
+		expect(started).toEqual([open]);
+		expect(JSON.parse(world.harness.fs.files.get(`${STATION_ROOT}/station/${RESTORE_STATE_FILE}`) ?? "{}")).toMatchObject({ bootId: expect.stringContaining("@") });
+		// The owner's later sign-in of the same resumed boot restores nothing more.
+		world.clock.now += 3 * HOUR;
+		expect(await restoreSessions(world.runtime, { dryRun: false, force: false }, launch)).toMatchObject({ ok: true, value: { status: "already-restored" } });
+	});
+
+	test("a restart restores the sessions of the boot it ended", async () => {
+		const world = createStationWorld();
+		const id = seedSession(world, 1, { processStartedMs: BOOT_ZERO + 30 * MINUTE });
+		world.clock.now = BOOT_ZERO + 5 * HOUR;
+		world.boot("restart");
+		world.clock.now += 40_000;
+		const { started, launch } = launches(world);
+		expect(await restoreSessions(world.runtime, { dryRun: false, force: false }, launch)).toMatchObject({ ok: true, value: { restored: [id] } });
+		expect(started).toEqual([id]);
+	});
+
+	test("an unreadable System log refuses the restore, with a reason, and launches nothing", async () => {
+		const world = createStationWorld();
+		seedSession(world, 1);
+		world.eventLog.readable = false;
+		const { started, launch } = launches(world);
+		const result = await restoreSessions(world.runtime, { dryRun: false, force: false }, launch);
+		expect(result).toMatchObject({ ok: false, error: { code: "station-boot" } });
+		expect(started).toEqual([]);
+		expect(world.harness.fs.files.has(`${STATION_ROOT}/station/${RESTORE_STATE_FILE}`)).toBe(false);
 	});
 
 	test("a dry run names the selection and changes nothing", async () => {
@@ -155,7 +205,7 @@ describe("restoring after a reboot", () => {
 		const id = seedSession(world, 1);
 		const { started, launch } = launches(world);
 		const writes = world.harness.fs.operations.length;
-		const result = await restoreSessions(world.runtime, world.host, { dryRun: true, force: false }, launch);
+		const result = await restoreSessions(world.runtime, { dryRun: true, force: false }, launch);
 		expect(result).toMatchObject({ ok: true, value: { status: "dry-run", selected: [id], restored: [] } });
 		expect(started).toEqual([]);
 		expect(world.harness.fs.operations).toHaveLength(writes);
@@ -167,7 +217,7 @@ describe("restoring after a reboot", () => {
 		seedSession(world, 1);
 		world.harness.fs.seed(`${STATION_ROOT}/station/config.json`, JSON.stringify({ restoreMax: 0 }));
 		const { started, launch } = launches(world);
-		expect(await restoreSessions(world.runtime, world.host, { dryRun: false, force: false }, launch)).toMatchObject({ ok: true, value: { status: "disabled" } });
+		expect(await restoreSessions(world.runtime, { dryRun: false, force: false }, launch)).toMatchObject({ ok: true, value: { status: "disabled" } });
 		expect(started).toEqual([]);
 	});
 
@@ -178,7 +228,7 @@ describe("restoring after a reboot", () => {
 		let asked = 0;
 		const runtime = { ...world.runtime, service: { ...world.runtime.service, isRunning: async () => { asked += 1; return { ok: true as const, value: asked >= 3 }; } } };
 		const { started, launch } = launches(world);
-		expect(await restoreSessions(runtime, world.host, { dryRun: false, force: false }, launch)).toMatchObject({ ok: true, value: { hub: "running" } });
+		expect(await restoreSessions(runtime, { dryRun: false, force: false }, launch)).toMatchObject({ ok: true, value: { hub: "running" } });
 		expect(asked).toBe(3);
 		expect(world.harness.sleeps.filter((ms) => ms === 5000)).toHaveLength(2);
 		expect(started).toHaveLength(1);
@@ -189,7 +239,7 @@ describe("restoring after a reboot", () => {
 		seedSession(never, 1);
 		const idle = { ...never.runtime, service: { ...never.runtime.service, isRunning: async () => ({ ok: true as const, value: false }) } };
 		const second = launches(never);
-		expect(await restoreSessions(idle, never.host, { dryRun: false, force: false }, second.launch)).toMatchObject({ ok: true, value: { hub: "not-running" } });
+		expect(await restoreSessions(idle, { dryRun: false, force: false }, second.launch)).toMatchObject({ ok: true, value: { hub: "not-running" } });
 		expect(second.started).toHaveLength(1);
 		// A minute of waiting in five-second looks, on the injected clock.
 		expect(never.harness.sleeps.filter((ms) => ms === 5000)).toHaveLength(12);

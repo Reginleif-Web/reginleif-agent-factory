@@ -5,7 +5,7 @@ import { atomicWrite, joinPath } from "./file-system.js";
 import { messagesFor } from "./messages.js";
 import { err, errorText, ok } from "./result.js";
 
-// The unattended station (docs/superpowers/specs/station-autostart-design.md): settings, the boot identity and the small state files
+// The unattended station (docs/superpowers/specs/station-autostart-design.md): settings and the small state files
 // that the logon tasks keep under `<data root>/station/`.
 
 // The owner's settings, `<data root>/station/config.json`. Every key is optional; a missing key takes its default below. None of the
@@ -17,32 +17,17 @@ export type StationConfig = {
 	restoreMaxAgeHours: number;
 	// Pause between two launches. runSession already waits for each session to register (up to 90 s); this only spreads the load.
 	restoreGapSeconds: number;
-	// The lock at boot is for the first logon of a boot that comes within this time of the boot. Windows can spend many minutes on boot-time
-	// servicing after an update before the autologon happens, so the bound is generous: it only keeps a sign-in long after the boot unlocked.
-	lockBootWindowMinutes: number;
 	// How long a restore waits for the Telegram hub to be running before it launches sessions anyway.
 	hubWaitMinutes: number;
 };
 
-export const STATION_DEFAULTS: StationConfig = { restoreMax: 6, restoreMaxAgeHours: 48, restoreGapSeconds: 5, lockBootWindowMinutes: 60, hubWaitMinutes: 5 };
+export const STATION_DEFAULTS: StationConfig = { restoreMax: 6, restoreMaxAgeHours: 48, restoreGapSeconds: 5, hubWaitMinutes: 5 };
 const BOUNDS: Record<keyof StationConfig, { min: number; max: number }> = {
 	restoreMax: { min: 0, max: 50 },
 	restoreMaxAgeHours: { min: 1, max: 720 },
 	restoreGapSeconds: { min: 0, max: 300 },
-	lockBootWindowMinutes: { min: 1, max: 1440 },
 	hubWaitMinutes: { min: 0, max: 60 },
 };
-
-// Two runs of one boot compute the boot's start from the clock and the uptime and differ by the clock's drift and its NTP steps;
-// a different boot starts at least a whole boot (shutdown and start, well over 15 s) later. 15 s is a judgment, not a measurement: the
-// two errors are not equal, so it is small. Too wide merges two boots in a row (a second logon would escape the lock); a clock step
-// beyond it only means a later logon inside the lock window is judged once more (it can lock a manual sign-in once).
-export const BOOT_TOLERANCE_MS = 15_000;
-export const sameBoot = (first: number, second: number): boolean => Math.abs(first - second) < BOOT_TOLERANCE_MS;
-
-// What the code needs from the machine besides the runtime ports: how long the system has been up.
-export type StationHost = { uptimeMs(): number };
-export const bootStartMs = (runtime: RuntimePorts, host: StationHost): number => runtime.clock.now().getTime() - host.uptimeMs();
 
 export const stationRoot = (runtime: RuntimePorts): string => joinPath(runtime.dataRoot, "station");
 export const stationFile = (runtime: RuntimePorts, name: string): string => joinPath(stationRoot(runtime), name);

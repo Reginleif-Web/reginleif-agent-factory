@@ -1,17 +1,18 @@
 import type { ApiResult } from "./output.js";
 import type { RuntimePorts } from "./ports.js";
 import type { SessionProcess, SessionRecord } from "./session-core.js";
-import type { StationConfig, StationHost } from "./station-config.js";
+import type { StationConfig } from "./station-config.js";
 
 import { runSession, transcriptMode } from "./commands/session-run.js";
 import { emitRigEvent, readRigState } from "./commands/shared.js";
 import { joinPath } from "./file-system.js";
 import { messagesFor } from "./messages.js";
-import { apiFail, apiOk, SESSION_IO, STATION_CONFIG } from "./output.js";
+import { apiFail, apiOk, SESSION_IO, STATION_BOOT, STATION_CONFIG } from "./output.js";
 import { errorText } from "./result.js";
 import { readOwnerEndedAt } from "./session-owner-end.js";
 import { liveAmong, readSession } from "./session-core.js";
-import { bootStartMs, BOOT_TOLERANCE_MS, readStationConfig, readStationState, sameBoot, writeStationState } from "./station-config.js";
+import { readBootIdentity } from "./station-boot.js";
+import { readStationConfig, readStationState, writeStationState } from "./station-config.js";
 import { ID_PATTERN, REQUEST_SUFFIX } from "../plugins/agent-rig-window/mod/queue-protocol.js";
 
 // Brings back the Claude sessions that a reboot cut short (docs/superpowers/specs/station-autostart-design.md, "Which sessions are restored").
@@ -38,7 +39,7 @@ const startedBefore = (process: SessionProcess, boot: number): boolean => {
 	// A process with no creation time cannot be placed on either side of the boot, so it proves nothing.
 	if (process.pidCreated === null) return false;
 	const created = Date.parse(process.pidCreated);
-	return Number.isFinite(created) && created <= boot + BOOT_TOLERANCE_MS;
+	return Number.isFinite(created) && created <= boot;
 };
 
 const newestStart = (processes: readonly SessionProcess[]): number | null => {
@@ -53,7 +54,8 @@ const newestStart = (processes: readonly SessionProcess[]): number | null => {
 // The rule, in the order a session is judged. A session is open at shutdown when
 //  1. no process of it is running now, and
 //  2. it has at least one process file: a clean end (the SessionEnd hook) deletes its own file, so no file means the session was closed, and
-//  3. a process of it started before this boot (it died with the reboot; a file from a process that started after the boot is not a victim of it), and
+//  3. a process of it started before this boot (it died with the reboot; a file from a process that started after the boot is not a victim of it;
+//     "this boot" is the start of the kernel, event 27 of the System log, so a Fast Startup start counts as one), and
 //  4. the owner did not end it through rig after its newest process started (`raf session stop|cleanup|mode` kill without a clean end), and
 //  5. it was active within `maxAgeMs` of now, and
 //  6. its directory still exists.
@@ -160,23 +162,25 @@ const waitForHub = async (runtime: RuntimePorts, minutes: number): Promise<Resto
 
 export type RestoreAnswer = RestoreResult & { config: StationConfig };
 
-export const restoreSessions = async (runtime: RuntimePorts, host: StationHost, options: RestoreOptions, launch: Launch = defaultLaunch): Promise<ApiResult<RestoreAnswer>> => {
+export const restoreSessions = async (runtime: RuntimePorts, options: RestoreOptions, launch: Launch = defaultLaunch): Promise<ApiResult<RestoreAnswer>> => {
 	const m = messagesFor(runtime.language);
 	const config = await readStationConfig(runtime);
 	if (!config.ok) return apiFail(STATION_CONFIG, config.error);
 	const withConfig = (result: RestoreResult): ApiResult<RestoreAnswer> => apiOk({ ...result, config: { ...config.value } });
 	const empty: RestoreResult = { status: "done", selected: [], restored: [], failed: [], skipped: [], hub: "not-checked" };
 	if (config.value.restoreMax === 0) return withConfig({ ...empty, status: "disabled" });
-	const boot = bootStartMs(runtime, host);
+	// Without the boot there is no telling which sessions it cut short, nor a restore from its repeat: refuse, loudly.
+	const boot = await readBootIdentity(runtime);
+	if (boot === null) return apiFail(STATION_BOOT, m.station.bootUnknown());
 	const previous = await readStationState(runtime, RESTORE_STATE_FILE);
-	if (!options.force && !options.dryRun && previous !== null && typeof previous.bootStartMs === "number" && sameBoot(previous.bootStartMs, boot)) return withConfig({ ...empty, status: "already-restored" });
+	if (!options.force && !options.dryRun && previous !== null && previous.bootId === boot.id) return withConfig({ ...empty, status: "already-restored" });
 	const collected = await collectCandidates(runtime);
 	if (!collected.ok) return collected;
-	const selection = selectSessions(collected.value, { bootStartMs: boot, nowMs: runtime.clock.now().getTime(), maxAgeMs: config.value.restoreMaxAgeHours * MS_PER_HOUR, max: config.value.restoreMax });
+	const selection = selectSessions(collected.value, { bootStartMs: boot.atMs, nowMs: runtime.clock.now().getTime(), maxAgeMs: config.value.restoreMaxAgeHours * MS_PER_HOUR, max: config.value.restoreMax });
 	const selected = selection.selected.map((candidate) => candidate.id);
 	if (options.dryRun) return withConfig({ ...empty, status: "dry-run", selected, skipped: selection.skipped });
-	// The boot is marked before the first launch: a restore interrupted halfway (a second reboot starts a new boot) must not start twice in one boot.
-	const marked = await writeStationState(runtime, RESTORE_STATE_FILE, { bootStartMs: boot, startedAt: runtime.clock.nowText(), selected });
+	// The boot is marked before the first launch: a restore interrupted halfway (a second reboot is a new boot) must not start twice in one boot.
+	const marked = await writeStationState(runtime, RESTORE_STATE_FILE, { bootId: boot.id, startedAt: runtime.clock.nowText(), selected });
 	if (!marked.ok) return apiFail(SESSION_IO, m.session.io(marked.error));
 	const result: RestoreResult = { ...empty, selected, skipped: selection.skipped };
 	if (selection.selected.length > 0) result.hub = await waitForHub(runtime, config.value.hubWaitMinutes);
@@ -195,6 +199,6 @@ export const restoreSessions = async (runtime: RuntimePorts, host: StationHost, 
 			await emitRigEvent(runtime, "session-restore-failed", "warn", m.station.sessionRestoreFailed(label, candidate.id, launched.error.message));
 		}
 	}
-	await writeStationState(runtime, RESTORE_STATE_FILE, { bootStartMs: boot, finishedAt: runtime.clock.nowText(), restored: result.restored, failed: result.failed.map((failure) => failure.id) });
+	await writeStationState(runtime, RESTORE_STATE_FILE, { bootId: boot.id, finishedAt: runtime.clock.nowText(), restored: result.restored, failed: result.failed.map((failure) => failure.id) });
 	return withConfig(result);
 };

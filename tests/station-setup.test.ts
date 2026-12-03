@@ -2,12 +2,14 @@ import { describe, expect, test } from "bun:test";
 
 import { runCli } from "../src/cli.js";
 import { elevatedCommand, setupAutologon, SETUP_RECORD } from "../src/station-autologon.js";
-import { PASSWORDLESS_KEY, POWER_KEY, WINLOGON_KEY } from "../src/station-registry.js";
+import { PASSWORDLESS_KEY, WINLOGON_KEY } from "../src/station-registry.js";
 import { installStationTasks, LOCK_TASK_NAME, removeStationTasks, RESTORE_TASK_NAME, stationTasks, taskXml, utf16File } from "../src/station-tasks.js";
 import { CANARY_PASSWORD, createStationWorld, STATION_ROOT, STATION_USER } from "./fakes/station-world.js";
 import type { StationWorld } from "./fakes/station-world.js";
 
 const FACTORY_TASK = "RigFactoryExecutor";
+// The owner's Fast Startup switch: nothing of the station reads or writes it (the test proves that), so only the test names the key.
+const POWER_KEY = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power";
 const decodeUtf16 = (bytes: Uint8Array): string => Buffer.from(bytes.subarray(2)).toString("utf16le");
 const dword = (world: StationWorld, key: string, name: string): string | undefined => world.registry.get(`${key}|${name}`);
 
@@ -100,14 +102,27 @@ describe("the one-time setup, through a fake command runner", () => {
 		const world = createStationWorld();
 		world.seedDefaults();
 		const result = await setupAutologon(world.runtime, false);
-		expect(world.elevated).toEqual([{ mode: "Setup", flags: ["-DisablePasswordless", "-DisableFastStartup", "-RunAutologon"], restore: {} }]);
+		expect(world.elevated).toEqual([{ mode: "Setup", flags: ["-DisablePasswordless", "-RunAutologon"], restore: {} }]);
 		expect(result).toMatchObject({ ok: true, value: {
 			mode: "setup", user: STATION_USER, elevation: "done",
-			helloOnlySignIn: { before: 2, after: 0 }, fastStartup: { before: 1, after: 0 },
+			helloOnlySignIn: { before: 2, after: 0 },
 			autologon: { before: false, after: true, user: STATION_USER },
 			tasks: { lock: "enabled", restore: "enabled" },
 		} });
-		expect(JSON.parse(world.harness.fs.files.get(`${STATION_ROOT}/station/${SETUP_RECORD}`) ?? "{}")).toMatchObject({ passwordlessBefore: 2, fastStartupBefore: 1 });
+		expect(JSON.parse(world.harness.fs.files.get(`${STATION_ROOT}/station/${SETUP_RECORD}`) ?? "{}")).toMatchObject({ passwordlessBefore: 2 });
+	});
+
+	test("Fast Startup is the owner's: the setup neither reads, changes nor records it", async () => {
+		const world = createStationWorld();
+		world.seedDefaults();
+		world.setReg(POWER_KEY, "HiberbootEnabled", "0x1");
+		const result = await setupAutologon(world.runtime, false);
+		await setupAutologon(world.runtime, true);
+		expect(world.reads.some((read) => read.includes("Power") || read.includes("Hiberboot"))).toBe(false);
+		expect(world.elevated.every((step) => step.flags.every((flag) => !/FastStartup/.test(flag)) && Object.keys(step.restore).every((key) => !/FastStartup/.test(key)))).toBe(true);
+		expect(world.registry.get(`${POWER_KEY}|HiberbootEnabled`)).toBe("0x1");
+		expect(JSON.stringify(result)).not.toMatch(/fastStartup/i);
+		expect(world.calls.some((call) => /Hiberboot|DisableFastStartup|RestoreFastStartup/.test(call))).toBe(false);
 	});
 
 	test("a repeat finds everything set, asks for nothing and keeps the first record of the old values", async () => {
@@ -117,13 +132,12 @@ describe("the one-time setup, through a fake command runner", () => {
 		const second = await setupAutologon(world.runtime, false);
 		expect(world.elevated).toHaveLength(1);
 		expect(second).toMatchObject({ ok: true, value: { elevation: "not-needed", autologon: { before: true, after: true } } });
-		expect(JSON.parse(world.harness.fs.files.get(`${STATION_ROOT}/station/${SETUP_RECORD}`) ?? "{}")).toMatchObject({ passwordlessBefore: 2, fastStartupBefore: 1 });
+		expect(JSON.parse(world.harness.fs.files.get(`${STATION_ROOT}/station/${SETUP_RECORD}`) ?? "{}")).toMatchObject({ passwordlessBefore: 2 });
 		expect([...world.tasks.keys()].sort()).toEqual([LOCK_TASK_NAME, RESTORE_TASK_NAME]);
 	});
 
-	test("a machine that never had the Hello-only switch or Fast Startup is asked only for autologon", async () => {
+	test("a machine that never had the Hello-only switch is asked only for autologon", async () => {
 		const world = createStationWorld();
-		world.setReg(POWER_KEY, "HiberbootEnabled", "0x0");
 		await setupAutologon(world.runtime, false);
 		expect(world.elevated.map((step) => step.flags)).toEqual([["-RunAutologon"]]);
 	});
@@ -133,10 +147,10 @@ describe("the one-time setup, through a fake command runner", () => {
 		world.seedDefaults();
 		await setupAutologon(world.runtime, false);
 		const undone = await setupAutologon(world.runtime, true);
-		expect(world.elevated[1]).toEqual({ mode: "Undo", flags: ["-RunAutologon"], restore: { RestorePasswordless: "2", RestoreFastStartup: "1" } });
+		expect(world.elevated[1]).toEqual({ mode: "Undo", flags: ["-RunAutologon"], restore: { RestorePasswordless: "2" } });
 		expect(undone).toMatchObject({ ok: true, value: {
 			mode: "undo", elevation: "done",
-			helloOnlySignIn: { before: 0, after: 2 }, fastStartup: { before: 0, after: 1 },
+			helloOnlySignIn: { before: 0, after: 2 },
 			autologon: { before: true, after: false },
 			tasks: { lock: "disabled", restore: "disabled" },
 		} });
@@ -178,7 +192,7 @@ describe("the one-time setup, through a fake command runner", () => {
 		world.options.cancelAutologon = false;
 		expect(await setupAutologon(world.runtime, false)).toMatchObject({ ok: true });
 		await setupAutologon(world.runtime, true);
-		expect(world.elevated.at(-1)?.restore).toEqual({ RestorePasswordless: "2", RestoreFastStartup: "1" });
+		expect(world.elevated.at(-1)?.restore).toEqual({ RestorePasswordless: "2" });
 	});
 
 	test("it refuses outside Windows and when the script is missing", async () => {
@@ -206,7 +220,7 @@ describe("the one-time setup, through a fake command runner", () => {
 	});
 
 	test("the elevated command names the script, the mode and the user in quoted arguments, and ends with the script's exit code", () => {
-		const text = elevatedCommand("/repo/scripts/station/setup-elevated.ps1", "PC\\tester", "Setup", ["-RunAutologon"], { passwordless: null, fastStartup: null });
+		const text = elevatedCommand("/repo/scripts/station/setup-elevated.ps1", "PC\\tester", "Setup", ["-RunAutologon"], { passwordless: null });
 		expect(text).toContain("-Verb RunAs -Wait -PassThru -WindowStyle Hidden");
 		expect(text).toContain("'\"\\repo\\scripts\\station\\setup-elevated.ps1\"'");
 		expect(text).toContain("'-Mode','Setup','-UserName','\"PC\\tester\"','-RunAutologon'");
@@ -243,12 +257,12 @@ describe("the commands", () => {
 		}
 	});
 
-	test("status shows the sign-in settings, the tasks and the settings in force", async () => {
+	test("status shows the sign-in settings, the boot, the tasks and the settings in force", async () => {
 		const world = createStationWorld();
 		world.seedDefaults();
 		const { code, out } = await run(world, "station", "status");
 		expect(code).toBe(0);
-		expect(out).toMatchObject({ autologon: { enabled: false }, helloOnlySignIn: 2, fastStartup: 1, tasks: { lock: "disabled", restore: "disabled" }, settings: { restoreMax: 6, restoreMaxAgeHours: 48 } });
+		expect(out).toMatchObject({ autologon: { enabled: false }, helloOnlySignIn: 2, boot: { at: "2026-12-03T09:00:00.000Z" }, tasks: { lock: "disabled", restore: "disabled" }, settings: { restoreMax: 6, restoreMaxAgeHours: 48 } });
 		expect(JSON.stringify(out)).not.toContain(CANARY_PASSWORD);
 	});
 
