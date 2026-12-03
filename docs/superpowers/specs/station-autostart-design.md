@@ -201,6 +201,20 @@ is one element of the argument array. The result's `woken` lists the sessions la
 would be), `restore-state.json` and `raf station status` (`lastRestore.woken`) keep it, and the session's `session-restored` event
 says that it was given a first message.
 
+## Docker Desktop
+
+The factory needs Docker's engine. Docker Desktop's Run-key entry `Docker Desktop.exe -Autostart` exits at once while Docker's own
+setting `AutoStart` is false (`%APPDATA%\Docker\settings-store.json`); found at a real reboot, where Docker stayed down and nothing
+said so. Both checks live in `src/station-docker.ts` and apply only when the `factory` feature is on:
+
+- `raf station status` reports `docker.autoStart` (`on`, `off` or `unknown`; the file is only read, never written). Anything but `on`
+  (a false value, a missing or unreadable file, a missing key or a non-boolean value) adds a text to `warnings`.
+- At the end of the restore (after the sessions, which do not need Docker) the engine is probed with `docker info` (15 s per probe,
+  the factory supervisor's probe limit, polled every 5 s like the hub wait) until the window of `hubWaitMinutes` counted from the
+  start of the restore has passed, at least once. An engine still down then gives one event, `docker-engine-down` (warn), which the
+  hub forwards like every Rig event, and `docker: not-running` in the result. A dry run checks nothing.
+- The checklist tells the owner to switch on "Start Docker Desktop when you sign in". Rig never changes Docker's settings.
+
 ## Settings
 
 `~/.raf/station/config.json`, every key optional, a wrong value refused with the key named. None of the defaults is measured.
@@ -251,10 +265,12 @@ other file) and `raf station checklist ru` prints it. The steps, in English (`ra
 4. The Microsoft Autologon window opens. Accept the license, check that the user name is yours, type the password of your Windows
    account (not the PIN) and press Enable. The password goes only into that window; Windows stores it encrypted.
 5. Close the Autologon window. The command prints what it set: autologon must show as on.
-6. Restart the PC once to check, then shut it down and power it on once more (Fast Startup stays on, and that start must work
+6. If this machine runs the factory: in Docker Desktop open Settings, General and turn on "Start Docker Desktop when you sign in".
+   Without it Docker does not start at logon, and the factory and its database stay down.
+7. Restart the PC once to check, then shut it down and power it on once more (Fast Startup stays on, and that start must work
    too): each time it must sign in by itself. In a couple of minutes the Telegram hub, the factory and your Claude sessions come
    back by themselves.
-7. To undo everything: `raf station setup-autologon --undo` (the Autologon window opens again: press Disable).
+8. To undo everything: `raf station setup-autologon --undo` (the Autologon window opens again: press Disable).
 
 ## Tests
 

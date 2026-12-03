@@ -262,13 +262,14 @@ describe("the commands", () => {
 		return { code, out: JSON.parse(lines.at(-1) ?? "null") };
 	};
 
-	test("the owner's checklist is five to seven plain steps in each language", async () => {
+	test("the owner's checklist is five to eight plain steps in each language", async () => {
 		const world = createStationWorld();
 		for (const language of ["en", "ru"]) {
 			const { out } = await run(world, "station", "checklist", language);
 			const steps = (out as { steps: string[] }).steps;
 			expect(steps.length).toBeGreaterThanOrEqual(5);
-			expect(steps.length).toBeLessThanOrEqual(7);
+			expect(steps.length).toBeLessThanOrEqual(8);
+			expect(steps.join("\n")).toContain("Start Docker Desktop when you sign in");
 			expect(steps.join("\n")).toContain("raf station setup-autologon");
 			expect(steps.join("\n")).toContain("--undo");
 		}
@@ -278,7 +279,7 @@ describe("the commands", () => {
 		const world = createStationWorld();
 		for (const language of ["en", "ru"]) {
 			const { out } = await run(world, "station", "checklist", language);
-			const step = (out as { steps: string[] }).steps[5] ?? "";
+			const step = (out as { steps: string[] }).steps[6] ?? "";
 			expect(step).toContain("Telegram");
 			expect(step.toLowerCase()).not.toMatch(/lock|\u0437\u0430\u0431\u043b\u043e\u043a|pin|\u0440\u0430\u0437\u0431\u043b\u043e\u043a/);
 		}
@@ -300,6 +301,28 @@ describe("the commands", () => {
 		expect(code).toBe(0);
 		expect(out).toMatchObject({ autologon: { enabled: false }, helloOnlySignIn: 2, boot: { at: "2026-12-03T09:00:00.000Z" }, tasks: { lock: "disabled", restore: "disabled" }, settings: { restoreMax: 6, restoreMaxAgeHours: 48 } });
 		expect(JSON.stringify(out)).not.toContain(CANARY_PASSWORD);
+	});
+
+	// Docker Desktop's own setting (src/station-docker.ts): the status reads it and warns only when the factory feature is on.
+	const DOCKER_SETTINGS = "/appdata/Docker/settings-store.json";
+	const dockerStatus = async (options: { factory: boolean; settings?: string }) => {
+		const world = createStationWorld();
+		world.seedDefaults();
+		world.harness.environment.set("APPDATA", "/appdata");
+		if (options.factory) world.harness.fs.seed(`${STATION_ROOT}/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: { factory: true }, records: {}, badPairs: [], pendingHubRestart: null }));
+		if (options.settings !== undefined) world.harness.fs.seed(DOCKER_SETTINGS, options.settings);
+		return (await run(world, "station", "status")).out as { docker: { autoStart: string }; warnings: string[] };
+	};
+
+	test("status warns when Docker Desktop does not start at logon: false, missing and unreadable settings; true is quiet", async () => {
+		expect(await dockerStatus({ factory: true, settings: JSON.stringify({ AutoStart: false }) })).toMatchObject({ docker: { autoStart: "off" }, warnings: [expect.stringContaining("will not start at logon")] });
+		expect(await dockerStatus({ factory: true })).toMatchObject({ docker: { autoStart: "unknown" }, warnings: [expect.stringContaining("will not start at logon")] });
+		expect(await dockerStatus({ factory: true, settings: "{ not json" })).toMatchObject({ docker: { autoStart: "unknown" }, warnings: [expect.stringContaining("will not start at logon")] });
+		expect(await dockerStatus({ factory: true, settings: JSON.stringify({ AutoStart: true }) })).toMatchObject({ docker: { autoStart: "on" }, warnings: [] });
+	});
+
+	test("without the factory feature the Docker setting is reported but never a warning", async () => {
+		expect(await dockerStatus({ factory: false, settings: JSON.stringify({ AutoStart: false }) })).toMatchObject({ docker: { autoStart: "off" }, warnings: [] });
 	});
 
 	test("a settings file with a wrong value is refused with the key named", async () => {

@@ -7,6 +7,7 @@ import { readBootIdentity } from "../station-boot.js";
 import { setupAutologon } from "../station-autologon.js";
 import { readStationConfig, readStationState } from "../station-config.js";
 import { LOCK_STATE_FILE, lockAtBoot } from "../station-lock.js";
+import { factoryEnabled, readDockerAutoStart } from "../station-docker.js";
 import { readSignInSettings } from "../station-registry.js";
 import { RESTORE_STATE_FILE, restoreSessions } from "../station-restore.js";
 import { installStationTasks, removeStationTasks, stationTasksStatus } from "../station-tasks.js";
@@ -40,7 +41,12 @@ const statusOf = async (runtime: RuntimePorts): Promise<ApiResult<JsonValue>> =>
 		readStationState(runtime, LOCK_STATE_FILE),
 		readStationState(runtime, RESTORE_STATE_FILE),
 	]);
+	// Docker Desktop must start at logon for the factory (station-docker.ts); a warning only when the factory feature is on.
+	const dockerAutoStart = await readDockerAutoStart(runtime);
+	const warnings = dockerAutoStart !== "on" && await factoryEnabled(runtime) ? [messagesFor(runtime.language).station.dockerAutostartOff(dockerAutoStart)] : [];
 	return apiOk({
+		docker: { autoStart: dockerAutoStart },
+		warnings,
 		autologon: { enabled: settings.autologon.enabled, user: settings.autologon.user },
 		helloOnlySignIn: settings.passwordless,
 		tasks,

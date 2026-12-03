@@ -337,6 +337,55 @@ describe("restoring after a reboot", () => {
 		expect(never.harness.sleeps.filter((ms) => ms === 5000)).toHaveLength(12);
 	});
 
+	// Docker's engine: `docker info` answers with an exit code. `answer(call)` is the exit code of that call; the calls are counted.
+	const FACTORY_STATE = JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: { factory: true }, records: {}, badPairs: [], pendingHubRestart: null });
+	const withDocker = (world: StationWorld, answer: (call: number) => number) => {
+		const state = { probes: 0 };
+		const run = world.runtime.process.run;
+		const runtime = {
+			...world.runtime,
+			process: {
+				...world.runtime.process,
+				run: async (command: string, args: readonly string[], options?: Parameters<typeof run>[2]) => {
+					if (command !== "docker") return run(command, args, options);
+					state.probes += 1;
+					return { ok: true as const, value: { stdout: "", stderr: "", exitCode: answer(state.probes) } };
+				},
+			},
+		};
+		return { runtime, state };
+	};
+	const dockerEvents = (world: StationWorld) => eventTexts(world).filter((event) => event.type === "docker-engine-down");
+
+	test("an engine that never answers within the hub wait window gives one event, after the sessions launched", async () => {
+		const world = createStationWorld();
+		world.harness.fs.seed(`${STATION_ROOT}/state.json`, FACTORY_STATE);
+		seedSession(world, 1);
+		const docker = withDocker(world, () => 1);
+		const { started, launch } = launches(world);
+		expect(await restoreSessions(docker.runtime, { dryRun: false, force: false }, launch)).toMatchObject({ ok: true, value: { docker: "not-running" } });
+		expect(started).toHaveLength(1);
+		expect(dockerEvents(world)).toHaveLength(1);
+		// The default window is five minutes: five-second looks on the injected clock, the first at once.
+		expect(world.harness.sleeps.filter((ms) => ms === 5000)).toHaveLength(60);
+		expect(docker.state.probes).toBe(61);
+	});
+
+	test("an engine that answers late ends the wait with no event, one that answers at once is probed once, and no factory feature means no probe", async () => {
+		const late = createStationWorld();
+		late.harness.fs.seed(`${STATION_ROOT}/state.json`, FACTORY_STATE);
+		const lateDocker = withDocker(late, (call) => (call >= 3 ? 0 : 1));
+		expect(await restoreSessions(lateDocker.runtime, { dryRun: false, force: false }, launches(late).launch)).toMatchObject({ ok: true, value: { docker: "running" } });
+		expect(lateDocker.state.probes).toBe(3);
+		expect(dockerEvents(late)).toEqual([]);
+
+		const off = createStationWorld();
+		const offDocker = withDocker(off, () => 1);
+		expect(await restoreSessions(offDocker.runtime, { dryRun: false, force: false }, launches(off).launch)).toMatchObject({ ok: true, value: { docker: "not-checked" } });
+		expect(offDocker.state.probes).toBe(0);
+		expect(dockerEvents(off)).toEqual([]);
+	});
+
 	// The hub itself starts a session when a topic message arrives, and the wait above can last minutes. Session 1 gets a live process during
 	// the wait; session 2 has a terminal relay that holds its lock (the relay is up before the Claude process registers); session 3 is plain.
 	// Reverting the check before the launch starts all three. (Mutation check by hand: removing the `runningNow` line fails this test.)

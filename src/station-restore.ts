@@ -13,6 +13,7 @@ import { apiFail, apiOk, SESSION_IO, STATION_BOOT, STATION_CONFIG } from "./outp
 import { errorText } from "./result.js";
 import { readOwnerEndedAt } from "./session-owner-end.js";
 import { liveAmong, readSession, sessionLive } from "./session-core.js";
+import { factoryEnabled, waitForDockerEngine } from "./station-docker.js";
 import { readBootIdentity } from "./station-boot.js";
 import { transcriptInterrupted } from "./transcript-tail.js";
 import { readStationConfig, readStationState, writeStationState } from "./station-config.js";
@@ -142,6 +143,8 @@ export type RestoreResult = {
 	failed: Array<{ id: string; code: string }>;
 	skipped: Array<{ id: string; reason: SkipReason }>;
 	hub: "running" | "not-running" | "not-checked";
+	// Docker's engine at the end of the restore (checked only when the factory feature is on).
+	docker: "running" | "not-running" | "not-checked";
 	// The migration bridge step that ran first (boot-bridge.ts): none (nothing pending), bridged, pending or failed (reported as an event).
 	bridge: "none" | "bridged" | "pending" | "failed";
 };
@@ -191,7 +194,7 @@ export const restoreSessions = async (initial: RuntimePorts, options: RestoreOpt
 	const config = await readStationConfig(runtime);
 	if (!config.ok) return apiFail(STATION_CONFIG, config.error);
 	const withConfig = (result: RestoreResult): ApiResult<RestoreAnswer> => apiOk({ ...result, bridge: bridge.status, config: { ...config.value } });
-	const empty: RestoreResult = { status: "done", selected: [], restored: [], woken: [], failed: [], skipped: [], hub: "not-checked", bridge: bridge.status };
+	const empty: RestoreResult = { status: "done", selected: [], restored: [], woken: [], failed: [], skipped: [], hub: "not-checked", docker: "not-checked", bridge: bridge.status };
 	if (config.value.restoreMax === 0) return withConfig({ ...empty, status: "disabled" });
 	// Without the boot there is no telling which sessions it cut short, nor a restore from its repeat: refuse, loudly.
 	const boot = await readBootIdentity(runtime);
@@ -213,6 +216,7 @@ export const restoreSessions = async (initial: RuntimePorts, options: RestoreOpt
 	// The boot is marked before the first launch: a restore interrupted halfway (a second reboot is a new boot) must not start twice in one boot.
 	const marked = await writeStationState(runtime, RESTORE_STATE_FILE, { bootId: boot.id, startedAt: runtime.clock.nowText(), selected });
 	if (!marked.ok) return apiFail(SESSION_IO, m.session.io(marked.error));
+	const startedMs = runtime.clock.now().getTime();
 	const result: RestoreResult = { ...empty, selected, skipped: selection.skipped };
 	if (selection.selected.length > 0) result.hub = await waitForHub(runtime, config.value.hubWaitMinutes);
 	for (const [index, candidate] of selection.selected.entries()) {
@@ -234,6 +238,11 @@ export const restoreSessions = async (initial: RuntimePorts, options: RestoreOpt
 			result.failed.push({ id: candidate.id, code: launched.error.code });
 			await emitRigEvent(runtime, "session-restore-failed", "warn", m.station.sessionRestoreFailed(label, candidate.id, launched.error.message));
 		}
+	}
+	// The factory needs Docker's engine; sessions do not, so this look comes after them. One event when the engine is still down at the end of the hub wait window.
+	if (await factoryEnabled(runtime)) {
+		result.docker = await waitForDockerEngine(runtime, startedMs, config.value.hubWaitMinutes) ? "running" : "not-running";
+		if (result.docker === "not-running") await emitRigEvent(runtime, "docker-engine-down", "warn", m.station.dockerEngineDown(config.value.hubWaitMinutes));
 	}
 	await writeStationState(runtime, RESTORE_STATE_FILE, { bootId: boot.id, finishedAt: runtime.clock.nowText(), restored: result.restored, woken: result.woken, failed: result.failed.map((failure) => failure.id) });
 	return withConfig(result);
