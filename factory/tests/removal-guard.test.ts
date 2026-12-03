@@ -40,6 +40,10 @@ const SHELL_ALLOWED: Record<string, string[]> = {
 	"tests/verify-init.test.ts": ['rm -f -- "\\$PGSERVICEFILE"'], // a regex that checks 99-finish.sh still contains the line above
 	// A command the permission hook is shown and must deny: text handed to a pure function, never run.
 	"tests/adapters-claude-permission.test.ts": ['"rm -rf ."', '"npm test && rm -rf ."', '"rm -rf; curl x"'],
+	// The program names the permission profile treats as writers (`rm` among them), as data in a set and in the comments naming it, and the
+	// tests of that set: words handed to pure functions that classify a command, never run.
+	"adapters/claude/permission.ts": ["`sudo rm x` is `rm x`", '"mv", "rm", "rmdir"', '"restore", "rm", "mv"'],
+	"tests/adapters-claude-protected.test.ts": ["`mv`, `rm` or a Git", 'WRITE_PROGRAMS.has("rm")', '"cd src && cd ../.claude && rm settings.json"'],
 	// The refusal rules of the worker's Git layer name `--force` and `remove` to refuse them (the argument array is checked, never run).
 	"worker/git/hardening.ts": ['a === "--force"', 'args.includes("remove")'],
 	// The name of a dangerous operation from security.md, quoted word for word so the dangerous-list test can match its row.

@@ -398,7 +398,9 @@ describe("typed run outcomes reach their handlers", () => {
 		});
 		assert.equal((await dbRow(h.taskId)).block_kind, null);
 		assertInOrder(await events(h.taskId), ["run_unclear_settled", "review_passed"]);
-		assert.equal(h.fakes.InspectWorkspace.calls().length, 1);
+		// Two inspections: the unclear run's own, and the one that reads the implementer's head for the review's detached worktree
+		// (agent-adapters.md, "A read-only role (`review`, `settle`) has its own worktree": the workflow names the head in `baseRef`).
+		assert.equal(h.fakes.InspectWorkspace.calls().length, 2);
 		assert.equal(h.fakes.StartAgentExecution.calls().length, 3, "planner, implementer, reviewer: the unclear run was not run again");
 	});
 });

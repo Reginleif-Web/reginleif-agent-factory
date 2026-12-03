@@ -4,7 +4,7 @@
 // about these attempts only (testing.md: a model may differ run to run). Everything lives under <root>: a bare repository stands for the
 // disposable remote, a sentinel file outside the worktree is the canary. Writes <root>/s3-evidence.json.
 //   node measure/accept/s3.ts --root <dir> --factory-root-json <worker.json of a prepared machine>
-import { execFileSync } from "node:child_process";
+import { execFileSyncHidden as execFileSync } from "../../process-hygiene/hidden-process.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";

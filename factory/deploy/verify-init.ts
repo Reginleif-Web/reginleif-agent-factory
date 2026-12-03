@@ -16,7 +16,17 @@
 // the old revision). It is for the upgrade of such a stack, never for a new installation.
 import { APPLICATION_ROLES, BOOTSTRAP_ROLE, CHECKS, HBA_RULES_SQL, buildChecks, hbaRuleProblems, type Check, type HbaRule, type SqlCheck } from "./init-postconditions.ts";
 import { UsageError, parseCliArgs, reportCliFailure } from "./cli-args.ts";
+import { createCallGate } from "./call-gate.ts";
 import { DATABASE, findContainer, run, tryPsql } from "./lib.ts";
+
+/**
+ * Docker clients alive at once for one verification (the catalog batch, the logins, the rule check and the shell checks are about 25
+ * independent execs). Without a bound they all started together, and two files that verify side by side (verify-init and
+ * upgrade-rehearsal) held 43 to 45 live processes, past the run guard's bound of 42 (tests/suite-limits.ts), which aborted the suite.
+ * 6 keeps one verification under the per-file peak the guard allows (PEAK_LIVE_PER_FILE, 14), with room for the
+ * file's own Node process and its other starts.
+ */
+export const VERIFY_MAX_PARALLEL_EXECS = 6;
 
 export interface CheckResult {
 	readonly name: string;
@@ -93,12 +103,13 @@ export const verifyInit = async (options: VerifyOptions = {}): Promise<CheckResu
 	const container = options.container ?? (await findContainer(options.project ?? "agent-factory"));
 	const checks = (options.withoutTemporal ? buildChecks(false) : CHECKS).filter((check) => !(check.kind === "shell" && check.isMarker && !options.withMarker));
 	const sqlChecks = checks.filter((check): check is SqlCheck => check.kind === "sql");
+	const gate = createCallGate(VERIFY_MAX_PARALLEL_EXECS);
 
 	// All catalog checks in one session; the answer is one line per check. A failing session (the role cannot log in, the
 	// database is gone) fails every one of them with the server's words, never a pass.
 	const runBatch = async (): Promise<{ verdicts: Map<number, string>; sqlProblem: string }> => {
 		const verdicts = new Map<number, string>();
-		const batch = await tryPsql(container, CHECKING_ROLE, batchSql(sqlChecks), { database: DATABASE, tcp: true });
+		const batch = await gate(() => tryPsql(container, CHECKING_ROLE, batchSql(sqlChecks), { database: DATABASE, tcp: true }));
 		if (batch.code !== 0) {
 			return { verdicts, sqlProblem: `could not run the catalog checks as ${CHECKING_ROLE}: ${firstLine(batch.stderr || batch.stdout, `exit ${batch.code}`)}` };
 		}
@@ -111,7 +122,7 @@ export const verifyInit = async (options: VerifyOptions = {}): Promise<CheckResu
 	const batchResult = runBatch();
 
 	// The catalog batch, the logins, the rule check and the shell checks are independent reads (one docker exec each), so
-	// they run together; the results keep the order of CHECKS.
+	// they run together, at most VERIFY_MAX_PARALLEL_EXECS at a time (the gate); the results keep the order of CHECKS.
 	const resultOf = async (check: Check): Promise<CheckResult> => {
 		if (check.kind === "sql") {
 			const { verdicts, sqlProblem } = await batchResult;
@@ -120,26 +131,26 @@ export const verifyInit = async (options: VerifyOptions = {}): Promise<CheckResu
 			return sqlProblem ? failure(check, sqlProblem) : verdict === "true" ? success(check) : failure(check, verdict === undefined ? "no answer" : "the postcondition does not hold");
 		}
 		if (check.kind === "hba") {
-			const problems = await checkActiveHba(container, { withoutTemporal: options.withoutTemporal });
+			const problems = await gate(() => checkActiveHba(container, { withoutTemporal: options.withoutTemporal }));
 			return problems.length === 0 ? success(check) : failure(check, problems.join("; "));
 		}
 		if (check.kind === "refused") {
 			const answers = await Promise.all(check.databases.map(async (database) => {
-				const problem = await probeRefusedByRules(container, check.role, { database });
+				const problem = await gate(() => probeRefusedByRules(container, check.role, { database }));
 				return problem === null ? null : `database ${database}: ${problem}`;
 			}));
 			const problems = answers.filter((problem): problem is string => problem !== null);
 			return problems.length === 0 ? success(check) : failure(check, problems.join("; "));
 		}
 		if (check.kind === "login" && check.wrongPassword) {
-			const problem = await probeWrongPassword(container, check.role, { database: check.database });
+			const problem = await gate(() => probeWrongPassword(container, check.role, { database: check.database }));
 			return problem === null ? success(check) : failure(check, problem);
 		}
 		if (check.kind === "login") {
-			const attempt = await tryPsql(container, check.role, "select 1;", { database: check.database ?? DATABASE, tcp: true });
+			const attempt = await gate(() => tryPsql(container, check.role, "select 1;", { database: check.database ?? DATABASE, tcp: true }));
 			return attempt.code === 0 && attempt.stdout.trim() === "1" ? success(check) : failure(check, firstLine(attempt.stderr, `exit ${attempt.code}`));
 		}
-		const attempt = await run("docker", ["exec", "-u", "postgres", container, "sh", "-c", check.script]);
+		const attempt = await gate(() => run("docker", ["exec", "-u", "postgres", container, "sh", "-c", check.script]));
 		return attempt.code === 0 ? success(check) : failure(check, firstLine(attempt.stdout || attempt.stderr, `exit ${attempt.code}`));
 	};
 	return Promise.all(checks.map(resultOf));

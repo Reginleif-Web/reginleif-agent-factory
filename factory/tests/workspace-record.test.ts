@@ -46,6 +46,7 @@ const MACHINE_NAME = "workspace-record-machine";
 const REPO_URL = "https://example.invalid/workspace-record.git";
 const PLAN_PATH = "/worktrees/plan-run";
 const IMPLEMENT_PATH = "/worktrees/implement-run";
+const REVIEW_PATH = "/worktrees/review-run";
 
 before(async () => {
 	bench = await benchPromise;
@@ -112,12 +113,14 @@ describe("the workspace record of a run", () => {
 		const taskId = ids(100);
 		await adminRepo.tasks.create({ id: taskId, projectId: project, title: "workspace record", priority: 1 }, { id: ids(101), requirements: "test", acceptanceCriteria: [], constraints: {} });
 		const fakes = createMachineFakes(MACHINE_WORKER_ID);
-		// The planner's run (the first of every task), then the implementer's run and the review of it, each with a worktree of its own.
+		// The planner's run (the first of every task), then the implementer's run and the review of it, each with a worktree of its own
+		// (agent-adapters.md: a read-only role, review or settle, has its own detached worktree, recorded with its run).
 		fakes.PrepareWorkspace.script({ outcome: { kind: "succeed", output: { worktreePath: PLAN_PATH, baseCommit: "plan-base" } } });
 		fakes.StartAgentExecution.script({ outcome: { kind: "succeed", output: SAMPLE_OUTPUTS.StartAgentExecution } });
 		fakes.MonitorExecution.script({ outcome: { kind: "succeed", output: { state: "exited", logOffset: 0 } } });
 		fakes.CollectResults.script({ outcome: { kind: "succeed", output: planned() } });
 		fakes.PrepareWorkspace.script({ outcome: { kind: "succeed", output: { worktreePath: IMPLEMENT_PATH, baseCommit: "impl-base" } } });
+		fakes.PrepareWorkspace.script({ outcome: { kind: "succeed", output: { worktreePath: REVIEW_PATH, baseCommit: "review-base" } } });
 		fakes.MonitorExecution.script({ outcome: { kind: "succeed", output: { state: "exited", logOffset: 0 } } });
 		fakes.MonitorExecution.script({ outcome: { kind: "succeed", output: { state: "exited", logOffset: 0 } } });
 		fakes.CollectResults.script({ outcome: { kind: "succeed", output: collected() } });
@@ -133,16 +136,17 @@ describe("the workspace record of a run", () => {
 			assert.deepEqual(rows.map((row) => [row.branch, row.worktree_path, row.base_commit, row.repository, row.worker_id, row.state]), [
 				[`plan/${taskId}`, PLAN_PATH, "plan-base", REPO_URL, MACHINE_WORKER_ID, "done"],
 				[`task/${taskId}`, IMPLEMENT_PATH, "impl-base", REPO_URL, MACHINE_WORKER_ID, "done"],
-			], "one row per worktree PrepareWorkspace made, held by the machine of the run, done because both runs ended");
+				[`task/${taskId}`, REVIEW_PATH, "review-base", REPO_URL, MACHINE_WORKER_ID, "done"],
+			], "one row per worktree PrepareWorkspace made, held by the machine of the run, done because the runs ended");
 			const linked = await admin<{ role: string; workspace_id: string }[]>`SELECT role, workspace_id FROM task_runs WHERE task_id = ${taskId} AND workspace_id IS NOT NULL ORDER BY role`;
-			assert.deepEqual(linked.map((run) => [run.role, run.workspace_id]), [["implementer", rows[1]!.id], ["planner", rows[0]!.id]], "the run row names its own worktree");
+			assert.deepEqual(linked.map((run) => [run.role, run.workspace_id]), [["implementer", rows[1]!.id], ["planner", rows[0]!.id], ["reviewer", rows[2]!.id]], "the run row names its own worktree");
 
 			// The cleanup order of the task, as the API records it (an outbox row of kind `cleanup`), carried out by the relay's effect.
 			const effect = createCleanupEffect({ tasks: controlRepo.tasks, orders: createMachineOrders(env.client, controlRepo.settings) });
 			await effect({ task_id: taskId, force: false }, { id: randomUUID(), createdAt: null });
-			assert.deepEqual(cleanupCalls, [PLAN_PATH, IMPLEMENT_PATH], "CleanupWorkspace ran on the machine for each worktree of the task, in the order they were made");
-			assert.deepEqual((await admin<{ state: string }[]>`SELECT state FROM workspaces WHERE task_id = ${taskId} ORDER BY created_at, id`).map((row) => row.state), ["cleaned", "cleaned"]);
-			assert.equal((await admin<{ n: number }[]>`SELECT count(*)::int AS n FROM workspaces WHERE task_id = ${taskId} AND cleaned_at IS NOT NULL`)[0]!.n, 2);
+			assert.deepEqual(cleanupCalls, [PLAN_PATH, IMPLEMENT_PATH, REVIEW_PATH], "CleanupWorkspace ran on the machine for each worktree of the task, in the order they were made");
+			assert.deepEqual((await admin<{ state: string }[]>`SELECT state FROM workspaces WHERE task_id = ${taskId} ORDER BY created_at, id`).map((row) => row.state), ["cleaned", "cleaned", "cleaned"]);
+			assert.equal((await admin<{ n: number }[]>`SELECT count(*)::int AS n FROM workspaces WHERE task_id = ${taskId} AND cleaned_at IS NOT NULL`)[0]!.n, 3);
 			await handle.terminate("test ended").catch(() => undefined); // time skipping may have ended it already; the teardown ends any other
 		});
 	});

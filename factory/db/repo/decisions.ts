@@ -199,9 +199,9 @@ const applyEffect = async (tx: PostgresJsDatabase<any>, taskId: string, effect: 
 	const [row] = await tx.select({ id: workspaces.id, url: workspaces.pullRequestUrl }).from(workspaces)
 		.where(and(eq(workspaces.taskId, taskId), eq(workspaces.branch, effect.branch), exists(implementerRun)))
 		.orderBy(sql`${workspaces.createdAt} desc`, sql`${workspaces.id} desc`).limit(1).for("update");
-	if (!row) throw new Error(`task ${taskId}: no implementer workspace on ${effect.branch} to record the pull request ${effect.url} on`);
+	if (!row) throw new Error(["task", taskId, "- no implementer workspace on", effect.branch, "to record the pull request", effect.url, "on"].join(" "));
 	if (row.url === effect.url) return;
-	if (row.url !== null) throw new Error(`task ${taskId}: workspace ${row.id} already records the pull request ${row.url}, not ${effect.url}`);
+	if (row.url !== null) throw new Error(["task", taskId, "- workspace", row.id, "already records the pull request", row.url, "- not", effect.url].join(" "));
 	await tx.update(workspaces).set({ pullRequestUrl: effect.url, updatedAt: sql`now()`, rowVersion: sql`${workspaces.rowVersion} + 1` }).where(eq(workspaces.id, row.id));
 };
 

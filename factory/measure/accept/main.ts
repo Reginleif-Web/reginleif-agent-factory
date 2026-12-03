@@ -5,7 +5,7 @@
 // project, the agents, the permission records, the measured settings of docs/reports/act-measurement.md), creates ONE task through the API
 // with the owner token, kills the executor by pid while the Claude agent works, starts it again, lets the task run to the owner's approval,
 // approves it, and writes the evidence to `<root>/evidence.json`. Everything it starts is closed by pid at the end.
-import { execFileSync } from "node:child_process";
+import { execFileSyncHidden as execFileSync } from "../../process-hygiene/hidden-process.ts";
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";

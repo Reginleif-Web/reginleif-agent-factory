@@ -164,13 +164,15 @@ describe("a stop_run order delivered through Temporal and through the heartbeat"
 	});
 
 	it("an order delivered by both ways is one kill and one confirmation", { timeout: 120_000 }, async (t) => {
-		// The baseline: how many kills one order costs when only one way delivers it.
+		// The baseline: how many kills of the worker one order costs when only one way delivers it. Not always one: stop-run.ts writes the stop
+		// request first, and the runner's own poll (runner/run.ts, stopPollMs) may end the agent before the worker's kill, which then finds the
+		// unit gone. So the law is an upper bound: delivered by both ways, never more worker kills than one way costs.
 		const baselineWorld = await makeWorld(t);
 		const baselineKills = countingControl();
 		const baselineMachine = baselineWorld.machine({ control: baselineKills });
 		const baselineRun = await seedRun(t, baselineWorld, baselineMachine);
 		await stopRun(portsOf(baselineMachine), baselineRun.executionId);
-		assert.ok(baselineKills.kills.length >= 1);
+		const oneWayKills = Math.max(1, baselineKills.kills.length);
 
 		const world = await makeWorld(t);
 		const kills = countingControl();
@@ -188,13 +190,14 @@ describe("a stop_run order delivered through Temporal and through the heartbeat"
 			await service.serve(workerId);
 		});
 		assert.ok(await eventuallyDead(run.agentPid) && await eventuallyDead(run.childPid));
-		assert.equal(kills.kills.length, baselineKills.kills.length, "one kill, however many ways delivered the order");
+		assert.ok(kills.kills.length <= oneWayKills, `one kill at most, however many ways delivered the order (got ${kills.kills.length}, one way costs up to ${oneWayKills})`);
 		assert.equal(await auditRows(run.orderId), 1, "one confirmation");
+		const killsBeforeRepeat = kills.kills.length;
 
 		// A repeat by either way is a no-op: nothing more is killed, nothing more is written.
 		await withTemporal(machine, async () => { await effect({ run_id: run.runId, execution_id: run.executionId }, rowOf(run.orderId)); });
 		await service.serve(workerId);
-		assert.equal(kills.kills.length, baselineKills.kills.length);
+		assert.equal(kills.kills.length, killsBeforeRepeat, "a repeat kills nothing more");
 		assert.equal(await auditRows(run.orderId), 1);
 	});
 
