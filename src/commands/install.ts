@@ -1,6 +1,7 @@
 import type { PluginChanges } from "../apply.js";
 import type { FeatureManifest } from "../feature.js";
 import type { ApiResult, ProgressEvent } from "../output.js";
+import type { BridgeOutcome, Layout, MigrationPorts } from "../migration.js";
 import type { RigState } from "../state.js";
 import type { Result } from "../result.js";
 import type { RuntimePorts } from "../ports.js";
@@ -11,9 +12,10 @@ import { applyRig } from "../apply.js";
 import { toSlashPath } from "../file-system.js";
 import { loadFeatures } from "../feature-graph.js";
 import { buildCronEntries, mergeCronEntries } from "../update/cron.js";
-import { dataRootOf, moveDataHome } from "../data-home.js";
+import { dataRootOf, legacyDataRootOf, moveDataHome } from "../data-home.js";
+import { backupExternal, backupRootOf, bridgeLegacyHome, detectLayout, externalBackupOf, externalTargets, isMigrating, migrationBlockers, recordSnapshot, rollbackMigration } from "../migration.js";
 import { messagesFor } from "../messages.js";
-import { apiFail, apiOk, PROGRESS_CODE_DATA_MOVED } from "../output.js";
+import { apiFail, apiOk, PROGRESS_CODE_DATA_BRIDGE_PENDING, PROGRESS_CODE_DATA_BRIDGED, PROGRESS_CODE_DATA_MOVED } from "../output.js";
 import { parseState } from "../state.js";
 import { err, errorText, ok } from "../result.js";
 import { PROCESS_SUCCESS_EXIT_CODE } from "../ports.js";
@@ -24,7 +26,6 @@ const SERVER_REPO_PATH = ".raf/repo";
 const SERVER_HUB_PATH = ".raf/hub";
 // The command is `raf`; `rig` is the same program under the old name, so running sessions, hooks and agents keep working.
 const COMMAND_NAMES = ["raf", "rig"] as const;
-const HUB_DIRECTORY_NAME = "claude-telegram-hub";
 const CRON_INSTALL_COMMAND = "sudo apt-get install cron";
 // The "no crontab for" message is localized; the C locale makes the match below language-independent.
 const CRON_LIST_LOCALE = "C";
@@ -32,9 +33,28 @@ const UPDATE_LOG_PATH = ".raf/update.log";
 
 // Failure code of `raf install`; the message is the text of whatever step failed.
 export const INSTALL_ERROR_FAILED = "install-failed";
+// `raf install --check` found something that makes the migration unsafe; the message lists it.
+export const INSTALL_CHECK_REFUSED = "install-check-refused";
+export const INSTALL_ROLLBACK_FAILED = "install-rollback-failed";
 
 // What the crontab step did: `skipped` on a dev install, `unchanged` when the entries were already there.
 export type CronOutcome = "skipped" | "unchanged" | "updated";
+
+export type InstallOptions = {
+	// The hub checkout, named by the owner; without it the path recorded in the state stays.
+	hub?: string;
+};
+
+// What happened to the data folder: `moved` is true only on the run that copied `~/.agent-rig` to `~/.raf`.
+// `bridge`: none (nothing to bridge), already (done earlier), bridged (this run), pending (the old folder could not
+// be renamed yet; rerun `raf install`).
+export type DataHomeData = {
+	moved: boolean;
+	bridge: BridgeOutcome["status"];
+	backup: string | null;
+	carriedFiles: number;
+	pendingReason: string | null;
+};
 
 // What install did. `missingPrograms` are system packages the user must install (name and the command that does it).
 export type InstallData = {
@@ -45,55 +65,135 @@ export type InstallData = {
 	changedFiles: string[];
 	pluginChanges: PluginChanges;
 	cron: CronOutcome;
+	dataHome: DataHomeData;
 };
+
+type InstallPaths = { repo: string; hub: string };
+type ResolvedPaths = { paths: InstallPaths; hubFrom: "option" | "state" | "server" };
 
 export const installRig = async (
 	runtime: RuntimePorts,
 	dev: boolean,
 	writeProgress: (event: ProgressEvent) => void,
+	options: InstallOptions = {},
 ): Promise<ApiResult<InstallData>> => {
-	const result = await installLocked(runtime, dev, writeProgress);
+	const result = await installLocked(runtime, dev, writeProgress, options);
 	return result.ok ? apiOk(result.value) : apiFail(INSTALL_ERROR_FAILED, result.error);
 };
 
-const installLocked = (
+const migrationPorts = (runtime: RuntimePorts): MigrationPorts => ({
+	fs: runtime.fs,
+	home: runtime.home,
+	platform: runtime.platform,
+	sleep: (milliseconds) => runtime.clock.sleep(milliseconds),
+	now: () => runtime.clock.nowText(),
+	messages: messagesFor(runtime.language),
+});
+
+// The same run, working in `~/.raf` (the folder the move just made) and under its lock.
+const inFolder = (runtime: RuntimePorts): RuntimePorts => {
+	const root = dataRootOf(runtime.home);
+	return { ...runtime, dataRoot: root, lock: { ...runtime.lock, dataRoot: root, lockPath: undefined } };
+};
+
+const installLocked = async (
 	runtime: RuntimePorts,
 	dev: boolean,
 	writeProgress: (event: ProgressEvent) => void,
-): Promise<Result<InstallData>> => withRigLock(runtime, writeProgress, async () => {
-	// The data folder moves from ~/.agent-rig to ~/.raf once, under the lock of the old folder; the rest of the install
-	// then runs against the new folder under its own lock. The old folder stays as a backup.
-	const moved = await moveDataHome(runtime.fs, runtime.home, messagesFor(runtime.language));
-	if (!moved.ok) return moved;
-	if (!moved.value.moved) return installInFolder(runtime, dev, writeProgress);
-	writeProgress({ code: PROGRESS_CODE_DATA_MOVED, data: { files: moved.value.files, message: messagesFor(runtime.language).dataMove.moved(moved.value.files) } });
-	const root = dataRootOf(runtime.home);
-	const active: RuntimePorts = { ...runtime, dataRoot: root, lock: { ...runtime.lock, dataRoot: root, lockPath: undefined } };
-	return withRigLock(active, writeProgress, () => installInFolder(active, dev, writeProgress));
-});
+	options: InstallOptions,
+): Promise<Result<InstallData>> => {
+	const messages = messagesFor(runtime.language);
+	const ports = migrationPorts(runtime);
+	// Everything that can make the migration unsafe is found before the first change.
+	const layout = await detectLayout(ports);
+	const blockers = await migrationBlockers(ports, layout);
+	const existing = await readExistingState(runtime);
+	if (!existing.ok) return existing;
+	const resolved = await resolveInstallPaths(runtime, dev, options.hub, existing.value);
+	if (!resolved.ok) return resolved;
+	if (isMigrating(layout) && await runtime.fs.modifiedAt(resolved.value.paths.hub) === null) {
+		blockers.push({ code: "hub-missing", message: messages.migration.hubMissing(resolved.value.paths.hub) });
+	}
+	if (blockers.length > 0) return err(messages.migration.checkRefused(blockers.map((blocker) => blocker.message).join(" ")));
+	// The files outside the data folder are copied before anything is rewritten; the rollback restores them from there.
+	if (layout === "legacy-only") {
+		const saved = await backupExternal(ports, externalBackupOf(legacyDataRootOf(runtime.home)));
+		if (!saved.ok) return saved;
+	}
+	let movedNow = false;
+	const installed = await withRigLock(runtime, writeProgress, async () => {
+		// The data folder moves from ~/.agent-rig to ~/.raf once, under the lock of the old folder; the rest of the install
+		// then runs against the new folder under its own lock. The old folder is replaced by a link after both locks are released.
+		const moved = await moveDataHome(runtime.fs, runtime.home, messages, () => runtime.clock.nowText());
+		if (!moved.ok) return moved;
+		if (!moved.value.moved) return installInFolder(runtime, dev, resolved.value.paths, writeProgress);
+		movedNow = true;
+		writeProgress({ code: PROGRESS_CODE_DATA_MOVED, data: { files: moved.value.files, message: messages.dataMove.moved(moved.value.files) } });
+		const active = inFolder(runtime);
+		return withRigLock(active, writeProgress, () => installInFolder(active, dev, resolved.value.paths, writeProgress));
+	});
+	if (!installed.ok) return installed;
+	const bridge = await finishMigration(runtime, ports, layout, movedNow, writeProgress);
+	if (!bridge.ok) return bridge;
+	const backup = bridge.value.status === "bridged" ? bridge.value.backup : null;
+	return ok({
+		...installed.value,
+		dataHome: {
+			moved: movedNow,
+			bridge: bridge.value.status,
+			backup,
+			carriedFiles: bridge.value.status === "bridged" ? bridge.value.carried : 0,
+			pendingReason: bridge.value.status === "pending" ? bridge.value.reason : null,
+		},
+	});
+};
+
+// After the install: the old folder becomes a link to `~/.raf` and the record of `~/.raf` is taken, under the lock of `~/.raf`.
+// Not part of the lock of the old folder: that lock file is in the folder that is being renamed.
+const finishMigration = async (
+	runtime: RuntimePorts,
+	ports: MigrationPorts,
+	layout: Layout,
+	movedNow: boolean,
+	writeProgress: (event: ProgressEvent) => void,
+): Promise<Result<BridgeOutcome>> => {
+	if (!isMigrating(layout) && !movedNow) return ok({ status: layout === "bridged" ? "already" : "none" });
+	const messages = ports.messages;
+	return withRigLock(inFolder(runtime), writeProgress, async () => {
+		const outcome = await bridgeLegacyHome(ports);
+		if (!outcome.ok) return outcome;
+		if (movedNow || outcome.value.status === "bridged") {
+			const recorded = await recordSnapshot(ports);
+			if (!recorded.ok) return recorded;
+		}
+		if (outcome.value.status === "bridged") {
+			writeProgress({ code: PROGRESS_CODE_DATA_BRIDGED, data: { backup: outcome.value.backup, carried: outcome.value.carried, message: messages.migration.bridged(outcome.value.backup, outcome.value.carried) } });
+		} else if (outcome.value.status === "pending") {
+			writeProgress({ code: PROGRESS_CODE_DATA_BRIDGE_PENDING, data: { message: outcome.value.reason } });
+		}
+		return outcome;
+	});
+};
 
 const installInFolder = async (
 	runtime: RuntimePorts,
 	dev: boolean,
+	paths: InstallPaths,
 	writeProgress: (event: ProgressEvent) => void,
-): Promise<Result<InstallData>> => {
-	const paths = dev
-		? await resolveDevPaths(runtime)
-		: ok({ repo: pathJoin(runtime.home, SERVER_REPO_PATH), hub: pathJoin(runtime.home, SERVER_HUB_PATH) });
-	if (!paths.ok) return paths;
-	const loaded = await loadFeatures(runtime.fs, paths.value.repo, messagesFor(runtime.language));
+): Promise<Result<Omit<InstallData, "dataHome">>> => {
+	const loaded = await loadFeatures(runtime.fs, paths.repo, messagesFor(runtime.language));
 	if (!loaded.ok) return loaded;
 	const existing = await readExistingState(runtime);
 	if (!existing.ok) return existing;
 	const baseState: RigState = existing.value ?? {
 		mode: dev ? "dev" : "server",
-		paths: paths.value,
+		paths,
 		features: {},
 		records: {},
 		badPairs: [],
 		pendingHubRestart: null,
 	};
-	const withPaths: RigState = { ...baseState, mode: dev ? "dev" : "server", paths: paths.value };
+	const withPaths: RigState = { ...baseState, mode: dev ? "dev" : "server", paths };
 	const initialized = existing.value === null
 		? stateWithFeatureDefaults(withPaths, loaded.value, runtime.platform)
 		: withPaths;
@@ -102,13 +202,13 @@ const installInFolder = async (
 	if (!programs.ok) return programs;
 	const applied = await applyRig(runtime, { state: initialized, mode: "install" }, writeProgress);
 	if (!applied.ok) return applied;
-	const shim = await installShim(runtime, paths.value.repo);
+	const shim = await installShim(runtime, paths.repo);
 	if (!shim.ok) return shim;
-	const cron = dev ? ok<CronOutcome>("skipped") : await installCron(runtime, paths.value.repo);
+	const cron = dev ? ok<CronOutcome>("skipped") : await installCron(runtime, paths.repo);
 	if (!cron.ok) return cron;
 	return ok({
 		mode: initialized.mode,
-		paths: paths.value,
+		paths,
 		enabledFeatures: enabled,
 		missingPrograms: programs.value,
 		changedFiles: applied.value.changedFiles,
@@ -117,19 +217,101 @@ const installInFolder = async (
 	});
 };
 
-const resolveDevPaths = async (runtime: RuntimePorts): Promise<Result<{ repo: string; hub: string }>> => {
+// The clone path is the checkout the install runs from. The hub path is never guessed: it stays as the state records it
+// (a dev state), unless the owner names another with --hub; with neither the install stops. A server install keeps both
+// inside the data folder, which is where the move puts them.
+const resolveInstallPaths = async (runtime: RuntimePorts, dev: boolean, hubOption: string | undefined, existing: RigState | null): Promise<Result<ResolvedPaths>> => {
+	const messages = messagesFor(runtime.language);
+	if (!dev) return ok({ paths: { repo: pathJoin(runtime.home, SERVER_REPO_PATH), hub: pathJoin(runtime.home, SERVER_HUB_PATH) }, hubFrom: "server" });
+	const repo = await resolveCloneRoot(runtime);
+	if (!repo.ok) return repo;
+	if (hubOption !== undefined) return ok({ paths: { repo: repo.value, hub: toSlashPath(runtime.resolvePath(hubOption)) }, hubFrom: "option" });
+	if (existing !== null && existing.mode === "dev" && existing.paths.hub.length > 0) return ok({ paths: { repo: repo.value, hub: existing.paths.hub }, hubFrom: "state" });
+	return err(messages.install.hubUnknown());
+};
+
+const resolveCloneRoot = async (runtime: RuntimePorts): Promise<Result<string>> => {
 	const messages = messagesFor(runtime.language);
 	const result = await runtime.process.run("git", ["rev-parse", "--show-toplevel"], { cwd: runtime.currentDirectory });
 	if (!result.ok) return err(messages.install.cloneNotFound(result.error));
 	if (result.value.exitCode !== PROCESS_SUCCESS_EXIT_CODE) return err(messages.install.notGitClone(result.value.stderr || result.value.stdout));
 	const repo = result.value.stdout.trim();
 	if (repo.length === 0) return err(messages.install.clonePathUnknown());
-	const normalized = repo.replaceAll("\\", "/");
-	const worktreeMarker = "/.worktrees/";
-	const worktreeIndex = normalized.lastIndexOf(worktreeMarker);
-	const projectRoot = worktreeIndex < 0 ? repo : normalized.slice(0, worktreeIndex);
-	const hub = runtime.resolvePath(projectRoot, "..", HUB_DIRECTORY_NAME);
-	return ok({ repo: toSlashPath(repo), hub: toSlashPath(hub) });
+	return ok(toSlashPath(repo));
+};
+
+// ---- raf install --check ---------------------------------------------------------------------------------------------
+
+export type CheckStep = { action: string; from?: string; to?: string; paths?: string[] };
+
+export type InstallCheckData = {
+	mode: RigState["mode"];
+	paths: InstallPaths;
+	hubFrom: ResolvedPaths["hubFrom"];
+	layout: Layout;
+	steps: CheckStep[];
+};
+
+// Lists what `raf install` would do on this machine, and changes nothing (no lock, no write, no process but `git rev-parse`).
+// Refuses, with the reasons, when a step cannot be done safely.
+export const checkInstall = async (runtime: RuntimePorts, dev: boolean, options: InstallOptions = {}): Promise<ApiResult<InstallCheckData>> => {
+	const messages = messagesFor(runtime.language);
+	const ports = migrationPorts(runtime);
+	const refuse = (reasons: string[]): ApiResult<never> => apiFail(INSTALL_CHECK_REFUSED, messages.migration.checkRefused(reasons.join(" ")));
+	const layout = await detectLayout(ports);
+	const reasons = (await migrationBlockers(ports, layout)).map((blocker) => blocker.message);
+	const existing = await readExistingState(runtime);
+	if (!existing.ok) return refuse([...reasons, existing.error]);
+	const resolved = await resolveInstallPaths(runtime, dev, options.hub, existing.value);
+	if (!resolved.ok) return refuse([...reasons, resolved.error]);
+	const { paths, hubFrom } = resolved.value;
+	if (await runtime.fs.modifiedAt(paths.hub) === null) reasons.push(messages.migration.hubMissing(paths.hub));
+	const loaded = await loadFeatures(runtime.fs, paths.repo, messages);
+	if (!loaded.ok) reasons.push(loaded.error);
+	if (reasons.length > 0) return refuse(reasons);
+	const raf = dataRootOf(runtime.home);
+	const legacy = legacyDataRootOf(runtime.home);
+	const backup = backupRootOf(runtime.home);
+	const targets = externalTargets(runtime.home, runtime.platform);
+	const present: string[] = [];
+	for (const target of targets) if (await runtime.fs.stat(target.path) !== null) present.push(target.path);
+	const shimPaths = targets.filter((target) => target.key.startsWith("shim-")).map((target) => target.path);
+	const rewritten = [...targets.filter((target) => !target.key.startsWith("shim-") && target.key !== "known-marketplaces").map((target) => target.path), pathJoin(raf, "generated", "CLAUDE.md"), pathJoin(raf, "state.json")];
+	const steps: CheckStep[] = [];
+	if (layout === "legacy-only") {
+		steps.push({ action: "backup-outside-files", to: externalBackupOf(legacy), paths: present });
+		steps.push({ action: "copy-data-folder", from: legacy, to: raf });
+	}
+	steps.push({ action: "apply", paths: rewritten }, { action: "write-commands", paths: shimPaths });
+	if (layout === "legacy-only" || layout === "bridge-pending") steps.push({ action: "rename-old-folder", from: legacy, to: backup });
+	if (isMigrating(layout)) steps.push({ action: "link-old-folder", from: legacy, to: raf }, { action: "carry-late-files", from: backup, to: raf });
+	if (layout === "bridged") steps.push({ action: "nothing-to-migrate", from: legacy, to: raf });
+	return apiOk({ mode: dev ? "dev" : "server", paths, hubFrom, layout, steps });
+};
+
+// ---- raf install --rollback ------------------------------------------------------------------------------------------
+
+export type RollbackData = { restoredFiles: number; unlinked: boolean; backup: string | null; message: string };
+
+// Undoes the migration: the old folder comes back under its old name, `~/.raf` is removed, and the settings, rule files,
+// plugin list and commands that install rewrote are restored from the copy it took. Refuses, changing nothing, when `~/.raf`
+// holds anything written after the migration.
+export const rollbackInstall = async (runtime: RuntimePorts, writeProgress: (event: ProgressEvent) => void): Promise<ApiResult<RollbackData>> => {
+	const messages = messagesFor(runtime.language);
+	const ports = migrationPorts(runtime);
+	const raf = dataRootOf(runtime.home);
+	if (await runtime.fs.modifiedAt(raf) === null) return apiFail(INSTALL_ROLLBACK_FAILED, messages.migration.noMigration());
+	const outcome = await withRigLock(inFolder(runtime), writeProgress, () => rollbackMigration(ports));
+	if (!outcome.ok) return apiFail(INSTALL_ROLLBACK_FAILED, outcome.error);
+	// The lock lived in `~/.raf`; it is released, and nothing links to the folder any more, so it can go.
+	if (await runtime.fs.linkTarget(legacyDataRootOf(runtime.home)) === null) {
+		try {
+			await runtime.fs.removeDirectoryTree(raf);
+		} catch (error) {
+			return apiFail(INSTALL_ROLLBACK_FAILED, messages.migration.leftover(raf, errorText(error)));
+		}
+	}
+	return apiOk({ ...outcome.value, message: messages.migration.rolledBack(outcome.value.restoredFiles) });
 };
 
 const readExistingState = async (runtime: RuntimePorts): Promise<Result<RigState | null>> => {

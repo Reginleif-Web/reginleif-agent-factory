@@ -10,7 +10,7 @@ const SETTINGS_PATH = `${HOME}/.claude/settings.json`;
 
 // One argument vector per line of `raf help`, in the same order: a new command without a vector fails the length check.
 const VECTORS: string[][] = [
-	["install", "--dev"], ["apply"], ["feature", "--json"], ["feature", "demo", "enable"], ["update", "--pending"], ["status", "--json"], ["check"],
+	["install", "--dev", "--hub", "/hub"], ["install", "--check", "--dev"], ["install", "--rollback"], ["apply"], ["feature", "--json"], ["feature", "demo", "enable"], ["update", "--pending"], ["status", "--json"], ["check"],
 	["language", "en", "--json"], ["info", "--session", "s1"], ["session", "list"], ["session", "compact", "s1", "--instructions", "x"],
 	["session", "rename", "s1", "a", "b"], ["session", "autocompact", "s1", "auto"], ["session", "stop", "s1"], ["session", "cleanup", "s1"],
 	["session", "run", "s1", "--mode", "plan", "--account", "1"], ["session", "mode", "s1", "plan"],
@@ -63,7 +63,7 @@ describe("the command is raf, and rig is the same program under the old name", (
 			const harness = createMemoryRuntime(platform);
 			seedFeature(harness.fs, REPO, baseManifest());
 			harness.fs.seed(SETTINGS_PATH, "{}\n");
-			expect(await runCli(["install", "--dev"], () => undefined, harness.runtime)).toBe(0);
+			expect(await runCli(["install", "--dev", "--hub", "/hub"], () => undefined, harness.runtime)).toBe(0);
 			const suffixes = platform === "windows" ? ["", ".cmd"] : [""];
 			for (const suffix of suffixes) {
 				const raf = harness.fs.files.get(`${HOME}/.local/bin/raf${suffix}`);

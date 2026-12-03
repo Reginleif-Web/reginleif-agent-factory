@@ -57,6 +57,9 @@ class FeatureFileSystem implements FileSystem {
 		return [{ name: "codex", directory: true }, { name: "ignored.txt", directory: false }];
 	}
 	uniqueSuffix(): string { return "temp"; }
+	async linkDirectory(): Promise<void> {}
+	async linkTarget(): Promise<string | null> { return null; }
+	async removeLink(): Promise<void> {}
 }
 
 describe("feature manifests", () => {

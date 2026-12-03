@@ -2,7 +2,7 @@ import type { FileSystem } from "./file-system.js";
 import type { Messages } from "./messages.js";
 import type { Result } from "./result.js";
 
-import { joinPath } from "./file-system.js";
+import { atomicWrite, joinPath } from "./file-system.js";
 import { err, errorText, ok } from "./result.js";
 
 // The data folder of raf is `~/.raf`. Before `raf install` has moved it, a machine has only the old `~/.agent-rig`;
@@ -70,7 +70,54 @@ const sameBytes = async (fs: FileSystem, source: string, target: string): Promis
 	return true;
 };
 
-const copyFile = async (fs: FileSystem, source: string, target: string): Promise<void> => {
+// The note `raf install` leaves in `~/.raf` about the move: it is how a later run, and the rollback, know that this `~/.raf`
+// came from the old folder, whether the old folder was already replaced by a link, and what `~/.raf` held at the end.
+export const MARKER_FILE = "migration.json";
+export type MigrationMarker = {
+	version: 1;
+	movedAt: string;
+	// Set once the old folder was renamed to `backup` and `~/.agent-rig` became a link to `~/.raf`.
+	bridge: { backup: string; at: string } | null;
+	// Every file of `~/.raf` (relative path) with its size and modification time when the migration ended; null until then.
+	snapshot: Record<string, { size: number; mtimeMs: number }> | null;
+};
+
+const isRecordValue = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+export const readMarker = async (fs: FileSystem, root: string): Promise<MigrationMarker | null> => {
+	let value: unknown;
+	try {
+		value = JSON.parse(await fs.readText(joinPath(root, MARKER_FILE)));
+	} catch {
+		return null;
+	}
+	if (!isRecordValue(value) || value.version !== 1 || typeof value.movedAt !== "string") return null;
+	const bridge = value.bridge;
+	if (!(bridge === null || (isRecordValue(bridge) && typeof bridge.backup === "string" && typeof bridge.at === "string"))) return null;
+	const snapshot = value.snapshot;
+	if (!(snapshot === null || (isRecordValue(snapshot) && Object.values(snapshot).every((entry) => isRecordValue(entry) && typeof entry.size === "number" && typeof entry.mtimeMs === "number")))) return null;
+	return { version: 1, movedAt: value.movedAt, bridge: bridge === null ? null : { backup: String(bridge.backup), at: String(bridge.at) }, snapshot: snapshot === null ? null : snapshot as MigrationMarker["snapshot"] };
+};
+
+export const writeMarker = async (fs: FileSystem, root: string, marker: MigrationMarker, messages: Messages): Promise<Result<void>> =>
+	atomicWrite(fs, joinPath(root, MARKER_FILE), `${JSON.stringify(marker, null, 2)}\n`, messages);
+
+// Every file under `root` as a relative path; `skip` names a relative path that is left out (files and folders alike).
+export const listAllFiles = async (fs: FileSystem, root: string, skip: (relative: string) => boolean = () => false): Promise<string[]> => {
+	const found: string[] = [];
+	const walk = async (relative: string): Promise<void> => {
+		for (const entry of await fs.listDirectory(relative === "" ? root : joinPath(root, relative))) {
+			const next = relative === "" ? entry.name : `${relative}/${entry.name}`;
+			if (skip(next)) continue;
+			if (entry.directory) await walk(next);
+			else found.push(next);
+		}
+	};
+	await walk("");
+	return found;
+};
+
+export const copyFile = async (fs: FileSystem, source: string, target: string): Promise<void> => {
 	const info = await fs.stat(source);
 	if (info === null) return;
 	await fs.ensureDirectory(target.slice(0, target.lastIndexOf("/")));
@@ -83,8 +130,10 @@ const copyFile = async (fs: FileSystem, source: string, target: string): Promise
 // Moves `~/.agent-rig` to `~/.raf` once: copy into the staging folder, verify every file byte for byte, rename the
 // staging folder to `~/.raf`. The old folder is never changed or deleted; it stays as the backup. Nothing to do when
 // `~/.raf` exists (a second run, or a fresh machine) or when there is no old folder. A run interrupted at any point
-// leaves `~/.raf` absent, so the next run resumes from the staging folder (files already equal are kept).
-export const moveDataHome = async (fs: FileSystem, home: string, messages: Messages): Promise<Result<DataMove>> => {
+// leaves `~/.raf` absent, so the next run resumes from the staging folder (files already equal are kept). The staging
+// folder also gets the migration note (MARKER_FILE) before the rename, so `~/.raf` never exists without it. Replacing the
+// old folder by a link to `~/.raf` is a separate step (migration.ts), not part of the move.
+export const moveDataHome = async (fs: FileSystem, home: string, messages: Messages, now: () => string = () => new Date().toISOString()): Promise<Result<DataMove>> => {
 	const target = dataRootOf(home);
 	const legacy = legacyDataRootOf(home);
 	if (await fs.modifiedAt(target) !== null) return ok({ moved: false, root: target, files: 0 });
@@ -109,6 +158,8 @@ export const moveDataHome = async (fs: FileSystem, home: string, messages: Messa
 				if (!(error instanceof Mismatch) || pass === MOVE_PASSES) throw error;
 			}
 		}
+		const marked = await writeMarker(fs, staging, { version: 1, movedAt: now(), bridge: null, snapshot: null }, messages);
+		if (!marked.ok) throw new Error(marked.error);
 		await fs.rename(staging, target);
 		return ok({ moved: true, root: target, files: verified });
 	} catch (error) {

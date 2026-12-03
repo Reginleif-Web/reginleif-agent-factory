@@ -19,7 +19,14 @@ const LOCK_WAITING_EVENT: ProgressEvent = { code: "lock-waiting" };
 
 describe("CLI", () => {
 	test("parses foundation and later-task command forms", () => {
-		expect(parseCommand(["install", "--dev"])).toEqual({ ok: true, command: { name: "install", dev: true } });
+		expect(parseCommand(["install", "--dev"])).toEqual({ ok: true, command: { name: "install", dev: true, hub: null, check: false, rollback: false } });
+		expect(parseCommand(["install"])).toEqual({ ok: true, command: { name: "install", dev: false, hub: null, check: false, rollback: false } });
+		expect(parseCommand(["install", "--check", "--dev", "--hub", "E:/hub"])).toEqual({ ok: true, command: { name: "install", dev: true, hub: "E:/hub", check: true, rollback: false } });
+		expect(parseCommand(["install", "--rollback"])).toEqual({ ok: true, command: { name: "install", dev: false, hub: null, check: false, rollback: true } });
+		// A flag twice, --hub without a value or without --dev, and --rollback together with anything else are usage errors.
+		for (const bad of [["install", "--dev", "--dev"], ["install", "--dev", "--hub"], ["install", "--dev", "--hub", "--check"], ["install", "--hub", "E:/hub"], ["install", "--rollback", "--check"], ["install", "--rollback", "--dev"], ["install", "--bogus"]]) {
+			expect(parseCommand(bad).ok).toBe(false);
+		}
 		expect(parseCommand(["feature", "codex", "enable"])).toEqual({
 			ok: true,
 			command: { name: "feature-change", feature: "codex", action: "enable" },

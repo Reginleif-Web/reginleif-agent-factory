@@ -32,6 +32,31 @@ export const resolveTarget = async (path: string): Promise<string> => {
 	}
 };
 
+// A junction (Windows) needs an absolute target in native form and no privilege; a symlink elsewhere takes any target.
+export const linkDirectory = async (target: string, link: string, platform: HostPlatform): Promise<void> => {
+	await fs.symlink(platform === "windows" ? resolve(target) : target, link, platform === "windows" ? "junction" : "dir");
+};
+
+const EXTENDED_PATH_PREFIX = /^\/\/\?\//;
+
+export const linkTarget = async (path: string): Promise<string | null> => {
+	try {
+		if (!(await fs.lstat(path)).isSymbolicLink()) return null;
+		const text = (await fs.readlink(path)).replaceAll("\\", "/").replace(EXTENDED_PATH_PREFIX, "");
+		return text.length > 1 ? text.replace(/\/+$/, "") : text;
+	} catch (error) {
+		if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR") return null;
+		throw error;
+	}
+};
+
+export const removeLink = async (path: string, platform: HostPlatform): Promise<void> => {
+	if (await linkTarget(path) === null) throw new Error(`${path} is not a link`);
+	// A junction is removed like an empty folder (it is not followed); a symlink like a file.
+	if (platform === "windows") await fs.rmdir(path);
+	else await fs.unlink(path);
+};
+
 export const modeOf = async (path: string): Promise<number | null> => {
 	try {
 		return (await fs.stat(path)).mode & PERMISSION_BITS_MASK;

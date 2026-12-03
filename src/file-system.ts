@@ -35,6 +35,12 @@ export type FileSystem = {
 	writeDurable(path: string, value: string, mode: number | null): Promise<void>;
 	listDirectory(path: string): Promise<DirectoryEntry[]>;
 	uniqueSuffix(): string;
+	// Makes `link` a directory link to `target`: a junction on Windows (needs no privilege), a symlink elsewhere.
+	linkDirectory(target: string, link: string): Promise<void>;
+	// Where `path` points when it is itself a link (slash form, no trailing slash); null for a real file or folder or when it does not exist.
+	linkTarget(path: string): Promise<string | null>;
+	// Removes a link and only a link: it refuses a real file or folder, and never touches what the link points to.
+	removeLink(path: string): Promise<void>;
 };
 
 // Every path rig stores, compares or renders into text has one form: forward slashes. Windows accepts them everywhere

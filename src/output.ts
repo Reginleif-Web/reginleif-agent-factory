@@ -97,6 +97,11 @@ export const PROGRESS_CODE_PROGRAM_INSTALL = "program-install";
 // `raf install` moved the data folder from ~/.agent-rig to ~/.raf; data: {files, message}.
 export const PROGRESS_CODE_DATA_MOVED = "data-moved";
 
+// After the move `~/.agent-rig` became a link to `~/.raf` (data: {backup, carried, message}), or could not be renamed yet
+// because a running program holds a file in it (data: {reason, message}); a rerun of `raf install` finishes that step.
+export const PROGRESS_CODE_DATA_BRIDGED = "data-bridged";
+export const PROGRESS_CODE_DATA_BRIDGE_PENDING = "data-bridge-pending";
+
 // `rig feature telegram disable` is stopping the hub service before it exits; it carries no data.
 export const PROGRESS_CODE_SERVICE_STOPPING = "service-stopping";
 

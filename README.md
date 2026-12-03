@@ -52,7 +52,8 @@ Default values apply only at the first install. New features that appear in upda
 
 ## Commands
 
-- `raf install [--dev]` installs rig: features, programs, plugins, the `raf` command. On a server also two crontab entries. With `--dev` it installs developer mode.
+- `raf install [--dev [--hub <path>]]` installs rig: features, programs, plugins, the `raf` command. On a server also two crontab entries. With `--dev` it installs developer mode: the clone is the checkout you run it from, the hub path stays as `~/.raf/state.json` records it (`--hub` names another; with neither the command stops). On a machine that still has the old `~/.agent-rig` it also migrates the data folder to `~/.raf` without stopping running sessions: the old name becomes a link to `~/.raf`, the old folder is kept as `~/.agent-rig.pre-raf`.
+- `raf install --check [--dev [--hub <path>]]` lists what the install would do and changes nothing; it refuses, with reasons, when a step is unsafe. `raf install --rollback` undoes the migration (refused when `~/.raf` already holds newer data). Details: `docs/superpowers/specs/raf-migration-design.md`.
 - `raf apply` rebuilds the rules, hooks and settings from the enabled features.
 - `raf feature` prints the list of features and their state as JSON.
 - `raf feature <name> enable` and `raf feature <name> disable` turn a feature on and off. Turning off removes hooks, rules, settings, plugins, and also the agent and skill files copied into `~/.claude`; if you changed an entry, the changed value stays in a `*.bak-<date>` copy. Programs, logins and data stay.
@@ -83,8 +84,8 @@ Everything else in these files rig does not touch and keeps on every apply and u
 
 ## Development
 
-1. Clone `agent-rig` and next to it `claude-telegram-hub` (the hub must be at `../claude-telegram-hub` relative to the project root).
-2. In the `agent-rig` clone run `bun install`, then `bun run src/cli.ts install --dev`.
+1. Clone `agent-rig` and the hub (any folder; the install records its path).
+2. In the `agent-rig` clone run `bun install`, then `bun run src/cli.ts install --dev --hub <path to the hub>` (the first time only: later runs keep the recorded hub path).
 3. Check the install: `raf check`.
 
 Raise the version in `package.json` in the same commit that changes what the user sees.

@@ -223,6 +223,10 @@ Where the logs and events are:
 
 An update is skipped if one of the clones has local changes or local commits, or a clone is not on `main` (`git -C ~/.raf/repo status`, the same for `~/.raf/hub`); the clone is not touched. If the hub did not report readiness after an update, rig rolls both clones back 5-10 minutes after its restart (the limit is 5 minutes, the check runs by cron every 5 minutes). After a failed check rig rolls both clones back to the previous pair of commits and remembers the failed pair so as not to repeat it.
 
+## A machine that already ran the old rig (`~/.agent-rig`)
+
+Do not reinstall by hand. Run `raf install --check` (add `--dev` on a developer machine) first: it lists what will happen and changes nothing, and refuses with reasons when a step is unsafe. Then run `raf install` the same way. It moves `~/.agent-rig` to `~/.raf`, keeps the recorded paths (a developer machine keeps its hub path; `--hub <path>` names another), renames the old folder to `~/.agent-rig.pre-raf` and makes `~/.agent-rig` a link to `~/.raf`, so running sessions and the hub keep working. The files it rewrites outside the data folder (`~/.claude/settings.json`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.claude/plugins/known_marketplaces.json`, the commands in `~/.local/bin`) are copied first. If the output says `bridge: "pending"`, a running program holds a file in `~/.agent-rig`; nothing was changed there, and running `raf install` again later finishes the step. `raf install --rollback` undoes it, as long as `~/.raf` holds nothing newer. The link and the `rig` command are temporary; see `docs/superpowers/specs/raf-migration-design.md`.
+
 ## The install is done when
 
 1. `raf check` prints "rig checks passed." with exit code 0.

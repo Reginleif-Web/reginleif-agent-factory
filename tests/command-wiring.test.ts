@@ -97,7 +97,7 @@ describe("command wiring", () => {
 		harness.fs.seed(`${HOME}/.claude/settings.json`, "{}\n");
 		harness.unavailableCommands.add("tmux");
 
-		const first = await installRig(harness.runtime, true, () => undefined);
+		const first = await installRig(harness.runtime, true, () => undefined, { hub: HUB });
 		const second = await installRig(harness.runtime, true, () => undefined);
 		expect(first.ok).toBe(true);
 		expect(second.ok).toBe(true);
@@ -118,12 +118,12 @@ describe("command wiring", () => {
 		harness.fs.seed(`${HOME}/.claude/settings.json`, "{}\n");
 		harness.runtime.resolvePath = (...parts) => parts.join("\\");
 
-		const installed = await installRig(harness.runtime, true, () => undefined);
+		const installed = await installRig(harness.runtime, true, () => undefined, { hub: "E:\\work\\hub" });
 
 		expect(installed.ok).toBe(true);
 		const stored: unknown = JSON.parse(harness.fs.files.get(STATE_PATH) ?? "{}");
 		const paths = typeof stored === "object" && stored !== null && "paths" in stored ? stored.paths : null;
-		expect(paths).toEqual({ repo: REPO, hub: "/repo/../claude-telegram-hub" });
+		expect(paths).toEqual({ repo: REPO, hub: "E:/work/hub" });
 	});
 
 	test("server install reads the crontab in the C locale so the missing-crontab message is matched in any language", async () => {

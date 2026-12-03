@@ -31,13 +31,14 @@ describe("rig install and rig apply print one JSON object", () => {
 		harness.fs.seed(SETTINGS_PATH, "{}\n");
 		harness.unavailableCommands.add("tmux");
 
-		const result = await runJson(harness, ["install", "--dev"]);
+		const result = await runJson(harness, ["install", "--dev", "--hub", "/hub"]);
 
 		expect(result.code).toBe(SUCCESS_EXIT_CODE);
 		expect(result.lines).toBe(SINGLE_LINE);
 		expect(result.value).toMatchObject({
 			mode: "dev",
-			paths: { repo: REPO },
+			paths: { repo: REPO, hub: "/hub" },
+			dataHome: { moved: false, bridge: "none", backup: null, carriedFiles: 0, pendingReason: null },
 			enabledFeatures: ["base", "server-tools"],
 			missingPrograms: [{ name: "tmux", command: "sudo apt-get install tmux" }],
 			pluginChanges: { installed: [], updated: [], uninstalled: [], marketplacesAdded: [], marketplacesRemoved: [] },

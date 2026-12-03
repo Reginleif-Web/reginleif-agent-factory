@@ -191,6 +191,22 @@ export class MemoryFileSystem implements FileSystem {
 		return String(this.suffix);
 	}
 
+	async linkDirectory(target: string, link: string): Promise<void> {
+		this.record(`link:${link}:${target}`);
+		this.symlinks.set(link, target);
+		this.directories.add(link);
+	}
+
+	async linkTarget(path: string): Promise<string | null> {
+		return this.symlinks.get(path) ?? null;
+	}
+
+	async removeLink(path: string): Promise<void> {
+		this.record(`unlink:${path}`);
+		if (!this.symlinks.delete(path)) throw new MissingPathError(`${path} is not a link`);
+		this.directories.delete(path);
+	}
+
 	private ensureParentDirectories(path: string): void {
 		let current = parentPath(path);
 		while (current.length > 0 && current !== "/") {

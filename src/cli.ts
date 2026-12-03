@@ -9,7 +9,7 @@ import { applyCommand } from "./commands/apply.js";
 import { checkRig } from "./commands/check.js";
 import { changeFeature, featureListCommand } from "./commands/feature.js";
 import { infoCommand } from "./commands/info.js";
-import { installRig } from "./commands/install.js";
+import { checkInstall, installRig, rollbackInstall } from "./commands/install.js";
 import { setLanguage, showLanguage } from "./commands/language.js";
 import { createRealRuntime, readRealLanguage } from "./commands/real-runtime.js";
 import { BROKER_COMMAND_ARGUMENT, runBroker } from "./commands/windows-spawn.js";
@@ -40,7 +40,9 @@ import { errorText, ok } from "./result.js";
 const UPDATE_STEP_ARGUMENT_COUNT = 3;
 // The syntax of every command, as `raf help` returns it. Raw data: no language, a client formats it.
 const USAGE: string[] = [
-	"raf install [--dev]",
+	"raf install [--dev [--hub <path>]]",
+	"raf install --check [--dev [--hub <path>]]",
+	"raf install --rollback",
 	"raf apply",
 	"raf feature [--json]",
 	"raf feature <name> enable|disable",
@@ -78,7 +80,7 @@ const HELP: JsonValue = { usage: USAGE };
 
 export type Command =
 	| { name: "help" }
-	| { name: "install"; dev: boolean }
+	| { name: "install"; dev: boolean; hub: string | null; check: boolean; rollback: boolean }
 	| { name: "apply" }
 	| { name: "feature-list"; json: boolean }
 	| { name: "feature-change"; feature: string; action: "enable" | "disable" }
@@ -99,9 +101,7 @@ export type ParsedCommand = { ok: true; command: Command } | { ok: false; error:
 export const parseCommand = (args: string[]): ParsedCommand => {
 	const [head, ...rest] = args;
 	if (head === undefined || ((head === "help" || head === "--help" || head === "-h") && rest.length === 0)) return { ok: true, command: { name: "help" } };
-	if (head === "install") return rest.every((argument) => argument === "--dev") && rest.length <= 1
-		? { ok: true, command: { name: "install", dev: rest.includes("--dev") } }
-		: { ok: false, error: (messages) => messages.cli.usageInstall() };
+	if (head === "install") return parseInstall(rest);
 	if (head === "apply" && rest.length === 0) return { ok: true, command: { name: "apply" } };
 	if (head === "feature" && rest.length === 1 && (rest[0] === "--json")) return { ok: true, command: { name: "feature-list", json: true } };
 	if (head === "feature" && rest.length === 0) return { ok: true, command: { name: "feature-list", json: false } };
@@ -134,6 +134,26 @@ export const parseCommand = (args: string[]): ParsedCommand => {
 	if (head === "exec-runner" && rest.length === 1) return { ok: true, command: { name: "exec-runner", id: rest[0] } };
 	if (head === "update-step") return parseUpdateStep(rest) ?? { ok: false, error: (messages) => messages.cli.usageUpdateStep() };
 	return { ok: false, error: (messages) => messages.cli.unknownCommand(args.join(" ")) };
+};
+
+// `raf install [--dev] [--hub <path>]`, `raf install --check [--dev] [--hub <path>]`, `raf install --rollback`: each flag at most once.
+const parseInstall = (args: string[]): ParsedCommand => {
+	const usage: ParsedCommand = { ok: false, error: (messages) => messages.cli.usageInstall() };
+	let dev = false;
+	let check = false;
+	let rollback = false;
+	let hub: string | null = null;
+	for (let index = 0; index < args.length; index += 1) {
+		const argument = args[index];
+		if (argument === "--dev" && !dev) dev = true;
+		else if (argument === "--check" && !check) check = true;
+		else if (argument === "--rollback" && !rollback) rollback = true;
+		else if (argument === "--hub" && hub === null && args[index + 1] !== undefined && !args[index + 1].startsWith("--")) { hub = args[index + 1]; index += 1; }
+		else return usage;
+	}
+	if (rollback && (check || dev || hub !== null)) return usage;
+	if (hub !== null && !dev) return usage;
+	return { ok: true, command: { name: "install", dev, hub, check, rollback } };
 };
 
 // `raf language [en|ru] [--json]`: the value and the flag come in any order, each at most once.
@@ -267,7 +287,9 @@ const execute = async (command: Command, context: CommandContext): Promise<Comma
 		case "help":
 			return { kind: "json", result: apiOk(HELP) };
 		case "install":
-			return { kind: "json", result: await installRig(runtime, command.dev, context.writeProgress) };
+			if (command.rollback) return { kind: "json", result: await rollbackInstall(runtime, context.writeProgress) };
+			if (command.check) return { kind: "json", result: await checkInstall(runtime, command.dev, { hub: command.hub ?? undefined }) };
+			return { kind: "json", result: await installRig(runtime, command.dev, context.writeProgress, { hub: command.hub ?? undefined }) };
 		case "apply":
 			return { kind: "json", result: await applyCommand(runtime, context.writeProgress) };
 		case "feature-list":

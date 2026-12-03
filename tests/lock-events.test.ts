@@ -52,6 +52,9 @@ class MemoryFileSystem implements FileSystem {
 	async readHead(path: string, maxBytes: number): Promise<string> { return new TextDecoder().decode(new TextEncoder().encode(await this.readText(path)).subarray(0, maxBytes)); }
 	async listDirectory(): Promise<Array<{ name: string; directory: boolean }>> { return []; }
 	uniqueSuffix(): string { this.sequence += 1; return String(this.sequence); }
+	async linkDirectory(): Promise<void> {}
+	async linkTarget(): Promise<string | null> { return null; }
+	async removeLink(): Promise<void> {}
 }
 
 describe("lock", () => {

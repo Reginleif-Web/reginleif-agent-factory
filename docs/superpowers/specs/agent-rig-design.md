@@ -62,10 +62,13 @@ permissions apply.
 
 The data folder is `~/.raf`; factory releases are at `~/.raf/factory/releases`. Older installs used `~/.agent-rig`.
 `raf install` moves it once: it copies the old folder to a staging folder `~/.raf.moving`, verifies every file (same
-content) and only then renames the staging folder to `~/.raf`, so `~/.raf` exists only when complete. The old folder
-stays as a backup and nothing is deleted. A second run is a no-op; an interrupted move restarts safely (the staging
-folder is rebuilt). While only the old folder exists, `raf` reads and writes it: both names resolve to the same data.
-Unfinished `exec` runs stay in the old folder and are still found there.
+content) and only then renames the staging folder to `~/.raf`, so `~/.raf` exists only when complete. Nothing is
+deleted. A second run is a no-op; an interrupted move restarts safely (the staging folder is rebuilt). While only the old
+folder exists, `raf` reads and writes it: both names resolve to the same data. As the last step the old folder is renamed
+to `~/.agent-rig.pre-raf` and `~/.agent-rig` becomes a link (a junction on Windows) to `~/.raf`, so sessions and the hub
+that still write to the old name write into `~/.raf`; files the old folder got after the copy, and exec runs that had not
+ended, are carried over. The steps, the preflight `raf install --check`, the rollback `raf install --rollback` and the
+conditions for removing the link and the `rig` command: `raf-migration-design.md`.
 
 Every path `raf` stores or compares has one form: forward slashes, also on Windows (`C:/Users/me/.claude/skills/x/SKILL.md`).
 The file-system adapters, `joinPath`, the runtime (`home`, `resolvePath`), the clone and hub paths in `state.json` and the
@@ -331,8 +334,12 @@ failed; `git` never asks for a login (`GIT_TERMINAL_PROMPT=0`). The `systemctl -
 `DBUS_SESSION_BUS_ADDRESS` themselves if they are absent (this happens under cron). The `is-active` exit code 0 means
 "running", 3 means "stopped", any other is a query error, not a stopped service.
 
-- `raf install [--dev]`: checks programs, writes the state, enables the default features, runs `apply`, on a server adds
-  the cron job. `--dev` turns on developer mode and takes the clone paths from the current location.
+- `raf install [--dev [--hub <path>]]`: checks programs, writes the state, enables the default features, runs `apply`, on
+  a server adds the cron job. `--dev` turns on developer mode: the clone path is the checkout the command runs from; the
+  hub path stays as the state records it, `--hub` names another, and with neither the command stops (no guessed path).
+  On a machine that still has `~/.agent-rig` it also migrates the data folder (`raf-migration-design.md`).
+- `raf install --check [--dev [--hub <path>]]`: lists what the install would do and changes nothing; refuses with reasons
+  when a step is unsafe. `raf install --rollback`: undoes the migration, refusing when `~/.raf` holds newer data.
 - `raf apply`: rebuild everything from the current state.
 - `raf feature`: the list of features and their state.
 - `raf feature <name> enable|disable`: switch and apply. If at `raf feature telegram enable` the hub service did not start,
@@ -406,7 +413,9 @@ error, in event texts and in the generated agent rules.
 | `raf language [en\|ru]` | `{"language"}`; setting: `{"language","changed"}`; failure codes `not-installed`, `language-failed`; progress `lock-waiting` | `language --json`, strict schema (unchanged); `language <x>` as text for Telegram | JSON |
 | `raf feature <name> enable\|disable` | `{"feature","enabled"}`; failure codes `base-cannot-toggle`, `unknown-feature`, `feature-change-refused`, `service-not-started`, `feature-failed`; progress `lock-waiting`, `program-install` (`data: {name, command}`), `service-stopping` | text, shown to the user in Telegram | JSON |
 | `raf update [--pending]` | `{"mode":"update"\|"pending","outcome":"complete"\|"checked"\|"deferred"}` (`complete`: a full update ran to its end, what changed is in `events.jsonl`; `checked`: the pending check ran, and it is now printed too, one line per cron run; `deferred`: the check found the lock taken); failure code `update-failed`; progress `lock-waiting` and `update-step-output` (`data: {step, line}`, one text line of the child `update-step`) | text, shown to the user in Telegram | JSON |
-| `raf install [--dev]` | `{"mode","paths":{"repo","hub"},"enabledFeatures":[...],"missingPrograms":[{"name","command"}],"changedFiles":[...],"pluginChanges":{"installed","updated","uninstalled","marketplacesAdded","marketplacesRemoved"},"cron"}` (`cron` is `skipped` on dev, else `unchanged` or `updated`); failure code `install-failed`; progress `lock-waiting` | nothing | JSON |
+| `raf install [--dev [--hub <path>]]` | `{"mode","paths":{"repo","hub"},"enabledFeatures":[...],"missingPrograms":[{"name","command"}],"changedFiles":[...],"pluginChanges":{"installed","updated","uninstalled","marketplacesAdded","marketplacesRemoved"},"cron","dataHome":{"moved","bridge","backup","carriedFiles","pendingReason"}}` (`cron` is `skipped` on dev, else `unchanged` or `updated`; `bridge` is `none`, `already`, `bridged` or `pending`); failure code `install-failed`; progress `lock-waiting`, `data-moved`, `data-bridged`, `data-bridge-pending` | nothing | JSON |
+| `raf install --check [--dev [--hub <path>]]` | `{"mode","paths":{"repo","hub"},"hubFrom":"state\|option\|server","layout","steps":[{"action","from","to","paths"}]}`; failure code `install-check-refused` (the message lists every reason) | nothing | JSON |
+| `raf install --rollback` | `{"restoredFiles","unlinked","backup","message"}`; failure code `install-rollback-failed` (also when `~/.raf` holds data newer than the migration) | nothing | JSON |
 | `raf apply` | `{"changedFiles":[...],"pluginChanges":{"installed","updated","uninstalled","marketplacesAdded","marketplacesRemoved"}}` (all lists empty: nothing changed); failure code `apply-failed`; progress `lock-waiting` | nothing | JSON |
 | `raf check` | `{"checked":true}`; a defect is a failure `check-failed` (every problem in `message`, one per line), `check-environment` (only the environment could not be asked), `check-unreadable` (state or features unreadable) | nothing | JSON |
 | `raf update-step` | text | parsed as text by the parent `raf update` | internal |
@@ -588,8 +597,8 @@ Hooks run from it, so switching a branch changes the live setup at once: this is
 an ordinary `git pull` and `raf apply`, there is no auto-update, and the hub is restarted by the hub script
 `scripts/restart-hub.ps1`.
 
-`raf install --dev` turns on mode `dev` and takes the clone paths from the current directory; if desired, `volunteers`,
-`pwsh`, `cmd` are enabled in it.
+`raf install --dev` turns on mode `dev`: the clone path is the current checkout, the hub path is the one the state
+records (or `--hub`); if desired, `volunteers`, `pwsh`, `cmd` are enabled in it.
 
 If rules and hooks are already written by hand, they are moved to `raf` entries like this:
 1. A copy of `~/.claude` and `~/.codex`.

@@ -17,7 +17,7 @@ import { createNodeAssetFileSystem } from "../assets/node-asset-file-system.js";
 import { resolveDataRoot } from "../data-home.js";
 import { atomicWrite, toSlashPath } from "../file-system.js";
 import { DEFAULT_LANGUAGE, messagesFor } from "../messages.js";
-import { modeOf, resolveTarget, writeDurable, writeExclusiveAtomic } from "../node-file-operations.js";
+import { linkDirectory, linkTarget, modeOf, removeLink, resolveTarget, writeDurable, writeExclusiveAtomic } from "../node-file-operations.js";
 import { err, errorText, ok } from "../result.js";
 import { runningCompiled } from "../self-command.js";
 import { readState, readStoredLanguage } from "../state.js";
@@ -288,6 +288,9 @@ export const createFileSystem = (messages: Messages, hostKind: HostPlatform = ho
 		return entries.map((entry) => ({ name: entry.name, directory: entry.isDirectory() }));
 	},
 	uniqueSuffix: () => `${Date.now()}-${randomUUID()}`,
+	linkDirectory: (target, link) => linkDirectory(target, link, hostKind),
+	linkTarget,
+	removeLink: (path) => removeLink(path, hostKind),
 });
 
 // The repository's files that rig runs as programs (session_record.py) are read from disk. `bun src/cli.ts` finds them next to its own source;
