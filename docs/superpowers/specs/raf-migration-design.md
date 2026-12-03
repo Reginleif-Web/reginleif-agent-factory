@@ -98,6 +98,31 @@ Between the rename and the link (two calls in a row) a program that opens a path
 program that holds a file open across the rename keeps writing into the backup folder; the rename failing on Windows
 for exactly that reason is the case above.
 
+## A pending bridge (`src/boot-bridge.ts`)
+
+The rename of `~/.agent-rig` fails on Windows while a process holds a file in it. Two kinds of process do, and they are treated
+differently:
+
+- The hub (Scheduled Task `telegram-hub`, the telegram feature on): Rig can stop it and start it. `assistedBridge` stops the task,
+  waits by pid until the hub's processes are gone (killing one that outlives 30 s), runs the bridge step alone (`completeBridge`,
+  the same code the install ran: record the outside files, `bridgeLegacyHome`, snapshot), and starts the task again in a `finally`,
+  so the hub is never left stopped. A rename that still fails (the hub's task came back in the middle) repeats the stop once.
+- Terminal relays of running Claude sessions: each holds `terminals/<id>.lock` (`{ pid, generation, argv }`) for the life of its
+  session, and only the end of the session or a reboot releases it. `liveRelayHolders` lists the locks whose pid is alive and was
+  created no later than the lock was written (a pid reused by a newer process is not the relay; with an unreadable process table every
+  lock counts as held). When any is listed nothing is stopped (a hub stop could not help) and the pending reason names them.
+
+Where it runs:
+
+- `raf install` rerun (and the first run): after the plain bridge attempt, with the retries of `renameWithRetry`, came back
+  pending, `assistedBridge` runs. `dataHome.pendingReason` and the `data-bridge-pending` progress event then say which sessions
+  hold files, or that the hub could not be stopped or started. With no telegram feature and no relays the plain result stands, no
+  second attempt.
+- The restore task at logon, as the first step of `raf session restore`: `bridgeAtBoot`, see `station-autostart-design.md`, "The
+  first step of the restore". A reboot has no relays, so the hub is the only holder. It never fails and reports one event, which the
+  hub forwards (`migration-bridged`, or `migration-bridge-pending` with the reason). `link-pending` (the folder is already renamed,
+  the link or the carry-over is missing) needs no hub stop and is finished directly.
+
 ## `raf install --check [--dev [--hub <path>]]`
 
 Prints the layout, the resolved paths and where the hub path came from (`state`, `option`, `server`), and the list of
@@ -142,5 +167,8 @@ step makes a plain folder. Also: a writer changing files after the copy keeps it
 stops with a conflict and changes nothing, the resolver stays on the old folder while the bridge is pending, a run killed
 after the link is finished by the rerun, and the rollback keeps an outside file changed after the migration. Each was
 mutation-checked (the carry skipping existing files, the conflict not stopping, the resolver preferring `~/.raf`, the
-rollback restoring unconditionally). `tests/rules/rule-commands.test.ts`: the shipped rule texts and the generated rules say
+rollback restoring unconditionally). `tests/boot-bridge.test.ts` (real temporary home, fake hub that holds a file while its
+process lives): the boot step and an install rerun stop the hub, wait, bridge and start it; a failing bridge still starts the hub;
+a live relay is named and nothing is stopped; a stale lock or a reused pid holds nothing; mutation-checked (no stop, no wait, no
+relay check). `tests/rules/rule-commands.test.ts`: the shipped rule texts and the generated rules say
 `raf session run` and never name a `rig` command.

@@ -15,7 +15,8 @@ come. This spec describes how that works now; the commands are `raf station ...`
    - `telegram-hub`: the hub's own Scheduled Task (not changed here).
    - `RigFactoryExecutor`: `raf factory start`, the factory's own task from `raf factory install` (`deployment.md`). Not
      changed here; `raf station status` and `install` only report its state.
-   - `RigStationRestore` (15 s delay): `raf session restore`. It waits for the hub's task to be running, then reopens the sessions.
+   - `RigStationRestore` (15 s delay): `raf session restore`. Its first step finishes a pending migration bridge (below), then it
+     waits for the hub's task to be running and reopens the sessions.
 3. The screen is locked within a second or two of the desktop appearing; the other starts run behind the lock.
 
 `RigStationLock` and `RigStationRestore` run `conhost.exe --headless <raf command>`, so no console window is ever created (a
@@ -65,6 +66,42 @@ the station code.
 
 The lock call is `rundll32.exe user32.dll,LockWorkStation` through the hidden process port. The record is written after the
 lock, and a failed lock writes nothing, so the next logon of the boot tries again.
+
+## The first step of the restore: a pending migration bridge
+
+A reboot is the one moment when nothing holds `~/.agent-rig`: the terminal relays of the old sessions are gone, and the only
+process that may already hold files in it is the hub. When `raf install` left the bridge pending (`raf-migration-design.md`,
+"A pending bridge"), `restoreSessions` runs `bridgeAtBoot` (`src/boot-bridge.ts`) before it reads anything else, so no session
+reopens files in the old folder first. Not on `--dry-run`, which changes nothing; it runs also when `restoreMax` is 0 and when the
+restore is already done for this boot, because the bridge does not depend on either.
+
+Sequence, with the hub managed (the telegram feature on):
+
+1. No bridge pending (`detectLayout` is not `bridge-pending` or `link-pending`): nothing is done, the hub is not touched.
+2. Live relays (`terminals/<id>.lock` whose pid is alive and was created no later than the lock was written) hold files: nothing is
+   stopped, the hub stays up; the sessions are named in the event below.
+3. `Stop-ScheduledTask telegram-hub` through the service port, then a wait, by pid, until the hub's processes are gone. The pids are
+   taken before the stop: the processes whose command line holds the arguments of the task's own action, each with its creation time (a
+   reused pid is not the hub). Polled every 500 ms for at most 30 s on the restore's clock; a process still alive after that is
+   killed by pid (`killTree`) and waited for 5 s more.
+4. The bridge step alone (`completeBridge`: record the outside files, rename, link, carry late files, snapshot), under the lock of
+   `~/.raf`. A rename that still fails (the hub's task started again in the middle, see the race) repeats steps 3 and 4 once.
+5. `Start-ScheduledTask telegram-hub`, in a `finally`: whatever the bridge did or threw, the hub is started again. Starting a task
+   that is already running does nothing.
+6. One event, `migration-bridged` (info) or `migration-bridge-pending` (warn, "Migration bridge still pending: ..." with the reason,
+   the sessions that hold files, or the hub that could not be stopped or started). It is written after the hub is up, so the hub
+   forwards it to the owner in Telegram. Then the usual restore goes on with `~/.raf` as its data folder. The answer of
+   `raf session restore` carries `bridge`: `none`, `bridged`, `pending` or `failed`.
+
+Without the telegram feature there is no hub to stop: the bridge step runs once, the hub is neither stopped nor started.
+
+The race. `telegram-hub` and `RigStationRestore` both start at the logon; the restore has a 15 s delay so the hub is normally up
+and holds files when the check runs, which is what the stop handles. If the hub's task is slower than the delay, the check finds no
+hub, the bridge runs without the stop, and the hub starts afterwards (our own `Start-ScheduledTask` at step 5 is then a no-op or
+the first start). The remaining window is a hub that starts between step 3 and the rename: the rename fails, step 4 repeats the stop
+once, and a hub that dies in the instant between the rename and the link is started by step 5. A restore task is in its own job,
+so stopping the hub's task does not end it. A `raf install` rerun started from inside a session the hub launched is in the hub's
+job and would be ended by the stop; run it from an ordinary terminal.
 
 ## Which sessions are restored
 
@@ -165,7 +202,11 @@ manual sign-in after a sign-out does not, an unreadable log locks, each kind of 
 Startup start (`tests/station-lock.test.ts`); the selection rule, order, cap, gap, hub wait, once-per-boot, dry run, the owner's
 end marker, the restore across a Fast Startup start and after a restart, and the refusal on an unreadable log
 (`tests/station-restore.test.ts`); the tasks' XML, the setup's idempotence, undo, retry, that Fast Startup is never touched,
-and a canary password that must appear in no argument, file, answer or event (`tests/station-setup.test.ts`); the script's rules
+and a canary password that must appear in no argument, file, answer or event (`tests/station-setup.test.ts`); the boot bridge on a
+real temporary home with a fake hub (`tests/boot-bridge.test.ts`: stop, wait, bridge, start before the first launch; a bridge that
+fails still starts the hub and sends one event; no pending bridge or a dry run leaves the hub alone; a hub that outlives the wait
+is killed by pid; live relays are named and nothing is stopped; the same for a `raf install` rerun; mutation checks: skipping the
+stop, the wait, or the relay check each fails a test); the script's rules
 on its text and PowerShell's parser (`tests/station-script.test.ts`).
 
 Not covered by a test, because it needs the real machine: a real reboot with autologon, the lock appearing before the shell, `wt.exe`

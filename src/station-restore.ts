@@ -3,6 +3,7 @@ import type { RuntimePorts } from "./ports.js";
 import type { SessionProcess, SessionRecord } from "./session-core.js";
 import type { StationConfig } from "./station-config.js";
 
+import { bridgeAtBoot } from "./boot-bridge.js";
 import { runSession, transcriptMode } from "./commands/session-run.js";
 import { emitRigEvent, readRigState } from "./commands/shared.js";
 import { joinPath } from "./file-system.js";
@@ -137,6 +138,8 @@ export type RestoreResult = {
 	failed: Array<{ id: string; code: string }>;
 	skipped: Array<{ id: string; reason: SkipReason }>;
 	hub: "running" | "not-running" | "not-checked";
+	// The migration bridge step that ran first (boot-bridge.ts): none (nothing pending), bridged, pending or failed (reported as an event).
+	bridge: "none" | "bridged" | "pending" | "failed";
 };
 
 type Launch = (runtime: RuntimePorts, session: SessionRecord, mode: string | null) => Promise<ApiResult<unknown>>;
@@ -162,12 +165,15 @@ const waitForHub = async (runtime: RuntimePorts, minutes: number): Promise<Resto
 
 export type RestoreAnswer = RestoreResult & { config: StationConfig };
 
-export const restoreSessions = async (runtime: RuntimePorts, options: RestoreOptions, launch: Launch = defaultLaunch): Promise<ApiResult<RestoreAnswer>> => {
+export const restoreSessions = async (initial: RuntimePorts, options: RestoreOptions, launch: Launch = defaultLaunch): Promise<ApiResult<RestoreAnswer>> => {
+	// The first step: a migration bridge that `raf install` could not finish is finished before anything opens a file in the old folder (a dry run changes nothing).
+	const bridge = options.dryRun ? { status: "none" as const, runtime: initial } : await bridgeAtBoot(initial);
+	const runtime = bridge.runtime;
 	const m = messagesFor(runtime.language);
 	const config = await readStationConfig(runtime);
 	if (!config.ok) return apiFail(STATION_CONFIG, config.error);
-	const withConfig = (result: RestoreResult): ApiResult<RestoreAnswer> => apiOk({ ...result, config: { ...config.value } });
-	const empty: RestoreResult = { status: "done", selected: [], restored: [], failed: [], skipped: [], hub: "not-checked" };
+	const withConfig = (result: RestoreResult): ApiResult<RestoreAnswer> => apiOk({ ...result, bridge: bridge.status, config: { ...config.value } });
+	const empty: RestoreResult = { status: "done", selected: [], restored: [], failed: [], skipped: [], hub: "not-checked", bridge: bridge.status };
 	if (config.value.restoreMax === 0) return withConfig({ ...empty, status: "disabled" });
 	// Without the boot there is no telling which sessions it cut short, nor a restore from its repeat: refuse, loudly.
 	const boot = await readBootIdentity(runtime);

@@ -9,13 +9,14 @@ import type { MissingSystemProgram } from "./programs.js";
 
 import { isAlwaysOn } from "../feature.js";
 import { applyRig } from "../apply.js";
+import { assistedBridge, completeBridge, inFolder, migrationPorts } from "../boot-bridge.js";
 import { toSlashPath } from "../file-system.js";
 import { loadFeatures } from "../feature-graph.js";
 import { buildCronEntries, mergeCronEntries } from "../update/cron.js";
 import { dataRootOf, legacyDataRootOf, moveDataHome } from "../data-home.js";
-import { backupExternal, backupRootOf, bridgeLegacyHome, detectLayout, externalBackupOf, externalTargets, isMigrating, migrationBlockers, recordExternalWrites, recordSnapshot, rollbackMigration } from "../migration.js";
+import { backupExternal, backupRootOf, detectLayout, externalBackupOf, externalTargets, isMigrating, migrationBlockers, rollbackMigration } from "../migration.js";
 import { messagesFor } from "../messages.js";
-import { apiFail, apiOk, PROGRESS_CODE_DATA_BRIDGE_PENDING, PROGRESS_CODE_DATA_BRIDGED, PROGRESS_CODE_DATA_MOVED } from "../output.js";
+import { apiFail, apiOk, PROGRESS_CODE_DATA_BRIDGE_PENDING, PROGRESS_CODE_DATA_MOVED } from "../output.js";
 import { parseState } from "../state.js";
 import { err, errorText, ok } from "../result.js";
 import { PROCESS_SUCCESS_EXIT_CODE } from "../ports.js";
@@ -79,21 +80,6 @@ export const installRig = async (
 ): Promise<ApiResult<InstallData>> => {
 	const result = await installLocked(runtime, dev, writeProgress, options);
 	return result.ok ? apiOk(result.value) : apiFail(INSTALL_ERROR_FAILED, result.error);
-};
-
-const migrationPorts = (runtime: RuntimePorts): MigrationPorts => ({
-	fs: runtime.fs,
-	home: runtime.home,
-	platform: runtime.platform,
-	sleep: (milliseconds) => runtime.clock.sleep(milliseconds),
-	now: () => runtime.clock.nowText(),
-	messages: messagesFor(runtime.language),
-});
-
-// The same run, working in `~/.raf` (the folder the move just made) and under its lock.
-const inFolder = (runtime: RuntimePorts): RuntimePorts => {
-	const root = dataRootOf(runtime.home);
-	return { ...runtime, dataRoot: root, lock: { ...runtime.lock, dataRoot: root, lockPath: undefined } };
 };
 
 const installLocked = async (
@@ -165,24 +151,20 @@ const finishMigration = async (
 	writeProgress: (event: ProgressEvent) => void,
 ): Promise<Result<BridgeOutcome>> => {
 	if (!isMigrating(layout) && !movedNow) return ok({ status: layout === "bridged" ? "already" : "none" });
-	const messages = ports.messages;
-	return withRigLock(inFolder(runtime), writeProgress, async () => {
-		// What the install wrote outside the data folder, recorded before anything else can change it: the rollback restores only that.
-		const recordedWrites = await recordExternalWrites(ports);
-		if (!recordedWrites.ok) return recordedWrites;
-		const outcome = await bridgeLegacyHome(ports);
-		if (!outcome.ok) return outcome;
-		if (movedNow || outcome.value.status === "bridged") {
-			const recorded = await recordSnapshot(ports);
-			if (!recorded.ok) return recorded;
-		}
-		if (outcome.value.status === "bridged") {
-			writeProgress({ code: PROGRESS_CODE_DATA_BRIDGED, data: { backup: outcome.value.backup, carried: outcome.value.carried, message: messages.migration.bridged(outcome.value.backup, outcome.value.carried, outcome.value.conflicts) } });
-		} else if (outcome.value.status === "pending") {
-			writeProgress({ code: PROGRESS_CODE_DATA_BRIDGE_PENDING, data: { message: outcome.value.reason } });
-		}
-		return outcome;
-	});
+	const first = await completeBridge(runtime, ports, movedNow, writeProgress);
+	if (!first.ok || first.value.status !== "pending") return first;
+	// The rename failed: a process holds a file in the old folder. When the hub is the one, it is stopped, the bridge step runs again and
+	// the hub is started; when running sessions hold files, they are named in the reason (see boot-bridge.ts).
+	const assisted = await assistedBridge(runtime, ports, movedNow, writeProgress, first.value);
+	if (!assisted.ok) return assisted;
+	const outcome = assisted.value.outcome;
+	if (outcome.status === "pending") {
+		const problem = assisted.value.hubProblem === null ? "" : ` ${assisted.value.hubProblem}`;
+		const reason = assisted.value.holders.length > 0 ? `${first.value.reason} ${outcome.reason}` : `${outcome.reason}${problem}`;
+		writeProgress({ code: PROGRESS_CODE_DATA_BRIDGE_PENDING, data: { message: reason } });
+		return ok({ status: "pending", reason });
+	}
+	return ok(outcome);
 };
 
 const installInFolder = async (
