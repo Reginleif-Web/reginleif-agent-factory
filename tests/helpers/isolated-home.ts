@@ -27,7 +27,7 @@ export const withIsolatedHome = async (prefix: string, body: (home: string) => P
 		// A runner writes its end (exit.json) and only then exits, so a run that has ended may still hold files of its
 		// directory open; removing the home before the runner is gone fails with EBUSY on Windows under load.
 		const stillAlive = await waitRunnersGone(home);
-		await rm(home, { recursive: true, force: true });
+		await removeWithRetry(home, (target) => rm(target, { recursive: true, force: true }), { now: () => Date.now(), sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
 		if (stillAlive.length > 0) throw new Error(`Exec runner still alive after the test: pid ${stillAlive.join(", ")}`);
 	}
 };
@@ -35,6 +35,28 @@ export const withIsolatedHome = async (prefix: string, body: (home: string) => P
 // Upper bound for a runner to leave after its end is written: it only closes its files and exits (a process start can be starved under load).
 export const RUNNER_GONE_BOUND_MS = 30_000;
 const RUNNER_GONE_POLL_MS = 25;
+
+// A process that has just ended (or just been killed) closes its handles a moment later, and a scanner may hold a new file for a
+// moment: Windows then refuses the removal with EBUSY, EPERM or ENOTEMPTY (measured: 1 of 48 runs with 16 parallel test files
+// and 78 load processes on 24 cores; the runner had already exited). Such an error is retried, until the same bound as for a runner
+// to leave; a handle that is never released still fails the removal at the bound, with its own error.
+const TRANSIENT_REMOVE_CODES = new Set(["EBUSY", "EPERM", "ENOTEMPTY"]);
+
+export type RemoveClock = { now: () => number; sleep: (ms: number) => Promise<void> };
+
+export const removeWithRetry = async (target: string, remove: (target: string) => Promise<void>, clock: RemoveClock): Promise<void> => {
+	const deadline = clock.now() + RUNNER_GONE_BOUND_MS;
+	for (;;) {
+		try {
+			await remove(target);
+			return;
+		} catch (error) {
+			const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+			if (!TRANSIENT_REMOVE_CODES.has(code) || clock.now() >= deadline) throw error;
+			await clock.sleep(RUNNER_GONE_POLL_MS);
+		}
+	}
+};
 
 const pidAlive = (pid: number): boolean => {
 	try { process.kill(pid, 0); return true; } catch { return false; }

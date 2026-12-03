@@ -3,13 +3,23 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { createRealRuntime } from "../src/commands/real-runtime.js";
-import { EXEC_RUN_POLL_MS, startExec, statusExec, stopExec } from "../src/exec-core.js";
-import { withIsolatedHome } from "./helpers/isolated-home.js";
+import { EXEC_RUN_POLL_MS, EXEC_START_CONFIRM_MS, startExec, statusExec, stopExec } from "../src/exec-core.js";
+import { EXEC_ENV_QUERIES_MAX_MS } from "../src/exec-shell.js";
+import { describeWait, waitForRunText } from "./helpers/exec-wait.js";
+import { RUNNER_GONE_BOUND_MS, withIsolatedHome } from "./helpers/isolated-home.js";
 
-// Allow cold Bun and Git Bash starts: the runner and the shell are two process starts in a row.
-const WAIT_BOUND_MS = 30_000;
 const POLL_MS = 25;
-const TEST_BOUND_MS = 60_000;
+// The waits end on facts (the text is there, or the run left running; see helpers/exec-wait.ts). These bounds only stop a hung
+// start, and each is what the product itself allows, not a guess about how fast a process starts:
+// - the first output, after startExec returned (the runner has confirmed its start; startExec bounds that by EXEC_START_CONFIRM_MS):
+//   the runner first queries the registry for the shell's environment (up to EXEC_ENV_QUERIES_MAX_MS by the product's own limits),
+//   then starts the login shell. The shell's own start is allowed SHELL_START_ALLOWANCE_MS: the longest measured from the command
+//   file written to the first output was 7.2 s (16 parallel runs plus 78 CPU and process-churn load processes on 24 cores),
+//   and the allowance is about 4 times that.
+// - the end of a run after its release or its stop: the same allowance (the runner needs a poll and a process count).
+const SHELL_START_ALLOWANCE_MS = 30_000;
+const FIRST_OUTPUT_BOUND_MS = EXEC_ENV_QUERIES_MAX_MS + SHELL_START_ALLOWANCE_MS;
+const END_BOUND_MS = SHELL_START_ALLOWANCE_MS;
 const TEMP_HOME_PREFIX = "rig-exec-background-home-";
 // The background process waits for a release file instead of sleeping a fixed time: a fixed sleep races against how
 // late a loaded machine lets the test observe the run (the run is seen ended when the sleep ran out first). While the
@@ -17,7 +27,10 @@ const TEMP_HOME_PREFIX = "rig-exec-background-home-";
 // The run is held this long after "started" appears: two supervision polls, enough for the runner to end the run if it
 // wrongly treated the exited foreground command as the end.
 const HOLD_AFTER_STARTED_MS = 2 * EXEC_RUN_POLL_MS;
-const LONG_SLEEP_SECONDS = 61;
+// What one test may take in all: the start, the first output, the hold, the end, and the runners leaving (withIsolatedHome).
+const TEST_BOUND_MS = EXEC_START_CONFIRM_MS + FIRST_OUTPUT_BOUND_MS + HOLD_AFTER_STARTED_MS + END_BOUND_MS + RUNNER_GONE_BOUND_MS;
+// A command that outlives the whole test, so only the stop can end it.
+const LONG_SLEEP_SECONDS = Math.ceil(TEST_BOUND_MS / 1000) + 1;
 
 const GIT_BASH_PATH = "C:\\Program Files\\Git\\bin\\bash.exe";
 const POSIX_BASH_PATH = "/bin/bash";
@@ -55,6 +68,26 @@ const logText = (status: Record<string, unknown>): string => {
 	return object(log) && typeof log.text === "string" ? log.text : "";
 };
 
+// Waits until the run has printed "started" (the foreground command ran), or fails with what the run looked like.
+const waitForStarted = async (runtime: Awaited<ReturnType<typeof makeRuntime>>, id: string): Promise<{ state: string; text: string }> => {
+	const observe = async () => { const current = await status(runtime, id); return { state: String(current.state), text: logText(current), end: current.end }; };
+	const outcome = await waitForRunText({ observe, sleep: (ms) => runtime.clock.sleep(ms), now: () => Date.now() }, "started", FIRST_OUTPUT_BOUND_MS, POLL_MS);
+	if (outcome.kind !== "found") throw new Error(describeWait("started", FIRST_OUTPUT_BOUND_MS, outcome));
+	return outcome.observation;
+};
+
+// A stop is a request that its caller repeats (exec-core.ts): an error answer, such as a process table that timed out on a loaded
+// machine, is asked again until END_BOUND_MS; a stop that is still refused then fails with the last error.
+const stopAccepted = async (runtime: Awaited<ReturnType<typeof makeRuntime>>, id: string): Promise<void> => {
+	const deadline = Date.now() + END_BOUND_MS;
+	for (;;) {
+		const stopped = await stopExec(runtime, id);
+		if (stopped.ok) return;
+		if (Date.now() >= deadline) throw new Error(`The stop was refused until the bound: ${stopped.error.message}`);
+		await runtime.clock.sleep(POLL_MS);
+	}
+};
+
 // A run is one unit of all its processes: a command that leaves a background process behind keeps the run running until
 // that process ends, and the end code is the command's own. Needs bash: Git Bash on Windows, the system bash elsewhere (the real runner is a separate
 // process, so its kill-on-close job is the one a normal run uses).
@@ -75,8 +108,7 @@ for (const variant of [
 			if (!started.ok) throw new Error(started.error.message);
 			const id = startedId(started.value);
 			try {
-				const deadline = Date.now() + WAIT_BOUND_MS;
-				while (!logText(await status(runtime, id)).includes("started") && Date.now() < deadline) await runtime.clock.sleep(POLL_MS);
+				await waitForStarted(runtime, id);
 				// The foreground command has exited; the background process holds the run for the whole hold, which spans supervision polls.
 				const holdEnd = Date.now() + HOLD_AFTER_STARTED_MS;
 				while (Date.now() < holdEnd) {
@@ -86,7 +118,7 @@ for (const variant of [
 					await runtime.clock.sleep(POLL_MS);
 				}
 				writeFileSync(release, "");
-				const endBound = Date.now() + WAIT_BOUND_MS;
+				const endBound = Date.now() + END_BOUND_MS;
 				while ((await status(runtime, id)).state === "running" && Date.now() < endBound) await runtime.clock.sleep(POLL_MS);
 				expect(await status(runtime, id)).toMatchObject({ state: "ended", end: { kind: "exit", code: 0 } });
 			} finally {
@@ -106,17 +138,14 @@ test.skipIf(!hasBash)("stop of a run whose command has already exited kills its 
 		const id = startedId(started.value);
 		let sleepPid = 0;
 		try {
-			const deadline = Date.now() + WAIT_BOUND_MS;
-			let current = await status(runtime, id);
-			while (!logText(current).includes("started") && Date.now() < deadline) { await runtime.clock.sleep(POLL_MS); current = await status(runtime, id); }
-			const pid = Number(logText(current).split("\n")[0]?.trim());
+			const current = await waitForStarted(runtime, id);
+			const pid = Number(current.text.split("\n")[0]?.trim());
 			expect(Number.isInteger(pid) && pid > 0).toBe(true);
 			sleepPid = pid;
 			expect(alive(sleepPid)).toBe(true);
 			expect(current.state).toBe("running");
-			const stopped = await stopExec(runtime, id);
-			expect(stopped.ok).toBe(true);
-			const waitEnd = Date.now() + WAIT_BOUND_MS;
+			await stopAccepted(runtime, id);
+			const waitEnd = Date.now() + END_BOUND_MS;
 			while (alive(sleepPid) && Date.now() < waitEnd) await runtime.clock.sleep(POLL_MS);
 			expect(alive(sleepPid)).toBe(false);
 			// The runner killed the member itself and records the end a poll later.
