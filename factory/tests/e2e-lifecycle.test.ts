@@ -160,7 +160,7 @@ describe("the lifecycle of one task through the real composition", () => {
 		// The plan's one proposal is recorded under a row id of its own (the planner's id "p1" is plan-local, not a uuid). The children-per-parent
 		// limit is not set by the measured settings, so it stays open and the task itself is implemented.
 		const proposals = await sql`SELECT id, state FROM task_proposals WHERE task_id = ${taskId}`;
-		assert.equal(proposals.length, 1, "the plan's one proposal is recorded");
+		assert.deepEqual((await sql`SELECT pull_request_url FROM workspaces WHERE task_id = ${taskId} AND branch = ${branch} AND pull_request_url IS NOT NULL`).map((row) => row.pull_request_url), ["https://example.invalid/owner/repo/pull/1"], "the implementer's workspace records the pull request"); assert.equal(proposals.length, 1, "the plan's one proposal is recorded");
 		const capabilities = (await sql`SELECT capabilities FROM workers WHERE id = ${seeded.base.workerId}`)[0]?.capabilities as { adapters?: string[] };
 		assert.deepEqual([...(capabilities.adapters ?? [])].sort(), ["claude", "codex"], "the machine registered the adapter types routing reads");
 	});

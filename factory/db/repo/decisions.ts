@@ -3,7 +3,7 @@ import { and, asc, eq, exists, gt, inArray, isNull, or, sql, type SQL } from "dr
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { deviceSessions } from "../schema/device-sessions.ts";
 import { confirmations, idempotencyKeys, outboxEvents, taskDecisions } from "../schema/decisions.ts";
-import { taskEvents } from "../schema/runs.ts";
+import { taskEvents, taskRuns, workspaces } from "../schema/runs.ts";
 import { tasks } from "../schema/tasks.ts";
 
 type DecisionInsert = typeof taskDecisions.$inferInsert;
@@ -178,10 +178,32 @@ export interface ProjectionWrite {
 	readonly expect: TaskProjection;
 }
 
+/**
+ * A side row a transition brings with it, written in the event's transaction like the projection. `pullRequest`: the pull request the
+ * transition `published` opened for the task's branch (recorded on the workspace of the implementer run that made the commits).
+ */
+export type TransitionEffect = { readonly kind: "pullRequest"; readonly branch: string; readonly url: string };
+
 export interface PersistOptions {
 	/** A stored row under the same key wins whatever its content (routing and registry fail-open keys: a concurrent twin's row is the answer). */
 	adoptStored?: boolean;
+	/** Written in the same transaction as the event, whether the event is new or a replay (a replay with the same value changes nothing). */
+	effect?: TransitionEffect;
 }
+
+// The URL goes on the newest implementer workspace of the task on the effect's branch. A row that already holds another URL is a conflict:
+// the throw rolls the transaction back, the event with it. No such row is a defect too (every run has a worktree, workspacePolicy is
+// always `worktree`), so it raises as well rather than dropping the URL.
+const applyEffect = async (tx: PostgresJsDatabase<any>, taskId: string, effect: TransitionEffect): Promise<void> => {
+	const implementerRun = tx.select({ one: sql`1` }).from(taskRuns).where(and(eq(taskRuns.workspaceId, workspaces.id), eq(taskRuns.role, "implementer")));
+	const [row] = await tx.select({ id: workspaces.id, url: workspaces.pullRequestUrl }).from(workspaces)
+		.where(and(eq(workspaces.taskId, taskId), eq(workspaces.branch, effect.branch), exists(implementerRun)))
+		.orderBy(sql`${workspaces.createdAt} desc`, sql`${workspaces.id} desc`).limit(1).for("update");
+	if (!row) throw new Error(`task ${taskId}: no implementer workspace on ${effect.branch} to record the pull request ${effect.url} on`);
+	if (row.url === effect.url) return;
+	if (row.url !== null) throw new Error(`task ${taskId}: workspace ${row.id} already records the pull request ${row.url}, not ${effect.url}`);
+	await tx.update(workspaces).set({ pullRequestUrl: effect.url, updatedAt: sql`now()`, rowVersion: sql`${workspaces.rowVersion} + 1` }).where(eq(workspaces.id, row.id));
+};
 
 // Key-sorted JSON of a value after a JSON round trip: what jsonb stores (it reorders keys), so the same payload compares equal either side.
 const canonical = (value: unknown): string => {
@@ -213,10 +235,12 @@ export const taskEventRepo = (db: PostgresJsDatabase<any>, hooks: ProjectionHook
 		const inserted = (await tx.insert(taskEvents).values(event).onConflictDoNothing({ target: [taskEvents.taskId, taskEvents.dedupeKey] }).returning())[0];
 		if (inserted) {
 			if (projection) await projectTask(tx, event.taskId, projection, hooks);
+				if (options.effect) await applyEffect(tx, event.taskId, options.effect);
 			return inserted;
 		}
 		const stored = (await tx.select().from(taskEvents).where(and(eq(taskEvents.taskId, event.taskId), eq(taskEvents.dedupeKey, event.dedupeKey))).limit(1))[0]!;
 		if (options.adoptStored !== true && !sameEvent(stored, event)) throw new DedupeKeyConflict(event.taskId, event.dedupeKey);
+			if (options.effect) await applyEffect(tx, event.taskId, options.effect);
 		return stored;
 	}),
 	stream: async ({ below, after, limit, taskId, runId, type }: { below: string; after?: { commitXid: string; seq: bigint }; limit?: number; taskId?: string; runId?: string; type?: string }) => {

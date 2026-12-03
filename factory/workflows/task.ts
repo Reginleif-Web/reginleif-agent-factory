@@ -229,6 +229,7 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 				actorType: "workflow" as const, actorId: null,
 				payload: { ...event.payload, from: before.status, to: next.status },
 				correlationId: `lifecycle-${before.taskId}`, dedupeKey: `lifecycle:${before.eventSeq}`,
+					...(event.effect === undefined ? {} : { effect: event.effect }),
 			};
 			await (change === null ? PersistTaskEvent(input) : PersistTaskEvent({ ...input, projection: projectionOf(next), expect: projectionOf(before) }));
 			state = { ...next, eventSeq: before.eventSeq + 1 };

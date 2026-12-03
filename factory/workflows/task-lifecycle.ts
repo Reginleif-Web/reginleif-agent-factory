@@ -11,6 +11,7 @@ import {
 	type ActivityOptions,
 } from "@temporalio/workflow";
 import type { ControlActivities } from "../control/activities/index.ts";
+import type { TransitionEffect } from "../db/repo/decisions.ts";
 import type { ActivityCatalog, ActivityName } from "../control/activity-catalog.ts";
 import { ATTEMPT_MAX_KEY, AUTO_FIX_MAX_KEY, REWORK_MAX_ROUNDS_KEY } from "../control/lifecycle-settings.ts";
 import { taskBranch } from "../contracts/branches.ts";
@@ -71,6 +72,8 @@ export type LifecycleControl = Pick<ControlActivities,
 export interface LifecycleEvent {
 	readonly type: string;
 	readonly payload: Record<string, unknown>;
+	/** A side row the transition writes in its own transaction (see TransitionEffect). */
+	readonly effect?: TransitionEffect;
 }
 
 /** What the lifecycle needs of TaskWorkflow. */
@@ -1027,7 +1030,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			// (`durably`) instead of failing the workflow. The commits carry per-event dedupe keys, so a repeat writes the same event.
 			const task = await durably(() => control.PrepareTask({ taskId, revision: done.revision }));
 			const published = await call("PublishArtifacts", done.machineId, { branch, target: task.defaultBranch ?? "main" });
-			await durably(() => host.commit(() => true, null, note("published", { branch, url: published.url, created: published.created })));
+			await durably(() => host.commit(() => true, null, { ...note("published", { branch, url: published.url, created: published.created }), effect: { kind: "pullRequest", branch, url: published.url } }));
 		} catch (error) {
 			if (!(error instanceof ActivityFailure)) throw error;
 			const message = error.cause?.message ?? error.message;

@@ -1,4 +1,4 @@
-import type { TaskEventWriter, TaskProjection } from "../../db/repo/decisions.ts";
+import type { TaskEventWriter, TaskProjection, TransitionEffect } from "../../db/repo/decisions.ts";
 
 interface PersistTaskEventBase {
 	id: string;
@@ -12,6 +12,8 @@ interface PersistTaskEventBase {
 	dedupeKey: string;
 	/** The key lets a concurrent twin's stored event win whatever its content (otherwise another content under the key raises DedupeKeyConflict). */
 	adoptStored?: true;
+	/** A side row the transition writes in the same transaction (for `published`, the pull request URL on the implementer's workspace). */
+	effect?: TransitionEffect;
 }
 
 /**
@@ -28,7 +30,8 @@ export type PersistTaskEventInput = PersistTaskEventBase & (
 // Idempotent by (task_id, dedupe_key): a repeat returns the stored event and writes nothing (its projection committed with it).
 // Returns only the id: a local activity result goes through the JSON payload converter, and the stored row carries a bigint
 // `seq` and an xid8, which JSON cannot hold; a failed conversion would retry the activity forever.
-export const PersistTaskEvent = async (taskEvents: TaskEventWriter, { projection, expect, adoptStored, ...event }: PersistTaskEventInput): Promise<{ id: string }> => {
-	const stored = await taskEvents.persist(event, projection === undefined ? undefined : { to: projection, expect }, adoptStored === true ? { adoptStored: true } : {});
+export const PersistTaskEvent = async (taskEvents: TaskEventWriter, { projection, expect, adoptStored, effect, ...event }: PersistTaskEventInput): Promise<{ id: string }> => {
+	const options = { ...(adoptStored === true ? { adoptStored: true } : {}), ...(effect === undefined ? {} : { effect }) };
+	const stored = await taskEvents.persist(event, projection === undefined ? undefined : { to: projection, expect }, options);
 	return { id: stored.id };
 };
