@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { createNodeAssetFileSystem } from "../assets/node-asset-file-system.js";
 import { resolveDataRoot } from "../data-home.js";
 import { atomicWrite, toSlashPath } from "../file-system.js";
+import { findHubPids, HUB_PIDS_SCRIPT } from "../hub-process.js";
 import { DEFAULT_LANGUAGE, messagesFor } from "../messages.js";
 import { linkDirectory, linkTarget, modeOf, removeLink, resolveTarget, syncFile, writeDurable, writeExclusiveAtomic } from "../node-file-operations.js";
 import { err, errorText, ok } from "../result.js";
@@ -482,7 +483,10 @@ const RESTART_TEMP_PREFIX = "rig-restart-";
 // The restart powershell may still hold its stderr file for a moment after it ended.
 const REMOVE_RETRIES = 10;
 const RESTART_STDERR_LIMIT = 4000;
-const RESTART_SCRIPT = "Stop-ScheduledTask -TaskName 'telegram-hub' -ErrorAction SilentlyContinue; Start-ScheduledTask -TaskName 'telegram-hub'";
+// The hub outlives its task's run (the task goes back to Ready), so Stop-ScheduledTask alone stops nothing: the hub's processes are found by
+// their command line (hub-process.ts) and ended by pid, one process each (not their trees: this script may run inside a hub's session), and
+// the task is started only once none is left (at most 10 s). restart-hub.ps1 of the hub does the same.
+const RESTART_SCRIPT = `Stop-ScheduledTask -TaskName 'telegram-hub' -ErrorAction SilentlyContinue; @(${HUB_PIDS_SCRIPT}) | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }; for ($i = 0; $i -lt 20 -and @(${HUB_PIDS_SCRIPT}).Count -gt 0; $i++) { Start-Sleep -Milliseconds 500 }; Start-ScheduledTask -TaskName 'telegram-hub'`;
 
 // Stopping the hub's task ends its job object, and this command may itself run inside that job (rig update started from
 // a hub session), so the restart runs detached and outside the caller's job, and survives the stop it performs.
@@ -558,13 +562,9 @@ export const serviceIsRunning = async (
 		return err(messages.runtime.serviceInactive(result.value.exitCode, result.value.stderr.trim() || result.value.stdout.trim()));
 	}
 	if (platform === "windows") {
-		const result = await processPorts.run("powershell.exe", [
-			"-NoProfile", "-NonInteractive", "-Command",
-			"(Get-ScheduledTask -TaskName 'telegram-hub' -ErrorAction Stop).State -eq 'Running'",
-		]);
-		if (!result.ok) return result;
-		if (result.value.exitCode !== PROCESS_SUCCESS_EXIT_CODE) return err(result.value.stderr || messages.runtime.scheduledTaskNotFound());
-		return ok(result.value.stdout.trim().toLowerCase() === "true");
+		// The hub's own process, not the task's state: the task goes back to Ready while the hub keeps running (hub-process.ts).
+		const pids = await findHubPids(processPorts, messages);
+		return pids.ok ? ok(pids.value.length > 0) : pids;
 	}
 	return err(messages.runtime.serviceCheckUnsupported(platform));
 };

@@ -8,6 +8,7 @@ import type { RuntimePorts } from "../ports.js";
 import { isAlwaysOn } from "../feature.js";
 import { applyRig } from "../apply.js";
 import { resolveFeatureChange } from "../feature-graph.js";
+import { stopHub } from "../hub-process.js";
 import { isTranslatedLanguage, messagesFor } from "../messages.js";
 import { apiFail, apiOk, PROGRESS_CODE_PROGRAM_INSTALL, PROGRESS_CODE_SERVICE_STARTING, PROGRESS_CODE_SERVICE_STOPPING } from "../output.js";
 import { err, ok } from "../result.js";
@@ -95,8 +96,9 @@ export const changeFeature = async (
 		const data: FeatureChangeData = { feature: name, enabled: action === "enable" };
 		if (preserveLock) {
 			writeProgress({ code: PROGRESS_CODE_SERVICE_STOPPING });
-			const stopped = await runtime.service.stop();
-			return stopped.ok ? ok(data) : stopped;
+			// The hub's process is stopped, not only its task (hub-process.ts): the task is back to Ready while the hub runs.
+			const stopped = await stopHub(runtime);
+			return stopped.problem === null ? ok(data) : err(stopped.problem);
 		}
 		return ok(data);
 	}, preserveLock);

@@ -55,13 +55,19 @@ describe("the lock decision", () => {
 	}
 });
 
+// The lock is off by the owner's choice (`lockAtBoot` false, the default); these worlds turn it on.
+const lockWorld = (): StationWorld => {
+	const world = createStationWorld();
+	world.harness.fs.seed(`${STATION_ROOT}/station/config.json`, JSON.stringify({ lockAtBoot: true }));
+	return world;
+};
 const advance = (world: StationWorld, ms: number): void => { world.clock.now += ms; };
 const autologonOn = (world: StationWorld): void => { world.setReg(WINLOGON_KEY, "AutoAdminLogon", "1"); world.setReg(WINLOGON_KEY, "DefaultUserName", STATION_USER); };
 const record = (world: StationWorld): Record<string, unknown> => JSON.parse(world.harness.fs.files.get(`${STATION_ROOT}/station/${LOCK_STATE_FILE}`) ?? "{}") as Record<string, unknown>;
 
 describe("the boot identity", () => {
 	test("it is the newest Kernel-Boot event 27 of the System log: record number and time, read with no administrator tool", async () => {
-		const world = createStationWorld();
+		const world = lockWorld();
 		const boot = await readBootIdentity(world.runtime);
 		expect(boot).toEqual({ id: "72000@2026-12-03T09:00:00.0001234Z", atMs: BOOT_ZERO });
 		const call = world.calls.find((entry) => entry.startsWith("wevtutil "));
@@ -93,7 +99,7 @@ describe("the boot identity", () => {
 
 describe("lock at boot", () => {
 	test("a cold boot locks once, and a manual sign-in later in the day does not lock again", async () => {
-		const world = createStationWorld();
+		const world = lockWorld();
 		autologonOn(world);
 		const first = await lockAtBoot(world.runtime);
 		expect(first).toEqual({ ok: true, value: { locked: true, reason: "boot-logon", bootId: "72000@2026-12-03T09:00:00.0001234Z", configError: null } });
@@ -108,7 +114,7 @@ describe("lock at boot", () => {
 	});
 
 	test("a start from the Fast Startup image locks, though the uptime kept counting and the user was signed out", async () => {
-		const world = createStationWorld();
+		const world = lockWorld();
 		autologonOn(world);
 		await lockAtBoot(world.runtime);
 		// "Shut down" in the evening, power on the next morning: the kernel resumes from the image, Autologon signs in, the task fires.
@@ -125,7 +131,7 @@ describe("lock at boot", () => {
 	});
 
 	test("a restart locks, and so does the next cold boot, however soon", async () => {
-		const world = createStationWorld();
+		const world = lockWorld();
 		autologonOn(world);
 		await lockAtBoot(world.runtime);
 		advance(world, 5 * MINUTE);
@@ -140,14 +146,14 @@ describe("lock at boot", () => {
 	});
 
 	test("a first logon long after the boot still locks: the boot's own autologon is the only first logon there is", async () => {
-		const world = createStationWorld();
+		const world = lockWorld();
 		autologonOn(world);
 		advance(world, 5 * HOUR);
 		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: true, value: { locked: true, reason: "boot-logon" } });
 	});
 
 	test("an unreadable System log locks, records no boot, and locks again at the next logon", async () => {
-		const world = createStationWorld();
+		const world = lockWorld();
 		autologonOn(world);
 		world.eventLog.readable = false;
 		expect(await lockAtBoot(world.runtime)).toEqual({ ok: true, value: { locked: true, reason: "boot-unknown", bootId: null, configError: null } });
@@ -167,7 +173,7 @@ describe("lock at boot", () => {
 			return { id: String(Math.round(atMs / 15_000)), atMs };
 		};
 		const scenario = async (readBoot?: (world: StationWorld) => ReturnType<typeof uptimeBoot>): Promise<boolean[]> => {
-			const world = createStationWorld();
+			const world = lockWorld();
 			autologonOn(world);
 			const read = readBoot === undefined ? undefined : readBoot(world);
 			const answers: boolean[] = [];
@@ -191,9 +197,9 @@ describe("lock at boot", () => {
 	});
 
 	test("without autologon, or with another user's, a sign-in is never locked", async () => {
-		const off = createStationWorld();
+		const off = lockWorld();
 		expect(await lockAtBoot(off.runtime)).toMatchObject({ ok: true, value: { locked: false, reason: "autologon-off" } });
-		const other = createStationWorld();
+		const other = lockWorld();
 		other.setReg(WINLOGON_KEY, "AutoAdminLogon", "1");
 		other.setReg(WINLOGON_KEY, "DefaultUserName", "someone-else");
 		expect(await lockAtBoot(other.runtime)).toMatchObject({ ok: true, value: { locked: false, reason: "other-user" } });
@@ -212,7 +218,7 @@ describe("lock at boot", () => {
 	];
 	for (const { kind, text, mentions } of BAD_CONFIGS) {
 		test(`a settings file with ${kind} still locks the boot's autologon, and says why it was refused`, async () => {
-			const world = createStationWorld();
+			const world = lockWorld();
 			autologonOn(world);
 			world.harness.fs.seed(`${STATION_ROOT}/station/config.json`, text);
 			const result = await lockAtBoot(world.runtime);
@@ -227,18 +233,44 @@ describe("lock at boot", () => {
 	}
 
 	test("a refused settings file does not turn the other rules off: autologon off does not lock, an unknown boot still does", async () => {
-		const off = createStationWorld();
+		const off = lockWorld();
 		off.harness.fs.seed(`${STATION_ROOT}/station/config.json`, "{ not json");
 		expect(await lockAtBoot(off.runtime)).toMatchObject({ ok: true, value: { locked: false, reason: "autologon-off" } });
-		const unknown = createStationWorld();
+		const unknown = lockWorld();
 		unknown.harness.fs.seed(`${STATION_ROOT}/station/config.json`, "{ not json");
 		unknown.eventLog.readable = false;
 		autologonOn(unknown);
 		expect(await lockAtBoot(unknown.runtime)).toMatchObject({ ok: true, value: { locked: true, reason: "boot-unknown" } });
 	});
 
-	test("a lock call that fails is an error, and nothing is recorded, so the next logon of the boot tries again", async () => {
+	// The owner's decision: no lock at boot. The setting is read first, so nothing else is read, nothing is locked and nothing is recorded.
+	// Mutation check by hand: dropping the early return makes the first test lock (autologon is on in that world).
+	test("lockAtBoot off (the default, or written false): it exits without locking, reading the registry or recording a boot", async () => {
+		const defaults = createStationWorld();
+		autologonOn(defaults);
+		const written = createStationWorld();
+		autologonOn(written);
+		written.harness.fs.seed(`${STATION_ROOT}/station/config.json`, JSON.stringify({ lockAtBoot: false }));
+		for (const world of [defaults, written]) {
+			world.reads.length = 0;
+			expect(await lockAtBoot(world.runtime)).toEqual({ ok: true, value: { locked: false, reason: "lock-disabled", bootId: null, configError: null } });
+			expect(world.locks).toBe(0);
+			expect(world.reads).toEqual([]);
+			expect(world.harness.fs.files.has(`${STATION_ROOT}/station/${LOCK_STATE_FILE}`)).toBe(false);
+		}
+	});
+
+	test("a lockAtBoot that is not true or false is refused by the settings, and the lock stays fail-closed", async () => {
 		const world = createStationWorld();
+		autologonOn(world);
+		world.harness.fs.seed(`${STATION_ROOT}/station/config.json`, JSON.stringify({ lockAtBoot: 1 }));
+		const result = await lockAtBoot(world.runtime);
+		expect(result).toMatchObject({ ok: true, value: { locked: true, reason: "boot-logon" } });
+		expect(result.ok && result.value.configError).toContain("lockAtBoot");
+	});
+
+	test("a lock call that fails is an error, and nothing is recorded, so the next logon of the boot tries again", async () => {
+		const world = lockWorld();
 		autologonOn(world);
 		world.options.lockExit = 1;
 		expect(await lockAtBoot(world.runtime)).toMatchObject({ ok: false, error: { code: "station-lock" } });
@@ -248,7 +280,7 @@ describe("lock at boot", () => {
 	});
 
 	test("it reads the two Winlogon values by name and never asks for the password", async () => {
-		const world = createStationWorld();
+		const world = lockWorld();
 		world.seedDefaults();
 		autologonOn(world);
 		await lockAtBoot(world.runtime);
@@ -256,7 +288,7 @@ describe("lock at boot", () => {
 	});
 
 	test("it refuses to run outside Windows", async () => {
-		const world = createStationWorld();
+		const world = lockWorld();
 		expect(await lockAtBoot({ ...world.runtime, platform: "linux" })).toMatchObject({ ok: false, error: { code: "station-unsupported" } });
 	});
 });

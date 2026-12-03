@@ -19,10 +19,15 @@ export type StationConfig = {
 	restoreGapSeconds: number;
 	// How long a restore waits for the Telegram hub to be running before it launches sessions anyway.
 	hubWaitMinutes: number;
+	// Whether the screen is locked after the boot's own autologon. Off by the owner's decision: the station is then open to whoever is
+	// physically at it after a reboot. With it off `raf station install` registers no RigStationLock task and removes an existing one,
+	// and `raf station lock-at-boot` exits without locking.
+	lockAtBoot: boolean;
 };
 
-export const STATION_DEFAULTS: StationConfig = { restoreMax: 6, restoreMaxAgeHours: 48, restoreGapSeconds: 5, hubWaitMinutes: 5 };
-const BOUNDS: Record<keyof StationConfig, { min: number; max: number }> = {
+export const STATION_DEFAULTS: StationConfig = { restoreMax: 6, restoreMaxAgeHours: 48, restoreGapSeconds: 5, hubWaitMinutes: 5, lockAtBoot: false };
+type NumericKey = Exclude<keyof StationConfig, "lockAtBoot">;
+const BOUNDS: Record<NumericKey, { min: number; max: number }> = {
 	restoreMax: { min: 0, max: 50 },
 	restoreMaxAgeHours: { min: 1, max: 720 },
 	restoreGapSeconds: { min: 0, max: 300 },
@@ -46,8 +51,13 @@ export const readStationConfig = async (runtime: RuntimePorts): Promise<Result<S
 	if (!isRecord(value)) return err(m.configNotObject());
 	const config: StationConfig = { ...STATION_DEFAULTS };
 	for (const [key, raw] of Object.entries(value)) {
+		if (key === "lockAtBoot") {
+			if (typeof raw !== "boolean") return err(m.configBadBoolean(key));
+			config.lockAtBoot = raw;
+			continue;
+		}
 		if (!Object.hasOwn(BOUNDS, key)) return err(m.configUnknownKey(key));
-		const name = key as keyof StationConfig;
+		const name = key as NumericKey;
 		const bounds = BOUNDS[name];
 		if (typeof raw !== "number" || !Number.isInteger(raw) || raw < bounds.min || raw > bounds.max) return err(m.configBadValue(key, bounds.min, bounds.max));
 		config[name] = raw;

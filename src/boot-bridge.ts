@@ -6,6 +6,7 @@ import type { Result } from "./result.js";
 import { emitRigEvent, readRigState, withRigLock } from "./commands/shared.js";
 import { dataRootOf, legacyDataRootOf } from "./data-home.js";
 import { joinPath } from "./file-system.js";
+import { startHub, stopHub } from "./hub-process.js";
 import { messagesFor } from "./messages.js";
 import { bridgeLegacyHome, detectLayout, recordExternalWrites, recordSnapshot } from "./migration.js";
 import { PROGRESS_CODE_DATA_BRIDGED } from "./output.js";
@@ -68,8 +69,10 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 
 // The lock files of terminal relays whose owner is alive: `terminals/<id>.lock` holds `{ pid, ... }` and is held open by the relay
 // for as long as its session runs. A stale lock (its process is gone, or its number now belongs to a newer process) holds nothing.
-export const liveRelayHolders = async (runtime: RuntimePorts): Promise<RelayHolder[]> => {
-	const directory = joinPath(legacyDataRootOf(runtime.home), TERMINALS_DIRECTORY);
+// `dataRoot` is the folder whose `terminals/` is read: the old folder by default (what the bridge cares about), the run's own data folder
+// for the restore's check of a running session.
+export const liveRelayHolders = async (runtime: RuntimePorts, dataRoot: string = legacyDataRootOf(runtime.home)): Promise<RelayHolder[]> => {
+	const directory = joinPath(dataRoot, TERMINALS_DIRECTORY);
 	let names: string[];
 	try {
 		names = (await runtime.fs.listDirectory(directory)).filter((entry) => !entry.directory && entry.name.endsWith(LOCK_SUFFIX)).map((entry) => entry.name);
@@ -105,60 +108,7 @@ export const liveRelayHolders = async (runtime: RuntimePorts): Promise<RelayHold
 
 // ---- the hub ---------------------------------------------------------------------------------------------------------
 
-const HUB_TASK_NAME = "telegram-hub";
-// Processes whose command line holds the arguments the hub's Scheduled Task starts with. Stop-ScheduledTask ends the task's job, so this is
-// the hub and what it started; the telegram plugins of sessions run another script and do not match.
-const HUB_PIDS_SCRIPT = `$a = (Get-ScheduledTask -TaskName '${HUB_TASK_NAME}' -ErrorAction Stop).Actions | Select-Object -First 1; $n = $a.Arguments; if (-not $n) { exit 0 }; Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { $_.ProcessId }`;
-const EXIT_POLL_MS = 500;
-const EXIT_POLLS = 60;
-const KILLED_EXIT_POLLS = 10;
-
-type HubProcesses = Record<string, string | null>;
-
-// The pids of the hub's processes with the time each was created, so that a pid reused later is not taken for the hub. Windows only: elsewhere
-// `systemctl stop` returns when the unit is down.
-const hubProcesses = async (runtime: RuntimePorts): Promise<HubProcesses> => {
-	if (runtime.platform !== "windows") return {};
-	const listed = await runtime.process.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", HUB_PIDS_SCRIPT]);
-	if (!listed.ok || listed.value.exitCode !== 0) return {};
-	const pids = listed.value.stdout.split(/\r?\n/).map((line) => Number(line.trim())).filter((pid) => Number.isSafeInteger(pid) && pid > 0);
-	if (pids.length === 0) return {};
-	const created = await runtime.process.createdAt(pids);
-	return created.ok ? Object.fromEntries(pids.map((pid) => [String(pid), created.value[String(pid)] ?? null])) : {};
-};
-
-const stillAlive = async (runtime: RuntimePorts, before: HubProcesses): Promise<number[]> => {
-	const pids = Object.keys(before).map(Number);
-	if (pids.length === 0) return [];
-	const now = await runtime.process.createdAt(pids);
-	// A process table that cannot be read cannot confirm an exit: the pids stay listed and the wait runs out.
-	if (!now.ok) return pids;
-	return pids.filter((pid) => {
-		const born = now.value[String(pid)];
-		return born !== null && born !== undefined && born === before[String(pid)];
-	});
-};
-
-const waitForExit = async (runtime: RuntimePorts, before: HubProcesses, polls: number): Promise<number[]> => {
-	let alive = await stillAlive(runtime, before);
-	for (let poll = 0; poll < polls && alive.length > 0; poll += 1) {
-		await runtime.clock.sleep(EXIT_POLL_MS);
-		alive = await stillAlive(runtime, before);
-	}
-	return alive;
-};
-
-// Stops the hub's task and returns only once its processes have exited (by pid); one that outlives the wait is killed by pid.
-// The failure text is returned, never thrown: the caller goes on to the bridge and starts the hub again either way.
-const stopHub = async (runtime: RuntimePorts): Promise<string | null> => {
-	const before = await hubProcesses(runtime);
-	const stopped = await runtime.service.stop();
-	let alive = await waitForExit(runtime, before, EXIT_POLLS);
-	for (const pid of alive) await runtime.process.killTree(pid, true);
-	if (alive.length > 0) alive = await waitForExit(runtime, before, KILLED_EXIT_POLLS);
-	if (alive.length > 0) return `processes ${alive.join(", ")} did not exit`;
-	return stopped.ok ? null : stopped.error;
-};
+// Stopping, finding and starting the hub is src/hub-process.ts: by its process, never by the state of its Scheduled Task.
 
 // The hub is Rig's to stop and start only where the telegram feature is on; the state of `~/.raf` is the newer one while the bridge is pending.
 const hubManaged = async (runtime: RuntimePorts): Promise<boolean> => {
@@ -207,8 +157,11 @@ export const assistedBridge = async (
 	try {
 		for (let attempt = 1; attempt <= BRIDGE_ATTEMPTS; attempt += 1) {
 			if (managed) {
-				const stopFailure = await stopHub(runtime);
-				if (stopFailure !== null) hubProblem = messages.migration.hubStopFailed(stopFailure);
+				const stop = await stopHub(runtime);
+				if (stop.problem !== null) hubProblem = messages.migration.hubStopFailed(stop.problem);
+				// The bridge is never started while a hub process is alive: it would only find the folder held, and a hub that is still
+				// there may hold it only for the moment the check misses.
+				if (stop.alive.length > 0) { outcome = ok({ status: "pending", reason: hubProblem ?? "" }); break; }
 			}
 			outcome = await completeBridge(runtime, ports, movedNow, writeProgress);
 			if (!managed || !outcome.ok || outcome.value.status !== "pending") break;
@@ -218,9 +171,9 @@ export const assistedBridge = async (
 	}
 	let hub: AssistedBridge["hub"] = "untouched";
 	if (managed) {
-		const started = await runtime.service.start();
-		hub = started.ok ? "started" : "start-failed";
-		if (!started.ok) hubProblem = messages.migration.hubStartFailed(started.error);
+		const startFailure = await startHub(runtime);
+		hub = startFailure === null ? "started" : "start-failed";
+		if (startFailure !== null) hubProblem = messages.migration.hubStartFailed(startFailure);
 	}
 	if (!outcome.ok) return outcome;
 	return ok({ outcome: outcome.value, holders, hub, hubProblem });
