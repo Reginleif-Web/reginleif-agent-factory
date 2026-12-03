@@ -4,9 +4,9 @@ import type { AutostartState } from "./factory-autostart.js";
 
 import { autostartStatus, cliPath } from "./factory-autostart.js";
 import { messagesFor } from "./messages.js";
-import { apiFail, apiOk, STATION_TASKS } from "./output.js";
+import { apiFail, apiOk, STATION_CONFIG, STATION_TASKS } from "./output.js";
 import { errorText } from "./result.js";
-import { stationFile } from "./station-config.js";
+import { readStationConfig, stationFile } from "./station-config.js";
 
 // The two logon tasks of the unattended station. Both run as the signed-in user with an interactive token and ordinary rights (no
 // administrator step), so `raf station install` needs no UAC. The factory has its own task (`raf factory install`, factory-autostart.ts);
@@ -143,15 +143,24 @@ export const stationTasksStatus = async (runtime: RuntimePorts): Promise<Station
 	factory: await autostartStatus(runtime),
 });
 
-// Registers both tasks; a repeat replaces them (`/F`), so it changes nothing that is already right.
+// Registers the tasks; a repeat replaces them (`/F`), so it changes nothing that is already right. The lock task is registered only when the
+// owner's setting `lockAtBoot` is on (off by default); with it off an existing lock task is deleted, so the machine matches the setting
+// whether the task was left by an earlier install or disabled by hand.
 export const installStationTasks = async (runtime: RuntimePorts): Promise<ApiResult<StationTasksStatus>> => {
 	const m = messagesFor(runtime.language).station;
 	const failure = (detail: string): ApiResult<never> => apiFail(STATION_TASKS, m.tasksFailed(detail));
+	const config = await readStationConfig(runtime);
+	if (!config.ok) return apiFail(STATION_CONFIG, config.error);
 	const user = userOf(runtime);
 	if (user === null) return apiFail(STATION_TASKS, m.noUserName());
 	const cli = await cliPath(runtime);
 	if (cli === null) return apiFail(STATION_TASKS, m.noState());
+	if (!config.value.lockAtBoot && await taskState(runtime, LOCK_TASK_NAME) === "enabled") {
+		const deleted = await runSchtasks(runtime, ["/Delete", "/TN", LOCK_TASK_NAME, "/F"]);
+		if (deleted !== null) return failure(deleted);
+	}
 	for (const spec of stationTasks(runtime, cli, user)) {
+		if (spec.name === LOCK_TASK_NAME && !config.value.lockAtBoot) continue;
 		const path = taskFile(runtime, spec.name);
 		try {
 			await runtime.fs.ensureDirectory(path.slice(0, path.lastIndexOf("/")));

@@ -10,7 +10,8 @@ import { readStationConfig, readStationState, writeStationState } from "./statio
 
 // Locks the workstation right after the boot's own autologon, and only then (docs/superpowers/specs/station-autostart-design.md, "The lock at boot").
 
-export type LockReason = "boot-logon" | "boot-unknown" | "boot-already-handled" | "autologon-off" | "other-user";
+// `lock-disabled` is not a decision of the rule: the owner's setting `lockAtBoot` is off, so the command exits before the rule runs.
+export type LockReason = "boot-logon" | "boot-unknown" | "boot-already-handled" | "autologon-off" | "other-user" | "lock-disabled";
 export type LockDecision = { lock: boolean; reason: LockReason };
 
 export type LockInputs = {
@@ -48,9 +49,13 @@ export const lockAtBoot = async (runtime: RuntimePorts, readBoot: (runtime: Runt
 	const m = messagesFor(runtime.language).station;
 	if (runtime.platform !== "windows") return apiFail(STATION_UNSUPPORTED, m.unsupportedPlatform());
 	// Fail closed: a settings file that is refused (bad JSON, an unknown key, a value out of bounds) must not leave the desktop open. The
-	// lock rule reads no setting, so it is decided as usual and the refusal is reported with the outcome.
+	// lock rule itself reads no setting (`lockAtBoot` only decides whether it runs, and a refused file does not say "off"), so it is decided as
+	// usual and the refusal is reported with the outcome.
 	const config = await readStationConfig(runtime);
 	const configError = config.ok ? null : config.error;
+	// The owner's decision: no lock at boot (the default). Nothing is read, locked or recorded. Only a setting that was read and is off
+	// counts; a refused file is not "off" and keeps the fail-closed path below.
+	if (config.ok && !config.value.lockAtBoot) return apiOk({ locked: false, reason: "lock-disabled", bootId: null, configError: null });
 	const [autologon, previous, boot] = await Promise.all([readAutologon(runtime), readStationState(runtime, LOCK_STATE_FILE), readBoot(runtime)]);
 	const previousBootId = previous !== null && typeof previous.bootId === "string" ? previous.bootId : null;
 	const decision = decideLock({

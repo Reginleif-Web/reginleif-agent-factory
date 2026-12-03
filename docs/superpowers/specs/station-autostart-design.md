@@ -1,31 +1,66 @@
 # Station autostart design
 
 The station is the owner's Windows PC that runs the Telegram hub, the factory and the Claude sessions. The owner's decision: it
-comes up after any reboot (a Windows update, a power cut, a remote reboot) with nobody at the PC. Windows signs in by itself, the
-screen locks at once, the hub, the factory and the Claude sessions start without help, and the owner unlocks with the PIN when they
-come. This spec describes how that works now; the commands are `raf station ...` and `raf session restore`.
+comes up after any reboot (a Windows update, a power cut, a remote reboot) with nobody at the PC. Windows signs in by itself, and
+the hub, the factory and the Claude sessions start without help. Locking the screen after that sign-in is optional and **off by
+the owner's choice** (setting `lockAtBoot`, below): the risk the owner accepts is that whoever is physically at the station after a
+reboot gets an unlocked desktop. This spec describes how that works now; the commands are `raf station ...` and
+`raf session restore`.
 
 ## What runs at boot, in order
 
 1. Windows boots and signs the owner's account in with Sysinternals Autologon's stored credentials (a boot-time sign-in screen
    never appears).
 2. At that logon, in parallel, each as the signed-in user with an interactive token and ordinary rights:
-   - `RigStationLock` (no delay, priority 4): `raf station lock-at-boot`. It decides and, when it is the boot's own autologon,
-     locks the workstation. It starts first on purpose and does the least: two registry reads and one file read before the lock.
-   - `telegram-hub`: the hub's own Scheduled Task (not changed here).
+   - `RigStationLock` (no delay, priority 4): `raf station lock-at-boot`. Registered only with `lockAtBoot` on (it is off by
+     default, so by default there is no such task). It decides and, when it is the boot's own autologon, locks the workstation. It
+     starts first on purpose and does the least: two registry reads and one file read before the lock.
+   - `telegram-hub`: the hub's own Scheduled Task (not changed here). The task only starts the hub; the hub keeps running after the
+     task's own run ended, so the task is `Ready` while the hub is up (see "The hub").
    - `RigFactoryExecutor`: `raf factory start`, the factory's own task from `raf factory install` (`deployment.md`). Not
      changed here; `raf station status` and `install` only report its state.
    - `RigStationRestore` (15 s delay): `raf session restore`. Its first step finishes a pending migration bridge (below), then it
-     waits for the hub's task to be running and reopens the sessions.
-3. The screen is locked within a second or two of the desktop appearing; the other starts run behind the lock.
+     waits for a hub process to exist and reopens the sessions.
+3. With `lockAtBoot` on, the screen is locked within a second or two of the desktop appearing; the other starts run behind the
+   lock. With it off (the default) the desktop stays open.
 
-`RigStationLock` and `RigStationRestore` run `conhost.exe --headless <raf command>`, so no console window is ever created (a
+`RigStationLock` (when registered) and `RigStationRestore` run `conhost.exe --headless <raf command>`, so no console window is ever created (a
 logon task that starts a console program otherwise shows a window for as long as the program runs). They are registered from
 XML by `raf station install` (flags of `schtasks /Create` cannot state a trigger for this user alone, a priority and a delay).
 Neither needs administrator rights. `raf install` is not changed: it also runs on servers and development machines, where a
 lock at boot is wrong; `raf station setup-autologon` runs `raf station install` as its last step.
 
+## The hub
+
+The hub is `bun.exe ...\plugin\src\hub\main.ts [--always-on]`, started by the Scheduled Task `telegram-hub` at logon. Measured at
+the first real reboot after autologon: the hub outlives the task's own run. The task goes back to `Ready` while the hub keeps
+running and its parent is gone. So the task's state is no signal of the hub, and `Stop-ScheduledTask` on a `Ready` task stops
+nothing. The principle: the hub's liveness and its stop come from the hub's own process, found by its command line, never from the
+task. One module, `src/hub-process.ts`, serves every place that needs it:
+
+- Find: `findHubPids` lists `bun.exe` processes whose command line matches `hub[\/]main\.ts` (what `restart-hub.ps1` of the hub
+  matches too); the telegram plugins of sessions run other scripts and do not match. `hubAlive` is at least one such pid (on Linux
+  the systemd unit is the process, so it asks the unit). `hub-ready.json` is not consulted: a process existing is all the restore's
+  wait and the bridge need.
+- Stop (`stopHub`): stop the task (it ends the hub of a task that is still `Running`), kill every hub process by pid, wait until
+  none is listed (10 polls of 500 ms on the injected clock), and report the pids still alive. Used by the bridge, by `raf feature
+  disable telegram`, and, as a PowerShell step (`Stop-Process` on each pid, one process not its tree, because `rig update` may run
+  inside a hub session; then wait for none, then start), by the hub restart of `rig update`.
+- Start (`startHub`): start the task, then wait until a hub process exists (20 polls of 500 ms).
+- Wait (the restore): poll `hubAlive` every 5 s for at most `hubWaitMinutes`.
+- Check (`raf check`): `hubAlive`, with the service port asking the same process list (`serviceIsRunning`).
+
 ## The lock at boot
+
+The lock is optional. `lockAtBoot` (setting, default `false`, the owner's decision) decides whether it exists at all:
+
+- `raf station install` (and `setup-autologon`, which ends with it) registers `RigStationLock` only with it on; with it off it
+  deletes an existing `RigStationLock`, so a task left by an earlier install, or disabled by hand, goes away and the machine
+  matches the setting. A settings file that is refused stops the install (`station-config`).
+- `raf station lock-at-boot` with it off exits at once: `reason: lock-disabled`, nothing locked, read or recorded.
+- A refused settings file (below) is not "off": the command keeps the fail-closed path and locks as the rule says.
+- The risk: with the lock off, whoever is physically at the station after a reboot, autologon having signed in, gets an unlocked
+  desktop. Everything below describes what the lock does when it is on.
 
 `decideLock` (`src/station-lock.ts`) is one pure rule, evaluated in this order:
 
@@ -80,14 +115,14 @@ Sequence, with the hub managed (the telegram feature on):
 1. No bridge pending (`detectLayout` is not `bridge-pending` or `link-pending`): nothing is done, the hub is not touched.
 2. Live relays (`terminals/<id>.lock` whose pid is alive and was created no later than the lock was written) hold files: nothing is
    stopped, the hub stays up; the sessions are named in the event below.
-3. `Stop-ScheduledTask telegram-hub` through the service port, then a wait, by pid, until the hub's processes are gone. The pids are
-   taken before the stop: the processes whose command line holds the arguments of the task's own action, each with its creation time (a
-   reused pid is not the hub). Polled every 500 ms for at most 30 s on the restore's clock; a process still alive after that is
-   killed by pid (`killTree`) and waited for 5 s more.
+3. `stopHub` (see "The hub"): `Stop-ScheduledTask telegram-hub` (ends nothing when the task is `Ready`), then every hub process found
+   by its command line is killed by pid (`killTree`) and waited for, polled every 500 ms for at most 5 s on the restore's clock. A hub
+   process still alive after that: the bridge is **not** started (the step stays pending with the reason, "did not exit"), and step
+   5 still starts the hub. A process table that cannot be read is reported and the bridge goes on (the rename refuses a held folder).
 4. The bridge step alone (`completeBridge`: record the outside files, rename, link, carry late files, snapshot), under the lock of
    `~/.raf`. A rename that still fails (the hub's task started again in the middle, see the race) repeats steps 3 and 4 once.
-5. `Start-ScheduledTask telegram-hub`, in a `finally`: whatever the bridge did or threw, the hub is started again. Starting a task
-   that is already running does nothing.
+5. `startHub`, in a `finally`: `Start-ScheduledTask telegram-hub`, then a wait until a hub process exists (at most 10 s); whatever
+   the bridge did or threw, the hub is started again. A hub that does not appear is named in the event.
 6. One event, `migration-bridged` (info) or `migration-bridge-pending` (warn, "Migration bridge still pending: ..." with the reason,
    the sessions that hold files, or the hub that could not be stopped or started). It is written after the hub is up, so the hub
    forwards it to the owner in Telegram. Then the usual restore goes on with `~/.raf` as its data folder. The answer of
@@ -96,7 +131,7 @@ Sequence, with the hub managed (the telegram feature on):
 Without the telegram feature there is no hub to stop: the bridge step runs once, the hub is neither stopped nor started.
 
 The race. `telegram-hub` and `RigStationRestore` both start at the logon; the restore has a 15 s delay so the hub is normally up
-and holds files when the check runs, which is what the stop handles. If the hub's task is slower than the delay, the check finds no
+and holds files when the check runs, which is what the stop handles (the task is `Ready` by then; only the process tells). If the hub's task is slower than the delay, the check finds no
 hub, the bridge runs without the stop, and the hub starts afterwards (our own `Start-ScheduledTask` at step 5 is then a no-op or
 the first start). The remaining window is a hub that starts between step 3 and the rename: the rename fails, step 4 repeats the stop
 once, and a hub that dies in the instant between the rename and the link is started by step 5. A restore task is in its own job,
@@ -131,8 +166,10 @@ the rule cannot tell apart.
 How. Each session is launched with the same code as `raf session run <id>` (`runSession`: same id, same Telegram plugin channels,
 account lookup and mode from the transcript), one after another: `runSession` returns once the session registered (up to 90 s),
 then `restoreGapSeconds` pass before the next. Before the first launch, with the telegram feature on, the restore waits up to
-`hubWaitMinutes` for the hub's task to be running (the Telegram plugin needs a hub to register with) and launches anyway after that,
-reporting `hub: not-running`. A restore is once per boot: `station/restore-state.json` holds the boot id, written before the first
+`hubWaitMinutes` for a hub process to exist (the Telegram plugin needs a hub to register with; the task's state would never say so,
+see "The hub") and launches anyway after that, reporting `hub: not-running`. The wait can last minutes and the hub itself starts a
+session when a topic message arrives, so just before each launch the session is checked again: a process of it alive, or a live
+terminal relay holding `terminals/<id>.lock`, and it is skipped (`running` in `skipped`), never launched twice, with no failure event. A restore is once per boot: `station/restore-state.json` holds the boot id, written before the first
 launch (a restore cut off by a second reboot belongs to the old boot); when the boot id cannot be read the restore refuses
 (`station-boot`) and launches nothing, because without it neither the casualties of the boot nor a repeat can be told;
 `--force` ignores it, `--dry-run` shows the selection and
@@ -149,6 +186,7 @@ owner in Telegram like every Rig event; a failed launch gets `session-restore-fa
 | `restoreMaxAgeHours` | 48 | Judgment: a session idle over a weekend is still the owner's; older ones are old work |
 | `restoreGapSeconds` | 5 | Judgment: `runSession` already waits for each registration; the gap only spreads CPU and network load |
 | `hubWaitMinutes` | 5 | Judgment: the hub's task starts at the same logon, seconds to a minute is normal |
+| `lockAtBoot` | `false` (boolean) | The owner's decision: no lock after the autologon; `true` registers `RigStationLock` and makes `lock-at-boot` lock. The risk is stated under "The lock at boot" |
 
 ## The one-time setup
 
@@ -164,7 +202,7 @@ printed), and starts the script through **one** UAC prompt only if something nee
    The owner accepts the license and types the password into Autologon's own window. The password never reaches a command line,
    a log, a file or this code; Windows stores it encrypted as an LSA secret.
 
-Then it reads the values back, registers the two tasks and prints what is set (the answer holds the before and after of each value,
+Then it reads the values back, registers the tasks (the restore task, and the lock task only with `lockAtBoot`) and prints what is set (the answer holds the before and after of each value,
 the tasks and the state of the factory's task, and notes). Nothing else needs administrator rights, so the tasks are registered
 by the unelevated part (an elevated registration would bind them to the administrator's token).
 
@@ -173,7 +211,7 @@ first change records the old values once in `station/setup.json` (a retry never 
 
 Undo. Autologon 3.1 has no command-line switch to disable autologon (its usage line is `autologon <user> <domain> <password>`,
 checked in the binary; Disable exists only as a button). So `--undo` sets `AutoAdminLogon` to 0 (what the Disable button resets),
-removes a plain `DefaultPassword` value if some tool left one, puts the Hello-only value back from the record, removes the two
+removes a plain `DefaultPassword` value if some tool left one, puts the Hello-only value back from the record, removes the
 tasks, and opens Autologon so the owner presses Disable, which wipes the stored password. Until then Windows may still hold the
 encrypted password, though it is no longer used. The factory's task is not touched.
 
@@ -189,8 +227,8 @@ other file) and `raf station checklist ru` prints it. The steps, in English (`ra
    account (not the PIN) and press Enable. The password goes only into that window; Windows stores it encrypted.
 5. Close the Autologon window. The command prints what it set: autologon must show as on.
 6. Restart the PC once to check, then shut it down and power it on once more (Fast Startup stays on, and that start must work
-   too): each time it must sign in by itself and lock the screen within seconds. Unlock it with your PIN. In a couple
-   of minutes the Telegram hub, the factory and your Claude sessions come back by themselves.
+   too): each time it must sign in by itself. In a couple of minutes the Telegram hub, the factory and your Claude sessions come
+   back by themselves.
 7. To undo everything: `raf station setup-autologon --undo` (the Autologon window opens again: press Disable).
 
 ## Tests
@@ -203,10 +241,14 @@ Startup start (`tests/station-lock.test.ts`); the selection rule, order, cap, ga
 end marker, the restore across a Fast Startup start and after a restart, and the refusal on an unreadable log
 (`tests/station-restore.test.ts`); the tasks' XML, the setup's idempotence, undo, retry, that Fast Startup is never touched,
 and a canary password that must appear in no argument, file, answer or event (`tests/station-setup.test.ts`); the boot bridge on a
-real temporary home with a fake hub (`tests/boot-bridge.test.ts`: stop, wait, bridge, start before the first launch; a bridge that
-fails still starts the hub and sends one event; no pending bridge or a dry run leaves the hub alone; a hub that outlives the wait
-is killed by pid; live relays are named and nothing is stopped; the same for a `raf install` rerun; mutation checks: skipping the
-stop, the wait, or the relay check each fails a test); the script's rules
+real temporary home with a fake hub (`tests/boot-bridge.test.ts`: kill by pid, bridge, start before the first launch, with the hub's task `Ready`; a bridge that
+fails still starts the hub and sends one event; no pending bridge or a dry run leaves the hub alone; live relays are named and nothing is stopped; the same for a `raf install` rerun; mutation checks: skipping the
+kill, the wait, or the relay check each fails a test; a hub whose process a kill does not end keeps the bridge unstarted; a hub
+process that appears late or never is waited for or named); the hub wait and the skip of a running session, with the task `Ready`
+throughout and the hub only in the process list (`tests/station-restore.test.ts`: a live hub ends the wait at once; a session that
+became live during the wait, or whose terminal lock a live relay holds, is not launched); `lockAtBoot` off registers no lock task,
+deletes an existing one, and makes `lock-at-boot` exit without locking (`tests/station-setup.test.ts`, `tests/station-lock.test.ts`);
+the service query and the restart script (`tests/service-bus.test.ts`); each of these mutation-checked by hand; the script's rules
 on its text and PowerShell's parser (`tests/station-script.test.ts`).
 
 Not covered by a test, because it needs the real machine: a real reboot with autologon, the lock appearing before the shell, `wt.exe`

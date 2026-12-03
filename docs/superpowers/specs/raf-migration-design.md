@@ -103,10 +103,14 @@ for exactly that reason is the case above.
 The rename of `~/.agent-rig` fails on Windows while a process holds a file in it. Two kinds of process do, and they are treated
 differently:
 
-- The hub (Scheduled Task `telegram-hub`, the telegram feature on): Rig can stop it and start it. `assistedBridge` stops the task,
-  waits by pid until the hub's processes are gone (killing one that outlives 30 s), runs the bridge step alone (`completeBridge`,
-  the same code the install ran: record the outside files, `bridgeLegacyHome`, snapshot), and starts the task again in a `finally`,
-  so the hub is never left stopped. A rename that still fails (the hub's task came back in the middle) repeats the stop once.
+- The hub (the telegram feature on): Rig can stop it and start it. The hub is found and stopped by its own process
+  (`src/hub-process.ts`: `bun.exe` whose command line holds `hub\main.ts`), never by the state of its Scheduled Task: the task
+  starts the hub and goes back to `Ready` while the hub keeps running, so `Stop-ScheduledTask` on it stops nothing. `assistedBridge`
+  stops the task, kills every hub process by pid and waits until none is listed (10 polls of 500 ms on the injected clock), and
+  refuses to start the bridge while one is alive (the step stays pending with the reason). Then it runs the bridge step alone
+  (`completeBridge`, the same code the install ran: record the outside files, `bridgeLegacyHome`, snapshot), and starts the task
+  again in a `finally` and waits until a hub process exists (20 polls of 500 ms), so the hub is never left stopped. A rename that
+  still fails (the hub started again in the middle) repeats the stop once.
 - Terminal relays of running Claude sessions: each holds `terminals/<id>.lock` (`{ pid, generation, argv }`) for the life of its
   session, and only the end of the session or a reboot releases it. `liveRelayHolders` lists the locks whose pid is alive and was
   created no later than the lock was written (a pid reused by a newer process is not the relay; with an unreadable process table every
@@ -168,7 +172,7 @@ stops with a conflict and changes nothing, the resolver stays on the old folder 
 after the link is finished by the rerun, and the rollback keeps an outside file changed after the migration. Each was
 mutation-checked (the carry skipping existing files, the conflict not stopping, the resolver preferring `~/.raf`, the
 rollback restoring unconditionally). `tests/boot-bridge.test.ts` (real temporary home, fake hub that holds a file while its
-process lives): the boot step and an install rerun stop the hub, wait, bridge and start it; a failing bridge still starts the hub;
-a live relay is named and nothing is stopped; a stale lock or a reused pid holds nothing; mutation-checked (no stop, no wait, no
+process lives; its task is `Ready` throughout, as at the first real reboot, so only a kill by pid ends it): the boot step and an install rerun kill the hub's pids, bridge and start it, and wait for its process; a failing bridge still starts the hub;
+a live relay is named and nothing is stopped; a stale lock or a reused pid holds nothing; mutation-checked (no kill, no wait, no
 relay check). `tests/rules/rule-commands.test.ts`: the shipped rule texts and the generated rules say
 `raf session run` and never name a `rig` command.

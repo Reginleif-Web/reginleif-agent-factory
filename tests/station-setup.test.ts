@@ -12,6 +12,11 @@ const FACTORY_TASK = "RigFactoryExecutor";
 const POWER_KEY = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power";
 const decodeUtf16 = (bytes: Uint8Array): string => Buffer.from(bytes.subarray(2)).toString("utf16le");
 const dword = (world: StationWorld, key: string, name: string): string | undefined => world.registry.get(`${key}|${name}`);
+// The owner's choice to lock the screen at boot (off by default, src/station-config.ts).
+const lockOn = (world: StationWorld): StationWorld => {
+	world.harness.fs.seed(`${STATION_ROOT}/station/config.json`, JSON.stringify({ lockAtBoot: true }));
+	return world;
+};
 
 // Everything the setup could have left behind or sent anywhere: process calls, files, the answer.
 const everything = (world: StationWorld, answer: unknown): string => [
@@ -67,8 +72,29 @@ describe("the logon tasks", () => {
 		expect(decodeUtf16(bytes)).toStartWith("<?xml version=\"1.0\" encoding=\"UTF-16\"?>");
 	});
 
-	test("install registers both tasks from XML, reports the factory's state without touching it, and a repeat changes nothing", async () => {
+	test("lockAtBoot false (the default): install registers only the restore task, and deletes a lock task that exists", async () => {
 		const w = createStationWorld();
+		const first = await installStationTasks(w.runtime);
+		expect(first).toEqual({ ok: true, value: { lock: "disabled", restore: "enabled", factory: "disabled" } });
+		expect(w.calls.some((call) => call.includes(LOCK_TASK_NAME) && call.startsWith("schtasks /Create"))).toBe(false);
+		expect([...w.tasks.keys()]).toEqual([RESTORE_TASK_NAME]);
+		// A lock task left by an earlier install (or disabled by hand) goes away; the other task stays.
+		w.tasks.set(LOCK_TASK_NAME, new Uint8Array());
+		expect(await installStationTasks(w.runtime)).toEqual(first);
+		expect(w.calls.some((call) => call.startsWith(`schtasks /Delete /TN ${LOCK_TASK_NAME}`))).toBe(true);
+		expect([...w.tasks.keys()]).toEqual([RESTORE_TASK_NAME]);
+	});
+
+	test("lockAtBoot true registers the lock task again; a settings file that is refused stops the install", async () => {
+		const w = lockOn(createStationWorld());
+		expect(await installStationTasks(w.runtime)).toMatchObject({ ok: true, value: { lock: "enabled", restore: "enabled" } });
+		w.harness.fs.seed(`${STATION_ROOT}/station/config.json`, JSON.stringify({ lockAtBoot: "yes" }));
+		expect(await installStationTasks(w.runtime)).toMatchObject({ ok: false, error: { code: "station-config" } });
+		expect([...w.tasks.keys()].sort()).toEqual([LOCK_TASK_NAME, RESTORE_TASK_NAME]);
+	});
+
+	test("install registers both tasks from XML, reports the factory's state without touching it, and a repeat changes nothing", async () => {
+		const w = lockOn(createStationWorld());
 		const first = await installStationTasks(w.runtime);
 		expect(first).toEqual({ ok: true, value: { lock: "enabled", restore: "enabled", factory: "disabled" } });
 		const creates = w.calls.filter((call) => call.startsWith("schtasks /Create"));
@@ -99,7 +125,7 @@ describe("the logon tasks", () => {
 
 describe("the one-time setup, through a fake command runner", () => {
 	test("the first run asks for administrator rights once, sets everything and registers the tasks", async () => {
-		const world = createStationWorld();
+		const world = lockOn(createStationWorld());
 		world.seedDefaults();
 		const result = await setupAutologon(world.runtime, false);
 		expect(world.elevated).toEqual([{ mode: "Setup", flags: ["-DisablePasswordless", "-RunAutologon"], restore: {} }]);
@@ -126,7 +152,7 @@ describe("the one-time setup, through a fake command runner", () => {
 	});
 
 	test("a repeat finds everything set, asks for nothing and keeps the first record of the old values", async () => {
-		const world = createStationWorld();
+		const world = lockOn(createStationWorld());
 		world.seedDefaults();
 		await setupAutologon(world.runtime, false);
 		const second = await setupAutologon(world.runtime, false);
@@ -143,7 +169,7 @@ describe("the one-time setup, through a fake command runner", () => {
 	});
 
 	test("undo switches autologon off, puts the old values back, removes the tasks and the record; a second undo does nothing", async () => {
-		const world = createStationWorld();
+		const world = lockOn(createStationWorld());
 		world.seedDefaults();
 		await setupAutologon(world.runtime, false);
 		const undone = await setupAutologon(world.runtime, true);
@@ -245,6 +271,16 @@ describe("the commands", () => {
 			expect(steps.length).toBeLessThanOrEqual(7);
 			expect(steps.join("\n")).toContain("raf station setup-autologon");
 			expect(steps.join("\n")).toContain("--undo");
+		}
+	});
+
+	test("the checklist's restart step does not promise a lock (the lock is off by the owner's choice)", async () => {
+		const world = createStationWorld();
+		for (const language of ["en", "ru"]) {
+			const { out } = await run(world, "station", "checklist", language);
+			const step = (out as { steps: string[] }).steps[5] ?? "";
+			expect(step).toContain("Telegram");
+			expect(step.toLowerCase()).not.toMatch(/lock|заблок|pin|разблок/);
 		}
 	});
 

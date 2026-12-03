@@ -83,16 +83,31 @@ describe("systemctl --user under cron", () => {
 		expect(await serviceIsRunning(fakeRunner(INACTIVE_EXIT_CODE), "linux", source)).toEqual(ok(false));
 	});
 
-	test("a missing Scheduled Task is reported from the catalog in the current language", async () => {
+	// On Windows the hub is found by its process, not by the state of its task: the task is back to Ready while the hub keeps running.
+	test("on Windows the hub is running when a hub process exists, whatever its task says, and the query names no task", async () => {
 		const source = { environment: {}, uid: USER_ID };
-		const missing = fakeRunner(BUS_FAILURE_EXIT_CODE);
+		const answering = (stdout: string) => ({ ...fakeRunner(0), run: async () => ok({ stdout, stderr: "", exitCode: 0 }) });
 
-		const english = await serviceIsRunning(missing, "windows", source, en);
-		const russian = await serviceIsRunning(missing, "windows", source, ru);
+		expect(await serviceIsRunning(answering("4100\r\n"), "windows", source, en)).toEqual(ok(true));
+		expect(await serviceIsRunning(answering(""), "windows", source, en)).toEqual(ok(false));
+		const query = fakeRunner(ACTIVE_EXIT_CODE);
+		await serviceIsRunning(query, "windows", source, en);
+		const script = String(query.calls[0]?.args.at(-1));
+		expect(script).toContain("Win32_Process");
+		expect(script).toContain("main\\.ts");
+		expect(script).not.toContain("Get-ScheduledTask");
+	});
 
-		expect(english).toEqual({ ok: false, error: en.runtime.scheduledTaskNotFound() });
-		expect(russian).toEqual({ ok: false, error: ru.runtime.scheduledTaskNotFound() });
-		expect(en.runtime.scheduledTaskNotFound()).not.toBe(ru.runtime.scheduledTaskNotFound());
+	test("a hub query that fails is an error in the current language, not a stopped hub", async () => {
+		const source = { environment: {}, uid: USER_ID };
+		const failing = fakeRunner(BUS_FAILURE_EXIT_CODE, "boom");
+
+		const english = await serviceIsRunning(failing, "windows", source, en);
+		const russian = await serviceIsRunning(failing, "windows", source, ru);
+
+		expect(english).toEqual({ ok: false, error: en.runtime.hubQueryFailed("boom") });
+		expect(russian).toEqual({ ok: false, error: ru.runtime.hubQueryFailed("boom") });
+		expect(en.runtime.hubQueryFailed("boom")).not.toBe(ru.runtime.hubQueryFailed("boom"));
 	});
 
 	test("a bus connection failure is an error with systemctl's message, not a stopped service", async () => {
@@ -115,6 +130,10 @@ describe("hub restart on Windows", () => {
 		expect(runner.detachedCalls).toHaveLength(1);
 		expect(runner.detachedCalls[0]?.command.join(" ")).toContain("Stop-ScheduledTask");
 		expect(runner.detachedCalls[0]?.command.join(" ")).toContain("Start-ScheduledTask");
+		// The hub outlives its task, so the restart ends the hub's own process (found by command line) between the stop and the start.
+		const script = runner.detachedCalls[0]?.command.join(" ") ?? "";
+		expect(script).toContain("Stop-Process");
+		expect(script.indexOf("Stop-Process")).toBeLessThan(script.indexOf("Start-ScheduledTask"));
 		expect(runner.detachedCalls[0]?.hide).toBe(true);
 	});
 

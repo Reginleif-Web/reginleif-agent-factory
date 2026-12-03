@@ -3,15 +3,16 @@ import type { RuntimePorts } from "./ports.js";
 import type { SessionProcess, SessionRecord } from "./session-core.js";
 import type { StationConfig } from "./station-config.js";
 
-import { bridgeAtBoot } from "./boot-bridge.js";
+import { bridgeAtBoot, liveRelayHolders } from "./boot-bridge.js";
 import { runSession, transcriptMode } from "./commands/session-run.js";
 import { emitRigEvent, readRigState } from "./commands/shared.js";
 import { joinPath } from "./file-system.js";
+import { hubAlive } from "./hub-process.js";
 import { messagesFor } from "./messages.js";
 import { apiFail, apiOk, SESSION_IO, STATION_BOOT, STATION_CONFIG } from "./output.js";
 import { errorText } from "./result.js";
 import { readOwnerEndedAt } from "./session-owner-end.js";
-import { liveAmong, readSession } from "./session-core.js";
+import { liveAmong, readSession, sessionLive } from "./session-core.js";
 import { readBootIdentity } from "./station-boot.js";
 import { readStationConfig, readStationState, writeStationState } from "./station-config.js";
 import { ID_PATTERN, REQUEST_SUFFIX } from "../plugins/agent-rig-window/mod/queue-protocol.js";
@@ -148,19 +149,28 @@ const defaultLaunch: Launch = (runtime, session, mode) => runSession(runtime, se
 const folderName = (cwd: string | null): string => (cwd ?? "").replaceAll("\\", "/").split("/").filter((part) => part.length > 0).at(-1) ?? "";
 
 // The hub's Scheduled Task starts at the same logon, so sessions launched at once would start before the Telegram plugin has a hub to
-// register with. Waits for the task to be running, at most `minutes`, and never fails a restore: a hub that does not come is reported.
+// register with. Waits for a hub process (hub-process.ts: the task's state is no signal, the task goes back to Ready while the hub keeps
+// running), at most `minutes`, and never fails a restore: a hub that does not come is reported.
 const waitForHub = async (runtime: RuntimePorts, minutes: number): Promise<RestoreResult["hub"]> => {
 	const state = await readRigState(runtime);
 	if (!state.ok || state.value.features.telegram !== true) return "not-checked";
 	const deadline = runtime.clock.now().getTime() + minutes * MS_PER_MINUTE;
 	for (;;) {
-		const running = await runtime.service.isRunning();
+		const running = await hubAlive(runtime);
 		if (running.ok && running.value) return "running";
 		if (!running.ok) return "not-checked";
 		const remaining = deadline - runtime.clock.now().getTime();
 		if (remaining <= 0) return "not-running";
 		await runtime.clock.sleep(Math.min(HUB_POLL_MS, remaining));
 	}
+};
+
+// A process of the session is alive, or a terminal relay holds its lock (`terminals/<id>.lock`): the relay is up before the Claude process
+// has registered in the session record, and a second launch would start a second relay on the same session.
+const runningNow = async (runtime: RuntimePorts, session: SessionRecord): Promise<boolean> => {
+	const live = await sessionLive(runtime, session);
+	if (live.ok && live.value) return true;
+	return (await liveRelayHolders(runtime, runtime.dataRoot)).some((holder) => holder.session === session.id);
 };
 
 export type RestoreAnswer = RestoreResult & { config: StationConfig };
@@ -196,6 +206,9 @@ export const restoreSessions = async (initial: RuntimePorts, options: RestoreOpt
 		const record = await readSession(runtime, candidate.id);
 		const label = folderName(candidate.cwd) || candidate.id.slice(0, 8);
 		if (!record.ok) { result.failed.push({ id: candidate.id, code: record.error.code }); continue; }
+		// The selection was made before the hub wait, which can take minutes, and the hub starts a session itself when a topic message arrives:
+		// a session that is running now (a process of it, or a live terminal relay that holds its lock) is never launched a second time.
+		if (await runningNow(runtime, record.value)) { result.skipped.push({ id: candidate.id, reason: "running" }); continue; }
 		const launched = await launch(runtime, record.value, await transcriptMode(runtime, record.value.transcriptPath));
 		if (launched.ok) {
 			result.restored.push(candidate.id);

@@ -8,6 +8,7 @@ import type { HookPrograms } from "../hook-programs.js";
 
 import { isAlwaysOn } from "../feature.js";
 import { toSlashPath } from "../file-system.js";
+import { hubAlive } from "../hub-process.js";
 import { ensureClaudeImports, generatedImportFor } from "../rules/assemble-rules.js";
 import { resolvePlaceholders } from "../placeholders.js";
 import { resolveHookPrograms, resolvedHookCommand } from "../hook-programs.js";
@@ -144,11 +145,11 @@ export const inspectRig = async (runtime: RuntimePorts): Promise<Result<RigInspe
 
 // A hub that is mid-restart answers "not running" for a moment, so a stopped answer is asked again over the restart pause.
 const checkServiceRunning = async (runtime: RuntimePorts): Promise<Result<boolean>> => {
-	let running = await runtime.service.isRunning();
+	let running = await hubAlive(runtime);
 	for (let recheck = 0; recheck < SERVICE_RECHECKS; recheck += 1) {
 		if (!running.ok || running.value) return running;
 		await runtime.clock.sleep(HUB_RESTART_PAUSE_MS + SERVICE_RECHECK_MARGIN_MS);
-		running = await runtime.service.isRunning();
+		running = await hubAlive(runtime);
 	}
 	return running;
 };

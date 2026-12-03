@@ -221,28 +221,89 @@ describe("restoring after a reboot", () => {
 		expect(started).toEqual([]);
 	});
 
-	test("it waits for the hub's task, up to the setting, and launches anyway when the hub never comes", async () => {
+	// The hub's Scheduled Task goes back to Ready while the hub keeps running, so the wait asks the hub's process (src/hub-process.ts), found by its
+	// command line. `service.isRunning` is the task's state in these worlds and says "not running" throughout: asking it would wait forever.
+	const TELEGRAM_STATE = JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: { telegram: true }, records: {}, badPairs: [], pendingHubRestart: null });
+	const isHubQuery = (command: string, args: readonly string[]): boolean => command === "powershell.exe" && String(args.at(-1)).includes("Win32_Process");
+	// A world whose process table answers the hub query with `answer(call)` (the pids, one per line) and counts the queries.
+	const withHub = (world: StationWorld, answer: (call: number) => number[]) => {
+		const state = { queries: 0, taskAsked: 0 };
+		const run = world.runtime.process.run;
+		const runtime = {
+			...world.runtime,
+			service: { ...world.runtime.service, isRunning: async () => { state.taskAsked += 1; return { ok: true as const, value: false }; } },
+			process: {
+				...world.runtime.process,
+				run: async (command: string, args: readonly string[], options?: Parameters<typeof run>[2]) => {
+					if (!isHubQuery(command, args)) return run(command, args, options);
+					state.queries += 1;
+					return { ok: true as const, value: { stdout: answer(state.queries).map((pid) => `${pid}\r\n`).join(""), stderr: "", exitCode: 0 } };
+				},
+			},
+		};
+		return { runtime, state };
+	};
+
+	test("a live hub process ends the wait at once, whatever state its task is in (the task is Ready while the hub runs)", async () => {
 		const world = createStationWorld();
-		world.harness.fs.seed(`${STATION_ROOT}/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: { telegram: true }, records: {}, badPairs: [], pendingHubRestart: null }));
+		world.harness.fs.seed(`${STATION_ROOT}/state.json`, TELEGRAM_STATE);
 		seedSession(world, 1);
-		let asked = 0;
-		const runtime = { ...world.runtime, service: { ...world.runtime.service, isRunning: async () => { asked += 1; return { ok: true as const, value: asked >= 3 }; } } };
+		const hub = withHub(world, () => [4100]);
 		const { started, launch } = launches(world);
-		expect(await restoreSessions(runtime, { dryRun: false, force: false }, launch)).toMatchObject({ ok: true, value: { hub: "running" } });
-		expect(asked).toBe(3);
+		expect(await restoreSessions(hub.runtime, { dryRun: false, force: false }, launch)).toMatchObject({ ok: true, value: { hub: "running" } });
+		expect(hub.state.queries).toBe(1);
+		expect(hub.state.taskAsked).toBe(0);
+		expect(world.harness.sleeps.filter((ms) => ms === 5000)).toHaveLength(0);
+		expect(started).toHaveLength(1);
+	});
+
+	test("it waits for the hub's process, up to the setting, and launches anyway when the hub never comes", async () => {
+		const world = createStationWorld();
+		world.harness.fs.seed(`${STATION_ROOT}/state.json`, TELEGRAM_STATE);
+		seedSession(world, 1);
+		const hub = withHub(world, (call) => (call >= 3 ? [4100] : []));
+		const { started, launch } = launches(world);
+		expect(await restoreSessions(hub.runtime, { dryRun: false, force: false }, launch)).toMatchObject({ ok: true, value: { hub: "running" } });
+		expect(hub.state.queries).toBe(3);
 		expect(world.harness.sleeps.filter((ms) => ms === 5000)).toHaveLength(2);
 		expect(started).toHaveLength(1);
 
 		const never = createStationWorld();
-		never.harness.fs.seed(`${STATION_ROOT}/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: { telegram: true }, records: {}, badPairs: [], pendingHubRestart: null }));
+		never.harness.fs.seed(`${STATION_ROOT}/state.json`, TELEGRAM_STATE);
 		never.harness.fs.seed(`${STATION_ROOT}/station/config.json`, JSON.stringify({ hubWaitMinutes: 1 }));
 		seedSession(never, 1);
-		const idle = { ...never.runtime, service: { ...never.runtime.service, isRunning: async () => ({ ok: true as const, value: false }) } };
+		const idle = withHub(never, () => []);
 		const second = launches(never);
-		expect(await restoreSessions(idle, { dryRun: false, force: false }, second.launch)).toMatchObject({ ok: true, value: { hub: "not-running" } });
+		expect(await restoreSessions(idle.runtime, { dryRun: false, force: false }, second.launch)).toMatchObject({ ok: true, value: { hub: "not-running" } });
 		expect(second.started).toHaveLength(1);
 		// A minute of waiting in five-second looks, on the injected clock.
 		expect(never.harness.sleeps.filter((ms) => ms === 5000)).toHaveLength(12);
+	});
+
+	// The hub itself starts a session when a topic message arrives, and the wait above can last minutes. Session 1 gets a live process during
+	// the wait; session 2 has a terminal relay that holds its lock (the relay is up before the Claude process registers); session 3 is plain.
+	// Reverting the check before the launch starts all three. (Mutation check by hand: removing the `runningNow` line fails this test.)
+	test("a session that is running when its turn comes, by a process or by a relay holding its terminal lock, is skipped and never launched twice", async () => {
+		const world = createStationWorld();
+		world.harness.fs.seed(`${STATION_ROOT}/state.json`, TELEGRAM_STATE);
+		const [one, two, three] = [seedSession(world, 1), seedSession(world, 2), seedSession(world, 3)];
+		const relayPid = 777;
+		const lockPath = `${STATION_ROOT}/terminals/${two}.lock`;
+		world.harness.fs.seed(lockPath, JSON.stringify({ pid: relayPid, generation: "g", argv: [] }));
+		world.harness.fs.mtimes.set(lockPath, BOOT_ZERO + 30_000);
+		const table: Record<string, string | null> = { [String(relayPid)]: microseconds(BOOT_ZERO + 20_000) };
+		world.runtime.process.createdAt = async (pids) => ({ ok: true, value: Object.fromEntries(pids.map((pid) => [String(pid), table[String(pid)] ?? null])) });
+		// The first look at the hub finds none; by the second, the hub has started session 1.
+		const hub = withHub(world, (call) => {
+			if (call >= 2) table["101"] = microseconds(BOOT_ZERO - 3 * HOUR - 1000);
+			return call >= 2 ? [4100] : [];
+		});
+		const { started, launch } = launches(world);
+		const result = await restoreSessions(hub.runtime, { dryRun: false, force: false }, launch);
+		expect(result).toMatchObject({ ok: true, value: { hub: "running", restored: [three], failed: [] } });
+		expect(started).toEqual([three]);
+		expect(result.ok && result.value.skipped).toEqual(expect.arrayContaining([{ id: one, reason: "running" }, { id: two, reason: "running" }]));
+		expect(eventTexts(world).filter((event) => event.type === "session-restore-failed")).toEqual([]);
 	});
 });
 

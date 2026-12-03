@@ -29,7 +29,6 @@ const messages = messagesFor("en");
 const HOUR = 3_600_000;
 const SESSION = "00000001-1111-1111-1111-111111111111";
 const HUB_PIDS = [4100, 4101];
-const HUB_CREATED = "2026-12-03T09:00:30.000000Z";
 const RELAY_PID = 5200;
 
 let root = "";
@@ -45,14 +44,17 @@ const write = async (path: string, content: string): Promise<void> => {
 const text = (path: string): Promise<string> => readFile(path, "utf8");
 const exists = (path: string): Promise<boolean> => stat(path).then(() => true, () => false);
 
-// The hub as the restore and the install see it: a service, processes that outlive the stop for a few polls, and the file they hold.
+// The hub as the restore and the install see it, the way the first real reboot showed it: the hub's Scheduled Task is back to Ready while the hub
+// process keeps running (its parent is gone). So the task's state says "not running" throughout and stopping the task ends nothing; only killing
+// the hub's process by pid does. The process is found by its command line (the hub query of src/hub-process.ts).
 type Hub = {
 	timeline: string[];
-	running: boolean;
 	// The hub's processes are alive: they hold a file in the old folder, so the rename of it fails.
 	processAlive: boolean;
-	// createdAt polls after the stop before the processes are gone.
-	linger: number;
+	// A hub process that a kill does not end.
+	unkillable: boolean;
+	// Hub-query polls after the task is started before its process exists (Infinity: never).
+	appearAfter: number;
 	// A holder that the stop does not release (any other program): the rename always fails.
 	stuck: boolean;
 	startFails: boolean;
@@ -60,7 +62,7 @@ type Hub = {
 	relays: Map<number, string>;
 };
 
-const newHub = (): Hub => ({ timeline: [], running: true, processAlive: true, linger: 2, stuck: false, startFails: false, relays: new Map() });
+const newHub = (): Hub => ({ timeline: [], processAlive: true, unkillable: false, appearAfter: 0, stuck: false, startFails: false, relays: new Map() });
 
 // Wraps the real file system: the rename of the old folder fails while a holder lives, and the steps are logged.
 const holdingFs = (real: FileSystem, hub: Hub): FileSystem => ({
@@ -75,30 +77,38 @@ const holdingFs = (real: FileSystem, hub: Hub): FileSystem => ({
 	linkDirectory: async (target, link) => { hub.timeline.push("bridge-link"); return real.linkDirectory(target, link); },
 });
 
+let pendingAppear = 0;
 const hubPorts = (hub: Hub): Pick<RuntimePorts, "service"> & { process: Pick<RuntimePorts["process"], "createdAt" | "killTree"> } => ({
 	service: {
-		start: async () => { hub.timeline.push("hub-start"); if (hub.startFails) return err("Start-ScheduledTask failed"); hub.running = true; hub.processAlive = true; hub.linger = 2; return ok(undefined); },
-		stop: async () => { hub.timeline.push("hub-stop"); hub.running = false; return ok(undefined); },
-		isRunning: async () => ok(hub.running),
+		start: async () => {
+			hub.timeline.push("hub-start");
+			if (hub.startFails) return err("Start-ScheduledTask failed");
+			pendingAppear = hub.appearAfter;
+			hub.processAlive = pendingAppear === 0;
+			return ok(undefined);
+		},
+		// Stop-ScheduledTask on a task that is Ready stops nothing: the hub keeps running.
+		stop: async () => { hub.timeline.push("hub-stop"); return ok(undefined); },
+		// The task's state: Ready, always. Asking it must never be taken for the hub's liveness.
+		isRunning: async () => ok(false),
 		restart: async () => ok(undefined),
 	},
 	process: {
 		createdAt: async (pids) => {
-			if (!hub.running && hub.processAlive) {
-				hub.linger -= 1;
-				if (hub.linger < 0) { hub.processAlive = false; hub.timeline.push("hub-gone"); }
-			}
 			const found: Record<string, string | null> = {};
-			for (const pid of pids) found[String(pid)] = hub.relays.get(pid) ?? (HUB_PIDS.includes(pid) && hub.processAlive ? HUB_CREATED : null);
+			for (const pid of pids) found[String(pid)] = hub.relays.get(pid) ?? null;
 			return ok(found);
 		},
-		killTree: async (pid) => { hub.timeline.push(`kill:${pid}`); hub.processAlive = false; return ok(undefined); },
+		killTree: async (pid) => { hub.timeline.push(`kill:${pid}`); if (!hub.unkillable) hub.processAlive = false; return ok(undefined); },
 	},
 });
 
-// What the hub-pid query prints: one pid per line while the hub's processes live.
-const hubQuery = (hub: Hub) => async (command: string, args: readonly string[]) =>
-	command === "powershell.exe" && String(args.at(-1)).includes("Win32_Process") ? ok({ stdout: hub.processAlive ? `${HUB_PIDS.join("\r\n")}\r\n` : "", stderr: "", exitCode: 0 }) : null;
+// What the hub-pid query prints: one pid per line while the hub's processes live. After a start the processes appear `appearAfter` queries later.
+const hubQuery = (hub: Hub) => async (command: string, args: readonly string[]) => {
+	if (command !== "powershell.exe" || !String(args.at(-1)).includes("Win32_Process")) return null;
+	if (pendingAppear > 0) { pendingAppear -= 1; if (pendingAppear === 0) hub.processAlive = true; }
+	return ok({ stdout: hub.processAlive ? `${HUB_PIDS.join("\r\n")}\r\n` : "", stderr: "", exitCode: 0 });
+};
 
 const seedOwner = async (options: { telegram?: boolean } = {}): Promise<void> => {
 	const state = { mode: "dev", paths: { repo: slash(join(root, "checkout", "raf")), hub: slash(join(root, "raf-hub")) }, features: { telegram: options.telegram !== false }, records: {}, badPairs: [], pendingHubRestart: null };
@@ -161,7 +171,7 @@ afterEach(async () => {
 });
 
 describe("the boot step of the restore task", () => {
-	test("a pending bridge: the hub is stopped, its processes exit, the bridge runs, the hub starts, and only then are sessions reopened", async () => {
+	test("a pending bridge, the hub's task Ready and the hub alive: the hub's pids are killed before the rename, the hub starts, and only then are sessions reopened", async () => {
 		await seedPending();
 		const hub = newHub();
 		const world = createStationWorld();
@@ -170,24 +180,58 @@ describe("the boot step of the restore task", () => {
 		const result = await restoreSessions(await restoreRuntime(world, hub), { dryRun: false, force: false }, launcher(hub));
 
 		expect(result).toMatchObject({ ok: true, value: { status: "done", bridge: "bridged", restored: [SESSION] } });
-		expect(hub.timeline).toEqual(["hub-stop", "hub-gone", "bridge-rename", "bridge-link", "hub-start", "launch:00000001"]);
+		// The task stop ends nothing (the task is Ready); the pids found by command line are killed, and only then does the rename succeed.
+		expect(hub.timeline).toEqual(["hub-stop", `kill:${HUB_PIDS[0]}`, `kill:${HUB_PIDS[1]}`, "bridge-rename", "bridge-link", "hub-start", "launch:00000001"]);
 		expect(await layout()).toBe("bridged");
 		expect(await exists(at(".agent-rig.pre-raf"))).toBe(true);
 		expect((await events()).filter((event) => event.type === "migration-bridged")).toEqual([expect.objectContaining({ level: "info", text: expect.stringContaining("finished at boot") })]);
 	});
 
-	test("a hub process that outlives the wait is killed by its pid and the bridge goes on", async () => {
+	// A hub process that a kill does not end: the bridge is not started at all (it would only find the folder held), it stays pending with the reason,
+	// the hub is started again and the restore goes on. (Mutation check by hand: dropping the `stop.alive` refusal in assistedBridge makes the
+	// rename run and fail with EBUSY instead, which fails the "no rename" lines.)
+	test("a hub process that survives the kill: the bridge is refused while it is alive, stays pending with the reason, and the restore goes on", async () => {
 		await seedPending();
 		const hub = newHub();
-		hub.linger = 1_000_000;
+		hub.unkillable = true;
 		const world = createStationWorld();
 
 		const result = await restoreSessions(await restoreRuntime(world, hub), { dryRun: false, force: false }, launcher(hub));
 
-		expect(result).toMatchObject({ ok: true, value: { bridge: "bridged" } });
-		expect(hub.timeline.slice(0, 4)).toEqual(["hub-stop", `kill:${HUB_PIDS[0]}`, `kill:${HUB_PIDS[1]}`, "bridge-rename"]);
-		// 60 polls of half a second: the wait is bounded and runs on the injected clock, not the wall clock.
-		expect(world.harness.sleeps.filter((ms) => ms === 500).length).toBeGreaterThanOrEqual(60);
+		expect(result).toMatchObject({ ok: true, value: { bridge: "pending", restored: [SESSION] } });
+		expect(hub.timeline.slice(0, 3)).toEqual(["hub-stop", `kill:${HUB_PIDS[0]}`, `kill:${HUB_PIDS[1]}`]);
+		expect(hub.timeline).not.toContain("bridge-rename");
+		expect(hub.timeline).not.toContain("rename-refused");
+		// 10 polls of half a second after the kill: the wait is bounded and runs on the injected clock, not the wall clock.
+		expect(world.harness.sleeps.filter((ms) => ms === 500).length).toBeGreaterThanOrEqual(10);
+		expect(await layout()).toBe("bridge-pending");
+		const pending = (await events()).filter((event) => event.type === "migration-bridge-pending");
+		expect(pending).toHaveLength(1);
+		expect(pending[0]?.text).toContain("did not exit");
+	});
+
+	test("the hub is started again and the restore goes on only once a hub process exists; one that never appears is named", async () => {
+		await seedPending();
+		const slow = newHub();
+		slow.appearAfter = 3;
+		const world = createStationWorld();
+		const result = await restoreSessions(await restoreRuntime(world, slow), { dryRun: false, force: false }, launcher(slow));
+		expect(result).toMatchObject({ ok: true, value: { bridge: "bridged", restored: [SESSION] } });
+		expect(slow.processAlive).toBe(true);
+		expect(world.harness.sleeps.filter((ms) => ms === 500).length).toBeGreaterThanOrEqual(2);
+		expect((await events()).filter((event) => event.type === "migration-bridged")[0]).toMatchObject({ level: "info" });
+	});
+
+	test("a hub whose process never appears after the start is named in the event and never stops the restore", async () => {
+		await seedPending();
+		const never = newHub();
+		never.appearAfter = Number.POSITIVE_INFINITY;
+		const result = await restoreSessions(await restoreRuntime(createStationWorld(), never), { dryRun: false, force: false }, launcher(never));
+		expect(result).toMatchObject({ ok: true, value: { bridge: "bridged", restored: [SESSION] } });
+		const reported = (await events()).filter((event) => event.type === "migration-bridged");
+		expect(reported).toHaveLength(1);
+		expect(reported[0]).toMatchObject({ level: "warn" });
+		expect(reported[0]?.text).toContain("No hub process appeared");
 	});
 
 	test("a bridge that still fails starts the hub anyway, reports one event, and the restore goes on", async () => {
@@ -202,7 +246,7 @@ describe("the boot step of the restore task", () => {
 		// Two attempts, each with its own stop; the hub is started once at the end, before the first launch.
 		expect(hub.timeline.filter((step) => step === "hub-stop")).toHaveLength(2);
 		expect(hub.timeline.slice(-2)).toEqual(["hub-start", "launch:00000001"]);
-		expect(hub.running).toBe(true);
+		expect(hub.processAlive).toBe(true);
 		expect(await layout()).toBe("bridge-pending");
 		const pending = (await events()).filter((event) => event.type === "migration-bridge-pending");
 		expect(pending).toHaveLength(1);
@@ -368,11 +412,11 @@ describe("raf install, rerun, with the hub holding the old folder", () => {
 
 		expect(rerun.code).toBe(0);
 		expect(dataHomeOf(rerun.value)).toMatchObject({ bridge: "bridged" });
-		const steps = hub.timeline.filter((step) => step !== "hub-gone");
+		const steps = hub.timeline;
 		expect(steps.indexOf("rename-refused")).toBeLessThan(steps.indexOf("hub-stop"));
 		expect(steps.indexOf("hub-stop")).toBeLessThan(steps.indexOf("bridge-rename"));
 		expect(steps.indexOf("bridge-rename")).toBeLessThan(steps.indexOf("hub-start"));
-		expect(hub.running).toBe(true);
+		expect(hub.processAlive).toBe(true);
 		expect(await layout()).toBe("bridged");
 	});
 
