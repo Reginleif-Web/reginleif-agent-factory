@@ -7,6 +7,7 @@ import { apiFail, apiOk, PROGRESS_CODE_SESSION_COMPACTING, PROGRESS_CODE_SESSION
 import { messagesFor } from "../messages.js";
 import { compactSessionCore, liveAmong, liveProcesses, lookupSession, processKey, readSession, requestSession, sessionLive, SESSION_POLL_MS, SESSION_TIMEOUTS } from "../session-core.js";
 import { withSessionEnding } from "../session-ending.js";
+import { markOwnerEnded } from "../session-owner-end.js";
 
 // A stop compacts the session first only when it holds more tokens than this. The threshold is rig's own; its origin is not recorded in this repo.
 const STOP_COMPACT_TOKENS = 120_000;
@@ -26,6 +27,8 @@ export const endSession = async (runtime: RuntimePorts, session: SessionRecord):
 		const killed = await runtime.process.killTree(process.pid);
 		if (!killed.ok) return apiFail(SESSION_IO, messagesFor(runtime.language).session.io(killed.error));
 	}
+	// Marked as soon as the kill is ordered: the process files stay behind a kill, and the restore after a reboot must read them as the owner's end.
+	await markOwnerEnded(runtime, session.id);
 	const deadline = runtime.clock.now().getTime() + STOP_TIMEOUT_MS;
 	for (;;) {
 		const current = await liveProcesses(runtime, session);
@@ -92,6 +95,7 @@ export const stopSession = (runtime: RuntimePorts, session: SessionRecord, progr
 				const key = processKey(process);
 				const pending = terminating.get(key);
 				if (pending !== undefined && runtime.clock.now().getTime() >= pending.deadline) return apiFail(SESSION_STOP_TIMEOUT, messagesFor(runtime.language).session.stopTimeout());
+				await markOwnerEnded(runtime, session.id);
 				const killed = await runtime.process.killTree(process.pid);
 				if (!killed.ok) return apiFail(SESSION_IO, messagesFor(runtime.language).session.io(killed.error));
 				if (pending === undefined) terminating.set(key, { process, deadline: runtime.clock.now().getTime() + STOP_TIMEOUT_MS });

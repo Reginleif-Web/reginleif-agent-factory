@@ -1,0 +1,262 @@
+import { describe, expect, test } from "bun:test";
+
+import { runCli } from "../src/cli.js";
+import { elevatedCommand, setupAutologon, SETUP_RECORD } from "../src/station-autologon.js";
+import { PASSWORDLESS_KEY, POWER_KEY, WINLOGON_KEY } from "../src/station-registry.js";
+import { installStationTasks, LOCK_TASK_NAME, removeStationTasks, RESTORE_TASK_NAME, stationTasks, taskXml, utf16File } from "../src/station-tasks.js";
+import { CANARY_PASSWORD, createStationWorld, STATION_ROOT, STATION_USER } from "./fakes/station-world.js";
+import type { StationWorld } from "./fakes/station-world.js";
+
+const FACTORY_TASK = "RigFactoryExecutor";
+const decodeUtf16 = (bytes: Uint8Array): string => Buffer.from(bytes.subarray(2)).toString("utf16le");
+const dword = (world: StationWorld, key: string, name: string): string | undefined => world.registry.get(`${key}|${name}`);
+
+// Everything the setup could have left behind or sent anywhere: process calls, files, the answer.
+const everything = (world: StationWorld, answer: unknown): string => [
+	...world.calls,
+	...[...world.harness.fs.files.entries()].map(([path, text]) => `${path}\n${text}`),
+	...[...world.tasks.values()].map((bytes) => decodeUtf16(bytes)),
+	JSON.stringify(answer),
+].join("\n");
+
+describe("the logon tasks", () => {
+	const world = createStationWorld();
+	const specs = stationTasks(world.runtime, "/repo/src/cli.ts", "PC\\tester");
+
+	test("the lock task starts at the logon of this user, at normal priority and at once, as an interactive token with ordinary rights", () => {
+		const xml = taskXml(specs[0]!);
+		expect(xml).toContain("<LogonTrigger>");
+		expect(xml).toContain("<UserId>PC\\tester</UserId>");
+		expect(xml).toContain("<LogonType>InteractiveToken</LogonType>");
+		expect(xml).toContain("<RunLevel>LeastPrivilege</RunLevel>");
+		expect(xml).toContain("<Priority>4</Priority>");
+		expect(xml).not.toContain("<Delay>");
+		expect(xml).toContain("<ExecutionTimeLimit>PT2M</ExecutionTimeLimit>");
+	});
+
+	test("both tasks run through conhost --headless, so no window is ever created", () => {
+		for (const spec of specs) {
+			expect(spec.command).toBe("C:\\Windows\\System32\\conhost.exe");
+			expect(spec.args.startsWith("--headless \"/bun/bun\"".replaceAll("/", "\\"))).toBe(true);
+		}
+		expect(specs[0]?.args).toBe("--headless \"\\bun\\bun\" \"\\repo\\src\\cli.ts\" station lock-at-boot");
+		expect(specs[1]?.args).toBe("--headless \"\\bun\\bun\" \"\\repo\\src\\cli.ts\" session restore");
+	});
+
+	test("the restore task starts a little later and may run long; the lock task has no delay", () => {
+		expect(taskXml(specs[1]!)).toContain("<Delay>PT15S</Delay>");
+		expect(taskXml(specs[1]!)).toContain("<ExecutionTimeLimit>PT1H</ExecutionTimeLimit>");
+	});
+
+	test("a compiled rig is its own program: no script path", () => {
+		const compiled = stationTasks({ ...world.runtime, compiled: true, executablePath: "C:/rig/raf.exe" }, "/repo/src/cli.ts", "PC\\tester");
+		expect(compiled[0]?.args).toBe("--headless \"C:\\rig\\raf.exe\" station lock-at-boot");
+	});
+
+	test("text from the user name or the path is escaped in the XML", () => {
+		const xml = taskXml({ ...specs[0]!, userId: "A&B\\<x>", args: "--headless \"C:\\a&b\"" });
+		expect(xml).toContain("A&amp;B\\&lt;x&gt;");
+		expect(xml).toContain("&quot;C:\\a&amp;b&quot;");
+	});
+
+	test("the file is UTF-16 with a byte order mark, as schtasks reads it", () => {
+		const bytes = utf16File(taskXml(specs[0]!));
+		expect([bytes[0], bytes[1]]).toEqual([0xff, 0xfe]);
+		expect(decodeUtf16(bytes)).toStartWith("<?xml version=\"1.0\" encoding=\"UTF-16\"?>");
+	});
+
+	test("install registers both tasks from XML, reports the factory's state without touching it, and a repeat changes nothing", async () => {
+		const w = createStationWorld();
+		const first = await installStationTasks(w.runtime);
+		expect(first).toEqual({ ok: true, value: { lock: "enabled", restore: "enabled", factory: "disabled" } });
+		const creates = w.calls.filter((call) => call.startsWith("schtasks /Create"));
+		expect(creates.map((call) => call.split(" ").slice(0, 5).join(" "))).toEqual([`schtasks /Create /TN ${LOCK_TASK_NAME} /XML`, `schtasks /Create /TN ${RESTORE_TASK_NAME} /XML`]);
+		expect(w.calls.some((call) => call.includes(FACTORY_TASK) && !call.startsWith("schtasks /Query"))).toBe(false);
+		const bytes = w.tasks.get(LOCK_TASK_NAME);
+		expect(bytes && decodeUtf16(bytes)).toContain("station lock-at-boot");
+		const second = await installStationTasks(w.runtime);
+		expect(second).toEqual(first);
+		expect([...w.tasks.keys()].sort()).toEqual([LOCK_TASK_NAME, RESTORE_TASK_NAME]);
+	});
+
+	test("the factory's own task is reported as it is", async () => {
+		const w = createStationWorld();
+		w.tasks.set(FACTORY_TASK, new Uint8Array());
+		expect(await installStationTasks(w.runtime)).toMatchObject({ ok: true, value: { factory: "enabled" } });
+		expect(await removeStationTasks(w.runtime)).toEqual({ ok: true, value: { lock: "disabled", restore: "disabled", factory: "enabled" } });
+		expect(w.tasks.has(FACTORY_TASK)).toBe(true);
+	});
+
+	test("without a raf state the tasks are refused", async () => {
+		const w = createStationWorld();
+		w.harness.fs.files.delete(`${STATION_ROOT}/state.json`);
+		expect(await installStationTasks(w.runtime)).toMatchObject({ ok: false, error: { code: "station-tasks" } });
+		expect(w.tasks.size).toBe(0);
+	});
+});
+
+describe("the one-time setup, through a fake command runner", () => {
+	test("the first run asks for administrator rights once, sets everything and registers the tasks", async () => {
+		const world = createStationWorld();
+		world.seedDefaults();
+		const result = await setupAutologon(world.runtime, false);
+		expect(world.elevated).toEqual([{ mode: "Setup", flags: ["-DisablePasswordless", "-DisableFastStartup", "-RunAutologon"], restore: {} }]);
+		expect(result).toMatchObject({ ok: true, value: {
+			mode: "setup", user: STATION_USER, elevation: "done",
+			helloOnlySignIn: { before: 2, after: 0 }, fastStartup: { before: 1, after: 0 },
+			autologon: { before: false, after: true, user: STATION_USER },
+			tasks: { lock: "enabled", restore: "enabled" },
+		} });
+		expect(JSON.parse(world.harness.fs.files.get(`${STATION_ROOT}/station/${SETUP_RECORD}`) ?? "{}")).toMatchObject({ passwordlessBefore: 2, fastStartupBefore: 1 });
+	});
+
+	test("a repeat finds everything set, asks for nothing and keeps the first record of the old values", async () => {
+		const world = createStationWorld();
+		world.seedDefaults();
+		await setupAutologon(world.runtime, false);
+		const second = await setupAutologon(world.runtime, false);
+		expect(world.elevated).toHaveLength(1);
+		expect(second).toMatchObject({ ok: true, value: { elevation: "not-needed", autologon: { before: true, after: true } } });
+		expect(JSON.parse(world.harness.fs.files.get(`${STATION_ROOT}/station/${SETUP_RECORD}`) ?? "{}")).toMatchObject({ passwordlessBefore: 2, fastStartupBefore: 1 });
+		expect([...world.tasks.keys()].sort()).toEqual([LOCK_TASK_NAME, RESTORE_TASK_NAME]);
+	});
+
+	test("a machine that never had the Hello-only switch or Fast Startup is asked only for autologon", async () => {
+		const world = createStationWorld();
+		world.setReg(POWER_KEY, "HiberbootEnabled", "0x0");
+		await setupAutologon(world.runtime, false);
+		expect(world.elevated.map((step) => step.flags)).toEqual([["-RunAutologon"]]);
+	});
+
+	test("undo switches autologon off, puts the old values back, removes the tasks and the record; a second undo does nothing", async () => {
+		const world = createStationWorld();
+		world.seedDefaults();
+		await setupAutologon(world.runtime, false);
+		const undone = await setupAutologon(world.runtime, true);
+		expect(world.elevated[1]).toEqual({ mode: "Undo", flags: ["-RunAutologon"], restore: { RestorePasswordless: "2", RestoreFastStartup: "1" } });
+		expect(undone).toMatchObject({ ok: true, value: {
+			mode: "undo", elevation: "done",
+			helloOnlySignIn: { before: 0, after: 2 }, fastStartup: { before: 0, after: 1 },
+			autologon: { before: true, after: false },
+			tasks: { lock: "disabled", restore: "disabled" },
+		} });
+		expect(dword(world, WINLOGON_KEY, "AutoAdminLogon")).toBe("0");
+		expect(dword(world, PASSWORDLESS_KEY, "DevicePasswordLessBuildVersion")).toBe("0x2");
+		expect(world.harness.fs.files.has(`${STATION_ROOT}/station/${SETUP_RECORD}`)).toBe(false);
+		expect(world.tasks.size).toBe(0);
+		const again = await setupAutologon(world.runtime, true);
+		expect(world.elevated).toHaveLength(2);
+		expect(again).toMatchObject({ ok: true, value: { elevation: "not-needed", autologon: { before: false, after: false } } });
+	});
+
+	test("a declined administrator prompt is an error that changed nothing: no tasks, and the old values stay recorded for a retry", async () => {
+		const world = createStationWorld();
+		world.seedDefaults();
+		world.options.declineUac = true;
+		expect(await setupAutologon(world.runtime, false)).toMatchObject({ ok: false, error: { code: "station-setup" } });
+		expect(world.tasks.size).toBe(0);
+		expect(dword(world, PASSWORDLESS_KEY, "DevicePasswordLessBuildVersion")).toBe("0x2");
+		world.options.declineUac = false;
+		expect(await setupAutologon(world.runtime, false)).toMatchObject({ ok: true });
+	});
+
+	test("an Autologon window closed without Enable is an error, not a success", async () => {
+		const world = createStationWorld();
+		world.options.cancelAutologon = true;
+		const result = await setupAutologon(world.runtime, false);
+		expect(result).toMatchObject({ ok: false, error: { code: "station-setup" } });
+		expect(world.tasks.size).toBe(0);
+	});
+
+	test("a retry after a cancelled Autologon window keeps the first record of the old values, so the undo still restores them", async () => {
+		const world = createStationWorld();
+		world.seedDefaults();
+		world.options.cancelAutologon = true;
+		await setupAutologon(world.runtime, false);
+		// The first attempt already switched the two values off; the retry must not take those for the originals.
+		expect(dword(world, PASSWORDLESS_KEY, "DevicePasswordLessBuildVersion")).toBe("0x0");
+		world.options.cancelAutologon = false;
+		expect(await setupAutologon(world.runtime, false)).toMatchObject({ ok: true });
+		await setupAutologon(world.runtime, true);
+		expect(world.elevated.at(-1)?.restore).toEqual({ RestorePasswordless: "2", RestoreFastStartup: "1" });
+	});
+
+	test("it refuses outside Windows and when the script is missing", async () => {
+		const world = createStationWorld();
+		expect(await setupAutologon({ ...world.runtime, platform: "linux" }, false)).toMatchObject({ ok: false, error: { code: "station-unsupported" } });
+		world.harness.fs.files.delete("/repo/scripts/station/setup-elevated.ps1");
+		expect(await setupAutologon(world.runtime, false)).toMatchObject({ ok: false, error: { code: "station-setup" } });
+		expect(world.elevated).toEqual([]);
+	});
+
+	test("canary: the password is in the registry and the environment, and appears in no argument, file, log, event or answer, setup or undo", async () => {
+		const world = createStationWorld();
+		world.seedDefaults();
+		expect(world.registry.get(`${WINLOGON_KEY}|DefaultPassword`)).toBe(CANARY_PASSWORD);
+		const setup = await setupAutologon(world.runtime, false);
+		const undo = await setupAutologon(world.runtime, true);
+		await installStationTasks(world.runtime);
+		const text = everything(world, [setup, undo]);
+		expect(text).not.toContain(CANARY_PASSWORD);
+		// No query names the password value, and no step is given a password-like argument.
+		expect(world.reads.some((read) => read.includes("DefaultPassword"))).toBe(false);
+		expect(world.calls.filter((call) => call.startsWith("powershell.exe")).every((call) => !/-Password\b/i.test(call))).toBe(true);
+		// The environment of no child process carries it: the runner passes none of the caller's variables on.
+		expect(world.calls.some((call) => call.includes("AUTOLOGON_PASSWORD"))).toBe(false);
+	});
+
+	test("the elevated command names the script, the mode and the user in quoted arguments, and ends with the script's exit code", () => {
+		const text = elevatedCommand("/repo/scripts/station/setup-elevated.ps1", "PC\\tester", "Setup", ["-RunAutologon"], { passwordless: null, fastStartup: null });
+		expect(text).toContain("-Verb RunAs -Wait -PassThru -WindowStyle Hidden");
+		expect(text).toContain("'\"\\repo\\scripts\\station\\setup-elevated.ps1\"'");
+		expect(text).toContain("'-Mode','Setup','-UserName','\"PC\\tester\"','-RunAutologon'");
+		expect(text).toContain("exit $p.ExitCode");
+		expect(text).toContain("exit 9");
+	});
+});
+
+describe("the commands", () => {
+	const run = async (world: StationWorld, ...args: string[]): Promise<{ code: number; out: unknown }> => {
+		const lines: string[] = [];
+		const code = await runCli(args, (line) => lines.push(line), world.runtime);
+		return { code, out: JSON.parse(lines.at(-1) ?? "null") };
+	};
+
+	test("the owner's checklist is five to seven plain steps in each language", async () => {
+		const world = createStationWorld();
+		for (const language of ["en", "ru"]) {
+			const { out } = await run(world, "station", "checklist", language);
+			const steps = (out as { steps: string[] }).steps;
+			expect(steps.length).toBeGreaterThanOrEqual(5);
+			expect(steps.length).toBeLessThanOrEqual(7);
+			expect(steps.join("\n")).toContain("raf station setup-autologon");
+			expect(steps.join("\n")).toContain("--undo");
+		}
+	});
+
+	test("unknown station arguments and unknown restore flags are usage errors", async () => {
+		const world = createStationWorld();
+		for (const args of [["station"], ["station", "nope"], ["station", "setup-autologon", "--password", "x"], ["station", "install", "--undo"], ["session", "restore", "--bogus"], ["session", "restore", "--force", "--force"]]) {
+			const { code, out } = await run(world, ...args);
+			expect(code).toBe(1);
+			expect(out).toMatchObject({ error: { code: "usage" } });
+		}
+	});
+
+	test("status shows the sign-in settings, the tasks and the settings in force", async () => {
+		const world = createStationWorld();
+		world.seedDefaults();
+		const { code, out } = await run(world, "station", "status");
+		expect(code).toBe(0);
+		expect(out).toMatchObject({ autologon: { enabled: false }, helloOnlySignIn: 2, fastStartup: 1, tasks: { lock: "disabled", restore: "disabled" }, settings: { restoreMax: 6, restoreMaxAgeHours: 48 } });
+		expect(JSON.stringify(out)).not.toContain(CANARY_PASSWORD);
+	});
+
+	test("a settings file with a wrong value is refused with the key named", async () => {
+		const world = createStationWorld();
+		world.harness.fs.seed(`${STATION_ROOT}/station/config.json`, JSON.stringify({ restoreMax: -1 }));
+		const { code, out } = await run(world, "station", "status");
+		expect(code).toBe(1);
+		expect(JSON.stringify(out)).toContain("restoreMax");
+	});
+});
