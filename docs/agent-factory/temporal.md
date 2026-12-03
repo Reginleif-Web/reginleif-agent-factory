@@ -389,7 +389,7 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
 | `MonitorExecution` | machine | execution id | S Q H | workerLost | none; returns outcome | per outcome |
 | `StopExecution` | machine | execution id | S Q C | workerLost | none | stays CANCELLING, notice |
 | `CollectResults` | machine | execution id | S Q C | workerLost | returns the typed run outcome (contract 2); a report schema invalid becomes a `schemaFinding`, not an error | per outcome, see Run outcome |
-| `UploadResults` | machine, via API | execution id + file hash | S Q C | infra | none | BLOCKED `execution`; files stay on the machine |
+| `UploadResults` | machine, via API | execution id + file hash | S Q C | infra; `ValidationError` (a file over `artifacts.maxBytes`, the server's 413) | none | BLOCKED `execution`; files stay on the machine |
 | `RunAutomatedChecks` | machine (also H when a check is long) | execution id + check id | S Q H | workerLost | tool missing becomes `not_run` | repair run (D26), then BLOCKED `check_environment` |
 | `PublishArtifacts` | machine (credentials stay with the worker) | branch + target, checked first | S Q C | external | `invalid` | BLOCKED `execution` |
 | `CleanupWorkspace` | machine | worktree path | S Q | workerLost | unpublished changes | stays, notice |
