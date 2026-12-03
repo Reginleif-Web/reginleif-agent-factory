@@ -162,6 +162,8 @@ export class MemoryFileSystem implements FileSystem {
 		return this.modes.get(path) ?? null;
 	}
 
+	async syncFile(): Promise<void> {}
+
 	async writeDurable(path: string, value: string, mode: number | null): Promise<void> {
 		this.record(`durable:${path}`);
 		this.ensureParentDirectories(path);

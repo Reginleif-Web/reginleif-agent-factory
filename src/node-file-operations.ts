@@ -79,6 +79,16 @@ export const writeDurable = async (path: string, value: string, mode: number | n
 	if (mode !== null && platform === "posix") await fs.chmod(path, mode);
 };
 
+// Opened for writing without changing anything: Windows refuses to flush a handle that cannot write.
+export const syncFile = async (path: string): Promise<void> => {
+	const handle = await fs.open(path, "r+");
+	try {
+		await handle.sync();
+	} finally {
+		await handle.close();
+	}
+};
+
 // The file appears under its final name already complete, or not at all: a hard link is atomic and fails if the name exists.
 export const writeExclusiveAtomic = async (path: string, value: string, platform: HostPlatform, messages: Messages): Promise<Result<boolean>> => {
 	const temporaryPath = `${path}.${randomUUID()}.tmp`;

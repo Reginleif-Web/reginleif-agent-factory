@@ -24,11 +24,18 @@ export const dataRootOf = (home: string): string => joinPath(home, DATA_DIRECTOR
 export const legacyDataRootOf = (home: string): string => joinPath(home, LEGACY_DATA_DIRECTORY_NAME);
 const stagingRootOf = (home: string): string => joinPath(home, STAGING_DIRECTORY_NAME);
 
-// The folder this run uses: `~/.raf` when it exists, else the old folder when only that exists, else `~/.raf` (a fresh machine).
-export const resolveDataRoot = async (fs: Pick<FileSystem, "modifiedAt">, home: string): Promise<string> => {
-	if (await fs.modifiedAt(dataRootOf(home)) !== null) return dataRootOf(home);
-	if (await fs.modifiedAt(legacyDataRootOf(home)) !== null) return legacyDataRootOf(home);
-	return dataRootOf(home);
+// The folder this run uses; every file has exactly one live home at any moment. `~/.raf` when it exists, except while the
+// bridge is pending: `~/.raf` is a complete copy made by the move (it has the migration note without a bridge) but
+// `~/.agent-rig` is still a real folder, the old programs keep writing there, and the copy goes stale. Until the bridge is
+// complete (the old folder renamed, `~/.agent-rig` a link to `~/.raf`) the live home stays `~/.agent-rig`, so no writer
+// splits the data between the two folders. Else the old folder when only that exists, else `~/.raf` (a fresh machine).
+export const resolveDataRoot = async (fs: Pick<FileSystem, "modifiedAt" | "readText" | "stat" | "linkTarget">, home: string): Promise<string> => {
+	const raf = dataRootOf(home);
+	const legacy = legacyDataRootOf(home);
+	if (await fs.modifiedAt(raf) === null) return await fs.modifiedAt(legacy) !== null ? legacy : raf;
+	if (await fs.linkTarget(legacy) !== null || await fs.modifiedAt(legacy) === null || await fs.stat(legacy) !== null) return raf;
+	const marker = await readMarker(fs, raf);
+	return marker !== null && marker.bridge === null ? legacy : raf;
 };
 
 export type DataMove = { moved: boolean; root: string; files: number };
@@ -57,7 +64,7 @@ const listFiles = async (fs: FileSystem, root: string): Promise<Entry[]> => {
 	return found;
 };
 
-const sameBytes = async (fs: FileSystem, source: string, target: string): Promise<boolean> => {
+export const sameBytes = async (fs: FileSystem, source: string, target: string): Promise<boolean> => {
 	const left = await fs.stat(source);
 	const right = await fs.stat(target);
 	if (left === null) return true;
@@ -73,18 +80,28 @@ const sameBytes = async (fs: FileSystem, source: string, target: string): Promis
 // The note `raf install` leaves in `~/.raf` about the move: it is how a later run, and the rollback, know that this `~/.raf`
 // came from the old folder, whether the old folder was already replaced by a link, and what `~/.raf` held at the end.
 export const MARKER_FILE = "migration.json";
+type FileStamp = { size: number; mtimeMs: number };
+
 export type MigrationMarker = {
 	version: 1;
 	movedAt: string;
 	// Set once the old folder was renamed to `backup` and `~/.agent-rig` became a link to `~/.raf`.
 	bridge: { backup: string; at: string } | null;
 	// Every file of `~/.raf` (relative path) with its size and modification time when the migration ended; null until then.
-	snapshot: Record<string, { size: number; mtimeMs: number }> | null;
+	snapshot: Record<string, FileStamp> | null;
+	// What the copy took from the old folder, per relative path: the old file's size and time when the copy was verified (`source`)
+	// and the copy's own (`copy`). The bridge compares both sides with it to tell which side changed since; null for a marker
+	// written before this record existed (then every file present on both sides that differs is a conflict).
+	copied: Record<string, { source: FileStamp; copy: FileStamp }> | null;
+	// The hash of each file outside the data folder (key of `externalTargets`, null when missing) as the migration left it; the
+	// rollback restores a file only while it still has this content. null until the install has written them.
+	written: Record<string, string | null> | null;
 };
 
 const isRecordValue = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const isStamp = (value: unknown): value is FileStamp => isRecordValue(value) && typeof value.size === "number" && typeof value.mtimeMs === "number";
 
-export const readMarker = async (fs: FileSystem, root: string): Promise<MigrationMarker | null> => {
+export const readMarker = async (fs: Pick<FileSystem, "readText">, root: string): Promise<MigrationMarker | null> => {
 	let value: unknown;
 	try {
 		value = JSON.parse(await fs.readText(joinPath(root, MARKER_FILE)));
@@ -95,8 +112,19 @@ export const readMarker = async (fs: FileSystem, root: string): Promise<Migratio
 	const bridge = value.bridge;
 	if (!(bridge === null || (isRecordValue(bridge) && typeof bridge.backup === "string" && typeof bridge.at === "string"))) return null;
 	const snapshot = value.snapshot;
-	if (!(snapshot === null || (isRecordValue(snapshot) && Object.values(snapshot).every((entry) => isRecordValue(entry) && typeof entry.size === "number" && typeof entry.mtimeMs === "number")))) return null;
-	return { version: 1, movedAt: value.movedAt, bridge: bridge === null ? null : { backup: String(bridge.backup), at: String(bridge.at) }, snapshot: snapshot === null ? null : snapshot as MigrationMarker["snapshot"] };
+	if (!(snapshot === null || (isRecordValue(snapshot) && Object.values(snapshot).every(isStamp)))) return null;
+	const copied = value.copied ?? null;
+	if (!(copied === null || (isRecordValue(copied) && Object.values(copied).every((entry) => isRecordValue(entry) && isStamp(entry.source) && isStamp(entry.copy))))) return null;
+	const written = value.written ?? null;
+	if (!(written === null || (isRecordValue(written) && Object.values(written).every((entry) => entry === null || typeof entry === "string")))) return null;
+	return {
+		version: 1,
+		movedAt: value.movedAt,
+		bridge: bridge === null ? null : { backup: String(bridge.backup), at: String(bridge.at) },
+		snapshot: snapshot === null ? null : snapshot as MigrationMarker["snapshot"],
+		copied: copied === null ? null : copied as MigrationMarker["copied"],
+		written: written === null ? null : written as MigrationMarker["written"],
+	};
 };
 
 export const writeMarker = async (fs: FileSystem, root: string, marker: MigrationMarker, messages: Messages): Promise<Result<void>> =>
@@ -142,6 +170,7 @@ export const moveDataHome = async (fs: FileSystem, home: string, messages: Messa
 	try {
 		await fs.ensureDirectory(staging);
 		let verified = 0;
+		let copied: NonNullable<MigrationMarker["copied"]> = {};
 		for (let pass = 1; pass <= MOVE_PASSES; pass += 1) {
 			const files = await listFiles(fs, legacy);
 			for (const file of files) {
@@ -149,8 +178,14 @@ export const moveDataHome = async (fs: FileSystem, home: string, messages: Messa
 				if (!await sameBytes(fs, file.absolute, copy)) await copyFile(fs, file.absolute, copy);
 			}
 			try {
+				copied = {};
 				for (const file of await listFiles(fs, legacy)) {
-					if (!await sameBytes(fs, file.absolute, joinPath(staging, file.relative))) throw new Mismatch(file.absolute);
+					const copy = joinPath(staging, file.relative);
+					// The source is stamped before its bytes are compared: a write after the stamp shows as a later time, never as "unchanged".
+					const source = await fs.stat(file.absolute);
+					if (!await sameBytes(fs, file.absolute, copy)) throw new Mismatch(file.absolute);
+					const copyStamp = await fs.stat(copy);
+					if (source !== null && copyStamp !== null) copied[file.relative] = { source: { size: source.size, mtimeMs: source.mtimeMs }, copy: { size: copyStamp.size, mtimeMs: copyStamp.mtimeMs } };
 				}
 				verified = (await listFiles(fs, legacy)).length;
 				break;
@@ -158,7 +193,7 @@ export const moveDataHome = async (fs: FileSystem, home: string, messages: Messa
 				if (!(error instanceof Mismatch) || pass === MOVE_PASSES) throw error;
 			}
 		}
-		const marked = await writeMarker(fs, staging, { version: 1, movedAt: now(), bridge: null, snapshot: null }, messages);
+		const marked = await writeMarker(fs, staging, { version: 1, movedAt: now(), bridge: null, snapshot: null, copied, written: null }, messages);
 		if (!marked.ok) throw new Error(marked.error);
 		await fs.rename(staging, target);
 		return ok({ moved: true, root: target, files: verified });

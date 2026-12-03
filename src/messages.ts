@@ -240,7 +240,9 @@ export const en = {
 	},
 	// The switch from ~/.agent-rig to ~/.raf: old folder renamed to a backup and replaced by a link (src/migration.ts).
 	migration: {
-		bridged: (backup: string, carried: number): string => `~/.agent-rig is now a link to ~/.raf; the old folder is saved as ${backup} (${carried} files written after the copy were carried over).`,
+		bridged: (backup: string, carried: number, conflicts: string[]): string => `~/.agent-rig is now a link to ~/.raf; the old folder is saved as ${backup} (${carried} files written after the copy were carried over).${conflicts.length > 0 ? ` ${conflicts.length} files changed on both sides in the last moment were left in the backup, not copied: ${conflicts.join(", ")}.` : ""}`,
+		bridgeConflict: (count: number, examples: string): string => `${count} files changed both in ~/.agent-rig and in ~/.raf since the copy (${examples}). Nothing was changed and ~/.agent-rig stays the folder in use; keep one version of each file (copy it over the other side), then run raf install again.`,
+		externalKept: (paths: string): string => `Left as they are, because they changed after the migration: ${paths}.`,
 		bridgePending: (reason: string): string => `Could not rename ~/.agent-rig (${reason}); a running program probably holds a file in it. Nothing was changed there and ~/.raf is complete; run raf install again once the program lets go.`,
 		bridgeLinkFailed: (detail: string): string => `Could not link ~/.agent-rig to ~/.raf: ${detail}. The old folder was put back.`,
 		bridgeBroken: (legacy: string, backup: string, detail: string): string => `Could not link ${legacy} to ~/.raf (${detail}) and could not put the old folder back from ${backup}. Rename ${backup} to ${legacy} by hand.`,

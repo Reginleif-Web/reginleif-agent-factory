@@ -1,7 +1,7 @@
 import type { FileSystem } from "../src/file-system.js";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -124,6 +124,34 @@ describe("the data folder moves from ~/.agent-rig to ~/.raf", () => {
 		expect(await resolveDataRoot(fs, home)).toBe(`${home}/.agent-rig`);
 		await write(".raf/state.json", "{}");
 		expect(await resolveDataRoot(fs, home)).toBe(`${home}/.raf`);
+	});
+
+	// Every file has one live home: while the bridge is pending the old programs still write to the old folder, so the copy in
+	// ~/.raf is not the folder in use until the old folder is renamed and ~/.agent-rig links to it.
+	test("a pending bridge keeps the old folder in use; a recorded bridge, a link, or a ~/.raf without the note switches to ~/.raf", async () => {
+		await seedOld();
+		await moveDataHome(fs, home, messages);
+		expect(await resolveDataRoot(fs, home)).toBe(`${home}/.agent-rig`);
+
+		const marker = JSON.parse(await text(".raf/migration.json")) as Record<string, unknown>;
+		await write(".raf/migration.json", JSON.stringify({ ...marker, bridge: { backup: `${home}/.agent-rig.pre-raf`, at: "now" } }));
+		expect(await resolveDataRoot(fs, home)).toBe(`${home}/.raf`);
+
+		await write(".raf/migration.json", JSON.stringify(marker));
+		await rename(join(home, ".agent-rig"), join(home, ".agent-rig.pre-raf"));
+		expect(await resolveDataRoot(fs, home)).toBe(`${home}/.raf`);
+		await fs.linkDirectory(`${home}/.raf`, `${home}/.agent-rig`);
+		expect(await resolveDataRoot(fs, home)).toBe(`${home}/.raf`);
+	});
+
+	test("the move records what it copied, per file, for the bridge to compare with", async () => {
+		await seedOld();
+		await moveDataHome(fs, home, messages);
+		const marker = JSON.parse(await text(".raf/migration.json")) as { copied: Record<string, { source: { size: number; mtimeMs: number }; copy: { size: number } }> };
+		expect(Object.keys(marker.copied).sort()).toEqual(["exec/ended-1/exit.json", "exec/ended-1/record.json", "repo/.git/objects/pack/p.pack", "repo/src/cli.ts", "sessions/s1/processes/1.json", "state.json"]);
+		expect(marker.copied["state.json"]?.source.size).toBe('{"mode":"server"}'.length);
+		expect(marker.copied["state.json"]?.copy.size).toBe('{"mode":"server"}'.length);
+		expect(marker.copied["state.json"]?.source.mtimeMs).toBe((await stat(join(home, ".agent-rig/state.json"))).mtimeMs);
 	});
 });
 

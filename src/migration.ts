@@ -4,7 +4,8 @@ import type { MigrationMarker } from "./data-home.js";
 import type { Platform } from "./feature.js";
 import type { Result } from "./result.js";
 
-import { copyFile, dataRootOf, legacyDataRootOf, listAllFiles, MARKER_FILE, readMarker, writeMarker } from "./data-home.js";
+import { hashText } from "./content-hash.js";
+import { copyFile, dataRootOf, legacyDataRootOf, listAllFiles, MARKER_FILE, readMarker, sameBytes, writeMarker } from "./data-home.js";
 import { atomicWrite, joinPath, toSlashPath } from "./file-system.js";
 import { err, errorText, ok } from "./result.js";
 
@@ -34,8 +35,9 @@ export type MigrationPorts = {
 
 // fresh: neither folder. legacy-only: only the old folder (not migrated yet). raf-only: only `~/.raf`.
 // bridged: `~/.agent-rig` is a link to `~/.raf` (done). bridge-pending: `~/.raf` was made by the move but the old folder
-// is still a real folder (the rename was not possible yet). link-pending: the old folder was renamed but the link is missing.
-// mismatch: both exist and are not the pair above; nothing is safe to do.
+// is still a real folder (the rename was not possible yet); until the bridge is complete `~/.agent-rig` stays the folder in use
+// (resolveDataRoot). link-pending: the old folder was renamed but the link is missing, or the link exists and the end of the
+// bridge (the carry-over, the note) was not recorded. mismatch: both exist and are not the pair above; nothing is safe to do.
 export type Layout = "fresh" | "legacy-only" | "raf-only" | "bridged" | "bridge-pending" | "link-pending" | "mismatch";
 
 export const backupRootOf = (home: string): string => joinPath(home, BACKUP_DIRECTORY_NAME);
@@ -54,7 +56,11 @@ export const detectLayout = async (ports: Pick<MigrationPorts, "fs" | "home" | "
 	const legacy = legacyDataRootOf(home);
 	const rafExists = await fs.modifiedAt(raf) !== null;
 	const link = await fs.linkTarget(legacy);
-	if (link !== null) return rafExists && sameLocation(link, raf, platform) ? "bridged" : "mismatch";
+	if (link !== null) {
+		if (!rafExists || !sameLocation(link, raf, platform)) return "mismatch";
+		const linked = await readMarker(fs, raf);
+		return linked !== null && linked.bridge === null && await fs.modifiedAt(backupRootOf(home)) !== null ? "link-pending" : "bridged";
+	}
 	const legacyExists = await fs.modifiedAt(legacy) !== null;
 	if (!legacyExists) {
 		if (!rafExists) return "fresh";
@@ -137,8 +143,39 @@ export const backupExternal = async (ports: MigrationPorts, directory: string): 
 	return manifest.ok ? ok(saved) : err(messages.migration.externalBackupFailed(manifestPath, manifest.error));
 };
 
-// Puts every file of the backup back and removes the ones that did not exist before. Returns how many files it wrote or removed.
-const restoreExternal = async (ports: MigrationPorts, directory: string): Promise<Result<number>> => {
+// The hash of what an outside file holds now; null when it does not exist.
+const hashOutside = async (fs: FileSystem, path: string): Promise<string | null> => {
+	try {
+		return hashText(await fs.readText(path));
+	} catch (error) {
+		if (isMissing(error)) return null;
+		throw error;
+	}
+};
+
+// Called once the install has rewritten the outside files: records what each holds, so the rollback can tell a file the
+// migration wrote from one the owner or Claude changed since. Recorded once: a rerun of a pending switch does not replace it
+// (a file the rerun rewrote then reads as changed and is kept, which is the safe side).
+export const recordExternalWrites = async (ports: MigrationPorts): Promise<Result<void>> => {
+	const { fs, home, platform, messages } = ports;
+	const raf = dataRootOf(home);
+	const marker = await readMarker(fs, raf);
+	if (marker === null || marker.written !== null) return ok(undefined);
+	const written: Record<string, string | null> = {};
+	try {
+		for (const target of externalTargets(home, platform)) written[target.key] = await hashOutside(fs, target.path);
+	} catch (error) {
+		return err(messages.migration.externalBackupFailed(raf, errorText(error)));
+	}
+	return writeMarker(fs, raf, { ...marker, written }, messages);
+};
+
+type Restored = { touched: number; kept: string[] };
+
+// Puts the backup of each outside file back and removes the ones that did not exist before, but only a file that still holds
+// what the migration wrote (`written`): one the owner or Claude changed since is kept and reported, and the rest goes on.
+// A file that already holds its original content is left alone, so a rollback stopped halfway can run again.
+const restoreExternal = async (ports: MigrationPorts, directory: string, written: Record<string, string | null> | null): Promise<Result<Restored>> => {
 	const { fs, messages } = ports;
 	let entries: ExternalEntry[];
 	try {
@@ -147,24 +184,30 @@ const restoreExternal = async (ports: MigrationPorts, directory: string): Promis
 		entries = parsed as ExternalEntry[];
 	} catch (error) {
 		// No backup of the outside files was taken (an install from before it existed): nothing to restore.
-		return isMissing(error) ? ok(0) : err(messages.migration.rollbackFailed(errorText(error)));
+		return isMissing(error) ? ok({ touched: 0, kept: [] }) : err(messages.migration.rollbackFailed(errorText(error)));
 	}
-	let touched = 0;
+	const restored: Restored = { touched: 0, kept: [] };
 	for (const entry of entries) {
 		try {
-			if (entry.existed) {
-				const written = await atomicWrite(fs, entry.path, await fs.readText(joinPath(directory, "files", entry.key)), messages);
-				if (!written.ok) return err(messages.migration.rollbackFailed(written.error));
-				touched += 1;
-			} else if (await fs.stat(entry.path) !== null) {
-				await fs.remove(entry.path);
-				touched += 1;
+			const original = entry.existed ? await fs.readText(joinPath(directory, "files", entry.key)) : null;
+			const current = await hashOutside(fs, entry.path);
+			if (current === (original === null ? null : hashText(original))) continue;
+			if (written === null || written[entry.key] === undefined || current !== written[entry.key]) {
+				restored.kept.push(entry.path);
+				continue;
 			}
+			if (original !== null) {
+				const put = await atomicWrite(fs, entry.path, original, messages);
+				if (!put.ok) return err(messages.migration.rollbackFailed(put.error));
+			} else {
+				await fs.remove(entry.path);
+			}
+			restored.touched += 1;
 		} catch (error) {
 			return err(messages.migration.rollbackFailed(errorText(error)));
 		}
 	}
-	return ok(touched);
+	return ok(restored);
 };
 
 // ---- the old folder becomes a link ---------------------------------------------------------------------------------
@@ -184,30 +227,132 @@ const renameWithRetry = async (ports: MigrationPorts, from: string, to: string):
 	return failure;
 };
 
-// Files the old folder got after the copy was verified (a new session record, an exec run that had not ended) are
-// copied to `~/.raf`; a file `~/.raf` already has is never overwritten.
-const carryMissing = async (fs: FileSystem, from: string, to: string): Promise<number> => {
-	let carried = 0;
-	for (const relative of await listAllFiles(fs, from, (path) => path === LOCK_FILE)) {
-		const target = joinPath(to, relative);
-		if (await fs.stat(target) !== null) continue;
-		await copyFile(fs, joinPath(from, relative), target);
-		carried += 1;
+// What the old folder holds that `~/.raf` must take over: every file whose old copy changed since the copy was verified (the
+// note, `copied`, records its size and time on both sides), or that the copy never had (a new session record, an exec run that
+// had not ended). The old folder is where the old programs write until the bridge is complete, so its change is the newer one
+// and wins over the stale copy in `~/.raf`. A file that changed on both sides, with different bytes, is a conflict: it is not
+// copied by anyone, and the caller stops. This only reads.
+//
+// The exception is the one list of files that programs only append to (relative to the data folder): both sides keep appending
+// during a live migration (the old hub's and old commands' events go to the old folder, the install's own go to `~/.raf`), so
+// both having changed is no conflict while the old file still starts with the bytes the copy took and so does `~/.raf`'s. Then
+// the old side's tail (the bytes past the copied size) is merged in, BEFORE the appends `~/.raf` made on its own. Readers keep a
+// byte offset into the file (the hub's `events.offset` counts the bytes of `events.jsonl` it has delivered). The old folder's
+// offset file is carried as the newer side and counts bytes of the old file; with the old tail first, every byte up to the end
+// of the old file sits where it did, so that offset stays right and the appends of `~/.raf` (which no reader has seen) follow
+// it: no event is skipped or delivered twice. With the old tail after them, an offset that had passed the copied size would
+// point into the middle of the `~/.raf` appends.
+export const APPEND_ONLY_FILES: readonly string[] = ["events.jsonl", "update.log"];
+const RANGE_CHUNK_BYTES = 4 * 1024 * 1024;
+
+type CarryPlan = { copy: string[]; merge: Array<{ relative: string; prefix: number }>; conflicts: string[] };
+
+const sameRange = async (fs: FileSystem, left: string, right: string, length: number): Promise<boolean> => {
+	for (let start = 0; start < length; start += RANGE_CHUNK_BYTES) {
+		const size = Math.min(RANGE_CHUNK_BYTES, length - start);
+		const a = await fs.readRange(left, start, size);
+		const b = await fs.readRange(right, start, size);
+		if (a.length !== size || b.length !== size || !a.every((byte, index) => byte === b[index])) return false;
 	}
-	return carried;
+	return true;
 };
+
+// "merge": both sides only appended to the copied bytes; "merged": `~/.raf` already holds all of the old file (a rerun after a
+// kill); null: the prefix differs or a side got shorter, so the file was not only appended to.
+const appendOnlyState = async (fs: FileSystem, source: string, target: string, prefix: number, sourceSize: number, targetSize: number): Promise<"merge" | "merged" | null> => {
+	if (sourceSize < prefix || targetSize < prefix || !await sameRange(fs, source, target, prefix)) return null;
+	return targetSize >= sourceSize && await sameRange(fs, source, target, sourceSize) ? "merged" : "merge";
+};
+
+const appendRange = async (fs: FileSystem, from: string, to: string, start: number, end: number): Promise<void> => {
+	for (let at = start; at < end; at += RANGE_CHUNK_BYTES) await fs.appendBytes(to, await fs.readRange(from, at, Math.min(RANGE_CHUNK_BYTES, end - at)));
+};
+
+const MERGE_ATTEMPTS = 3;
+
+// The merged file is built under a temporary name, flushed to disk and renamed over the `~/.raf` file. `~/.raf`'s size is read
+// again before the rename and the build is redone when a writer appended meanwhile, so its appends are not replaced.
+const mergeAppended = async (fs: FileSystem, from: string, to: string, relative: string, prefix: number): Promise<void> => {
+	const source = joinPath(from, relative);
+	const target = joinPath(to, relative);
+	for (let attempt = 1; attempt <= MERGE_ATTEMPTS; attempt += 1) {
+		const sourceSize = (await fs.stat(source))?.size ?? 0;
+		const targetSize = (await fs.stat(target))?.size ?? 0;
+		const temporary = `${target}.tmp-${fs.uniqueSuffix()}`;
+		try {
+			await fs.writeBytes(temporary, new Uint8Array());
+			await appendRange(fs, target, temporary, 0, prefix);
+			await appendRange(fs, source, temporary, prefix, sourceSize);
+			await appendRange(fs, target, temporary, prefix, targetSize);
+			await fs.syncFile(temporary);
+			if ((await fs.stat(target))?.size === targetSize) {
+				await fs.rename(temporary, target);
+				return;
+			}
+		} catch (error) {
+			await fs.remove(temporary).catch(() => undefined);
+			throw error;
+		}
+		await fs.remove(temporary).catch(() => undefined);
+	}
+	throw new Error(`${target} keeps growing while it is merged`);
+};
+
+const planCarry = async (fs: FileSystem, from: string, to: string, copied: MigrationMarker["copied"]): Promise<CarryPlan> => {
+	const plan: CarryPlan = { copy: [], merge: [], conflicts: [] };
+	for (const relative of await listAllFiles(fs, from, (path) => path === LOCK_FILE)) {
+		const source = await fs.stat(joinPath(from, relative));
+		if (source === null) continue;
+		const base = copied?.[relative];
+		if (base !== undefined && base.source.size === source.size && base.source.mtimeMs === source.mtimeMs) continue;
+		const target = await fs.stat(joinPath(to, relative));
+		if (target === null) {
+			plan.copy.push(relative);
+			continue;
+		}
+		const targetChanged = base === undefined || target.size !== base.copy.size || target.mtimeMs !== base.copy.mtimeMs;
+		if (!targetChanged) {
+			plan.copy.push(relative);
+			continue;
+		}
+		const appended = APPEND_ONLY_FILES.includes(relative) && base !== undefined
+			? await appendOnlyState(fs, joinPath(from, relative), joinPath(to, relative), base.copy.size, source.size, target.size)
+			: null;
+		if (appended === "merge") plan.merge.push({ relative, prefix: base?.copy.size ?? 0 });
+		else if (appended === null && !await sameBytes(fs, joinPath(from, relative), joinPath(to, relative))) plan.conflicts.push(relative);
+	}
+	return plan;
+};
+
+// The file arrives whole or not at all: a run killed halfway leaves a temporary name, never a half-written `~/.raf` file that
+// a rerun would read as changed on that side.
+const carryFile = async (fs: FileSystem, from: string, to: string, relative: string): Promise<void> => {
+	const temporary = `${joinPath(to, relative)}.tmp-${fs.uniqueSuffix()}`;
+	try {
+		await copyFile(fs, joinPath(from, relative), temporary);
+		await fs.syncFile(temporary);
+		await fs.rename(temporary, joinPath(to, relative));
+	} catch (error) {
+		await fs.remove(temporary).catch(() => undefined);
+		throw error;
+	}
+};
+
+const CONFLICT_EXAMPLES = 5;
 
 export type BridgeOutcome =
 	| { status: "none" }
 	| { status: "already" }
-	| { status: "bridged"; backup: string; carried: number }
+	| { status: "bridged"; backup: string; carried: number; conflicts: string[] }
 	| { status: "pending"; reason: string };
 
 // The last step of the move: after `~/.raf` is complete and verified, the old folder is renamed to the backup name and a
 // link takes its place, so a program that still writes to `~/.agent-rig` writes into `~/.raf`. The two calls follow each
-// other with nothing between them. A rename that fails (a file held open) is retried briefly; if it still fails nothing
-// has changed, `~/.raf` stays complete, and the result is `pending` (a rerun does the step). A link that cannot be made
-// puts the old folder back. A rerun on a finished migration does nothing.
+// other with nothing between them. Before the rename the files are compared (planCarry): a file changed on both sides stops
+// the step with nothing changed. A rename that fails (a file held open) is retried briefly; if it still fails nothing
+// has changed, `~/.raf` stays complete, and the result is `pending` (a rerun does the step; `~/.agent-rig` stays the folder in
+// use meanwhile). A link that cannot be made puts the old folder back. After the link the files the old programs changed since
+// the copy are carried into `~/.raf`, then the end of the bridge is recorded. A rerun on a finished migration does nothing.
 export const bridgeLegacyHome = async (ports: MigrationPorts): Promise<Result<BridgeOutcome>> => {
 	const { fs, home, messages } = ports;
 	const raf = dataRootOf(home);
@@ -217,28 +362,36 @@ export const bridgeLegacyHome = async (ports: MigrationPorts): Promise<Result<Br
 	if (layout === "bridged") return ok({ status: "already" });
 	if (layout === "mismatch") return err((await migrationBlockers(ports, layout))[0]?.message ?? messages.migration.mismatch());
 	if (layout !== "bridge-pending" && layout !== "link-pending") return ok({ status: "none" });
+	const copied = (await readMarker(fs, raf))?.copied ?? null;
 	if (layout === "bridge-pending") {
 		if (await fs.modifiedAt(backup) !== null) return err(messages.migration.backupTaken(backup));
+		const before = await planCarry(fs, legacy, raf, copied);
+		if (before.conflicts.length > 0) return err(messages.migration.bridgeConflict(before.conflicts.length, before.conflicts.slice(0, CONFLICT_EXAMPLES).join(", ")));
 		const failure = await renameWithRetry(ports, legacy, backup);
 		if (failure !== null) return ok({ status: "pending", reason: messages.migration.bridgePending(failure) });
 	}
-	try {
-		await fs.linkDirectory(raf, legacy);
-	} catch (error) {
+	// A link that exists already (a run killed after the link, before the end of the bridge was recorded) is kept.
+	if (await fs.linkTarget(legacy) === null) {
 		try {
-			await fs.rename(backup, legacy);
-		} catch (restore) {
-			return err(messages.migration.bridgeBroken(legacy, backup, `${errorText(error)}; ${errorText(restore)}`));
+			await fs.linkDirectory(raf, legacy);
+		} catch (error) {
+			try {
+				await fs.rename(backup, legacy);
+			} catch (restore) {
+				return err(messages.migration.bridgeBroken(legacy, backup, `${errorText(error)}; ${errorText(restore)}`));
+			}
+			return err(messages.migration.bridgeLinkFailed(errorText(error)));
 		}
-		return err(messages.migration.bridgeLinkFailed(errorText(error)));
 	}
-	const carried = await carryMissing(fs, backup, raf);
+	const late = await planCarry(fs, backup, raf, copied);
+	for (const relative of late.copy) await carryFile(fs, backup, raf, relative);
+	for (const merge of late.merge) await mergeAppended(fs, backup, raf, merge.relative, merge.prefix);
 	const marker = await readMarker(fs, raf);
 	if (marker !== null) {
 		const written = await writeMarker(fs, raf, { ...marker, bridge: { backup, at: ports.now() } }, messages);
 		if (!written.ok) return written;
 	}
-	return ok({ status: "bridged", backup, carried });
+	return ok({ status: "bridged", backup, carried: late.copy.length + late.merge.length, conflicts: late.conflicts });
 };
 
 // ---- what `~/.raf` held at the end ----------------------------------------------------------------------------------
@@ -278,7 +431,8 @@ const changedSince = async (fs: FileSystem, root: string, snapshot: Snapshot): P
 
 // ---- rollback -------------------------------------------------------------------------------------------------------
 
-export type RollbackOutcome = { restoredFiles: number; unlinked: boolean; backup: string | null };
+// keptFiles: outside files left as they are because they changed after the migration (see restoreExternal).
+export type RollbackOutcome = { restoredFiles: number; keptFiles: string[]; unlinked: boolean; backup: string | null };
 
 // Returns the data folder to the old folder, with `~/.raf` still in place (the caller removes it after releasing the lock
 // that lives in it). It refuses, changing nothing, when `~/.raf` holds anything the migration did not leave there.
@@ -298,7 +452,8 @@ export const rollbackMigration = async (ports: MigrationPorts): Promise<Result<R
 	if (layout === "bridged" || layout === "link-pending") {
 		backup = marker.bridge?.backup ?? backupRootOf(home);
 		if (await fs.modifiedAt(backup) === null) return err(messages.migration.backupMissing(backup));
-		if (layout === "bridged") {
+		const linked = await fs.linkTarget(legacy) !== null;
+		if (linked) {
 			try {
 				await fs.removeLink(legacy);
 			} catch (error) {
@@ -307,17 +462,17 @@ export const rollbackMigration = async (ports: MigrationPorts): Promise<Result<R
 		}
 		const failure = await renameWithRetry(ports, backup, legacy);
 		if (failure !== null) {
-			if (layout === "bridged") await fs.linkDirectory(raf, legacy).catch(() => undefined);
+			if (linked) await fs.linkDirectory(raf, legacy).catch(() => undefined);
 			return err(messages.migration.rollbackFailed(failure));
 		}
-		unlinked = layout === "bridged";
+		unlinked = linked;
 	} else if (layout === "mismatch" && marker.bridge !== null && await fs.modifiedAt(legacy) !== null && await fs.modifiedAt(marker.bridge.backup) === null) {
 		// An earlier rollback already put the old folder back and stopped while restoring the outside files: go on from there.
 		backup = marker.bridge.backup;
 	} else if (layout !== "bridge-pending") {
 		return err(messages.migration.rollbackFailed(messages.migration.mismatch()));
 	}
-	const restored = await restoreExternal(ports, externalBackupOf(legacy));
+	const restored = await restoreExternal(ports, externalBackupOf(legacy), marker.written);
 	if (!restored.ok) return restored;
-	return ok({ restoredFiles: restored.value, unlinked, backup });
+	return ok({ restoredFiles: restored.value.touched, keptFiles: restored.value.kept, unlinked, backup });
 };

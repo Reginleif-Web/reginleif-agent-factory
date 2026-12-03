@@ -344,19 +344,182 @@ describe("the migration", () => {
 		expect(await readdir(home)).toEqual([]);
 	});
 
-	test("files the old folder gets between the copy and the switch are carried over, never overwriting", async () => {
+	const bridgePorts = { sleep: async () => undefined, now: () => "2026-12-03T00:00:00.000Z", messages };
+
+	test("files the old folder gets between the copy and the switch are carried over; a file changed only there wins over the stale copy", async () => {
 		await seedOwner();
-		const ports = { fs, home: slash(home), platform: HOST, sleep: async () => undefined, now: () => "2026-12-03T00:00:00.000Z", messages };
+		const ports = { fs, home: slash(home), platform: HOST, ...bridgePorts };
 		await moveDataHome(fs, slash(home), messages);
 		await write(at(".agent-rig", "sessions", "late.json"), "late");
 		await write(at(".agent-rig", "state.json"), "changed after the copy");
 
 		const bridged = await bridgeLegacyHome(ports);
 
-		// The late session file and the two files of the exec run that had not ended (the move leaves those behind).
-		expect(bridged.ok && bridged.value).toMatchObject({ status: "bridged", carried: 3 });
+		// The late session file, the changed state file and the two files of the exec run that had not ended (the move leaves those behind).
+		expect(bridged.ok && bridged.value).toMatchObject({ status: "bridged", carried: 4, conflicts: [] });
 		expect(await text(at(".raf", "sessions", "late.json"))).toBe("late");
-		expect(await text(at(".raf", "state.json"))).toContain('"mode": "dev"');
+		expect(await text(at(".raf", "state.json"))).toBe("changed after the copy");
+		expect(await text(at(".agent-rig.pre-raf", "state.json"))).toBe("changed after the copy");
+	});
+
+	test("a writer that changes files after the copy and before the bridge keeps its changes; the other files stay as the install made them", async () => {
+		await seedOwner();
+		const stuck = (real: FileSystem): FileSystem => ({ ...real, rename: async (from, to) => {
+			if (from.endsWith("/.agent-rig")) throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+			return real.rename(from, to);
+		} });
+		const first = await run(["install", "--dev"], stuck);
+		expect(dataHomeOf(first.value)).toMatchObject({ moved: true, bridge: "pending" });
+		const installedState = await text(at(".raf", "state.json"));
+		// Running sessions and hooks still write to the old folder, which is where `resolveDataRoot` sends every program meanwhile.
+		expect(await resolveDataRoot(fs, slash(home))).toBe(`${slash(home)}/.agent-rig`);
+		await write(at(".agent-rig", "sessions", "s1.json"), '{"session_id":"s1","after":"the copy"}');
+		await write(at(".agent-rig", "sessions", "s2.json"), '{"session_id":"s2"}');
+
+		const second = await run(["install", "--dev"]);
+
+		expect(second.code).toBe(0);
+		expect(dataHomeOf(second.value)).toMatchObject({ bridge: "bridged" });
+		expect(await text(at(".raf", "sessions", "s1.json"))).toBe('{"session_id":"s1","after":"the copy"}');
+		expect(await text(at(".raf", "sessions", "s2.json"))).toBe('{"session_id":"s2"}');
+		// The install's own work in ~/.raf is not replaced by the stale old copy of the same file.
+		expect(await text(at(".raf", "state.json"))).toBe(installedState);
+		expect(await resolveDataRoot(fs, slash(home))).toBe(`${slash(home)}/.raf`);
+	});
+
+	// The hub's offset counts the bytes of events.jsonl it delivered. The old folder's offset file is the newer side, so the old
+	// tail goes before the appends raf made on its own: then that offset still points at the first event nobody has delivered.
+	test("an append-only log written on both sides is merged: the old tail first, then raf's own appends, and the old offset still points at the first undelivered event", async () => {
+		await seedOwner();
+		const first = '{"id":"e1"}\n';
+		await write(at(".agent-rig", "events.offset"), String(first.length));
+		const ports = { fs, home: slash(home), platform: HOST, ...bridgePorts };
+		await moveDataHome(fs, slash(home), messages);
+		const oldTail = '{"id":"old-2"}\n{"id":"old-3"}\n';
+		const ownAppends = '{"id":"raf-4"}\n';
+		await appendFile(at(".agent-rig", "events.jsonl"), oldTail);
+		// The old hub delivered the old tail and recorded it.
+		await writeFile(at(".agent-rig", "events.offset"), String(first.length + oldTail.length));
+		await appendFile(at(".raf", "events.jsonl"), ownAppends);
+
+		const bridged = await bridgeLegacyHome(ports);
+
+		expect(bridged.ok && bridged.value).toMatchObject({ status: "bridged", conflicts: [] });
+		const merged = await text(at(".raf", "events.jsonl"));
+		expect(merged).toBe(first + oldTail + ownAppends);
+		// Reading from the carried offset delivers exactly the event the old hub had not seen: none skipped, none twice.
+		expect(merged.slice(Number(await text(at(".raf", "events.offset"))))).toBe(ownAppends);
+		expect((await readdir(at(".raf"))).filter((name) => name.includes(".tmp-"))).toEqual([]);
+		// A rerun after a kill (the old folder is the backup now, `~/.raf` already merged) does not append the tail again.
+		const again = await bridgeLegacyHome(ports);
+		expect(again.ok && again.value).toMatchObject({ status: "already" });
+	});
+
+	test("a rerun that finds the old tail already merged does not append it twice", async () => {
+		await seedOwner();
+		const ports = { fs, home: slash(home), platform: HOST, ...bridgePorts };
+		await moveDataHome(fs, slash(home), messages);
+		await appendFile(at(".agent-rig", "events.jsonl"), '{"id":"old-2"}\n');
+		await appendFile(at(".raf", "events.jsonl"), '{"id":"raf-3"}\n');
+		await bridgeLegacyHome(ports);
+		const merged = await text(at(".raf", "events.jsonl"));
+		// The state a kill after the carry leaves: the bridge is not recorded.
+		const marker = JSON.parse(await text(at(".raf", "migration.json"))) as Record<string, unknown>;
+		await write(at(".raf", "migration.json"), JSON.stringify({ ...marker, bridge: null }));
+
+		const finished = await bridgeLegacyHome(ports);
+
+		expect(finished.ok && finished.value).toMatchObject({ status: "bridged", conflicts: [] });
+		expect(await text(at(".raf", "events.jsonl"))).toBe(merged);
+	});
+
+	test("a log whose old prefix no longer matches the copy was not only appended to: it stays a conflict", async () => {
+		await seedOwner();
+		const ports = { fs, home: slash(home), platform: HOST, ...bridgePorts };
+		await moveDataHome(fs, slash(home), messages);
+		// Rewritten in the old folder (not an append), longer than the copy; raf appended too.
+		await writeFile(at(".agent-rig", "events.jsonl"), '{"id":"X1"}\n{"id":"old-2"}\n');
+		await appendFile(at(".raf", "events.jsonl"), '{"id":"raf-3"}\n');
+		const before = [await tree(at(".raf")), await tree(at(".agent-rig"))];
+
+		const bridged = await bridgeLegacyHome(ports);
+
+		expect(bridged.ok).toBe(false);
+		expect(!bridged.ok && bridged.error).toContain("events.jsonl");
+		expect(await detectLayout(ports)).toBe("bridge-pending");
+		expect([await tree(at(".raf")), await tree(at(".agent-rig"))]).toEqual(before);
+	});
+
+	test("a live install with an old hub that appends events meanwhile bridges without a conflict and loses no event", async () => {
+		await seedOwner();
+		const stuck = (real: FileSystem): FileSystem => ({ ...real, rename: async (from, to) => {
+			if (from.endsWith("/.agent-rig")) throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+			return real.rename(from, to);
+		} });
+		await run(["install", "--dev"], stuck);
+		await appendFile(at(".agent-rig", "events.jsonl"), '{"id":"from-old-hub"}\n');
+
+		const second = await run(["install", "--dev"]);
+
+		expect(second.code).toBe(0);
+		expect(dataHomeOf(second.value)).toMatchObject({ bridge: "bridged" });
+		const events = await text(at(".raf", "events.jsonl"));
+		expect(events).toContain('{"id":"e1"}\n');
+		expect(events).toContain('{"id":"from-old-hub"}\n');
+		expect(events.indexOf("from-old-hub")).toBeGreaterThan(events.indexOf('"e1"'));
+	});
+
+	test("a file changed on both sides is a conflict: nothing is changed, the old folder stays in use, and resolving it lets a rerun finish", async () => {
+		await seedOwner();
+		const stuck = (real: FileSystem): FileSystem => ({ ...real, rename: async (from, to) => {
+			if (from.endsWith("/.agent-rig")) throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+			return real.rename(from, to);
+		} });
+		await run(["install", "--dev"], stuck);
+		await write(at(".agent-rig", "sessions", "s1.json"), "edited in the old folder");
+		await write(at(".raf", "sessions", "s1.json"), "edited in raf");
+		await write(at(".agent-rig", "sessions", "other.json"), "late");
+		const before = [await tree(at(".raf")), await tree(at(".agent-rig"))];
+
+		const conflicted = await run(["install", "--dev"]);
+
+		expect(conflicted.code).toBe(1);
+		expect(errorMessage(conflicted.value)).toContain("changed both in ~/.agent-rig and in ~/.raf");
+		expect(errorMessage(conflicted.value)).toContain("sessions/s1.json");
+		expect(await detectLayout({ fs, home: slash(home), platform: HOST })).toBe("bridge-pending");
+		expect(await fs.linkTarget(at(".agent-rig"))).toBeNull();
+		expect(await exists(at(".agent-rig.pre-raf"))).toBe(false);
+		expect(await resolveDataRoot(fs, slash(home))).toBe(`${slash(home)}/.agent-rig`);
+		expect(await text(at(".agent-rig", "sessions", "s1.json"))).toBe("edited in the old folder");
+		expect(await text(at(".raf", "sessions", "s1.json"))).toBe("edited in raf");
+		expect(await exists(at(".raf", "sessions", "other.json"))).toBe(false);
+		expect([await tree(at(".raf")), await tree(at(".agent-rig"))]).toEqual(before);
+
+		// The owner keeps one version; the rerun then bridges.
+		await write(at(".raf", "sessions", "s1.json"), "edited in the old folder");
+		const resolved = await run(["install", "--dev"]);
+
+		expect(resolved.code).toBe(0);
+		expect(dataHomeOf(resolved.value)).toMatchObject({ bridge: "bridged" });
+		expect(await text(at(".raf", "sessions", "other.json"))).toBe("late");
+		expect(await text(at(".raf", "sessions", "s1.json"))).toBe("edited in the old folder");
+	});
+
+	test("a run killed after the link and before the end of the bridge was recorded is finished by the rerun, carrying the late files", async () => {
+		await seedOwner();
+		const ports = { fs, home: slash(home), platform: HOST, ...bridgePorts };
+		await run(["install", "--dev"]);
+		// The state such a kill leaves: the link is there, the note says the bridge is not done, a late file waits in the backup.
+		const marker = JSON.parse(await text(at(".raf", "migration.json"))) as Record<string, unknown>;
+		await write(at(".raf", "migration.json"), JSON.stringify({ ...marker, bridge: null }));
+		await write(at(".agent-rig.pre-raf", "sessions", "late.json"), "late");
+		expect(await detectLayout(ports)).toBe("link-pending");
+
+		const finished = await bridgeLegacyHome(ports);
+
+		expect(finished.ok && finished.value).toMatchObject({ status: "bridged", carried: 1, conflicts: [] });
+		expect(await text(at(".raf", "sessions", "late.json"))).toBe("late");
+		expect(await detectLayout(ports)).toBe("bridged");
 	});
 
 	test("a rename that fails twice and then works is retried, with pauses, and the switch completes", async () => {
@@ -460,6 +623,43 @@ describe("the rollback", () => {
 		expect(await text(at(".local", "bin", "rig"))).toBe(OLD_RIG_SHIM);
 		expect(await exists(at(".local", "bin", "raf"))).toBe(false);
 		expect(JSON.parse(await text(at(".claude", "plugins", "known_marketplaces.json")))).toEqual({ "telegram-hub": { source: { source: "directory", path: hub } } });
+	});
+
+	test("an outside file the owner edited after the migration is kept and named; the others are restored; the rollback does not fail", async () => {
+		await seedOwner();
+		await run(["install", "--dev"]);
+		const edited = `${await text(at(".claude", "settings.json"))}\n{"editedAfterMigration":true}\n`;
+		await writeFile(at(".claude", "settings.json"), edited);
+		const shimEdited = "#!/usr/bin/env bash\nexec my-own-raf-wrapper\n";
+		await writeFile(at(".local", "bin", "raf"), shimEdited);
+
+		const rolled = await run(["install", "--rollback"]);
+
+		expect(rolled.code).toBe(0);
+		expect(rolled.value.keptFiles).toEqual(expect.arrayContaining([`${slash(home)}/.claude/settings.json`, `${slash(home)}/.local/bin/raf`]));
+		expect(String(rolled.value.message)).toContain("settings.json");
+		expect(await text(at(".claude", "settings.json"))).toBe(edited);
+		expect(await text(at(".local", "bin", "raf"))).toBe(shimEdited);
+		// The rest of the rollback went through.
+		expect(await text(at(".claude", "CLAUDE.md"))).toBe(OLD_CLAUDE_MD);
+		expect(await text(at(".codex", "AGENTS.md"))).toBe(OLD_AGENTS_MD);
+		expect(await text(at(".local", "bin", "rig"))).toBe(OLD_RIG_SHIM);
+		expect(await exists(at(".raf"))).toBe(false);
+		expect(JSON.parse(await text(at(".agent-rig", "state.json"))).paths.repo).toBe("E:/old/clone");
+	});
+
+	test("a file the migration created that the owner changed is not deleted, and one the owner removed is not recreated", async () => {
+		await seedOwner();
+		await run(["install", "--dev"]);
+		await writeFile(at(".local", "bin", "raf"), "mine\n");
+		await rm(at(".codex", "AGENTS.md"));
+
+		const rolled = await run(["install", "--rollback"]);
+
+		expect(rolled.code).toBe(0);
+		expect(await text(at(".local", "bin", "raf"))).toBe("mine\n");
+		expect(await exists(at(".codex", "AGENTS.md"))).toBe(false);
+		expect(rolled.value.keptFiles).toEqual(expect.arrayContaining([`${slash(home)}/.local/bin/raf`, `${slash(home)}/.codex/AGENTS.md`]));
 	});
 
 	test("after a rollback the migration can be done again", async () => {

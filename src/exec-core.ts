@@ -156,10 +156,14 @@ const awaitRunner = async (r: RuntimePorts, id: string, pid: number, born: strin
 	return f.runnerNotConfirmed(EXEC_START_CONFIRM_MS / MS_PER_SECOND);
 };
 
-// A start that was not confirmed: the runner is closed by pid (only while the process still has the creation time recorded at the
-// spawn, so a reused pid is never touched), the run gets a lost end, and the start fails.
-const abandonStart = async (r: RuntimePorts, id: string, pid: number, born: string | null, reason: string): Promise<ApiResult<JsonValue>> => {
+// A start that was not confirmed: first the stop request is written, so a runner that is only slow (or whose creation time could
+// not be read, so it cannot be killed by pid) never launches its command; then the runner is closed by pid (only while the
+// process still has the creation time recorded at the spawn, so a reused pid is never touched), the run gets a lost end, and the
+// start fails. The request comes before every other step: whatever fails after it, no command is launched for a failed start.
+const abandonStart = async (r: RuntimePorts, id: string, pid: number, born: string | null, unconfirmed: string): Promise<ApiResult<JsonValue>> => {
 	const m = messagesFor(r.language);
+	const requested = await requestStop(r, id);
+	const reason = requested.ok ? unconfirmed : `${unconfirmed}; ${requested.error.message}`;
 	let stuck = false;
 	if (born !== null && await sameProcess(r, pid, born)) {
 		const killed = r.platform === "windows" ? await r.process.killTree(pid, true) : await r.process.killGroup(pid);
@@ -550,6 +554,10 @@ export const runExecRunner = async (r: RuntimePorts, id: string, build: ShellBui
 		const beat = (): void => { void atomicWrite(r.fs, file(r, id, "heartbeat"), r.clock.nowText(), messagesFor(r.language)); };
 		const initialBeat = await atomicWrite(r.fs, file(r, id, "heartbeat"), r.clock.nowText(), messagesFor(r.language));
 		if (!initialBeat.ok) { await finish({ kind: "exit", code: null, at: r.clock.nowText(), reason: initialBeat.error }); return 1; }
+		// The check right before the launch: a stop requested since the first check (above, before the command line was built) ends
+		// the run here, so a start that was abandoned meanwhile never gets its command launched. A request that lands after this
+		// point is honoured by the supervision below.
+		if (await r.fs.stat(file(r, id, "stop-request")) !== null) { return (await finish({ kind: "stopped", code: null, at: r.clock.nowText() })) ? 0 : 1; }
 		const cancel = r.clock.every(EXEC_HEARTBEAT_MS, beat);
 		try {
 			// The result is one JSON object: its stdout is collected and written whole once the run has ended.

@@ -224,7 +224,9 @@ export const ru: Messages = {
 		moved: (count: number): string => `Папка данных перенесена в ~/.raf (проверено файлов: ${count}). Старая папка ~/.agent-rig сохранена как резервная копия.`,
 	},
 	migration: {
-		bridged: (backup: string, carried: number): string => `~/.agent-rig теперь ссылка на ~/.raf; старая папка сохранена как ${backup} (переписано файлов, появившихся после копирования: ${carried}).`,
+		bridged: (backup: string, carried: number, conflicts: string[]): string => `~/.agent-rig теперь ссылка на ~/.raf; старая папка сохранена как ${backup} (переписано файлов, появившихся после копирования: ${carried}).${conflicts.length > 0 ? ` Файлы, изменившиеся с обеих сторон в последний момент, оставлены в резервной папке и не скопированы (${conflicts.length}): ${conflicts.join(", ")}.` : ""}`,
+		bridgeConflict: (count: number, examples: string): string => `С момента копирования изменились и в ~/.agent-rig, и в ~/.raf одни и те же файлы (${count}): ${examples}. Ничего не изменено, рабочей остаётся ~/.agent-rig; оставь одну версию каждого файла (скопируй её поверх другой) и запусти raf install ещё раз.`,
+		externalKept: (paths: string): string => `Не тронуты, потому что изменились после миграции: ${paths}.`,
 		bridgePending: (reason: string): string => `Не удалось переименовать ~/.agent-rig (${reason}); скорее всего, запущенная программа держит в ней файл. Там ничего не изменено, ~/.raf полная; запусти raf install ещё раз, когда программа отпустит файл.`,
 		bridgeLinkFailed: (detail: string): string => `Не удалось сделать ссылку ~/.agent-rig на ~/.raf: ${detail}. Старая папка возвращена на место.`,
 		bridgeBroken: (legacy: string, backup: string, detail: string): string => `Не удалось сделать ссылку ${legacy} на ~/.raf (${detail}) и вернуть старую папку из ${backup}. Переименуй ${backup} в ${legacy} вручную.`,

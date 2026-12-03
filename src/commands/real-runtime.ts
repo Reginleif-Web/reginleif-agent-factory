@@ -17,7 +17,7 @@ import { createNodeAssetFileSystem } from "../assets/node-asset-file-system.js";
 import { resolveDataRoot } from "../data-home.js";
 import { atomicWrite, toSlashPath } from "../file-system.js";
 import { DEFAULT_LANGUAGE, messagesFor } from "../messages.js";
-import { linkDirectory, linkTarget, modeOf, removeLink, resolveTarget, writeDurable, writeExclusiveAtomic } from "../node-file-operations.js";
+import { linkDirectory, linkTarget, modeOf, removeLink, resolveTarget, syncFile, writeDurable, writeExclusiveAtomic } from "../node-file-operations.js";
 import { err, errorText, ok } from "../result.js";
 import { runningCompiled } from "../self-command.js";
 import { readState, readStoredLanguage } from "../state.js";
@@ -283,6 +283,7 @@ export const createFileSystem = (messages: Messages, hostKind: HostPlatform = ho
 	resolveTarget,
 	modeOf,
 	writeDurable: (path, value, mode) => writeDurable(path, value, mode, hostKind),
+	syncFile,
 	listDirectory: async (path) => {
 		const entries = await fs.readdir(path, { withFileTypes: true });
 		return entries.map((entry) => ({ name: entry.name, directory: entry.isDirectory() }));

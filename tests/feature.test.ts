@@ -49,6 +49,7 @@ class FeatureFileSystem implements FileSystem {
 	async resolveTarget(path: string): Promise<string> { return path; }
 	async modeOf(): Promise<number | null> { return null; }
 	async writeDurable(): Promise<void> {}
+	async syncFile(): Promise<void> {}
 	async stat(): Promise<FileStat | null> { return null; }
 	async modifiedAt(): Promise<number | null> { return null; }
 	async readRange(): Promise<Uint8Array> { return new Uint8Array(0); }

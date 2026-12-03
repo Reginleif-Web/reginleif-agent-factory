@@ -13,7 +13,7 @@ import { toSlashPath } from "../file-system.js";
 import { loadFeatures } from "../feature-graph.js";
 import { buildCronEntries, mergeCronEntries } from "../update/cron.js";
 import { dataRootOf, legacyDataRootOf, moveDataHome } from "../data-home.js";
-import { backupExternal, backupRootOf, bridgeLegacyHome, detectLayout, externalBackupOf, externalTargets, isMigrating, migrationBlockers, recordSnapshot, rollbackMigration } from "../migration.js";
+import { backupExternal, backupRootOf, bridgeLegacyHome, detectLayout, externalBackupOf, externalTargets, isMigrating, migrationBlockers, recordExternalWrites, recordSnapshot, rollbackMigration } from "../migration.js";
 import { messagesFor } from "../messages.js";
 import { apiFail, apiOk, PROGRESS_CODE_DATA_BRIDGE_PENDING, PROGRESS_CODE_DATA_BRIDGED, PROGRESS_CODE_DATA_MOVED } from "../output.js";
 import { parseState } from "../state.js";
@@ -107,7 +107,10 @@ const installLocked = async (
 	// Everything that can make the migration unsafe is found before the first change.
 	const layout = await detectLayout(ports);
 	const blockers = await migrationBlockers(ports, layout);
-	const existing = await readExistingState(runtime);
+	// A pending switch: the old folder is still the one other programs use (runtime.dataRoot), but this install's own work lives
+	// in `~/.raf`, where the first run did it; a rerun reads and changes the same files, so the old folder is not touched by it.
+	const pending = layout === "bridge-pending";
+	const existing = await readExistingState(pending ? inFolder(runtime) : runtime);
 	if (!existing.ok) return existing;
 	const resolved = await resolveInstallPaths(runtime, dev, options.hub, existing.value);
 	if (!resolved.ok) return resolved;
@@ -126,7 +129,11 @@ const installLocked = async (
 		// then runs against the new folder under its own lock. The old folder is replaced by a link after both locks are released.
 		const moved = await moveDataHome(runtime.fs, runtime.home, messages, () => runtime.clock.nowText());
 		if (!moved.ok) return moved;
-		if (!moved.value.moved) return installInFolder(runtime, dev, resolved.value.paths, writeProgress);
+		if (!moved.value.moved) {
+			if (!pending) return installInFolder(runtime, dev, resolved.value.paths, writeProgress);
+			const own = inFolder(runtime);
+			return withRigLock(own, writeProgress, () => installInFolder(own, dev, resolved.value.paths, writeProgress));
+		}
 		movedNow = true;
 		writeProgress({ code: PROGRESS_CODE_DATA_MOVED, data: { files: moved.value.files, message: messages.dataMove.moved(moved.value.files) } });
 		const active = inFolder(runtime);
@@ -160,6 +167,9 @@ const finishMigration = async (
 	if (!isMigrating(layout) && !movedNow) return ok({ status: layout === "bridged" ? "already" : "none" });
 	const messages = ports.messages;
 	return withRigLock(inFolder(runtime), writeProgress, async () => {
+		// What the install wrote outside the data folder, recorded before anything else can change it: the rollback restores only that.
+		const recordedWrites = await recordExternalWrites(ports);
+		if (!recordedWrites.ok) return recordedWrites;
 		const outcome = await bridgeLegacyHome(ports);
 		if (!outcome.ok) return outcome;
 		if (movedNow || outcome.value.status === "bridged") {
@@ -167,7 +177,7 @@ const finishMigration = async (
 			if (!recorded.ok) return recorded;
 		}
 		if (outcome.value.status === "bridged") {
-			writeProgress({ code: PROGRESS_CODE_DATA_BRIDGED, data: { backup: outcome.value.backup, carried: outcome.value.carried, message: messages.migration.bridged(outcome.value.backup, outcome.value.carried) } });
+			writeProgress({ code: PROGRESS_CODE_DATA_BRIDGED, data: { backup: outcome.value.backup, carried: outcome.value.carried, message: messages.migration.bridged(outcome.value.backup, outcome.value.carried, outcome.value.conflicts) } });
 		} else if (outcome.value.status === "pending") {
 			writeProgress({ code: PROGRESS_CODE_DATA_BRIDGE_PENDING, data: { message: outcome.value.reason } });
 		}
@@ -291,11 +301,12 @@ export const checkInstall = async (runtime: RuntimePorts, dev: boolean, options:
 
 // ---- raf install --rollback ------------------------------------------------------------------------------------------
 
-export type RollbackData = { restoredFiles: number; unlinked: boolean; backup: string | null; message: string };
+export type RollbackData = { restoredFiles: number; keptFiles: string[]; unlinked: boolean; backup: string | null; message: string };
 
 // Undoes the migration: the old folder comes back under its old name, `~/.raf` is removed, and the settings, rule files,
-// plugin list and commands that install rewrote are restored from the copy it took. Refuses, changing nothing, when `~/.raf`
-// holds anything written after the migration.
+// plugin list and commands that install rewrote are restored from the copy it took, each only while it still holds what install
+// wrote (one changed since is kept and named in the message). Refuses, changing nothing, when `~/.raf` holds anything written
+// after the migration.
 export const rollbackInstall = async (runtime: RuntimePorts, writeProgress: (event: ProgressEvent) => void): Promise<ApiResult<RollbackData>> => {
 	const messages = messagesFor(runtime.language);
 	const ports = migrationPorts(runtime);
@@ -311,7 +322,8 @@ export const rollbackInstall = async (runtime: RuntimePorts, writeProgress: (eve
 			return apiFail(INSTALL_ROLLBACK_FAILED, messages.migration.leftover(raf, errorText(error)));
 		}
 	}
-	return apiOk({ ...outcome.value, message: messages.migration.rolledBack(outcome.value.restoredFiles) });
+	const kept = outcome.value.keptFiles.length > 0 ? ` ${messages.migration.externalKept(outcome.value.keptFiles.join(", "))}` : "";
+	return apiOk({ ...outcome.value, message: `${messages.migration.rolledBack(outcome.value.restoredFiles)}${kept}` });
 };
 
 const readExistingState = async (runtime: RuntimePorts): Promise<Result<RigState | null>> => {

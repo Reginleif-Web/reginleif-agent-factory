@@ -33,6 +33,8 @@ export type FileSystem = {
 	modeOf(path: string): Promise<number | null>;
 	// Creates a new file with the given mode (null: default) and flushes it to disk before returning.
 	writeDurable(path: string, value: string, mode: number | null): Promise<void>;
+	// Flushes the content of an existing file to disk (fsync): for a file built by appends that is renamed into place next.
+	syncFile(path: string): Promise<void>;
 	listDirectory(path: string): Promise<DirectoryEntry[]>;
 	uniqueSuffix(): string;
 	// Makes `link` a directory link to `target`: a junction on Windows (needs no privilege), a symlink elsewhere.

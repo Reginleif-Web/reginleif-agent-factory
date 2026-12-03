@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
-import { EXEC_START_CONFIRM_MS, EXEC_START_POLL_MS, startExec, startRigExec } from "../src/exec-core.js";
-import { ok } from "../src/result.js";
-import { createMemoryRuntime } from "./fakes/memory-runtime.js";
+import { EXEC_START_CONFIRM_MS, EXEC_START_POLL_MS, runExecRunner, startExec, startRigExec } from "../src/exec-core.js";
+import { apiOk } from "../src/output.js";
+import { err, ok } from "../src/result.js";
+import { createMemoryRuntime, streamed } from "./fakes/memory-runtime.js";
 
 // `exec start` reports success only once the runner has confirmed itself by writing identity.json. The clock is the fake one: its
 // sleeps are recorded, never waited, so the bound is judged by the sleeps the start asked for.
@@ -10,6 +11,7 @@ const HOME = "/home/test";
 const ROOT = `${HOME}/.raf/exec`;
 const PID = 100;
 const BORN = "born";
+const build = async () => apiOk({ argv: ["fake"], env: {}, files: [] });
 const seed = () => {
 	const h = createMemoryRuntime("linux");
 	h.fs.seed(`${HOME}/.raf/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: {}, records: {}, badPairs: [], pendingHubRestart: null }));
@@ -76,6 +78,54 @@ describe("exec start confirmation", () => {
 		h.runtime.process.spawnDetached = async () => ok({ exited: false, exitCode: null, stderr: "", pid: PID });
 		expect(await startExec(h.runtime, "bash", "/work", "echo hi")).toMatchObject({ ok: false });
 		expect(state.killed).toEqual([]);
+	});
+
+	// A start that was abandoned must make a later launch impossible, even when the runner cannot be killed (its creation time was
+	// never read) because it was only slow: the stop request is written first, and the runner honours it before launching.
+	test("a slow runner whose start was abandoned (creation time unknown, so no kill) never launches its command", async () => {
+		const h = seed();
+		h.runtime.lock.process.pid = PID;
+		h.runtime.process.createdAt = async () => err("process table unavailable");
+		h.runtime.process.spawnDetached = async () => ok({ exited: false, exitCode: null, stderr: "", pid: PID });
+		const killed: number[] = [];
+		h.runtime.process.killGroup = async (pid) => { killed.push(pid); return ok(undefined); };
+		const started = await startExec(h.runtime, "bash", "/work", "echo hi");
+		expect(started).toMatchObject({ ok: false, error: { code: "exec-launch" } });
+		expect(killed).toEqual([]);
+		expect(h.fs.files.has(`${ROOT}/event-1/stop-request`)).toBe(true);
+		expect(h.fs.files.get(`${ROOT}/event-1/exit.json`)).toContain("start-failed");
+
+		// The runner finally gets going.
+		h.runtime.process.createdAt = async () => ok({ [PID]: BORN });
+		let launched = 0;
+		h.runtime.process.runStreaming = async () => { launched += 1; return streamed(0); };
+		await runExecRunner(h.runtime, "event-1", build);
+		expect(launched).toBe(0);
+		expect(h.fs.files.get(`${ROOT}/event-1/exit.json`)).toContain("start-failed");
+	});
+
+	test("the stop request is written before any kill", async () => {
+		const h = seed();
+		table(h);
+		h.runtime.process.spawnDetached = async () => ok({ exited: false, exitCode: null, stderr: "", pid: PID });
+		const seen: boolean[] = [];
+		h.runtime.process.killGroup = async () => { seen.push(h.fs.files.has(`${ROOT}/event-1/stop-request`)); return ok(undefined); };
+		await startExec(h.runtime, "bash", "/work", "echo hi");
+		expect(seen).toEqual([true]);
+	});
+
+	test("a stop request that lands while the runner builds its command line is honoured before the launch", async () => {
+		const h = seed();
+		h.runtime.lock.process.pid = PID;
+		h.runtime.process.createdAt = async () => ok({ [PID]: BORN });
+		h.fs.seed(`${ROOT}/event-1/record.json`, JSON.stringify({ id: "event-1", shell: "bash", cwd: "/work", text: "echo hi", startedAt: "2026-10-30T00:00:00.000Z" }));
+		let launched = 0;
+		h.runtime.process.runStreaming = async () => { launched += 1; return streamed(0); };
+		// The abandoning start writes the request after the runner's first check and before its launch.
+		const slowBuild = async () => { h.fs.seed(`${ROOT}/event-1/stop-request`, "2026-10-30T00:00:01.000Z"); return build(); };
+		expect(await runExecRunner(h.runtime, "event-1", slowBuild)).toBe(0);
+		expect(launched).toBe(0);
+		expect(h.fs.files.get(`${ROOT}/event-1/exit.json`)).toContain("stopped");
 	});
 
 	test("a runner that cannot be killed is reported as still running", async () => {
