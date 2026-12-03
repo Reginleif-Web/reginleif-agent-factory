@@ -78,7 +78,7 @@ export const AnswerBlock = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 
 	// The engineer's answer is its decision object (role `decide_block`, rights/blocks.ts); nothing else counts.
 	const said = blockSaidOf(run.decision);
-	const verdict: BlockVerdict = said ? checkBlockSaid(kind, said) : { ok: "unusable" };
+	const verdict: BlockVerdict = said ? checkBlockSaid(kind, said, task.blockReason) : { ok: "unusable" };
 	if (verdict.ok === "unusable" || !said) {
 		await run.finish("failed", "unusable_answer");
 		return { outcome: "waiting", reason: "unusable_answer" };

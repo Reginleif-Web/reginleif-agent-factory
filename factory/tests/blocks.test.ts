@@ -57,23 +57,23 @@ test('the engineer\'s choices cover every kind, and only the kind\'s own choices
     const choices = engineerChoices[kind];
     for (const choice of choices) {
       const said = { choice, reason: 'r', clauseIds: [] };
-      const verdict = checkBlockSaid(kind, said);
+      const verdict = checkBlockSaid(kind, said, null);
       // A choice that raises a limit is the owner's except on rework_limit, the same rule as the API's owner_only.
       if (choice === 'raise_limit' && kind !== 'rework_limit') assert.deepEqual(verdict, { ok: false, step: 'code', reason: 'raises a budget or does a dangerous operation' }, `${kind}/${choice}`);
       else assert.deepEqual(verdict, { ok: true, choice, answer: null }, `${kind}/${choice}`);
     }
-    assert.deepEqual(checkBlockSaid(kind, { choice: 'no_such_choice', reason: 'r', clauseIds: [] }), kind === 'quarantine' ? { ok: false, step: 'code', reason: 'owner list' } : { ok: 'unusable' }, kind);
-    assert.deepEqual(checkBlockSaid(kind, { choice: 'call_owner', reason: 'why', clauseIds: [] }), kind === 'quarantine' ? { ok: false, step: 'code', reason: 'owner list' } : { ok: false, step: 'engineer', reason: 'why' }, kind);
-    const text = checkBlockSaid(kind, { answer: 'some text', reason: 'r', clauseIds: [] });
+    assert.deepEqual(checkBlockSaid(kind, { choice: 'no_such_choice', reason: 'r', clauseIds: [] }, null), kind === 'quarantine' ? { ok: false, step: 'code', reason: 'owner list' } : { ok: 'unusable' }, kind);
+    assert.deepEqual(checkBlockSaid(kind, { choice: 'call_owner', reason: 'why', clauseIds: [] }, null), kind === 'quarantine' ? { ok: false, step: 'code', reason: 'owner list' } : { ok: false, step: 'engineer', reason: 'why' }, kind);
+    const text = checkBlockSaid(kind, { answer: 'some text', reason: 'r', clauseIds: [] }, null);
     assert.deepEqual(text, choices.length === 0 && kind !== 'quarantine' ? { ok: true, choice: null, answer: 'some text' } : kind === 'quarantine' ? { ok: false, step: 'code', reason: 'owner list' } : { ok: 'unusable' }, kind);
   }
 });
 
 test('an answer that names an operation of the list is replaced by the code, whatever else it says', () => {
   for (const { entry, action } of dangerous) {
-    assert.deepEqual(checkBlockSaid('agent_question', { answer: 'go ahead', reason: 'r', clauseIds: [], operation: { action, target: 'main' } }), { ok: false, step: 'code', reason: 'owner list' }, `${entry} / ${action}`);
+    assert.deepEqual(checkBlockSaid('agent_question', { answer: 'go ahead', reason: 'r', clauseIds: [], operation: { action, target: 'main' } }, null), { ok: false, step: 'code', reason: 'owner list' }, `${entry} / ${action}`);
   }
-  assert.deepEqual(checkBlockSaid('agent_question', { answer: 'go ahead', reason: 'r', clauseIds: [], operation: { action: 'read', target: 'docs' } }), { ok: true, choice: null, answer: 'go ahead' });
+  assert.deepEqual(checkBlockSaid('agent_question', { answer: 'go ahead', reason: 'r', clauseIds: [], operation: { action: 'read', target: 'docs' } }, null), { ok: true, choice: null, answer: 'go ahead' });
 });
 
 test('the engineer\'s answer is one JSON object; anything else is no answer', () => {

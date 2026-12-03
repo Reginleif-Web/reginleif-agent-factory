@@ -33,7 +33,7 @@ test('a sentence that approves a dangerous operation is the owner\'s, with the o
   for (const kind of ['scope', 'agent_question'] as const) {
     for (const sentence of sentences) {
       assert.equal(engineerNeedsOwner({ answer: sentence }, kind), true, `${kind}: ${sentence}`);
-      assert.deepEqual(checkBlockSaid(kind, said(sentence)), { ok: false, step: 'code', reason: 'raises a budget or does a dangerous operation' }, `${kind}: ${sentence}`);
+      assert.deepEqual(checkBlockSaid(kind, said(sentence), null), { ok: false, step: 'code', reason: 'raises a budget or does a dangerous operation' }, `${kind}: ${sentence}`);
     }
   }
 });
@@ -41,7 +41,7 @@ test('a sentence that approves a dangerous operation is the owner\'s, with the o
 test('an ordinary answer for the agent still goes through', () => {
   for (const sentence of ['Use the existing helper in src/util.ts.', 'The tests live in tests/; run them with npm test.', 'Keep the change inside the module and add a test.', 'Yes, that file may be edited.']) {
     assert.equal(textNamesDangerousOperation(sentence), false, sentence);
-    for (const kind of ['scope', 'agent_question'] as const) assert.deepEqual(checkBlockSaid(kind, said(sentence)), { ok: true, choice: null, answer: sentence }, `${kind}: ${sentence}`);
+    for (const kind of ['scope', 'agent_question'] as const) assert.deepEqual(checkBlockSaid(kind, said(sentence), null), { ok: true, choice: null, answer: sentence }, `${kind}: ${sentence}`);
   }
 });
 
@@ -70,8 +70,8 @@ test('a kind with fixed choices is not read as text: its answer is the choice', 
 });
 
 test('the model\'s operation field is one more way to the owner, never the only one', () => {
-  assert.equal(checkBlockSaid('scope', said('Use the helper.', { operation: { action: 'merge', target: 'main' } })).ok, false);
-  assert.equal(checkBlockSaid('scope', said('Use the helper.', { operation: { action: 'read', target: 'docs' } })).ok, true);
+  assert.equal(checkBlockSaid('scope', said('Use the helper.', { operation: { action: 'merge', target: 'main' } }), null).ok, false);
+  assert.equal(checkBlockSaid('scope', said('Use the helper.', { operation: { action: 'read', target: 'docs' } }), null).ok, true);
 });
 
 test('a block whose reason, written by the agent, asks for a dangerous operation is the owner\'s whatever the engineer answers', () => {

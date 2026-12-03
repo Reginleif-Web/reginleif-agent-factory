@@ -170,7 +170,7 @@ export type BlockVerdict =
  * `blockReason` is the text of the block, written by the agent: for a kind answered with free text, a block that asks for a dangerous
  * operation is the owner's whatever the engineer's text says (an answer such as "yes, go ahead" carries no operation of its own).
  */
-export function checkBlockSaid(kind: BlockKind, said: BlockSaid, blockReason?: string | null): BlockVerdict {
+export function checkBlockSaid(kind: BlockKind, said: BlockSaid, blockReason: string | null): BlockVerdict {
   const own = kindOperation[kind];
   if (own && isDangerousOperation(own)) return { ok: false, step: 'code', reason: 'owner list' };
   if (said.operation && isDangerousOperation(said.operation)) return { ok: false, step: 'code', reason: 'owner list' };

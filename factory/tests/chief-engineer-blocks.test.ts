@@ -201,6 +201,15 @@ describe("the owner's list is the owner's, whatever the model said", () => {
 		const third = await answer(secret);
 		assert.ok(third.outcome === "answered" && third.stepKind === "code" && third.ownerCalled);
 		assert.equal(JSON.stringify(await ledger(secret)).includes("ghp_abcdef"), false);
+		// The reason is written by the agent: a dangerous operation named in it is the owner's, however harmless the engineer's answer.
+		for (const kind of ["scope", "agent_question"] as const) {
+			const dangerous = await makeBlocked(kind, { reason: "I need to merge into main to finish this." });
+			adapter.say({ answer: "Yes, go ahead.", reason: "it is fine" });
+			const result = await answer(dangerous);
+			assert.ok(result.outcome === "answered" && result.stepKind === "code" && result.ownerCalled && result.choice === "call_owner", kind);
+			const row = (await ledger(dangerous))[0]!;
+			assert.deepEqual([row.step_kind, row.choice, row.answer, row.basis.rule], ["code", "call_owner", null, "owner list"], kind);
+		}
 		const call = await makeBlocked("check_environment");
 		adapter.say({ choice: "call_owner", reason: "the fix is the owner's login" });
 		const fourth = await answer(call);
