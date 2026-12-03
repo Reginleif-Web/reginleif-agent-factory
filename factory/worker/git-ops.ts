@@ -4,10 +4,14 @@
 import { join } from "node:path";
 
 import { readGitCredential, type CredentialStore } from "./credentials.ts";
-import { captureBaseline, cleanupWorktree, computeChanges, createWorktree, GitLayerError, publishBranch, resolveInside, type GitCredential, type GitCredentialProvider, type GitLayerPaths } from "./git/index.ts";
+import { captureBaseline, cleanupWorktree, commitLeftovers, computeChanges, createDetachedWorktree, createWorktree, GitLayerError, publishBranch, resolveInside, type GitCredential, type GitCredentialProvider, type GitLayerPaths } from "./git/index.ts";
 import { assertNotUnderSystemTemp } from "./git/system-temp.ts";
 import type { GitOps } from "./git-gate.ts";
 import type { RepositorySetting } from "./settings.ts";
+
+/** The author of the commit the worker makes of what an implementer left uncommitted (never an owner's or an agent's identity). */
+const COMMIT_AUTHOR_NAME = "Agent Factory";
+const COMMIT_AUTHOR_EMAIL = "agent-factory@localhost";
 
 /** Git credentials `git:<host>` hold `{"username": ..., "secret": ...}`. A missing one means the remote needs none. */
 export function credentialProvider(store: CredentialStore): GitCredentialProvider {
@@ -38,8 +42,11 @@ export function createGitOps(options: { readonly repositories: readonly Reposito
 		prepare: async (repoUrl, request) => {
 			// The worktree an agent works in is never under a system temp root (system-temp.ts).
 			assertNotUnderSystemTemp(join(options.worktreesRoot, request.key), "the worktree", options.tempRoots);
-			return createWorktree(pathsOf(repoUrl), request);
+			return request.detached === true
+				? createDetachedWorktree(pathsOf(repoUrl), { key: request.key, commit: request.baseRef })
+				: createWorktree(pathsOf(repoUrl), request);
 		},
+		commitLeftovers: (repoUrl, request) => commitLeftovers(pathsOf(repoUrl), request.worktreePath, { message: request.message, authorName: COMMIT_AUTHOR_NAME, authorEmail: COMMIT_AUTHOR_EMAIL }),
 		baseline: (repoUrl, worktreePath) => captureBaseline(worktreePath, pathsOf(repoUrl)),
 		changes: (repoUrl, worktreePath, baseline) => computeChanges(worktreePath, baseline, pathsOf(repoUrl)),
 		publish: (repoUrl, request) => publishBranch(pathsOf(repoUrl), request, provider),

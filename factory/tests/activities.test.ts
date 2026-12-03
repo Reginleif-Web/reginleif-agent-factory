@@ -12,7 +12,7 @@ import { taskReviews, taskProposals } from "../db/schema/reviews.ts";
 import { tasks } from "../db/schema/tasks.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
 import { NotifyUser } from "../control/activities/notify-user.ts";
-import { CreateChildTasks } from "../control/activities/create-child-tasks.ts";
+import { childId, CreateChildTasks } from "../control/activities/create-child-tasks.ts";
 import { RequestReview } from "../control/activities/request-review.ts";
 
 const benchPromise = createDatabaseBench(import.meta.url);
@@ -128,6 +128,24 @@ test("CreateChildTasks: covered proposal inside the limits becomes a child; retr
 	assert.equal((await admin.select().from(tasks).where(eq(tasks.parentTaskId, parent))).length, 1);
 });
 
+// The planner is told its proposal ids are "short ids, unique within the plan" (contracts/machine-activities.ts, AgentReport.proposals), so a real
+// planner writes "p1" and "p2", not uuids. They must never be row keys: the first live acceptance run (phase 4, part 1) failed here with an invalid uuid.
+test("CreateChildTasks: a plan's short ids are plan-local: they work as dependsOn, two plans may reuse them, a retry replays", async () => {
+	const parentA = await seedTask(160, [{ id: "c1" }]);
+	const parentB = await seedTask(161, [{ id: "c1" }]);
+	const a = { id: "p1", title: "a", requirements: "x", covers: ["c1"] };
+	const b = { id: "p2", title: "b", requirements: "x", covers: ["c1"], dependsOn: ["p1"] };
+	const [outA, outB] = await CreateChildTasks(control, { parentTaskId: parentA, runId: runOf(160), proposals: [a, b] });
+	assert.deepEqual([outA!.proposalId, outA!.state, outB!.proposalId, outB!.state], ["p1", "auto_created", "p2", "auto_created"]);
+	assert.deepEqual((await admin.select().from(taskDependencies).where(eq(taskDependencies.taskId, outB!.childTaskId!))).map((edge) => edge.dependsOnTaskId), [outA!.childTaskId]);
+	const [otherPlan] = await CreateChildTasks(control, { parentTaskId: parentB, runId: runOf(161), proposals: [a] });
+	assert.equal(otherPlan!.state, "auto_created", "the same short id in another task's plan is a new proposal");
+	assert.equal(otherPlan!.replayed, false);
+	const [again] = await CreateChildTasks(control, { parentTaskId: parentA, runId: runOf(160), proposals: [a] });
+	assert.equal(again!.replayed, true);
+	assert.equal(again!.childTaskId, outA!.childTaskId);
+});
+
 const startRows = (taskId: string) => admin.select().from(outboxEvents).where(and(eq(outboxEvents.taskId, taskId), eq(outboxEvents.kind, "start_workflow")));
 
 test("CreateChildTasks: a child gets one start_workflow row, a retry adds none", async () => {
@@ -168,7 +186,7 @@ test("CreateChildTasks: covers outside the parent's criteria stays open and crea
 	assert.equal(outcome!.state, "open");
 	assert.equal(outcome!.reason, "covers_unknown");
 	assert.equal((await admin.select().from(tasks).where(eq(tasks.parentTaskId, parent))).length, 0);
-	assert.equal((await admin.select().from(taskProposals).where(eq(taskProposals.id, id(31))))[0]!.state, "open");
+	assert.equal((await admin.select().from(taskProposals).where(eq(taskProposals.id, childId(parent, id(31), "proposal"))))[0]!.state, "open");
 });
 
 test("CreateChildTasks: children per parent limit from the policy (2) leaves the third open", async () => {

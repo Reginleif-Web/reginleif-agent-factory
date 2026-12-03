@@ -76,7 +76,12 @@ in the machine contract (`StartAgentExecution` carries `role`: `implement`, `rev
 `executionId` and machine above; a review or settling run lives in `sideRuns` (execution id to role, agent and machine)
 from its start to its confirmed end, written as a lifecycle event (`side_run_started`, `side_run_ended`). The review run
 uses the reviewer agent `RequestReview` selected, never the implementer's, and the worker gives each role its own
-worktree, so a reviewer never reuses the implementer's machine process or worktree.
+worktree, so a reviewer never reuses the implementer's machine process or worktree. A review or a settling run reads only, so its
+worktree is detached at the commit that holds the implementer's result (the head `InspectWorkspace` reads from the implementer's
+worktree, after the worker committed what the agent left; agent-adapters.md "Worktrees"): the workflow calls `InspectWorkspace`, then
+`PrepareWorkspace` with that commit as `baseRef` under the reviewer's own execution id, records the workspace with the run, and starts
+the run in the worktree `PrepareWorkspace` answered (patch `review-workspace`: a history recorded before it started the reviewer in the
+implementer's worktree). The implementer's later runs (rework, a new attempt) use the implementer's one worktree.
 
 Every stop reaches every live run. A run is alive while `executionId` is set or `sideRuns` is not empty (rule L); every
 decision that stops a live run (cancel, `revise_requirements`, a pause that must stop it) stops every `sideRuns` entry

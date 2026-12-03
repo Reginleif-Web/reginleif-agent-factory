@@ -1,6 +1,7 @@
 // PrepareWorkspace, InspectWorkspace, PublishArtifacts, CleanupWorkspace (temporal.md, Activities). Every Git call goes through
 // `deps.git`, the gated Git (git-gate.ts): none of these touches Git directly, so none can run it next to a live agent.
 import { lstat } from "node:fs/promises";
+import { basename } from "node:path";
 import { ActivityError, KEPT_NOT_OLD_ENOUGH, KEPT_STILL_RUNNING, type ActivityOutput } from "../../contracts/machine-activities.ts";
 import { OwnedDir } from "../../deploy/owned.ts";
 import { ExecutionFolder } from "../../runner/execution-folder.ts";
@@ -18,7 +19,15 @@ export function workspaceActivities(deps: MachineDeps): {
 		// Key: the execution id. The worktree key is the execution id, so a repeat finds its own worktree (createWorktree is idempotent).
 		PrepareWorkspace: defineActivity("PrepareWorkspace", deps, async (input) => {
 			const brief = await deps.api.brief(input.executionId);
-			const info = await deps.git.prepare(input.repo, { key: input.executionId, branch: brief.branch, baseRef: input.baseRef });
+			// A read-only role (a review or a settling run) gets its own worktree, detached at the commit the workflow names in `baseRef`
+			// (the implementer's result): it never shares the implementer's worktree or branch (temporal.md "Runs, their roles and their ids").
+			const detached = brief.role === "review" || brief.role === "settle";
+			// One task owns one worktree and one branch: a later run of the implementer (a rework, a new attempt) works in the worktree the first one
+			// made, never in a second one (a branch is checked out in one worktree only). The worktree is found by the ledger and asked for by its own
+			// key, so Git's idempotent answer for it is the one used; only the first run of the task makes it.
+			const earlier = brief.role === "implement" ? (await deps.ledger.byBranch(brief.branch)).find((entry) => entry.taskId === brief.taskId && entry.role === "implement") : undefined;
+			const key = earlier === undefined ? input.executionId : basename(earlier.worktreePath);
+			const info = await deps.git.prepare(input.repo, { key, branch: brief.branch, baseRef: input.baseRef, ...(detached ? { detached } : {}) });
 			// The ledger is written before any agent exists: from here on the gate knows which runs hold this worktree, and the
 			// baseline is what Git said before the agent started (the changes of the run are computed against it, never from a report).
 			await deps.ledger.register({

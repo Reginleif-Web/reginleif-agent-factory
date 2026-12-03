@@ -86,7 +86,7 @@ export const limitsOf = (policy: Policy | undefined): ChildLimits => ({
 });
 
 /** A stable uuid from the idempotency key, so the child of (parent, proposal) is the same row on every retry. */
-export const childId = (parentTaskId: string, proposalId: string, part: "task" | "revision"): string => {
+export const childId = (parentTaskId: string, proposalId: string, part: "task" | "revision" | "proposal"): string => {
 	const hex = createHash("sha256").update(["child", part, parentTaskId, proposalId].join(":")).digest("hex");
 	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-7${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 };
@@ -150,15 +150,17 @@ export const CreateChildTasks = async (db: PostgresJsDatabase<any>, input: Creat
 	const limits = limitsOf(await policyRepo(tx).effective(parent.projectId));
 	const outcomes: ChildOutcome[] = [];
 	for (const proposal of input.proposals) {
-		const prior = (await tx.select().from(taskProposals).where(eq(taskProposals.id, proposal.id)).limit(1))[0];
+		// The planner's id is plan-local ("a short id ... unique within the plan"), never a row key: the row id is derived from it and the parent.
+		const rowId = childId(parent.id, proposal.id, "proposal");
+		const prior =(await tx.select().from(taskProposals).where(eq(taskProposals.id, rowId)).limit(1))[0];
 		if (prior) {
-			outcomes.push({ proposalId: prior.id, state: prior.state === "auto_created" ? "auto_created" : "open", childTaskId: prior.childTaskId, reason: null, replayed: true });
+			outcomes.push({ proposalId: proposal.id, state: prior.state === "auto_created" ? "auto_created" : "open", childTaskId: prior.childTaskId, reason: null, replayed: true });
 			continue;
 		}
 		const existingChildren = (await tx.select({ n: count() }).from(tasks).where(eq(tasks.parentTaskId, parent.id)))[0]!.n;
 		const spent = await spentOverTree(tx, parent.id);
 		const decision = decideChild(limits, { parentDepth: parent.depth, existingChildren, spent, criteriaIds }, proposal.covers);
-		const row = { id: proposal.id, taskId: parent.id, runId, kind: "decomposition", title: proposal.title, requirements: proposal.requirements, covers: [...proposal.covers] };
+		const row = { id: rowId, taskId: parent.id, runId, kind: "decomposition", title: proposal.title, requirements: proposal.requirements, covers: [...proposal.covers] };
 		if (!decision.inside) {
 			await tx.insert(taskProposals).values({ ...row, state: "open" });
 			outcomes.push({ proposalId: proposal.id, state: "open", childTaskId: null, reason: decision.reason, replayed: false });
@@ -170,7 +172,7 @@ export const CreateChildTasks = async (db: PostgresJsDatabase<any>, input: Creat
 		const dependencyIds: string[] = [];
 		let unresolved = false;
 		for (const dependencyProposalId of new Set(proposal.dependsOn ?? [])) {
-			const target = (await tx.select().from(taskProposals).where(and(eq(taskProposals.id, dependencyProposalId), eq(taskProposals.taskId, parent.id))).limit(1))[0];
+			const target = (await tx.select().from(taskProposals).where(and(eq(taskProposals.id, childId(parent.id, dependencyProposalId, "proposal")), eq(taskProposals.taskId, parent.id))).limit(1))[0];
 			if (!target || target.state !== "auto_created" || !target.childTaskId) { unresolved = true; break; }
 			dependencyIds.push(target.childTaskId);
 		}

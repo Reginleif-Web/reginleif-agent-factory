@@ -115,6 +115,8 @@ export const DATA_CONFLICT_TYPES = ["StaleProjection", "DedupeKeyConflict"];
 export const INFRA_BACKOFF_PATCH = "infra-backoff";
 /** The `workspaces` row recorded from the PrepareWorkspace result (an added step on a live path: histories recorded before it replay without it). */
 export const RECORD_WORKSPACE_PATCH = "record-workspace";
+/** A review or a settling run gets its own detached worktree at the implementer's commit (an added step on a live path: histories recorded before it replay without it). */
+export const REVIEW_WORKSPACE_PATCH = "review-workspace";
 /** The block handler choice is pure and takes its facts from ReadBlockFacts; a history recorded before has the one impure ChooseBlockHandler call and no read. */
 export const BLOCK_FACTS_PATCH = "block-facts-read";
 /**
@@ -470,7 +472,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 
 	/**
 	 * A reviewer run (D20), or the settling run of a dispute (D25): a fresh run row with no attempt number (the attempts are the
-	 * implementer's), a usage limit waited out as for an implementer. The reviewer works in the implementer's worktree.
+	 * implementer's), a usage limit waited out as for an implementer. The reviewer works in its own detached worktree at the implementer's result (`worktreePath` names the implementer's, where that commit is read).
 	 */
 	const reviewerRun = async (
 		machineId: string, agentId: string, worktreePath: string, alive: (s: TaskState) => boolean, round: number, role: "review" | "settle",
@@ -490,7 +492,25 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			let raced;
 			try {
 				await control.RecordRun({ ...row, status: "starting" });
-				raced = await runOnMachine(machineId, executionId, worktreePath, role, agentId, alive);
+				let reviewIn = worktreePath;
+					let stoppedBefore = false;
+					if (patchGate.isNew(REVIEW_WORKSPACE_PATCH)) {
+						// The reviewer's own worktree (temporal.md "Runs, their roles and their ids"): detached at the commit that holds the implementer's
+						// result, so it shares neither the implementer's worktree nor its branch. The record a cleanup order reads is written before the agent starts.
+						const own = await raceStop(alive, async (): Promise<string> => {
+							const task = await control.PrepareTask({ taskId, revision: host.state().revision });
+							if (task.repositoryUrl === null) throw ApplicationFailure.nonRetryable("the task has no repository to review in", "ValidationError");
+							const inspected = await call("InspectWorkspace", machineId, { worktreePath });
+							const prepared = await call("PrepareWorkspace", machineId, { executionId, repo: task.repositoryUrl, baseRef: inspected.head });
+							await control.RecordRun({ ...row, status: "starting", workspace: { repository: task.repositoryUrl, baseCommit: prepared.baseCommit, worktreePath: prepared.worktreePath } });
+							return prepared.worktreePath;
+						});
+						if (own.stopped) stoppedBefore = true;
+						else reviewIn = own.value;
+					}
+					raced = stoppedBefore
+						? { stopped: true as const, confirmed: await stopOnMachine(machineId, executionId) }
+						: await runOnMachine(machineId, executionId, reviewIn, role, agentId, alive);
 			} catch (error) {
 				await control.RecordRun({ ...row, status: "failed", errorCode: "machine_failure" });
 				await release();

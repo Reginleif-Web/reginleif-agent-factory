@@ -108,7 +108,7 @@ export class FakeGit implements GitOps {
 	worktreePathFor(key: string): string {
 		return join(this.root, key);
 	}
-	async prepare(_repo: string, request: { key: string; branch: string; baseRef: string }): ReturnType<GitOps["prepare"]> {
+	async prepare(_repo: string, request: { key: string; branch: string; baseRef: string; detached?: boolean }): ReturnType<GitOps["prepare"]> {
 		this.events.push(`git:prepare:${request.key}`);
 		const worktreePath = this.worktreePathFor(request.key);
 		await mkdir(worktreePath, { recursive: true });
@@ -117,6 +117,10 @@ export class FakeGit implements GitOps {
 	async baseline(_repo: string, worktreePath: string): ReturnType<GitOps["baseline"]> {
 		this.events.push(`git:baseline:${worktreePath}`);
 		return { head: "base-1", branch: "b", porcelain: [], untracked: [] };
+	}
+	async commitLeftovers(_repo: string, request: { worktreePath: string; message: string }): ReturnType<GitOps["commitLeftovers"]> {
+		this.events.push(`git:commit:${request.worktreePath}`);
+		return { committed: false, head: "base-1" };
 	}
 	async changes(_repo: string, worktreePath: string, baseline: Parameters<GitOps["changes"]>[2]): ReturnType<GitOps["changes"]> {
 		this.events.push(`git:changes:${worktreePath}`);

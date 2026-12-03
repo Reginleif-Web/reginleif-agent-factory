@@ -90,9 +90,12 @@ export function createGitGate(deps: GateDeps): GitGate {
 export interface GitOps {
 	/** Where the worktree of `key` is (no Git, no I/O). */
 	worktreePathFor(key: string): string;
-	prepare(repoUrl: string, request: { key: string; branch: string; baseRef: string }): Promise<WorktreeInfo>;
+	/** `detached`: the own worktree of a read-only role, at the commit `baseRef` names (a full commit id), on no branch. */
+	prepare(repoUrl: string, request: { key: string; branch: string; baseRef: string; detached?: boolean }): Promise<WorktreeInfo>;
 	baseline(repoUrl: string, worktreePath: string): Promise<Baseline>;
 	changes(repoUrl: string, worktreePath: string, baseline: Baseline): Promise<Changes>;
+	/** Commits what an implementer left uncommitted in its task worktree; nothing to commit changes nothing. */
+	commitLeftovers(repoUrl: string, request: { worktreePath: string; message: string }): Promise<{ committed: boolean; head: string }>;
 	publish(repoUrl: string, request: { worktreePath: string; branch: string; target: string }): Promise<PublishResult>;
 	cleanup(repoUrl: string, worktreePath: string): Promise<{ status: "removed" } | { status: "kept" }>;
 	/** The remote a branch of this repository is published to when nothing else is named. */
@@ -101,9 +104,10 @@ export interface GitOps {
 
 /** What the activities see: the same calls, each behind the gate, the repository found from the worktree's ledger entry. */
 export interface GatedGit {
-	prepare(repoUrl: string, request: { key: string; branch: string; baseRef: string }): Promise<WorktreeInfo>;
+	prepare(repoUrl: string, request: { key: string; branch: string; baseRef: string; detached?: boolean }): Promise<WorktreeInfo>;
 	baseline(worktreePath: string): Promise<Baseline>;
 	changes(worktreePath: string, baseline: Baseline): Promise<Changes>;
+	commitLeftovers(worktreePath: string, message: string): Promise<{ committed: boolean; head: string }>;
 	publish(worktreePath: string, branch: string, target?: string): Promise<PublishResult>;
 	cleanup(worktreePath: string): Promise<{ status: "removed" } | { status: "kept" }>;
 }
@@ -118,6 +122,7 @@ export function createGatedGit(ops: GitOps, gate: GitGate, ledger: Ledger): Gate
 		prepare: (repoUrl, request) => gate.guarded(ops.worktreePathFor(request.key), () => ops.prepare(repoUrl, request)),
 		baseline: (worktreePath) => gate.guarded(worktreePath, async () => ops.baseline(await repoOf(worktreePath), worktreePath)),
 		changes: (worktreePath, baseline) => gate.guarded(worktreePath, async () => ops.changes(await repoOf(worktreePath), worktreePath, baseline)),
+		commitLeftovers: (worktreePath, message) => gate.guarded(worktreePath, async () => ops.commitLeftovers(await repoOf(worktreePath), { worktreePath, message })),
 		publish: (worktreePath, branch, target) =>
 			gate.guarded(worktreePath, async () => {
 				const repoUrl = await repoOf(worktreePath);

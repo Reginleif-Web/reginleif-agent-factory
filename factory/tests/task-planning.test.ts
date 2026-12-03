@@ -9,6 +9,7 @@
 // report usage. Tests that need children measure the planner run in the harness (`measure`), one test leaves it unmeasured.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { childId } from "../control/activities/create-child-tasks.ts";
 import { after, before, describe, test } from "node:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { ApplicationFailure, Context } from "@temporalio/activity";
@@ -262,7 +263,7 @@ describe("the planner run and its proposals", () => {
 		assert.deepEqual(await plannerRuns(h.taskId), ["finished"]);
 		assert.equal(h.proposalCalls.length, 0, "no proposals, no CreateChildTasks call");
 		assertInOrder(await events(h.taskId), ["side_run_started", "side_run_ended", "planned", "run_started"]);
-		assert.equal(h.fakes.PrepareWorkspace.executed(), 2, "the planner's workspace and the implementer's");
+		assert.equal(h.fakes.PrepareWorkspace.executed(), 3, "the planner's workspace, the implementer's and the reviewer's own");
 		assert.equal(h.fakes.CollectResults.executed(), 3, "planner, implementer, reviewer");
 	});
 
@@ -305,7 +306,7 @@ describe("the planner run and its proposals", () => {
 			scriptPlannerRun(h.fakes, planned());
 			scriptPlannerRun(h.fakes, planned());
 			const rows = await proposalRows(h.taskId);
-			const [a, b] = [first.id, second.id].map((id) => rows.find((r) => r.id === id)!.child_task_id!) as [string, string];
+			const [a, b] = [first.id, second.id].map((id) => rows.find((r) => r.id === childId(h.taskId, id, "proposal"))!.child_task_id!) as [string, string];
 			try {
 				const startRows = async () => [...(await migratorClient<{ task_id: string; state: string }[]>`SELECT task_id, state FROM outbox_events WHERE kind = 'start_workflow' AND task_id IN (${a}, ${b}) ORDER BY task_id`)];
 				assert.deepEqual((await startRows()).map((r) => r.state), ["pending", "pending"]);
@@ -361,7 +362,9 @@ describe("the planner run and its proposals", () => {
 			const rows = await proposalRows(h.taskId);
 			assert.deepEqual(rows.map((r) => [r.state, r.child_task_id]), [["open", null]]);
 			const [planned1] = await eventPayloads(h.taskId, "planned");
-			assert.deepEqual(planned1!.open, [{ proposalId: rows[0]!.id, reason: scenario.reason }]);
+			const reported = (planned1!.open as { proposalId: string; reason: string }[])[0]!;
+			assert.deepEqual(planned1!.open, [{ proposalId: reported.proposalId, reason: scenario.reason }]);
+			assert.equal(rows[0]!.id, childId(h.taskId, reported.proposalId, "proposal"), "the row id is derived from the planner's plan-local id");
 			assert.deepEqual(planned1!.created, []);
 			const [counted] = await migratorClient<{ n: string }[]>`SELECT count(*)::text AS n FROM tasks WHERE parent_task_id = ${h.taskId}`;
 			assert.equal(counted!.n, "0", "no child task");
@@ -415,7 +418,7 @@ describe("a planner run that gives no plan", () => {
 		const retries = await eventPayloads(h.taskId, "plan_retry");
 		assert.deepEqual(retries.map((p) => p.failures), [1, 2]);
 		assertInOrder(await events(h.taskId), ["plan_retry", "plan_retry", "planned"]);
-		assert.equal(h.fakes.PrepareWorkspace.executed(), 4, "three planner runs and the implementer");
+		assert.equal(h.fakes.PrepareWorkspace.executed(), 5, "three planner runs, the implementer and the reviewer's own workspace");
 	});
 
 	test("attempt.max failed planner runs: BLOCKED execution for the chief engineer, planner attempts do not reach the implementation path", async () => {

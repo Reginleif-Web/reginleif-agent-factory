@@ -142,15 +142,19 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 
 	const capabilities = async (): Promise<Record<string, unknown>> => {
 		const out: Record<string, unknown> = {};
+		// `adapters` is what SelectAgent's hard filter "the adapter is available on an online machine" reads (control/routing.ts
+		// workerRunsAdapter): the adapter types that answered. An adapter type is the provider's name; `providers` keeps the detail.
+		const working: string[] = [];
 		for (const [provider, adapter] of Object.entries(adapters)) {
 			try {
 				const caps = await adapter.getCapabilities();
 				out[provider] = { roles: caps.roles, verified: caps.verified, unverified: caps.unverified, usage: caps.usage };
+				working.push(provider);
 			} catch (error) {
 				out[provider] = { error: errorText(error).slice(0, 200) };
 			}
 		}
-		return { providers: out };
+		return { adapters: working, providers: out };
 	};
 
 	const deps: MachineDeps = {

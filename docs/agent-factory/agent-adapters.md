@@ -167,7 +167,9 @@ every status read; exceeding stops the run and applies the owner's chosen action
 
 `SelectAgent` has two stages and stores the whole decision (inputs, filters, ranking, chosen agent, reason) with the
 event.
-1. Hard filters: the task's required capability is present and verified; the adapter is available on an online machine;
+1. Hard filters: the task's required capability is present and verified; the adapter is available on an online machine
+   (the agent's `adapter_type`, which is its provider's name, is in the `adapters` list that the machine's registration
+   sends: one entry for each adapter that answered `getCapabilities`);
    the platform fits (OS, tools); permissions of the profile allow the agent, tools and network; project limits
    (concurrent tasks, per-agent tasks, budget left) are not exceeded; the account and model gates pass; for review, the
    agent is in the task's `allowedAgents` when the owner restricted it (`allow_agent`); for review, the provider differs
@@ -181,7 +183,21 @@ answers with `allow_agent` or fixes the cause; a review with no other provider w
 
 ## Worktrees
 
-- One task owns one worktree and one branch; reuse for a new attempt and for rework; a child task gets its own.
+- One task owns one worktree and one branch; reuse for a new attempt and for rework; a child task gets its own. The reuse is
+  the worker's: `PrepareWorkspace` of a later implementer run of the task finds the worktree the ledger holds for the task
+  branch and returns it (its baseline is taken again, so the run's changes are what that run did); only the first run makes
+  the worktree, because a branch is checked out in one worktree only.
+- The implementer's result is a commit on the task branch before anyone reads it: when an implementer run is collected, the
+  worker commits what the agent left uncommitted (only the paths Git reports as changed, the factory's own paths
+  `.tmp/` and `.claude/settings.local.json` excluded; author `Agent Factory`, no hooks, no signing), behind the same Git gate
+  as every Git call (temporal.md: the head differs from `baseCommit` when the work is committed). An agent that committed
+  everything itself gets no extra commit. The review reads this commit and the publication pushes it.
+- A read-only role (`review`, `settle`) has its own worktree (temporal.md "Runs, their roles and their ids"): `PrepareWorkspace`
+  makes it detached, with no branch, at the commit the workflow names in `baseRef` (the implementer's head, read with
+  `InspectWorkspace`; a full commit id, never a name). It shares nothing with the implementer's worktree, so a review or a
+  settling run, whose agent is read-only, cannot disturb the work or hold its branch. The worktree is recorded with the run
+  (`RecordRun` workspace) and is removed by the retention cleanup like any other; a detached worktree with edits is kept
+  (`UnpublishedWork`). The settling run reads what the review read; it writes nothing, so it needs no branch either.
 - A worktree an agent works in is never under a system temp root (TEMP, TMP, TMPDIR, `%LOCALAPPDATA%\Temp`, the OS temp
   directory). Factory agents are ordinary Rig sessions and load the owner's global hooks, and one of them
   (system-temp-guard) refuses every write under system temp, so an agent there could write nothing. The work root
