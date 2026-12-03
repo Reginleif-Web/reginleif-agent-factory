@@ -4,6 +4,7 @@ import type { StationWorld } from "./fakes/station-world.js";
 import { describe, expect, test } from "bun:test";
 
 import { endSession } from "../src/commands/session-stop.js";
+import { messagesFor } from "../src/messages.js";
 import { apiFail, apiOk } from "../src/output.js";
 import { readOwnerEndedAt } from "../src/session-owner-end.js";
 import { readSession } from "../src/session-core.js";
@@ -149,12 +150,12 @@ describe("restoring after a reboot", () => {
 		const prompts: Array<string | null> = [];
 		const launch = (async (_runtime: unknown, session: { id: string }, _mode: string | null, prompt: string | null) => { prompts.push(prompt); return session.id === one ? apiFail("launch-failed", "no terminal") : apiOk({}); }) as Parameters<typeof restoreSessions>[2];
 		const result = await restoreSessions({ ...world.runtime, language: "ru" }, { dryRun: false, force: false }, launch);
-		expect(prompts).toEqual(["Станция перезагрузилась; продолжи прерванную работу с того места, где она остановилась.", "Станция перезагрузилась; продолжи прерванную работу с того места, где она остановилась."]);
+		const wakePrompt = messagesFor("ru").station.wakePrompt();
+		expect(prompts).toEqual([wakePrompt, wakePrompt]);
 		expect(result).toMatchObject({ ok: true, value: { restored: [two], woken: [two], failed: [{ id: one, code: "launch-failed" }] } });
 	});
 
 	test("the first message travels on a cmd.exe line, so neither language holds a character cmd.exe treats specially", async () => {
-		const { messagesFor } = await import("../src/messages.js");
 		for (const language of ["en", "ru"] as const) expect(messagesFor(language).station.wakePrompt()).not.toMatch(/["%^&|<>!]/);
 	});
 

@@ -280,7 +280,7 @@ describe("the commands", () => {
 			const { out } = await run(world, "station", "checklist", language);
 			const step = (out as { steps: string[] }).steps[5] ?? "";
 			expect(step).toContain("Telegram");
-			expect(step.toLowerCase()).not.toMatch(/lock|заблок|pin|разблок/);
+			expect(step.toLowerCase()).not.toMatch(/lock|\u0437\u0430\u0431\u043b\u043e\u043a|pin|\u0440\u0430\u0437\u0431\u043b\u043e\u043a/);
 		}
 	});
 
