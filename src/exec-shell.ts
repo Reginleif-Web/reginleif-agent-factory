@@ -19,6 +19,10 @@ const REG_TIMEOUT_MS = 10_000;
 const MACHINE_KEY = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
 const USER_KEY = "HKCU\\Environment";
 const VOLATILE_KEY = "HKCU\\Volatile Environment";
+const REG_KEYS = [MACHINE_KEY, USER_KEY, VOLATILE_KEY];
+// The longest the environment queries before a Windows shell launch may take together (the queries run one after another, each
+// bounded by REG_TIMEOUT_MS): what a caller waiting for the shell's first output must allow before the shell even starts.
+export const EXEC_ENV_QUERIES_MAX_MS = REG_KEYS.length * REG_TIMEOUT_MS;
 const REG_LINE = /^ {4}(.+?) {4}(REG_SZ|REG_EXPAND_SZ)(?: {4}(.*))?$/;
 const VAR_REF = /%([^%]+)%/g;
 const SYSTEM_VARS = new Set([

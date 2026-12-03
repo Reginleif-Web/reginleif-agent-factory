@@ -31,9 +31,12 @@ A few hours of test runs on a Windows machine whose default terminal is Windows 
   appends pid, owner and start time. A test file's process closes its own entries when it ends (an exit handler; for
   `bun test`, which runs all files in one process, an `afterAll` appended to each test file by the preload); the run closes
   all entries at its end or abort.
-- **Closing is by pid and creation time.** A ledger pid is closed only if the live process under it was created no later
-  than the recorded start (plus 2 s of clock tolerance); a pid the system reused is never touched. Descendants are closed
-  with it, children first. Never by image name.
+- **Closing is by pid, parent and creation time.** A ledger pid is closed only if the live process under it was created no
+  later than the recorded start (plus the clock tolerance of the process table: 50 ms on Windows, 2 s elsewhere) and, while
+  its owner is alive, is the owner's child; a pid the system reused is never touched. The tolerance stays far below how
+  soon the system reuses a freed pid (Windows: 1.6 s at the soonest, measured), and the parent check makes the match exact
+  while the owner lives: a bystander that got a recycled pid is never its child. A 2 s tolerance on Windows closed
+  bystanders in a measured run (exit code 1, no message). Descendants are closed with it, children first. Never by image name.
 - **The run guard.** Every 5 s (a flood measured about one window per 21 s) it reads the process table and aborts the run when
   more than 3 `OpenConsole.exe -Embedding` hosts appeared since the run began (zero are legitimate; 3 is margin for
   terminals the owner opens by hand), or more console hosts of the run's own processes than the live bound plus 3, or

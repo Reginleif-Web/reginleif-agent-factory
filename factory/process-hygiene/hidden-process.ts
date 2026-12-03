@@ -26,10 +26,17 @@ export const LEDGER_ENV = "RIG_PROCESS_LEDGER";
 
 /**
  * A process created this much later than the recorded start is not the recorded process. The start is recorded right after
- * the start call returns, so the real creation time is at or before it; the margin only absorbs the clock resolution of
- * the process table (1 s on Linux `ps`, 100 ns on Windows) and a coarse clock.
+ * the start call returns, so the real creation time is at or before it; the margin only absorbs the resolution of the
+ * process table's clock. It must stay far below how soon the system hands a freed pid to a new process: a margin longer
+ * than that lets a bystander that was given a recycled pid pass for the recorded process, and the sweep closes it.
+ * - Windows: the table's creation time and the parent's clock are both the system clock, with a tick of 15.6 ms; measured
+ *   on 300 real children (Windows 11): creation time minus recorded start was -3..0 ms. The margin is 3 ticks (50 ms).
+ *   Measured pid reuse (4 and 16 parallel starters of short processes, 20 s each): the shortest gap between a start and the
+ *   next start with the same pid was 1.6 s, and 45 of 462 reuses came within 2 s, so the old margin of 2 s was inside it.
+ * - elsewhere: `ps` gives the age in whole seconds, so the creation time is exact to 1 s (2 s with the time between the
+ *   start and the table read); pids are handed out in sequence there and come back only after the pid space wraps.
  */
-export const START_TOLERANCE_MS = 2000;
+export const START_TOLERANCE_MS = process.platform === "win32" ? 50 : 2000;
 
 /**
  * Guard check interval. A flood measured on the owner's machine was about 170 windows per hour (one every 21 s), so a check
@@ -187,11 +194,20 @@ export const readLedger = (path: string): LedgerEntry[] => {
 
 /**
  * The processes of the ledger that are still the recorded ones, and everything below them, parents before children.
- * A ledger pid counts only when the live process under it was created no later than the recorded start (plus the
- * tolerance): a process the system created later under a reused pid is not ours and is left out with its children.
+ * A ledger pid counts only when the live process under it is the recorded one: it was created no later than the recorded
+ * start (plus the tolerance) and, while its owner (the process that started it) is alive, it is the owner's child. A
+ * process the system created later under a reused pid is not ours and is left out with its children; the parent check
+ * makes that exact while the owner lives (a bystander is never the owner's child), so the creation time alone decides
+ * only after the owner is gone. An entry whose pid is its own owner (a process vouching for itself) needs no parent.
  */
 export const liveStarted = (entries: readonly LedgerEntry[], rows: readonly ProcessRow[]): ProcessRow[] => {
 	const byPid = new Map(rows.map((row) => [row.pid, row]));
+	const ownerAlive = (entry: LedgerEntry): boolean => {
+		const owner = byPid.get(entry.owner);
+		return owner !== undefined && owner.createdMs <= entry.startedAtMs;
+	};
+	const isRecorded = (entry: LedgerEntry, row: ProcessRow): boolean =>
+		row.createdMs <= entry.startedAtMs + START_TOLERANCE_MS && (entry.pid === entry.owner || row.parentPid === entry.owner || !ownerAlive(entry));
 	const children = new Map<number, ProcessRow[]>();
 	for (const row of rows) children.set(row.parentPid, [...(children.get(row.parentPid) ?? []), row]);
 	const result: ProcessRow[] = [];
@@ -205,7 +221,7 @@ export const liveStarted = (entries: readonly LedgerEntry[], rows: readonly Proc
 	};
 	for (const entry of entries) {
 		const row = byPid.get(entry.pid);
-		if (row !== undefined && row.createdMs <= entry.startedAtMs + START_TOLERANCE_MS) walk(row);
+		if (row !== undefined && isRecorded(entry, row)) walk(row);
 	}
 	return result;
 };

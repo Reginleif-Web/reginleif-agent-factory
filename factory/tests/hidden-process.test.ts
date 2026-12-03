@@ -90,6 +90,44 @@ describe("sweepLedger", async () => {
 		assert.deepEqual(killed, [100]);
 	});
 
+	// The class: a process that is not in the ledger got a freed pid and was closed by a sweep (measured: a bystander that
+	// lived 3 to 19 s was closed with exit code 1 at the end of the process that had recorded a short child under that pid).
+	test("a process that took a recorded pid right after it was freed is not closed while the owner lives: it is not the owner's child", async () => {
+		const path = await makeLedger([entry(100, T0, 7)]);
+		const killed: number[] = [];
+		const table = [row(7, 1, T0 - 1000), row(100, 55, T0 + 10), row(101, 100, T0 + 20)];
+		sweepLedger(path, { owner: 7 }, { table: () => table, kill: (pid) => killed.push(pid) });
+		assert.deepEqual(killed, []);
+	});
+
+	test("the owner's own child under the recorded pid is closed, with what hangs below it", async () => {
+		const path = await makeLedger([entry(100, T0, 7)]);
+		const killed: number[] = [];
+		const table = [row(7, 1, T0 - 1000), row(100, 7, T0 - 2), row(101, 100, T0 + 20)];
+		sweepLedger(path, { owner: 7 }, { table: () => table, kill: (pid) => killed.push(pid) });
+		assert.deepEqual(killed, [101, 100]);
+	});
+
+	test("once the owner is gone its child has another parent, so the creation time alone identifies it", async () => {
+		const path = await makeLedger([entry(100, T0, 7)]);
+		const killed: number[] = [];
+		sweepLedger(path, {}, { table: () => [row(100, 1, T0 - 2)], kill: (pid) => killed.push(pid) });
+		assert.deepEqual(killed, [100]);
+		const reusedOwner = [row(7, 1, T0 + 5000), row(100, 55, T0 - 2)];
+		const killedWithReusedOwner: number[] = [];
+		sweepLedger(path, {}, { table: () => reusedOwner, kill: (pid) => killedWithReusedOwner.push(pid) });
+		assert.deepEqual(killedWithReusedOwner, [100], "a newer process under the owner's pid is not the owner");
+	});
+
+	// Windows hands a freed pid out again within 1.6 s at the soonest (measured, see START_TOLERANCE_MS): the margin is far below it.
+	test("on Windows the margin after the recorded start is far below the soonest measured pid reuse, also for the owner's child", { skip: process.platform !== "win32" }, async () => {
+		assert.ok(START_TOLERANCE_MS <= 100, `margin ${START_TOLERANCE_MS} ms`);
+		const path = await makeLedger([entry(100, T0, 7)]);
+		const killed: number[] = [];
+		sweepLedger(path, { owner: 7 }, { table: () => [row(7, 1, T0 - 1000), row(100, 7, T0 + 1500)], kill: (pid) => killed.push(pid) });
+		assert.deepEqual(killed, []);
+	});
+
 	test("with an owner it closes only that owner's entries; without one it closes all", async () => {
 		const path = await makeLedger([entry(100, T0, 7), entry(200, T0, 8)]);
 		const table = [row(100, 1, T0), row(200, 1, T0)];
