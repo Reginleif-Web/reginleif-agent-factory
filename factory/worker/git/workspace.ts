@@ -47,6 +47,10 @@ const BASE_CONFIG = (branch: string): string => `branch.${branch}.factorybase`;
 // stored in the repository's config at creation so that a later call, of another process, can prove the directory is
 // still the one it made before it asks Git to remove it.
 const OWNER_CONFIG = (branch: string): string => `branch.${branch}.factoryworktree`;
+// The same identity for a detached worktree (a read-only role's own worktree), which has no branch: it hangs on the worktree's key.
+const DETACHED_OWNER_CONFIG = (key: string): string => `factoryworktree.${key}.owner`;
+/** The label a detached worktree carries where a branch name is recorded (the ledger): never a branch of the repository. */
+export const detachedLabel = (key: string): string => `detached/${key}`;
 
 export interface Baseline {
 	readonly head: string;
@@ -217,6 +221,48 @@ export async function createWorktree(paths: GitLayerPaths, req: { key: string; b
 	return { worktreePath: wtPath, branch: req.branch, baseCommit, created: true, baseline: await captureBaseline(wtPath, paths) };
 }
 
+/**
+ * The own worktree of a read-only role (a review or a settling run; temporal.md "Runs, their roles and their ids"): detached at
+ * exactly the commit `commit` names (a full commit id, never a name that can move), so it never holds a branch another worktree has
+ * and never touches the implementer's worktree. Idempotent: the same key and commit return the worktree already made; anything else
+ * is refused (`WorktreeMismatch`).
+ */
+export async function createDetachedWorktree(paths: GitLayerPaths, req: { key: string; commit: string }): Promise<WorktreeInfo> {
+	validateKey(req.key);
+	if (!/^[0-9a-f]{40,64}$/.test(req.commit)) throw new GitLayerError("BadInput", "a detached worktree is made at a full commit id");
+	await assertRepo(paths);
+	await fs.mkdir(paths.worktreesRoot, { recursive: true });
+	const resolved = await resolveCommit(paths, req.commit);
+	const wtPath = await resolveInside(paths.worktreesRoot, req.key);
+	const label = detachedLabel(req.key);
+	const worktrees = await listWorktrees(paths);
+	const existing = [...worktrees.keys()].find((p) => path.relative(p, wtPath) === "");
+	if (existing !== undefined) {
+		if (worktrees.get(existing) !== null) throw new GitLayerError("WorktreeMismatch", `worktree ${req.key} is on a branch, not detached`);
+		const head = (await wtGit(paths, existing, ["rev-parse", "HEAD"])).stdout.trim();
+		if (head !== resolved) throw new GitLayerError("WorktreeMismatch", `worktree ${req.key} was created at a different commit`);
+		return { worktreePath: wtPath, branch: label, baseCommit: resolved, created: false, baseline: await captureBaseline(wtPath, paths) };
+	}
+	if (await fs.lstat(wtPath).then(() => true, () => false)) {
+		throw new GitLayerError("WorktreeMismatch", `${req.key} exists and is not a worktree of this repository`);
+	}
+	const made = await OwnedDir.create(wtPath);
+	try {
+		await repoGit(paths, ["config", "--local", DETACHED_OWNER_CONFIG(req.key), made.token]);
+		await repoGit(paths, ["worktree", "add", "--detach", "--", wtPath, resolved]);
+	} catch (error) {
+		await made.remove().catch(() => undefined);
+		throw error;
+	}
+	return { worktreePath: wtPath, branch: label, baseCommit: resolved, created: true, baseline: await captureBaseline(wtPath, paths) };
+}
+
+/** The identity token recorded for the detached worktree of `key`, or null when the worker did not record one. */
+async function storedDetachedOwner(paths: GitLayerPaths, key: string): Promise<string | null> {
+	const r = await repoGit(paths, ["config", "--local", "--get", DETACHED_OWNER_CONFIG(key)], { okCodes: [1] });
+	return r.code === 0 ? r.stdout.trim() : null;
+}
+
 async function wtGit(paths: GitLayerPaths, worktreePath: string, args: string[], okCodes?: number[]) {
 	return runGit(args, { cwd: worktreePath, policy: paths, okCodes });
 }
@@ -272,6 +318,32 @@ export async function computeChanges(worktreePath: string, baseline: Baseline, p
 	const before = new Set(baseline.porcelain);
 	for (const entry of after.porcelain) if (!before.has(entry)) files.add(entry.slice(3));
 	return { commits, changedFiles: [...files].sort(), after };
+}
+
+const ADD_CHUNK = 100;
+
+/**
+ * Commits what the implementer left uncommitted in its task worktree, so that the branch holds the result: the review reads exactly
+ * this commit and the publication pushes it (agent-adapters.md "Worktrees"). Only the paths Git reports as changed, minus the factory's
+ * own (`.tmp/`, `.claude/settings.local.json`), are added; the commit runs with the inert settings of every worker Git call (no hooks, no
+ * signing) and a fixed author. Nothing to commit leaves the branch as it is. A detached worktree is refused: it belongs to a read-only role.
+ */
+export async function commitLeftovers(
+	paths: GitLayerPaths,
+	worktreePath: string,
+	req: { message: string; authorName: string; authorEmail: string },
+): Promise<{ committed: boolean; head: string }> {
+	const info = await resolveWorktree(paths, worktreePath);
+	if (!info) throw new GitLayerError("WorktreeMismatch", "worktree does not exist");
+	if (!info.branch) throw new GitLayerError("WorktreeMismatch", "a detached worktree is read-only: nothing is committed in it");
+	const changed = (await status(paths, info.path)).map((entry) => entry.slice(3));
+	if (changed.length === 0) return { committed: false, head: (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim() };
+	for (let i = 0; i < changed.length; i += ADD_CHUNK) await wtGit(paths, info.path, ["add", "--all", "--", ...changed.slice(i, i + ADD_CHUNK)]);
+	const env = { GIT_AUTHOR_NAME: req.authorName, GIT_AUTHOR_EMAIL: req.authorEmail, GIT_COMMITTER_NAME: req.authorName, GIT_COMMITTER_EMAIL: req.authorEmail };
+	// Only what is staged is committed: when the paths above were all factory-owned or already identical to HEAD, the commit has nothing to say.
+	const staged = nul((await wtGit(paths, info.path, ["diff", "--cached", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"])).stdout);
+	if (staged.length > 0) await runGit(["commit", "--quiet", "--no-verify", "--no-gpg-sign", "-m", req.message], { cwd: info.path, policy: paths, env });
+	return { committed: staged.length > 0, head: (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim() };
 }
 
 export interface UnpublishedWork {
@@ -388,6 +460,13 @@ export async function cleanupWorktree(paths: GitLayerPaths, worktreePath: string
 		await pruneOwnedRegistrations(paths);
 		return { status: "removed" };
 	}
+	if (info.branch === null) {
+		// A detached worktree is a read-only role's own: it holds no branch, so nothing of it can be unpublished except edits it should never hold.
+		const uncommitted = await status(paths, info.path);
+		if (uncommitted.length > 0) throw new GitLayerError("UnpublishedWork", `worktree holds unpublished work (${uncommitted.length} uncommitted entries, unpublished commits: false)`, { uncommitted, unpublishedCommits: false });
+		await removeOwnedWorktree(paths, info);
+		return { status: "removed" };
+	}
 	const work = await hasUnpublishedWork(paths, worktreePath, target, credentials);
 	if (work.uncommitted.length > 0 || work.unpublishedCommits) {
 		throw new GitLayerError("UnpublishedWork", `worktree holds unpublished work (${work.uncommitted.length} uncommitted entries, unpublished commits: ${work.unpublishedCommits})`, {
@@ -407,12 +486,15 @@ export async function cleanupWorktree(paths: GitLayerPaths, worktreePath: string
  * own removal: deploy/owned.ts, threat T8.
  */
 async function removeOwnedWorktree(paths: GitLayerPaths, info: { path: string; branch: string | null }): Promise<void> {
-	const token = info.branch === null ? null : await storedOwner(paths, info.branch);
+	const key = path.basename(info.path);
+	const token = info.branch === null ? await storedDetachedOwner(paths, key) : await storedOwner(paths, info.branch);
 	if (token === null) throw new GitLayerError("WorktreeMismatch", `worktree ${info.path} has no recorded identity: the worker did not create it, so it is not removed`);
 	if ((await OwnedDir.reclaim(info.path, token)) === undefined) {
 		throw new GitLayerError("WorktreeMismatch", `worktree ${info.path} is not the directory the worker created (its identity changed): not removed`);
 	}
 	await repoGit(paths, ["worktree", "remove", "--", info.path]);
+	// The identity of a detached worktree is only of use while the worktree exists: it goes with it (a branch's stays, as the branch does).
+	if (info.branch === null) await repoGit(paths, ["config", "--local", "--unset", DETACHED_OWNER_CONFIG(key)], { okCodes: [5] });
 }
 
 /**
@@ -425,7 +507,8 @@ async function pruneOwnedRegistrations(paths: GitLayerPaths): Promise<void> {
 	if (stale.length === 0) return;
 	for (const entry of stale) {
 		const inside = path.relative(paths.worktreesRoot, entry.path);
-		const ours = entry.branch !== null && inside !== "" && !inside.startsWith("..") && !path.isAbsolute(inside) && (await storedOwner(paths, entry.branch)) !== null;
+		const placed = inside !== "" && !inside.startsWith("..") && !path.isAbsolute(inside);
+		const ours = placed && (entry.branch !== null ? (await storedOwner(paths, entry.branch)) !== null : (await storedDetachedOwner(paths, path.basename(entry.path))) !== null);
 		if (!ours) return;
 	}
 	await repoGit(paths, ["worktree", "prune"]);

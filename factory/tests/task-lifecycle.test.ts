@@ -256,6 +256,8 @@ describe("TaskWorkflow lifecycle", () => {
 			["PrepareWorkspace", "ASSIGNED"], ["StartAgentExecution", "ASSIGNED"], ["MonitorExecution", "RUNNING"], ["CollectResults", "RUNNING"],
 			["UploadResults", "RUNNING"], ["RunAutomatedChecks", "VERIFYING"],
 			// The review of VERIFYING is a second run (the reviewer's) on the same machine, collected as a typed review outcome.
+			// It has its own worktree, detached at the commit the implementer's worktree holds: InspectWorkspace reads that commit, PrepareWorkspace makes the worktree.
+			["InspectWorkspace", "VERIFYING"], ["PrepareWorkspace", "VERIFYING"],
 			["StartAgentExecution", "VERIFYING"], ["MonitorExecution", "VERIFYING"], ["CollectResults", "VERIFYING"],
 			["PublishArtifacts", "ACCEPTED"],
 		];
@@ -269,7 +271,10 @@ describe("TaskWorkflow lifecycle", () => {
 		for (const name of ["UploadResults", "RunAutomatedChecks", "PublishArtifacts"] as const) {
 			assert.equal(h.fakes[name].executed(), 1, `${name} ran once`);
 		}
-		assert.equal(h.fakes.PrepareWorkspace.executed(), 2, "PrepareWorkspace ran for the planner and for the implementer");
+		assert.equal(h.fakes.PrepareWorkspace.executed(), 3, "PrepareWorkspace ran for the planner, for the implementer and for the reviewer's own worktree");
+		const prepared = h.fakes.PrepareWorkspace.calls() as { executionId: string }[];
+		const reviewStart = (h.fakes.StartAgentExecution.calls() as { executionId: string; role: string }[]).find((call) => call.role === "review");
+		assert.equal(prepared[2]?.executionId, reviewStart?.executionId, "the reviewer's worktree is made for the reviewer's own run, before it starts");
 		for (const name of ["StartAgentExecution", "CollectResults"] as const) {
 			assert.equal(h.fakes[name].executed(), 3, `${name} ran three times: the planner, the implementer and the reviewer`);
 		}
@@ -300,7 +305,7 @@ describe("TaskWorkflow lifecycle", () => {
 			const notices = await migratorClient`SELECT occurrences FROM notifications WHERE task_id = ${h.taskId}`;
 			assert.equal(notices.length, 1, "the notice was not repeated");
 		});
-		assert.equal(h.fakes.PrepareWorkspace.executed(), 2);
+		assert.equal(h.fakes.PrepareWorkspace.executed(), 3, "the planner, the implementer and the reviewer");
 	});
 
 	test("no agent: allow_agent ends the wait; malformed change_priority and allow_agent are refused with invalid_payload", async () => {

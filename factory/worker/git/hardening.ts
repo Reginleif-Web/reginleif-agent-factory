@@ -179,6 +179,8 @@ export interface RunGitOptions {
 	/** Exit codes besides 0 that are not errors (for example 1 of `show-ref --verify --quiet`). */
 	readonly okCodes?: readonly number[];
 	readonly timeoutMs?: number;
+	/** Added to the hardened environment of this one call (the author of a commit the worker makes). */
+	readonly env?: Readonly<Record<string, string>>;
 }
 
 /** Points of a call a test can act at. Production passes none. */
@@ -241,7 +243,7 @@ export async function runGit(args: readonly string[], opts: RunGitOptions, seams
 	return withRepository(await repositoryKey(opts.policy.repoRoot), gitAccess(args), async () => {
 		const format = await assertConfigSafe(cwd, opts.policy, safe);
 		await seams.afterCheck?.();
-		const result = await spawnGit(args, cwd, safe, { env: attributesPin(format), timeoutMs: opts.timeoutMs });
+		const result = await spawnGit(args, cwd, safe, { env: { ...opts.env, ...attributesPin(format) }, timeoutMs: opts.timeoutMs });
 		if (result.code !== 0 && !(opts.okCodes ?? []).includes(result.code)) {
 			throw new GitLayerError("GitFailed", `git ${args.slice(0, 2).join(" ")} failed (${result.code}): ${result.stderr.trim().slice(0, 500)}`, { code: result.code });
 		}
@@ -275,6 +277,8 @@ export function configKeyAllowed(key: string, value: string, policy: GitPolicy):
 	const sub = key.slice(first + 1, last);
 	const name = key.slice(last + 1);
 	if (sub.length === 0) return false;
+	// The identity of the directory the worker made for a detached (read-only) worktree, which has no branch to hang it on.
+	if (section === "factoryworktree") return name === "owner" && /^\d+:\d+:-?\d+$/.test(value);
 	if (section === "remote") {
 		const url = Object.hasOwn(policy.remotes, sub) ? policy.remotes[sub] : undefined;
 		if (url === undefined) return false;
