@@ -19,6 +19,7 @@ import { superviseFactory } from "./factory-supervisor.js";
 import { runRegistryCommand, type RegistryAction } from "./commands/registry.js";
 import { isSessionCommand, runSessionCommand } from "./commands/session.js";
 import { runExecCommand } from "./commands/exec.js";
+import { isStationSubcommand, runStationCommand, stationArgumentsValid, type StationSubcommand } from "./commands/station.js";
 import { runExecRunner } from "./exec-core.js";
 import { buildShellLaunch } from "./exec-shell.js";
 import { runUpdateStep, updateRig } from "./commands/update.js";
@@ -59,6 +60,13 @@ const USAGE: string[] = [
 	"raf session cleanup <id>",
 	"raf session run <id> [--mode <mode>] [--account <n>]",
 	"raf session mode <id> <mode>",
+	"raf session restore [--dry-run] [--force]",
+	"raf station lock-at-boot",
+	"raf station install",
+	"raf station uninstall",
+	"raf station status",
+	"raf station setup-autologon [--undo]",
+	"raf station checklist [en|ru]",
 	"raf exec start <shell> --cwd <dir>",
 	"raf exec start raf -- <raf arguments>",
 	"raf exec status <id> [--from <byte offset> [--wait <ms>]]",
@@ -91,6 +99,7 @@ export type Command =
 	| { name: "info"; session: string }
 	| { name: "session"; subcommand: string; args: string[] }
 	| { name: "exec"; subcommand: string; args: string[] }
+	| { name: "station"; subcommand: StationSubcommand; args: string[] }
 	| { name: "factory"; action: FactoryAction; args: string[] }
 	| { name: "factory-registry"; action: RegistryAction; args: string[] }
 	| { name: "exec-runner"; id: string }
@@ -120,6 +129,9 @@ export const parseCommand = (args: string[]): ParsedCommand => {
 	if (head === "exec") return rest.length >= 1 && ["start", "status", "stop", "list"].includes(rest[0])
 		? { ok: true, command: { name: "exec", subcommand: rest[0], args: rest.slice(1) } }
 		: { ok: false, error: (messages) => messages.exec.usage() };
+	if (head === "station") return isStationSubcommand(rest[0]) && stationArgumentsValid(rest[0], rest.slice(1))
+		? { ok: true, command: { name: "station", subcommand: rest[0], args: rest.slice(1) } }
+		: { ok: false, error: (messages) => messages.station.usage() };
 	if (head === "factory" && rest[0] === "registry" && rest.length >= 2 && ["find", "verdict", "propose", "import"].includes(rest[1]!)) {
 		return { ok: true, command: { name: "factory-registry", action: rest[1] as RegistryAction, args: rest.slice(2) } };
 	}
@@ -219,6 +231,7 @@ const COMMAND_NAMES = {
 	"info": true,
 	"session": true,
 	"exec": true,
+	"station": true,
 	factory: true,
 	"factory-registry": true,
 	"exec-runner": true,
@@ -310,6 +323,8 @@ const execute = async (command: Command, context: CommandContext): Promise<Comma
 			return { kind: "json", result: await runSessionCommand(runtime, command.subcommand, command.args, context.writeProgress) };
 		case "exec":
 			return { kind: "json", result: await runExecCommand(runtime, command.subcommand, command.args) };
+		case "station":
+			return { kind: "json", result: await runStationCommand(runtime, command.subcommand, command.args) };
 		case "factory":
 			// The supervisor `raf factory start` leaves running: it ends by its stop file and prints nothing.
 			if (command.action === "supervise") return { kind: "internal", exitCode: await superviseFactory(runtime) };

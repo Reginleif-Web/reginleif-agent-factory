@@ -11,6 +11,7 @@ import { autocompactSession } from "./session-autocompact.js";
 import { renameSession } from "./session-rename.js";
 import { stopSession } from "./session-stop.js";
 import { modeCommand, runCommand } from "./session-run.js";
+import { restoreCommand } from "./station.js";
 
 // A subcommand gets every argument after its name and parses them itself (ids, names, flags).
 export type SessionHandler = (runtime: RuntimePorts, args: readonly string[], progress: (event: ProgressEvent) => void) => Promise<ApiResult<JsonValue>>;
@@ -22,6 +23,6 @@ export const SESSION_COMMANDS: Record<string, SessionHandler> = { list: (runtime
 	if (args.length !== 1) return apiFail(ERROR_CODE_USAGE, messagesFor(runtime.language).session.usageCleanup());
 	const session = await lookupSessionForCommand(runtime, args[0], false);
 	return session.ok ? cleanupSession(runtime, session.value, progress) : session;
-}, compact: compactSession, rename: renameSession, autocompact: autocompactSession, run: runCommand, mode: modeCommand };
+}, compact: compactSession, rename: renameSession, autocompact: autocompactSession, run: runCommand, mode: modeCommand, restore: restoreCommand };
 export const isSessionCommand = (name: string): boolean => Object.hasOwn(SESSION_COMMANDS, name);
 export const runSessionCommand = (runtime: RuntimePorts, name: string, args: readonly string[], progress: (event: ProgressEvent) => void): Promise<ApiResult<JsonValue>> => SESSION_COMMANDS[name](runtime, args, progress);

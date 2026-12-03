@@ -61,6 +61,13 @@ export const FACTORY_JOIN = "factory-join";
 export const FACTORY_MACHINE = "factory-machine";
 // `owner token` was refused or failed (not the server, no owner, the database not reachable).
 export const FACTORY_OWNER = "factory-owner";
+// The unattended station (`raf station ...`, `raf session restore`): not on Windows, a settings file that is refused, the logon tasks,
+// the lock, and the one-time sign-in setup.
+export const STATION_UNSUPPORTED = "station-unsupported";
+export const STATION_CONFIG = "station-config";
+export const STATION_TASKS = "station-tasks";
+export const STATION_LOCK = "station-lock";
+export const STATION_SETUP = "station-setup";
 // `rig factory stop --kill-agents` is about to kill these agent processes; data: {agents: [{pid}]}.
 export const PROGRESS_CODE_FACTORY_KILLING = "factory-killing";
 export const PROGRESS_CODE_SESSION_WAITING = "session-waiting";

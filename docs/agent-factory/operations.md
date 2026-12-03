@@ -105,6 +105,22 @@ stopped process stays stopped).
 - **Nobody is told.** Rig has no channel to the owner's notices, so a give-up or a wait that ran out shows only in
   `raf factory status`. Look at it after a restart of the machine.
 
+## After a reboot with nobody at the PC
+
+The factory's task above starts the factory at logon. For a reboot with nobody there (a Windows update, a power cut, a remote
+reboot) the PC also has to sign in by itself, lock, and bring the Claude sessions back; that is the station
+([station-autostart-design.md](../superpowers/specs/station-autostart-design.md)). The owner sets it up once at the PC with
+`raf station setup-autologon` (one UAC prompt, the password typed into Autologon's own window; `--undo` takes it back), and
+`raf station status` shows autologon, the tasks, the last lock decision and the last restore. `raf station checklist ru` prints the
+owner's steps in Russian. After a reboot:
+
+- **The screen is locked** within seconds of the sign-in (`lastLock`); unlock it with the PIN. A manual sign-in later in the same
+  boot is not locked again.
+- **The factory** comes back by its own task and supervisor (above); look at `raf factory status` once.
+- **The sessions** that the reboot cut short are reopened by `raf session restore` (a task at logon, once per boot), newest first, up
+  to `restoreMax` (6), each with one Telegram notice. `raf session restore --dry-run` shows what it would reopen and why the others
+  are left; a session ended with `raf session stop` is not reopened. `~/.raf/station/config.json` holds the settings.
+
 ## What the Control Worker needs
 
 The Control Worker starts only when every setting it needs is in the `settings` table, and it names all that are missing at

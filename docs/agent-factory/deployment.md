@@ -279,6 +279,12 @@ that is not valid starts nothing, not even the worker. The passwords stay in the
 - Autostart is still the one Scheduled Task (Linux: the one systemd user unit) that runs `raf factory start` at logon. `start` now
   also leaves the supervisor running, which is what brings a process back that did not start (the Docker stack was not up yet at
   logon) or ended later.
+- **A reboot with nobody at the PC** (the owner's decision of 3 Dec) is the station's job, not the factory's:
+  [station-autostart-design.md](../superpowers/specs/station-autostart-design.md). Windows signs in by itself (Sysinternals Autologon,
+  set up once by `raf station setup-autologon`), `raf station lock-at-boot` locks the screen at once, and `raf session restore` reopens
+  the Claude sessions the reboot cut short. The factory's Scheduled Task stays the one above; `raf station install` and `raf station
+  status` only report it and register no second factory task. A server that is also the owner's station therefore runs
+  `raf factory install` once (the factory's task) and `raf station setup-autologon` once (the station's two tasks, the sign-in).
 
 ### Setting up the server and joining machines
 

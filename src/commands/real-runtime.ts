@@ -4,12 +4,13 @@ import type { RuntimePorts, ProcessOptions, ProcessOutput, ProcessPorts, Streami
 import type { HostPlatform } from "../node-file-operations.js";
 import type { Result } from "../result.js";
 import type { RigState } from "../state.js";
+import type { StationHost } from "../station-config.js";
 import type { RepositoryName, UpdatePorts } from "../update/update.js";
 
 import { createHash, randomUUID } from "node:crypto";
 import { spawnHidden as spawn } from "../hidden-process.js";
 import { constants, promises as fs } from "node:fs";
-import { homedir, platform as hostPlatform, tmpdir } from "node:os";
+import { homedir, platform as hostPlatform, tmpdir, uptime } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -61,6 +62,9 @@ type ReleaseAsset = { name: string; url: string };
 type RealRuntimeOptions = { hostName?: NodeJS.Platform };
 
 const realHome = (): string => toSlashPath(process.env.USERPROFILE ?? process.env.HOME ?? homedir());
+
+// How long the machine has been up, for the station's boot decisions (src/station-config.ts). Host OS reads live in this adapter.
+export const realStationHost: StationHost = { uptimeMs: () => uptime() * 1000 };
 
 // Reads only the language (state.json), without building the runtime: for `rig help` and usage errors.
 export const readRealLanguage = async (): Promise<Language> => {
