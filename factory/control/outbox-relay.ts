@@ -7,6 +7,7 @@ import type { notificationRepo } from "../db/repo/client.ts";
 import type { OutboxRepository, DecisionRepository } from "../db/repo/decisions.ts";
 import type { SettingsReader } from "../db/repo/settings.ts";
 import type { TaskRepository } from "../db/repo/tasks.ts";
+import type { WorkerRepository } from "../db/repo/workers.ts";
 import { readNotifyOrder, type NotifyEvent } from "./notify-effect.ts";
 import type { WorkflowClient } from "./workflow-client.ts";
 
@@ -54,6 +55,27 @@ export const loadRelaySettings = async (settings: SettingsReader): Promise<Relay
 	};
 };
 
+/**
+ * How an outbox kind is completed (temporal.md "Sent and done"):
+ *  - `local`: the effect happens in this process or in PostgreSQL when the handler returns (a Signal sent, a notice written), so the
+ *    row ends `done` at once;
+ *  - `remote`: the result is on another machine or in a workflow. The handler returning only means "sent": the row ends `sent` and
+ *    stays in the relay's working set until the sweep sees the recorded terminal answer in PostgreSQL (`effectVisible` below).
+ * Every kind of the `outbox_kind` check declares one; tests/outbox-completion.test.ts compares the keys with the check itself, so a
+ * new kind cannot be added without choosing.
+ */
+export type EffectCompletion = "local" | "remote";
+export const OUTBOX_COMPLETION = {
+	start_workflow: "remote",
+	deliver_decision: "remote",
+	wake: "local",
+	notify: "local",
+	stop_run: "remote",
+	cleanup: "remote",
+} as const satisfies Record<string, EffectCompletion>;
+export type OutboxKind = keyof typeof OUTBOX_COMPLETION;
+const completionOf = (kind: string | null | undefined): EffectCompletion | undefined => (Object.hasOwn(OUTBOX_COMPLETION, kind ?? "") ? OUTBOX_COMPLETION[kind as OutboxKind] : undefined);
+
 /** `stop_run` and `cleanup` are carried out by activities (StopExecution, CleanupWorkspace) that the effects send through Temporal; the relay only calls the effects. */
 export interface RelayEffects {
 	/** `row` is the outbox row of the order: its id names the order for the worker's confirmation, its age decides the bypass (stop-run-effect.ts). */
@@ -64,7 +86,10 @@ export interface RelayEffects {
 
 export interface RelayRepo {
 	readonly outbox: OutboxRepository;
-	readonly tasks: Pick<TaskRepository, "get">;
+	/** `worktreesUnanswered`: the answer of a `cleanup` order is the state it leaves its worktrees in. */
+	readonly tasks: Pick<TaskRepository, "get" | "worktreesUnanswered">;
+	/** `confirmedStop`: the audit row that is the one answer of a `stop_run` order. */
+	readonly workers: Pick<WorkerRepository, "confirmedStop">;
 	readonly decisions: Pick<DecisionRepository, "get" | "updateDelivery">;
 	/** The owner is told once per stuck row (`notifications_open_dedup`). */
 	readonly notifications: Pick<ReturnType<typeof notificationRepo>, "create">;
@@ -210,7 +235,8 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		const handler = effects?.[name];
 		if (!handler) throw new Error(`no ${name} handler configured`);
 		await handler({ ...((row.payload as Record<string, unknown> | null) ?? {}), taskId: row.taskId }, { id: row.id!, createdAt: row.createdAt ?? null });
-		return { end: "done" }; // the activity returned: nothing is left to confirm
+		// The handler returning is not the machine's answer: a `remote` kind ends `sent`, and the sweep closes it on the recorded answer.
+		return { end: completionOf(row.kind) === "remote" ? "sent" : "done" };
 	};
 
 	// An emergency action the factory took (critical reaction, stop-all) reaches the owner as a notice; the notifier reads `notifications`
@@ -278,7 +304,14 @@ export const createOutboxRelay = (options: RelayOptions) => {
 			const decision = row.decisionId ? await repo.decisions.get(row.decisionId) : undefined;
 			return !decision || decision.deliveryState === "applied" || decision.deliveryState === "refused";
 		}
-		return true; // no other kind ends `sent`; a stray one has nothing to wait for
+		if (row.kind === "stop_run") return repo.workers.confirmedStop(row.id!);
+		if (row.kind === "cleanup") {
+			const payload = (row.payload as Record<string, unknown> | null) ?? {};
+			const taskId = payload.task_id ?? payload.taskId ?? row.taskId;
+			return typeof taskId === "string" && (await repo.tasks.worktreesUnanswered(taskId)) === 0;
+		}
+		// A `local` kind never ends `sent` (a stray one has nothing to wait for); an undeclared kind is never closed unseen.
+		return completionOf(row.kind) === "local";
 	};
 
 	/**

@@ -96,6 +96,11 @@ export const taskRepo = (db: PostgresJsDatabase<any>) => ({
 			.orderBy(asc(tasks.id)).limit(limit),
 	// The order and its dry run both read this one function, so the dry run lists what the order will ask the worker to remove.
 	cleanupWorktrees: (taskId: string) => worktreesToClean(db, taskId),
+	// How many of those worktrees no machine has answered for yet: still `prepared`, `in_use` or `done`. A `cleanup` order is answered when
+	// this is zero (every worktree is `cleaned` or `kept`, the two answers of CleanupWorkspace), which the relay's sent sweep reads.
+	worktreesUnanswered: async (taskId: string): Promise<number> =>
+		(await db.select({ id: workspaces.id }).from(workspaces).innerJoin(workers, eq(workers.id, workspaces.workerId))
+			.where(and(eq(workspaces.taskId, taskId), isNotNull(workspaces.worktreePath), isNotNull(workers.machineId), sql`${workspaces.state} NOT IN ('cleaned', 'kept')`))).length,
 	// The dry run of a cleanup: those worktrees as plan items (only worktrees: logs, artifacts and execution folders go by retention).
 	cleanupItems: async (taskId: string): Promise<{ kind: "worktree"; ref: string; size: number | null }[]> =>
 		(await worktreesToClean(db, taskId)).map((tree) => ({ kind: "worktree" as const, ref: tree.id, size: null })),

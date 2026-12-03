@@ -59,7 +59,8 @@ describe("the activities in order, with the keys of the contract", () => {
 
 		for (const [name, input] of Object.entries(inputs) as [MachineActivityName, unknown][]) {
 			const contract = contractOf(name);
-			const key = contract.key(contract.input.parse(input));
+			// PublishArtifacts' answer is for one head commit: the worker adds the head to the contract's key (workspace.ts, `stamp`).
+			const key = `${contract.key(contract.input.parse(input))}${name === "PublishArtifacts" ? "#base-1" : ""}`;
 			assert.ok(key !== undefined && contract.remember !== null, `${name} has a key`);
 			assert.notEqual(await machine.deps.results.get(name, key), undefined, `${name} is stored under ${key}`);
 		}
@@ -71,16 +72,18 @@ describe("the activities in order, with the keys of the contract", () => {
 		const world = await makeWorld(t);
 		const id = "exec-repeat";
 		const { acts, worktreePath } = await run(world, id);
-		const before = world.git.events.length;
+		// The head lookup of a publish (`git:baseline`) is a read that every call of PublishArtifacts makes; what must not repeat is the work.
+		const work = () => world.git.events.filter((event) => !event.startsWith("git:baseline")).length;
+		const before = work();
 		await acts.PrepareWorkspace({ contractVersion: V, executionId: id, repo: REPO_URL, baseRef: "main" });
 		await acts.PublishArtifacts({ contractVersion: V, branch: `task/${id}`, target: "main" });
-		const afterFirst = world.git.events.length;
+		const afterFirst = work();
 		await acts.PublishArtifacts({ contractVersion: V, branch: `task/${id}`, target: "main" });
 		await acts.CleanupWorkspace({ contractVersion: V, worktreePath });
 		const cleanups = world.git.events.filter((event) => event.startsWith("git:cleanup")).length;
 		await acts.CleanupWorkspace({ contractVersion: V, worktreePath });
 		assert.equal(world.git.events.filter((event) => event.startsWith("git:prepare")).length, 1, "PrepareWorkspace ran once");
-		assert.equal(world.git.events.length, afterFirst + cleanups, "the second publish and the second cleanup touched nothing");
+		assert.equal(work(), afterFirst + cleanups, "the second publish and the second cleanup touched nothing");
 		assert.ok(afterFirst > before);
 		assert.equal(world.git.events.filter((event) => event.startsWith("git:publish")).length, 1);
 		assert.equal(world.git.events.filter((event) => event.startsWith("git:cleanup")).length, 1);

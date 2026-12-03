@@ -68,9 +68,17 @@ export function workspaceActivities(deps: MachineDeps): {
 				body: `Opened by the Agent Factory worker of this machine.\n\nTask: ${entry.taskId}\nRun: ${entry.runId}\nBranch: ${input.branch} into ${input.target}\n`,
 			});
 			return request ?? { url: deps.branchUrl(entry.repoUrl, input.branch), created: published.created };
+		}, {
+			// The stored answer is for the head it was made at: a re-publish after new commits has another key, so it pushes them.
+			stamp: async (input) => {
+				const entry = (await deps.ledger.byBranch(input.branch))[0];
+				return entry === undefined ? "no-worktree" : (await deps.git.baseline(entry.worktreePath)).head;
+			},
 		}),
 
-		// Key: the worktree path. Refuses (kept) when the worktree holds work that is not published; never removes the branch.
+		// Key: the worktree path. Refuses (kept) when the worktree holds work that is not published; never removes the branch. Only a worktree
+		// that is gone is remembered (contract: `remember`): a `kept` answer is true for now, and the owner publishes later, so the next order
+		// must ask the worktree again.
 		CleanupWorkspace: defineActivity("CleanupWorkspace", deps, async (input) => {
 			const result = await deps.git.cleanup(input.worktreePath);
 			return result.status === "kept" ? { status: "kept", reason: "unpublishedChanges" } : { status: "removed" };

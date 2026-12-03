@@ -78,12 +78,14 @@ export const workerRepo = (db: PostgresJsDatabase<any>) => ({
 	heartbeat: async (id: string, capabilities?: unknown, now = new Date()): Promise<Worker | null> =>
 		(await db.update(workers).set({ ...(capabilities === undefined ? {} : { capabilities }), lastSeenAt: now, updatedAt: now, rowVersion: sql`${workers.rowVersion} + 1` }).where(eq(workers.id, id)).returning())[0] ?? null,
 	// The `stop_run` orders still open for the runs of this worker (database.md "Where a right can live"): an outbox row that is not
-	// finished and has no confirming audit row `worker.stop_run` of its own. A run with no execution id has nothing to stop.
+	// finished and has no confirming audit row `worker.stop_run` of its own. A run with no execution id has nothing to stop. A `failed`
+	// order (the relay gave up after relay.maxAttempts and told the owner) is still open: only the confirmation closes a stop, so a
+	// machine that was offline longer than the retry limit still gets the order when it comes back.
 	stopOrders: async (workerId: string): Promise<{ orderId: string; runId: string; executionId: string }[]> => {
 		const rows = await db.execute<{ order_id: string; run_id: string; execution_id: string }>(sql`
 			SELECT o.id AS order_id, r.id AS run_id, r.execution_id AS execution_id
 			FROM outbox_events o JOIN task_runs r ON r.id = (o.payload->>'run_id')::uuid
-			WHERE o.kind = 'stop_run' AND o.state IN ('pending', 'sent') AND r.worker_id = ${workerId} AND r.execution_id IS NOT NULL
+			WHERE o.kind = 'stop_run' AND o.state IN ('pending', 'sent', 'failed') AND r.worker_id = ${workerId} AND r.execution_id IS NOT NULL
 			  AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.action = 'worker.stop_run' AND a.target_id = o.id)
 			ORDER BY o.seq`);
 		return rows.map((row) => ({ orderId: row.order_id, runId: row.run_id, executionId: row.execution_id }));
@@ -101,7 +103,7 @@ export const workerRepo = (db: PostgresJsDatabase<any>) => ({
 	// The one confirmation of a stop order, shared by both ways it reaches the machine (the worker's heartbeat result and the
 	// StopExecution activity of the relay): the audit row `worker.stop_run` of the order. An advisory transaction lock per order makes the
 	// look and the write one step, so two confirmations at the same moment still leave one row. True when this call wrote it.
-	confirmStop: async (order: { orderId: string; runId: string; executionId: string }, by: { path: "heartbeat" | "temporal"; workerId: string | null; actor: Pick<AuditInput, "id" | "actorId" | "requestId" | "principal"> }): Promise<boolean> => db.transaction(async (tx) => {
+	confirmStop: async (order: { orderId: string; runId: string; executionId: string }, by: { path: "heartbeat" | "temporal" | "bypass"; workerId: string | null; actor: Pick<AuditInput, "id" | "actorId" | "requestId" | "principal"> }): Promise<boolean> => db.transaction(async (tx) => {
 		await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${["stop_run", order.orderId].join(":")}, 0))`);
 		if ((await tx.execute(sql`SELECT 1 FROM audit_log WHERE action = 'worker.stop_run' AND target_id = ${order.orderId} LIMIT 1`)).length > 0) return false;
 		await auditRepo(tx).append({
@@ -116,6 +118,13 @@ export const workerRepo = (db: PostgresJsDatabase<any>) => ({
 		if (!UUID.test(executionId)) return undefined;
 		const rows = await db.execute<{ id: string }>(sql`SELECT w.id FROM task_runs r JOIN workers w ON w.id = r.worker_id WHERE r.execution_id = ${executionId} AND w.machine_id IS NOT NULL`);
 		return rows[0]?.id ?? undefined;
+	},
+	// The text id of the machine that holds an execution (`workers.machine_id` of the run's worker): what the control component compares with
+	// its own machine before it acts on the run's folder itself (control/stop-run-effect.ts, the bypass). Undefined when there is none.
+	machineOfExecution: async (executionId: string): Promise<string | undefined> => {
+		if (!UUID.test(executionId)) return undefined;
+		const rows = await db.execute<{ machine_id: string }>(sql`SELECT w.machine_id FROM task_runs r JOIN workers w ON w.id = r.worker_id WHERE r.execution_id = ${executionId} AND w.machine_id IS NOT NULL`);
+		return rows[0]?.machine_id ?? undefined;
 	},
 	update: async (id: string, expectedVersion: bigint, patch: WorkerPatch): Promise<Worker | null> => versionedUpdate({
 		subject: ["worker", id].join(" "), expectedVersion,

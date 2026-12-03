@@ -162,8 +162,10 @@ Four ways end work, from the least to the most drastic:
   owner gets the notice `stop_all`. The PC button of the same operation is in the design (modules.md) and is not built.
 - **A machine that does not answer.** A `stop_run` order goes to the machine at once through Temporal and again in the
   worker's heartbeat answer; when the worker has not confirmed within `stop.orderSeconds`, the Control Worker writes the
-  runner's stop request file itself and the runner ends the run. A machine that is unreachable keeps its runs alive until
-  their time limit, with no new right and no outward action (recovery.md, "A stop order is not confirmed").
+  runner's stop request file itself and the runner ends the run, for a run on its own machine only. A run on another
+  machine is never bypassed: its order stays open and that machine carries it out at its next heartbeat. A machine that is
+  unreachable keeps its runs alive until then or until their time limit, with no new right and no outward action
+  (recovery.md, "A stop order is not confirmed").
 - **The host.** `raf factory stop --kill-agents` on that machine.
 
 Other notices the owner sees: `worker_offline` (a silent machine), `infrastructure_unavailable` (also a broken chief engineer

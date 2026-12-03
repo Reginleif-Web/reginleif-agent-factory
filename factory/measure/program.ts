@@ -12,7 +12,7 @@ import postgres from "postgres";
 import { createRepo } from "../db/repo/index.ts";
 import { createControlActivities } from "../control/activities/index.ts";
 import { createMachineOrders } from "../control/machine-orders.ts";
-import { createStopRunEffect, temporalStop } from "../control/stop-run-effect.ts";
+import { createStopRunEffect, stopConfirmation, temporalStop } from "../control/stop-run-effect.ts";
 import { CONTRACT_VERSION } from "../contracts/contract-version.ts";
 import { parseWorkerSettings } from "../worker/settings.ts";
 import { startControlChild, writeStackSettings, type ControlChild } from "./control-child.ts";
@@ -286,6 +286,7 @@ const stopPhase = async (context: Context): Promise<void> => {
 				settings: repo.settings,
 				confirmed: (orderId) => repo.workers.confirmedStop(orderId),
 				bypass: async () => { throw new Error("the stop order reached its bypass: the worker did not answer within stop.orderSeconds"); },
+				confirm: stopConfirmation(repo),
 				...(path === "activity" ? temporalStop(repo, orders) : {}),
 			});
 			const ids = await context.world.seedExecutions(wanted - have + 2);

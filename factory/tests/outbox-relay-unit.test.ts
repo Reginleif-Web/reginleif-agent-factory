@@ -155,8 +155,9 @@ describe("outbox relay routing", () => {
 		store.addRow("c1", "cleanup", { taskId: "t2", payload: { path: "p" } });
 		await relay.pressOnce();
 		assert.deepEqual(calls, ['stop {"runId":"x","taskId":"t1"}', 'cleanup {"path":"p","taskId":"t2"}']);
-		// The activity returned: nothing is left to confirm, so the rows are final at once.
-		assert.equal(store.rows.get("s1")!.state, "done");
+		// The handlers returning is not the machine's answer: the stop stays `sent` with no confirmation row, the cleanup closes in the
+		// sweep of the same round because no worktree of its task is left unanswered.
+		assert.equal(store.rows.get("s1")!.state, "sent");
 		assert.equal(store.rows.get("c1")!.state, "done");
 	});
 

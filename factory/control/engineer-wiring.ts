@@ -72,6 +72,16 @@ const readMachine = async (root: string, readText: (path: string) => Promise<str
 };
 
 /**
+ * The `machineId` of this machine's worker.json: who the Control Worker is, for the actions that are only safe on its own machine (the
+ * stop bypass, stop-run-effect.ts). Undefined when the file cannot be read: nothing then counts as "this machine". The start check
+ * (`loadEngineerWiring`) has already refused a file that is missing or invalid.
+ */
+export const readOwnMachineId = async (factoryRoot: string, readText: (path: string) => Promise<string> = (path) => readFile(path, "utf8")): Promise<string | undefined> => {
+	const machine = await readMachine(factoryRoot, readText);
+	return "settings" in machine ? machine.settings.machineId : undefined;
+};
+
+/**
  * The engineer's wiring: the Claude adapter built from this machine's settings, the model and the time limit from the database.
  * Throws ControlSettingsError naming every problem at once (a key unset, no worker.json, no `claude` block, a model the machine does not
  * allow); the Control Worker then does not start, so an engineer that could never run is never discovered one blocked task later.
