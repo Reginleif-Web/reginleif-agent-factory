@@ -86,7 +86,8 @@ describe("a cleanup order reaches CleanupWorkspace", () => {
 
 		await controlWorker.runUntil(machineWorker.runUntil((async () => {
 			const first = await relay.pressOnce();
-			assert.deepEqual(first.rows.map((row) => row.outcome), ["done"]);
+			assert.deepEqual(first.rows.map((row) => row.outcome), ["sent"], "the handler returning is not the answer: the row ends sent");
+			assert.equal(first.confirmed, 1, "and the sweep closes it at once, because the worktree's answer is on record");
 			assert.equal(await orderState(), "done");
 			assert.equal(await stateOf(), "cleaned");
 			assert.deepEqual(cleanupCalls, [prepared.worktreePath], "CleanupWorkspace ran once, with the worktree of the task");
@@ -96,7 +97,8 @@ describe("a cleanup order reaches CleanupWorkspace", () => {
 			await admin`UPDATE outbox_events SET state = 'pending', attempts = 0, done_at = NULL WHERE id = ${orderId}`;
 			await admin`UPDATE workspaces SET state = 'done', cleaned_at = NULL WHERE id = ${workspaceId}`;
 			const again = await relay.pressOnce();
-			assert.deepEqual(again.rows.map((row) => row.outcome), ["done"]);
+			assert.deepEqual(again.rows.map((row) => row.outcome), ["sent"]);
+			assert.equal(await orderState(), "done");
 			assert.deepEqual(cleanupCalls, [prepared.worktreePath], "the repeated order ran the activity no second time");
 			assert.equal(cleanupEvents(), 1);
 			assert.equal(await stateOf(), "cleaned");
@@ -118,7 +120,8 @@ describe("a cleanup order reaches CleanupWorkspace", () => {
 			repo: control as unknown as RelayRepo, workflows: fakeTemporal().client, owner: "relay-cleanup-empty", timers: noTimers,
 			effects: { stopRun: async () => undefined, cleanup: createCleanupEffect({ tasks: control.tasks, orders: { cleanupWorkspace: async () => { sent += 1; return { status: "removed" as const }; } } }) },
 		});
-		assert.deepEqual((await relay.pressOnce()).rows.map((row) => row.outcome), ["done"]);
+		assert.deepEqual((await relay.pressOnce()).rows.map((row) => row.outcome), ["sent"]);
+		assert.equal((await admin`SELECT state FROM outbox_events WHERE id = ${orderId}`)[0]!.state, "done", "nothing is left unanswered, so the sweep closes it");
 		assert.equal(sent, 0);
 	});
 
@@ -161,7 +164,8 @@ describe("a cleanup order reaches CleanupWorkspace", () => {
 				cleanup: createCleanupEffect({ tasks: control.tasks, orders: { cleanupWorkspace: async (_machine, _order, key, path) => { asked.push(key); return { status: path === "/trees/unpublished" ? "kept" as const : "removed" as const }; } } }),
 			},
 		});
-		assert.deepEqual((await relay.pressOnce()).rows.map((row) => row.outcome), ["done"]);
+		assert.deepEqual((await relay.pressOnce()).rows.map((row) => row.outcome), ["sent"]);
+		assert.equal((await admin`SELECT state FROM outbox_events WHERE id = ${orderId}`)[0]!.state, "done", "a kept worktree is the machine's answer: the order closes");
 		assert.deepEqual(planned, [rows[0]!.id, rows[1]!.id], "the plan names the worktrees with a path that are not cleaned");
 		assert.deepEqual(asked, planned, "the order asked the worker about exactly the planned worktrees, in the same order");
 		const stateOf = async (id: string): Promise<string> => (await admin`SELECT state FROM workspaces WHERE id = ${id}`)[0]!.state as string;

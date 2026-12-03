@@ -385,9 +385,11 @@ every case.
   order stays open: the audit row `worker.stop_run` that closes it does not appear. Or `raf factory stop` fails with
   "still running after the stop".
 - **Cause.** The worker did not confirm: its machine is silent, or its process is stuck. After `stop.orderSeconds` the
-  Control Worker ends the run itself through the runner's stop request file, but only on a machine it can reach; an
-  unreachable machine keeps the run alive until its time limit, with no new right and no outward action (the suspension
-  already closed those).
+  Control Worker ends the run itself through the runner's stop request file, but only for a run on its own machine (the
+  folder is on its disk). A run on another machine is never touched from here: its order stays open (`sent`, and still
+  handed out after the retry limit) and that machine's next heartbeat carries it out, so a machine that was offline gets
+  the order when it is back; until then the run stays alive until its time limit, with no new right and no outward action
+  (the suspension already closed those).
 - **What to do.** On the machine that holds the run, kill its agents with the host stop; a worker that starts executes its
   pending stop orders before anything else:
 

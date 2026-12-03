@@ -19,6 +19,9 @@ export const fakeStore = (settings: Record<string, unknown> = {}) => {
 	const tasks = new Map<string, FakeTask>();
 	const decisions = new Map<string, FakeDecision>();
 	const extended: string[] = [];
+	/** Orders whose confirmation row is on record, and the worktrees per task that no machine has answered for yet. */
+	const confirmedStops = new Set<string>();
+	const unanswered = new Map<string, number>();
 	const hooks = { beforeMarkSent: undefined as undefined | (() => void) };
 
 	const finish = (id: string, owner: string, patch: Partial<FakeRow>): boolean => {
@@ -65,7 +68,9 @@ export const fakeStore = (settings: Record<string, unknown> = {}) => {
 	const repo = {
 		outbox,
 		notifications: notificationRepo,
-		tasks: { get: async (id: string) => tasks.get(id) },
+		tasks: { get: async (id: string) => tasks.get(id), worktreesUnanswered: async (id: string) => unanswered.get(id) ?? 0 },
+		// The one answer of a `stop_run` order: the audit row `worker.stop_run` (confirmStop).
+		workers: { confirmedStop: async (orderId: string) => confirmedStops.has(orderId) },
 		decisions: {
 			// A read is a snapshot (a later change of the row does not reach it), and the write honors `from` like the SQL does.
 			get: async (id: string) => { const row = decisions.get(id); return row ? { ...row } : undefined; },
@@ -80,7 +85,7 @@ export const fakeStore = (settings: Record<string, unknown> = {}) => {
 	} as unknown as RelayRepo;
 
 	return {
-		repo, rows, tasks, decisions, extended, hooks, notifications,
+		repo, rows, tasks, decisions, extended, hooks, notifications, confirmedStops, unanswered,
 		addTask: (id: string, status = "RUNNING", workflowRunId: string | null = null) => { tasks.set(id, { id, status, workflowRunId }); },
 		addDecision: (id: string, taskId: string, kind = "approve", deliveryState = "recorded") => { decisions.set(id, { id, taskId, kind, deliveryState, refusalReason: null, deliveredAt: null, resolvedAt: null }); },
 		addRow: (id: string, kind: string, fields: Partial<FakeRow> = {}) => {

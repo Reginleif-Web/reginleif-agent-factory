@@ -56,8 +56,17 @@ export interface WrapDeps {
 	readonly results: ResultStore;
 }
 
+export interface DefineOptions<K extends MachineActivityName> {
+	/**
+	 * A fact of the machine that the stored answer is valid for, appended to the contract's key (`<key>#<stamp>`): the answer is found
+	 * again only while the fact is the same. PublishArtifacts uses the head commit of the branch, so an answer stored for one head is never
+	 * returned for a later one (a re-publish after new commits pushes them). Read before the store is looked at.
+	 */
+	readonly stamp?: (input: ActivityInput<K>) => Promise<string>;
+}
+
 /** One activity under its contract. `impl` gets the parsed input and returns the contract's output. */
-export function defineActivity<K extends MachineActivityName>(name: K, deps: WrapDeps, impl: (input: ActivityInput<K>) => Promise<ActivityOutput<K>>): ActivityFn<K> {
+export function defineActivity<K extends MachineActivityName>(name: K, deps: WrapDeps, impl: (input: ActivityInput<K>) => Promise<ActivityOutput<K>>, options: DefineOptions<K> = {}): ActivityFn<K> {
 	const contract = contractOf(name);
 	const running = new Map<string, Promise<unknown>>();
 
@@ -76,8 +85,9 @@ export function defineActivity<K extends MachineActivityName>(name: K, deps: Wra
 		const parsedInput = contract.input.safeParse(input);
 		if (!parsedInput.success) throw new ActivityError("BadInput", `${name}: ${parsedInput.error.issues.slice(0, 3).map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`);
 		const parsed = parsedInput.data as ActivityInput<K>;
-		const key = contract.key(parsed);
 		try {
+			const base = contract.key(parsed);
+			const key = base !== undefined && options.stamp !== undefined && contract.remember !== null ? `${base}#${await options.stamp(parsed)}` : base;
 			if (key === undefined || contract.remember === null) return await run(parsed, key);
 			// Concurrent calls of one key (a retry racing the first) share one run.
 			const flight = running.get(key) ?? run(parsed, key);

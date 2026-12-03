@@ -25,12 +25,12 @@ import { createLogger } from "../lib/log.ts";
 import type { AskChiefEngineerWiring } from "./activities/engineer-run.ts";
 import { createControlActivities } from "./activities/index.ts";
 import { createBlockAnswerLoop } from "./block-answer-loop.ts";
-import { loadEngineerWiring } from "./engineer-wiring.ts";
+import { loadEngineerWiring, readOwnMachineId } from "./engineer-wiring.ts";
 import { connectControl, controlPassword } from "./index.ts";
 import { createOutboxRelay, loadRelaySettings, type RelayEffects, type RelayRepo, type RelayTimers } from "./outbox-relay.ts";
 import { createCleanupEffect } from "./cleanup-effect.ts";
 import { createMachineOrders, type MachineOrders } from "./machine-orders.ts";
-import { createStopRunEffect, folderBypass, loadStopOrderSeconds, temporalStop } from "./stop-run-effect.ts";
+import { createStopRunEffect, folderBypass, loadStopOrderSeconds, stopConfirmation, temporalStop } from "./stop-run-effect.ts";
 import { createWorkflowClient } from "./workflow-client.ts";
 import { ControlSettingsError, createControlWorker, readControlSettings } from "./worker.ts";
 
@@ -97,6 +97,8 @@ export interface StartControlOptions {
 	readonly engineer?: AskChiefEngineerWiring;
 	/** The executions folder of this machine (`<factory root>/executions`, worker/settings.ts): where a `stop_run` order that the worker did not answer is bypassed. */
 	readonly executionsRoot?: string;
+	/** `machineId` of this machine's worker.json: the bypass writes the stop request only for runs whose worker is this machine. Unknown: no run is bypassed. */
+	readonly machineId?: string;
 	/** How the Control Worker sends an order to a machine (stop, cleanup, retention); tests pass their own. Default: Temporal through `client`. */
 	readonly orders?: MachineOrders;
 	/** Replaces the production effects of the outbox orders (controlEffects); tests pass their own. */
@@ -113,19 +115,23 @@ export interface StartControlOptions {
 }
 
 /**
- * The effects of the outbox orders the relay carries out itself. `stop_run`: closed by the worker's confirmation, else bypassed on this
- * machine through the runner's stop-request file after `stop.orderSeconds` (stop-run-effect.ts); it is also sent at once to the machine's
- * queue as StopExecution when `orders` is given. `cleanup`: CleanupWorkspace on the machine of each worktree of the task (cleanup-effect.ts);
- * without `orders` such a row fails with a message, is tried again, and after `relay.maxAttempts` the owner is told once (temporal.md
- * "Retry limit"); it is never reported as done.
+ * The effects of the outbox orders the relay carries out itself. `stop_run`: answered by the worker's confirmation, else, for a run of this
+ * very machine (`machineId`, the host's worker.json), bypassed through the runner's stop-request file after `stop.orderSeconds`
+ * (stop-run-effect.ts); a run of another machine is never bypassed and its order stays open for that machine's heartbeat. It is also sent
+ * at once to the machine's queue as StopExecution when `orders` is given. `cleanup`: CleanupWorkspace on the machine of each worktree of
+ * the task (cleanup-effect.ts); without `orders` such a row fails with a message, is tried again, and after `relay.maxAttempts` the owner
+ * is told once (temporal.md "Retry limit"); it is never reported as done. Both kinds end `sent` here and the relay closes them on the
+ * recorded answer (outbox-relay.ts, OUTBOX_COMPLETION).
  */
-export const controlEffects = (repo: Pick<Repo, "settings" | "workers" | "tasks">, executionsRoot: string | undefined, orders?: MachineOrders, log?: (message: string, error: unknown) => void): RelayEffects => ({
+export const controlEffects = (repo: Pick<Repo, "settings" | "workers" | "tasks">, host: { readonly executionsRoot?: string | undefined; readonly machineId?: string | undefined }, orders?: MachineOrders, log?: (message: string, error: unknown) => void): RelayEffects => ({
 	stopRun: createStopRunEffect({
 		settings: repo.settings,
 		confirmed: (orderId) => repo.workers.confirmedStop(orderId),
-		bypass: executionsRoot === undefined
-			? async () => { throw new Error("no executions folder is known (startControl was given no executionsRoot): the stop order cannot be carried out without the worker"); }
-			: folderBypass(executionsRoot),
+		// With no executions folder known, no run is reachable from here: the bypass declines, and the order stays open for the heartbeat.
+		bypass: host.executionsRoot === undefined
+			? async () => false
+			: folderBypass(host.executionsRoot, { machineId: host.machineId, machineOf: (executionId) => repo.workers.machineOfExecution(executionId) }),
+		confirm: stopConfirmation(repo),
 		...(orders === undefined ? {} : temporalStop(repo, orders)),
 		...(log === undefined ? {} : { onDispatchError: (error: unknown, order: { orderId: string }) => log(`stop order ${order.orderId}: Temporal did not carry it out, the heartbeat still will`, error) }),
 	}),
@@ -173,7 +179,7 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 	const relay = createOutboxRelay({
 		repo: options.repo as unknown as RelayRepo,
 		workflows: createWorkflowClient(options.client),
-		effects: options.effects ?? controlEffects(options.repo, options.executionsRoot, orders, log),
+		effects: options.effects ?? controlEffects(options.repo, { executionsRoot: options.executionsRoot, machineId: options.machineId }, orders, log),
 		owner: options.owner,
 		...(options.timers !== undefined ? { timers: options.timers } : {}),
 		log,
@@ -278,6 +284,7 @@ const main = async (): Promise<number> => {
 			namespace: config.namespace,
 			engineer,
 			executionsRoot: layoutOf(config.factoryRoot).executions,
+			machineId: await readOwnMachineId(config.factoryRoot),
 			owner: `control-${hostname()}-${process.pid}`,
 			log: sink,
 		});

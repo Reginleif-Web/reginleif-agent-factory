@@ -571,18 +571,24 @@ per distinct message with its error, the loop waits and tries again, and one lin
 notice is raised for it: a notice needs a task or a database, and the first is absent and the second may be the very thing
 that is down; the log line is the signal.
 
-**Sent and done.** `sent` is not final for the two kinds whose effect PostgreSQL can show: the index of database.md
-(`next_attempt_at where state in ('pending','sent')`) keeps `sent` rows in the relay's working set, the cleanup rule keeps
-only `done` rows, and the relay "re-reads an unresolved decision" (`RecordDecisionOutcome`, above). So `start_workflow`
-and `deliver_decision` end `sent` when Temporal accepted them, and a sweep closes them to `done` when PostgreSQL shows the
-effect: for `start_workflow` the task is no longer `CREATED`, has a `workflow_run_id`, or is gone; for `deliver_decision`
-the decision is `applied` or `refused`, or is gone. An unconfirmed `sent` row is looked at again after a delay that grows
+**Sent and done.** Every outbox kind declares how it is completed (`OUTBOX_COMPLETION` in the relay; a test compares the
+declaration with the `outbox_kind` check, so a new kind cannot be added without choosing). `local`: the effect has happened
+when the handler returns, and the row ends `done` (`wake`, a Signal; `notify`, a notice). `remote`: the result is on another
+machine or in a workflow, so the handler returning only means "sent"; the row ends `sent` and is closed only by a terminal
+answer recorded in PostgreSQL, never by "my handler returned" (`start_workflow`, `deliver_decision`, `stop_run`, `cleanup`).
+`sent` is not final for these: the index of database.md (`next_attempt_at where state in ('pending','sent')`) keeps `sent`
+rows in the relay's working set, the cleanup rule keeps only `done` rows, and the relay "re-reads an unresolved decision"
+(`RecordDecisionOutcome`, above). A sweep closes a `sent` row to `done` when PostgreSQL shows the answer: for
+`start_workflow` the task is no longer `CREATED`, has a `workflow_run_id`, or is gone; for `deliver_decision` the decision is
+`applied` or `refused`, or is gone; for `stop_run` the audit row `worker.stop_run` of the order exists (written by the worker's
+confirmation, the activity's answer, or the bypass of a run on the control host's own machine); for `cleanup` no worktree of
+the task is left without the machine's answer, that is, every one is `cleaned` or `kept` (`kept` is the answer of that order). An unconfirmed `sent` row is looked at again after a delay that grows
 like the retry delay above (`next_attempt_at`), never delivered again by the sweep. Each unconfirmed look counts in
 `attempts`, like a claim does, so the look has the same limit: when `attempts` reaches `relay.maxAttempts` the row goes to
 `failed` (`last_error` "effect not visible after N attempts") and the relay raises one `retry_limit_exceeded` notification
 for it (the same dedup key `outbox-failed:<outbox id>`). If the notice cannot be written the row stays `sent` and is
-looked at again, never failed unseen. A `failed` row blocks the later rows of its task as above. `wake` (a Signal), `stop_run` and `cleanup` (an activity return)
-have nothing further to confirm and end `done` directly, as does `notify`.
+looked at again, never failed unseen. A `failed` row blocks the later rows of its task as above. A `failed` `stop_run` is still
+handed out by the worker's heartbeat until it is confirmed (the owner was told; only the confirmation ends a stop).
 
 ### Orders of the outbox
 
@@ -603,10 +609,16 @@ one activity run. A `StopExecution` that returns "not confirmed" fails the workf
   order delivered by both ways is one kill and one confirmation. The reaction itself never waits for Temporal: its transaction
   commits first, the effect only starts the workflow without waiting for it, and a Temporal failure (down, no queue, no answer)
   is logged and leaves the heartbeat way. A worker that has answered nothing within `stop.orderSeconds` of the order is
-  bypassed through the runner's stop-request file, as before.
+  bypassed through the runner's stop-request file only when its run is on the control host's own machine (the machine id of the
+  run's worker equals the `machineId` of the host's `worker.json`); the effect then writes the confirmation row itself (path
+  `bypass`). A run on any other machine is never bypassed: the order stays `sent` (open), the machine's heartbeat hands it out
+  when it is back, also after a restart of the control component and after the retry limit, and the row closes when the
+  confirmation row appears.
 - `cleanup` carries the task id. The effect reads the worktrees of the task from `workspaces` (rows not
   yet `cleaned`, with the machine of their worker), runs `CleanupWorkspace` for each, and marks the row `cleaned` or, when the
-  worker keeps a worktree with unpublished changes, `kept`. A machine that does not answer fails the order, which the relay
+  worker keeps a worktree with unpublished changes, `kept`; the order ends `sent` and the sweep closes it when every
+  worktree carries an answer. The worker remembers only `removed` (contract `remember`): a `kept` answer is true for now, so a
+  later order, after the publish, asks the worktree again and can remove it. A machine that does not answer fails the order, which the relay
   tries again with its backoff and ends with the one notice at `relay.maxAttempts`. The contract of the activity has no force
   flag and refuses an unknown field, so nothing can make it remove a worktree with unpublished changes (owner decision, 1 Dec).
   Logs, artifacts and execution folders are not removed by this order; the retention sweep of the Control Worker removes them
@@ -682,7 +694,8 @@ else; a result for a stale revision is stored but marked `stale` and never advan
 **G. Duplicated events.** (1) Repeated Update id: server dedupe inside the run, `handled` across roll-overs, unique key
 in PostgreSQL before. (2) Repeated Signal `wake`: harmless, it only re-reads. (3) Repeated activity: key per activity
 (table above). (4) `PublishArtifacts`: first checks the remote branch and pull request by key, creates only if absent,
-and stores the URL. (5) A duplicate `StartAgentExecution` finds the intent and never starts a second agent. (6) A
+and stores the URL; the stored answer is for the head commit of the branch it was made at (the worker adds the head to the
+key), so a re-publish after new commits pushes them instead of returning the old answer. (5) A duplicate `StartAgentExecution` finds the intent and never starts a second agent. (6) A
 repeated hub press id is refused by the API's unique key before any outbox row exists.
 
 ## Limits of child tasks (D19, spec 9.1, 17)

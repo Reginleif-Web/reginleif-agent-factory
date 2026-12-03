@@ -266,6 +266,8 @@ export const MACHINE_CONTRACTS = {
 		output: z.strictObject({ url: ref, created: z.boolean() }),
 		heartbeat: null,
 		errors: ["PublishFailed", "ValidationError"],
+		// The worker adds the head commit of the branch to this key (worker/activities/workspace.ts, `stamp`): an answer is for one head, so a
+		// re-publish after new commits is a new key and pushes them.
 		key: (i) => `${i.branch}@${i.target}`,
 		remember: () => true,
 	}),
@@ -275,7 +277,8 @@ export const MACHINE_CONTRACTS = {
 		heartbeat: null,
 		errors: ["HeartbeatTimeout"],
 		key: (i) => i.worktreePath,
-		remember: () => true,
+		// Only a final answer: `kept` is true for now (unpublished work) and is asked again by the next order, after the publish.
+		remember: (o) => o.status === "removed",
 	}),
 	// The retention order of one machine (database.md "Retention"): the server names the executions whose runs are ended in a task in a
 	// final state; the machine removes a folder only when its own exit record is older than `endedBefore`. Not remembered: a repeat

@@ -101,6 +101,8 @@ export const briefOf = (executionId: string, patch: Partial<RunBrief> = {}): Run
 /** Git that records its calls in `events` (shared with the kill log, so order can be asserted) and makes plain folders as worktrees. */
 export class FakeGit implements GitOps {
 	readonly events: string[] = [];
+	/** The head `baseline` reports: a test moves it to say that commits were made after a publish. */
+	head = "base-1";
 	private readonly root: string;
 	constructor(root: string) {
 		this.root = root;
@@ -116,7 +118,7 @@ export class FakeGit implements GitOps {
 	}
 	async baseline(_repo: string, worktreePath: string): ReturnType<GitOps["baseline"]> {
 		this.events.push(`git:baseline:${worktreePath}`);
-		return { head: "base-1", branch: "b", porcelain: [], untracked: [] };
+		return { head: this.head, branch: "b", porcelain: [], untracked: [] };
 	}
 	async commitLeftovers(_repo: string, request: { worktreePath: string; message: string }): ReturnType<GitOps["commitLeftovers"]> {
 		this.events.push(`git:commit:${request.worktreePath}`);

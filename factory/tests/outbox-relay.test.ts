@@ -346,8 +346,9 @@ describe("relay guards and routing", () => {
 		assert.deepEqual(temporal.log.filter((line) => line.endsWith(decisionId) || line === `wake ${wakeTask}`), [`update pause ${decisionId}`, `wake ${wakeTask}`]);
 		assert.deepEqual(calls.filter((call, i) => calls.indexOf(call) === i), ["stop", "cleanup"]);
 		assert.equal((await decisionOf(decisionId)).delivery_state, "delivering");
-		// sent: the Update is confirmed later, from the decision row; wake, stop_run and cleanup need no confirmation.
-		for (const [id, state] of [[outboxId, "sent"], [wake, "done"], [stop, "done"], [cleanup, "done"], [notify, "done"]] as const) assert.equal((await rowOf(id)).state, state);
+		// sent: the Update is confirmed later, from the decision row; a stop_run stays sent until its confirmation row exists (here none);
+		// a cleanup with no worktree left unanswered is closed by the sweep of the same round; wake and notify are local.
+		for (const [id, state] of [[outboxId, "sent"], [wake, "done"], [stop, "sent"], [cleanup, "done"], [notify, "done"]] as const) assert.equal((await rowOf(id)).state, state);
 	});
 });
 

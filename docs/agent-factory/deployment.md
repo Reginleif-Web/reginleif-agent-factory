@@ -231,7 +231,8 @@ suspended) stays silent (`governance.md` G13); the notice for a broken adapter i
 
 There is no variable for the factory root: the argument `--factory-root` is its only source (a variable `AF_FACTORY_ROOT` is
 refused with exit 2, so two sources cannot disagree). Its `executions` folder is where a `stop_run` order that the worker did not
-answer is carried out through the runner's stop-request file; its `worker.json` is the machine file of the chief engineer's
+answer is carried out through the runner's stop-request file, for runs of this machine only (the `machineId` of its `worker.json`
+is compared with the machine of the run's worker; a run of another machine is left to that machine's heartbeat); its `worker.json` is the machine file of the chief engineer's
 adapter; `<root>/control.stop` is the stop request.
 
 Stop: Ctrl+C (SIGINT), SIGTERM, on Windows the IPC message `af-control-stop`, or the file `<root>/control.stop` (looked for every

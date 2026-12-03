@@ -4,8 +4,11 @@
 //
 // Idempotent in three layers: the workflow id of one worktree of one order is stable, so a repeated delivery joins the finished
 // workflow and runs the activity no second time; the activity itself is keyed by the worktree path and answers a removed worktree the
-// same way; and a worktree already marked `cleaned` is not asked again. A worktree the worker keeps (unpublished changes) is marked
-// `kept` and the order still ends; the worktree stays for a later cleanup. A worktree with unpublished changes is never removed (owner
+// same way (a `kept` answer is not stored, so a later order asks the worktree again); and a worktree already marked `cleaned` is not
+// asked again. The effect returns only after the machine's answer for every worktree is written (`cleaned` or `kept`); the relay ends the
+// order `sent` and closes it when no worktree of the task is left unanswered (tasks.worktreesUnanswered, outbox-relay.ts), so the order
+// never ends on "the order was sent". A worktree the worker keeps (unpublished changes) is marked `kept`, which is that order's answer;
+// the worktree stays for a later cleanup. A worktree with unpublished changes is never removed (owner
 // decision, 1 Dec): the order has no force, the API refuses one, and the contract of CleanupWorkspace has none. The dry run of the API reads
 // the same `cleanupWorktrees`, so it lists exactly the worktrees this effect asks the worker about.
 import type { Repo } from "../db/repo/index.ts";

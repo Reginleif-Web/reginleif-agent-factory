@@ -128,7 +128,7 @@ describe("a stop_run order delivered through Temporal and through the heartbeat"
 		const run = await seedRun(t, world, machine);
 		const bypasses: string[] = [];
 		const effect = createStopRunEffect({
-			settings: control.settings, confirmed: (id) => control.workers.confirmedStop(id), bypass: async (id) => void bypasses.push(id),
+			settings: control.settings, confirmed: (id) => control.workers.confirmedStop(id), bypass: async (id) => { bypasses.push(id); return true; },
 			...temporalStop(control, createMachineOrders(tmp.client, control.settings)), pollMs: 20,
 		});
 		const started = Date.now();

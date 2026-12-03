@@ -210,20 +210,34 @@ describe("the parts run together", () => {
 		await running.stop();
 	});
 
-	it("a stop_run order reaches the production effect: closed by the worker's confirmation, bypassed through the runner's file when nobody answers", { timeout: PROCESS_MS }, async () => {
+	it("a stop_run order reaches the production effect: closed by the worker's confirmation, bypassed through the runner's file when nobody answers on this machine, left open for another machine", { timeout: PROCESS_MS }, async () => {
 		const root = await makeScratch("af-control-executions-");
 		try {
 			const taskId = randomUUID();
 			await sql`INSERT INTO tasks (id, depth, status, workflow_run_id) VALUES (${taskId}, 0, 'RUNNING', ${randomUUID()})`;
 			const [confirmedOrder, silentOrder, confirmedRun, silentRun] = Array.from({ length: 4 }, () => randomUUID());
+			// The silent run belongs to this very machine (the host's `machineId`); the remote run belongs to another one.
+			const [hostWorker, otherWorker, remoteOrder, remoteRun, remoteExecution] = Array.from({ length: 5 }, () => randomUUID());
+			const hostMachine = `host-${hostWorker!.slice(0, 8)}`;
+			await sql`INSERT INTO workers(id,machine_id,status,capabilities) VALUES (${hostWorker!}, ${hostMachine}, 'online', ${jsonb({})}::text::jsonb)`;
+			await sql`INSERT INTO workers(id,machine_id,status,capabilities) VALUES (${otherWorker!}, ${`other-${otherWorker!.slice(0, 8)}`}, 'online', ${jsonb({})}::text::jsonb)`;
+			await sql`INSERT INTO task_runs (id, task_id, attempt_number, role, worker_id, execution_id, status) VALUES (${randomUUID()}, ${taskId}, ${Math.floor(Math.random() * 1e9)}, 'implementer', ${hostWorker!}, ${silentRun!}, 'running')`;
+			await sql`INSERT INTO task_runs (id, task_id, attempt_number, role, worker_id, execution_id, status) VALUES (${remoteRun!}, ${taskId}, ${Math.floor(Math.random() * 1e9)}, 'implementer', ${otherWorker!}, ${remoteExecution!}, 'running')`;
+			await sql`INSERT INTO outbox_events (id, kind, task_id, state, attempts, payload, created_at) VALUES (${remoteOrder!}, 'stop_run', ${taskId}, 'pending', 0, ${jsonb({ run_id: remoteRun, execution_id: remoteExecution })}::text::jsonb, now() - interval '1 hour')`;
 			// The worker's answer is the audit row `worker.stop_run` of the order; the silent order is older than stop.orderSeconds (5), so it is bypassed at once.
 			await sql`INSERT INTO audit_log (id, action, target_type, target_id, outcome) VALUES (${randomUUID()}, 'worker.stop_run', 'outbox_event', ${confirmedOrder!}, 'ok')`;
 			await sql`INSERT INTO outbox_events (id, kind, task_id, state, attempts, payload) VALUES (${confirmedOrder!}, 'stop_run', ${taskId}, 'pending', 0, ${jsonb({ run_id: "r1", execution_id: confirmedRun })}::text::jsonb)`;
 			await sql`INSERT INTO outbox_events (id, kind, task_id, state, attempts, payload, created_at) VALUES (${silentOrder!}, 'stop_run', ${taskId}, 'pending', 0, ${jsonb({ run_id: "r2", execution_id: silentRun })}::text::jsonb, now() - interval '1 hour')`;
-			const running = await startControl(options({ executionsRoot: root.path }));
+			// The machines here have no worker on Temporal: the order channel fails at once (the heartbeat way is what is left), and no
+			// workflow is left waiting for an answer that cannot come.
+			const noMachine = async (): Promise<never> => { throw new Error("no machine is listening"); };
+			const running = await startControl(options({ executionsRoot: root.path, machineId: hostMachine, orders: { stopExecution: noMachine, cleanupWorkspace: noMachine, sweepExecutionFolders: noMachine } }));
 			try {
 				for (const order of [confirmedOrder!, silentOrder!]) await eventually(async () => assert.equal((await sql`SELECT state FROM outbox_events WHERE id = ${order}`)[0]?.state, "done"));
+				await eventually(async () => assert.equal((await sql`SELECT state FROM outbox_events WHERE id = ${remoteOrder!}`)[0]?.state, "sent"));
 			} finally { await running.stop(); }
+			assert.notEqual((await new ExecutionFolder(root.path, remoteExecution!).readStopRequest()).kind, "ok", "another machine's run is never bypassed through this host's folder");
+			assert.equal((await sql`SELECT 1 FROM audit_log WHERE action = 'worker.stop_run' AND target_id = ${remoteOrder!}`).length, 0, "and no confirmation is invented for it");
 			const silent = await new ExecutionFolder(root.path, silentRun!).readStopRequest();
 			assert.equal(silent.kind === "ok" ? silent.value.reason : silent.kind, "stop_run_bypass");
 			assert.notEqual((await new ExecutionFolder(root.path, confirmedRun!).readStopRequest()).kind, "ok", "an answered order is never bypassed");
