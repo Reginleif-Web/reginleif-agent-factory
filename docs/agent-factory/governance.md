@@ -274,6 +274,16 @@ owner's. With the engineer unavailable (limit, outage, suspended) the block wait
 whose adapter cannot run at all (its environment checks fail, a path or the model is not accepted) is not away but broken, and
 only the owner can fix it: one `infrastructure_unavailable` notice tells the owner (G19, decided 1 Dec), and the first start that works resolves it.
 
+**Free text is classified by code (security.md T52).** For `scope` and `agent_question`, the kinds with no fixed choices, the
+engineer's text goes to the agent, so the text itself is what is decided. The code reads every string of the answer as words
+(split on anything that is not a letter or digit, so `force-push`, `Rewrite History` and `raise the budget` read alike) and hands
+the block to the owner when a word or phrase names an operation of the dangerous list (`publish`, `merge`, `release`, `delete`,
+`push`, `deploy` and every action of the list, with up to three words between its parts). The `operation` field the model may
+fill is only one more way to the owner; an empty one never lets a text through. The block's reason is written by the agent and
+is read the same way: a block that asks for a dangerous operation is the owner's whatever the engineer answers, and so is an
+answer on the API path (`422 owner_only`). A false alarm costs the owner one press; a miss would let the agent be told it may
+publish. The classification is by the kind (from the table of choices) and the words, never by what the model says the text means.
+
 **The record.** Each answer is one immutable row of the ledger `block_answers` (database.md "Block answers"): the kind,
 the choice or the answer text, the reason, the basis (the regulation clauses it cites that exist, the code rule that decided,
 the block's reason and the revision), who answered (the engineer's run, or the code) and the run. Like a grant (G16) it is

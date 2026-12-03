@@ -5,6 +5,7 @@
 // per-call hook, so single-use records are fine here (the hook asks per call); the snapshot rule is Codex's.
 import * as path from "node:path";
 
+import { PROTECTED_PATH_RIGHT } from "../../lib/protected-paths.ts";
 import type { Right, RunRole } from "../api.ts";
 import { isValidHost, networkHosts } from "./network.ts";
 
@@ -86,6 +87,8 @@ function express(right: Right, ceiling: ReadonlySet<string>): { rules: string[];
 		const host = right.target.trim().toLowerCase();
 		return isValidHost(host) ? { rules: [], host } : { reason: "network target is not a host name" };
 	}
+	// The brief lets this run change a protected path (lib/protected-paths.ts): no tool rule, the hook reads it from the profile's rights.
+	if (action === PROTECTED_PATH_RIGHT) return ceiling.has("Edit") && right.target.trim() !== "" ? { rules: [] } : { reason: "a role that writes no files has no use for a protected path" };
 	let tool: string;
 	let prefixes: string[] | null = null;
 	if (action === "tool") {

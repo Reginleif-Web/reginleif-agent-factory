@@ -192,6 +192,30 @@ answers with `allow_agent` or fixes the cause; a review with no other provider w
   `.tmp/` and `.claude/settings.local.json` excluded; author `Agent Factory`, no hooks, no signing), behind the same Git gate
   as every Git call (temporal.md: the head differs from `baseCommit` when the work is committed). An agent that committed
   everything itself gets no extra commit. The review reads this commit and the publication pushes it.
+- Content an agent writes never configures or steers a later run (security.md T52). Three rules, each in code:
+  - **Launch.** Every Claude run, whatever its role, is started with `--setting-sources user`: it loads the owner's user
+    settings (their global hooks run in every factory run by design, architecture.md) and the file of `--settings` that holds
+    the factory's permission hook, and never `<worktree>/.claude/settings.json` or `settings.local.json`. Checked with a real
+    `claude -p`: without the flag a project hook runs beside the factory's; with it only the user's and the factory's do. The
+    `env` block that Rig's `project-tmp` hook writes into `settings.local.json` is not loaded then; Bash still gets `TEMP` through
+    the hook's `CLAUDE_ENV_FILE`. Not verified (no call left in the check): whether a project `CLAUDE.md` is still read with
+    `user` only; the collect rule below holds either way.
+  - **Protected paths.** `.git`, `.claude`, `.codex`, `.raf` and `.agent-rig` anywhere in a path, and the files `CLAUDE.md`,
+    `CLAUDE.local.md`, `AGENTS.md` and `.mcp.json` anywhere in a tree, are not authored by an agent (`lib/protected-paths.ts`).
+    The Claude permission hook applies this one list to every write channel: Edit, Write and NotebookEdit, shell redirects, `tee`,
+    `cp`, `mv`, `rm` and the other programs that write their arguments, the Git subcommands that write the tree, and `cd` (a
+    directory change of the command line is followed, one that cannot be resolved is refused). CollectResults of an implementer run
+    is the backstop for what the hook cannot see (a script an allowed program runs): a protected path that differs from the
+    task's recorded base commit, committed by the agent or left uncommitted, commits nothing and ends the run as a `schemaFinding`
+    that names the paths; nothing is dropped, reverted or deleted by the worker, and the next collect finds the same paths again
+    until they are gone. The factory's own `.claude/settings.local.json` and `.tmp/` stay excluded as before. The task's brief
+    lifts the rule only through a right `change_protected_path` (target: a repository-relative path or folder) in its rights;
+    it is on the owner's list (security.md).
+  - **Facts the factory decides with come from its records.** The Codex adapter's private-repository check reads the addresses
+    from the worker's record of the task's repository (`repositories[]` of the machine settings: the repository URL the server
+    named and the remotes the worker pushes to), found by the repository URL of the worktree's ledger entry that `start` passes
+    in. It never runs Git in the worktree: a remote an agent removed or renamed there changes nothing. No record, or no URL
+    given, is `unknown`, and `unknown` refuses like `public`.
 - A read-only role (`review`, `settle`) has its own worktree (temporal.md "Runs, their roles and their ids"): `PrepareWorkspace`
   makes it detached, with no branch, at the commit the workflow names in `baseRef` (the implementer's head, read with
   `InspectWorkspace`; a full commit id, never a name). It shares nothing with the implementer's worktree, so a review or a

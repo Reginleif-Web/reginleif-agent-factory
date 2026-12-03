@@ -11,6 +11,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { OwnedDir } from "../../deploy/owned.ts";
+import { refusedPaths } from "../../lib/protected-paths.ts";
 import {
 	type GitCredential,
 	GitLayerError,
@@ -323,19 +324,40 @@ export async function computeChanges(worktreePath: string, baseline: Baseline, p
 const ADD_CHUNK = 100;
 
 /**
+ * The protected paths (lib/protected-paths.ts: Git internals, the policy folders of the agents, instruction files) the task has changed
+ * and its brief does not allow: every path that differs from the task's recorded base commit (what the agent committed itself) and every
+ * uncommitted change (what it left). The base is the task's, not the run's, so a planted file that an earlier run left, or that a refused
+ * collect kept in the worktree, is found again by every later collect until it is gone. Sorted, unique.
+ */
+export async function protectedChanges(paths: GitLayerPaths, wt: string, branch: string | null, allow: readonly string[] = []): Promise<string[]> {
+	const found = new Set<string>();
+	const base = branch === null ? null : await storedBase(paths, branch);
+	if (base !== null) {
+		const diff = await wtGit(paths, wt, ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base, "HEAD"]);
+		for (const file of nul(diff.stdout)) if (!isFactoryPath(file)) found.add(file);
+	}
+	for (const entry of await status(paths, wt)) found.add(entry.slice(3));
+	return refusedPaths([...found], allow).sort();
+}
+
+/**
  * Commits what the implementer left uncommitted in its task worktree, so that the branch holds the result: the review reads exactly
  * this commit and the publication pushes it (agent-adapters.md "Worktrees"). Only the paths Git reports as changed, minus the factory's
  * own (`.tmp/`, `.claude/settings.local.json`), are added; the commit runs with the inert settings of every worker Git call (no hooks, no
  * signing) and a fixed author. Nothing to commit leaves the branch as it is. A detached worktree is refused: it belongs to a read-only role.
+ * A change to a protected path that the brief does not allow (`protectedChanges`) commits nothing and comes back in `refused`.
  */
 export async function commitLeftovers(
 	paths: GitLayerPaths,
 	worktreePath: string,
-	req: { message: string; authorName: string; authorEmail: string },
-): Promise<{ committed: boolean; head: string }> {
+	req: { message: string; authorName: string; authorEmail: string; allowProtected?: readonly string[] },
+): Promise<{ committed: boolean; head: string; refused?: readonly string[] }> {
 	const info = await resolveWorktree(paths, worktreePath);
 	if (!info) throw new GitLayerError("WorktreeMismatch", "worktree does not exist");
 	if (!info.branch) throw new GitLayerError("WorktreeMismatch", "a detached worktree is read-only: nothing is committed in it");
+	// Nothing is committed while a protected path is changed: the result is a finding for the caller, and the paths stay in the worktree for the owner to see.
+	const refused = await protectedChanges(paths, info.path, info.branch, req.allowProtected ?? []);
+	if (refused.length > 0) return { committed: false, head: (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim(), refused };
 	const changed = (await status(paths, info.path)).map((entry) => entry.slice(3));
 	if (changed.length === 0) return { committed: false, head: (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim() };
 	for (let i = 0; i < changed.length; i += ADD_CHUNK) await wtGit(paths, info.path, ["add", "--all", "--", ...changed.slice(i, i + ADD_CHUNK)]);

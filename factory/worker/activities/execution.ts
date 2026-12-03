@@ -4,6 +4,7 @@
 // is dead and verified before Git is called in its worktree) and the recomputation of changed files and commits from Git.
 import { AdapterError, type AgentAdapter, type UsageReport } from "../../adapters/api.ts";
 import { ActivityError, AgentReport, MACHINE_CONTRACTS, type ActivityHeartbeat, type RunUsageValue } from "../../contracts/machine-activities.ts";
+import { PROTECTED_PATH_RIGHT } from "../../lib/protected-paths.ts";
 import { decide } from "../recovery.ts";
 import { stopRun } from "../stop-run.ts";
 import type { WorktreeEntry } from "../state.ts";
@@ -74,6 +75,8 @@ export function executionActivities(deps: MachineDeps): {
 						rights: brief.rights,
 						maxSeconds: brief.maxSeconds,
 						extraNetworkHosts: brief.extraNetworkHosts,
+						// The worker's own record of the task's repository: what an adapter decides with (visibility), never read from the worktree.
+						repositoryUrl: entry.repoUrl,
 					});
 					return { launchId: started.launchId };
 				}
@@ -151,7 +154,16 @@ export function executionActivities(deps: MachineDeps): {
 			if (collected.outcome.status !== "collected") return { ...collected.outcome, usage };
 			// The branch holds the result before anyone reads it: what the implementer left uncommitted is committed here, behind the same gate,
 				// so the review reads a commit and the publication pushes one (agent-adapters.md "Worktrees").
-				if (entry.role === "implement") await deps.git.commitLeftovers(entry.worktreePath, `Agent Factory: task ${entry.taskId}, run ${entry.executionId}`);
+				if (entry.role === "implement") {
+					// Agent-authored configuration is refused, not dropped: a change to a protected path the brief does not allow ends the run as a finding
+					// and nothing is committed (security.md "Agent-authored configuration"). The brief's rights say what it allows, never the agent's report.
+					const allowed = (await deps.api.brief(input.executionId)).rights.filter((right) => right.action.toLowerCase() === PROTECTED_PATH_RIGHT).map((right) => right.target);
+					const committed = await deps.git.commitLeftovers(entry.worktreePath, `Agent Factory: task ${entry.taskId}, run ${entry.executionId}`, allowed);
+					if (committed.refused !== undefined && committed.refused.length > 0) {
+						const shown = committed.refused.slice(0, 20).join(", ");
+						return { status: "schemaFinding" as const, findings: [`the run changed protected paths (Git internals, agent policy files, instruction files) that the task's brief does not allow: ${shown}${committed.refused.length > 20 ? ", ..." : ""}; nothing was committed`], usage };
+					}
+				}
 				const changes = await deps.git.changes(entry.worktreePath, entry.baseline);
 			const report = AgentReport.parse({
 				...collected.outcome.report,

@@ -46,7 +46,7 @@ export function createGitOps(options: { readonly repositories: readonly Reposito
 				? createDetachedWorktree(pathsOf(repoUrl), { key: request.key, commit: request.baseRef })
 				: createWorktree(pathsOf(repoUrl), request);
 		},
-		commitLeftovers: (repoUrl, request) => commitLeftovers(pathsOf(repoUrl), request.worktreePath, { message: request.message, authorName: COMMIT_AUTHOR_NAME, authorEmail: COMMIT_AUTHOR_EMAIL }),
+		commitLeftovers: (repoUrl, request) => commitLeftovers(pathsOf(repoUrl), request.worktreePath, { message: request.message, authorName: COMMIT_AUTHOR_NAME, authorEmail: COMMIT_AUTHOR_EMAIL, allowProtected: request.allowProtected ?? [] }),
 		baseline: (repoUrl, worktreePath) => captureBaseline(worktreePath, pathsOf(repoUrl)),
 		changes: (repoUrl, worktreePath, baseline) => computeChanges(worktreePath, baseline, pathsOf(repoUrl)),
 		publish: (repoUrl, request) => publishBranch(pathsOf(repoUrl), request, provider),

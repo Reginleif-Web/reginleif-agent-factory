@@ -95,7 +95,7 @@ export interface GitOps {
 	baseline(repoUrl: string, worktreePath: string): Promise<Baseline>;
 	changes(repoUrl: string, worktreePath: string, baseline: Baseline): Promise<Changes>;
 	/** Commits what an implementer left uncommitted in its task worktree; nothing to commit changes nothing. */
-	commitLeftovers(repoUrl: string, request: { worktreePath: string; message: string }): Promise<{ committed: boolean; head: string }>;
+	commitLeftovers(repoUrl: string, request: { worktreePath: string; message: string; allowProtected?: readonly string[] }): Promise<{ committed: boolean; head: string; refused?: readonly string[] }>;
 	publish(repoUrl: string, request: { worktreePath: string; branch: string; target: string }): Promise<PublishResult>;
 	cleanup(repoUrl: string, worktreePath: string): Promise<{ status: "removed" } | { status: "kept" }>;
 	/** The remote a branch of this repository is published to when nothing else is named. */
@@ -107,7 +107,8 @@ export interface GatedGit {
 	prepare(repoUrl: string, request: { key: string; branch: string; baseRef: string; detached?: boolean }): Promise<WorktreeInfo>;
 	baseline(worktreePath: string): Promise<Baseline>;
 	changes(worktreePath: string, baseline: Baseline): Promise<Changes>;
-	commitLeftovers(worktreePath: string, message: string): Promise<{ committed: boolean; head: string }>;
+	/** `allowProtected`: the protected paths the task's brief lets this run change (`change_protected_path` rights); a change to any other protected path is `refused` and nothing is committed. */
+	commitLeftovers(worktreePath: string, message: string, allowProtected?: readonly string[]): Promise<{ committed: boolean; head: string; refused?: readonly string[] }>;
 	publish(worktreePath: string, branch: string, target?: string): Promise<PublishResult>;
 	cleanup(worktreePath: string): Promise<{ status: "removed" } | { status: "kept" }>;
 }
@@ -122,7 +123,7 @@ export function createGatedGit(ops: GitOps, gate: GitGate, ledger: Ledger): Gate
 		prepare: (repoUrl, request) => gate.guarded(ops.worktreePathFor(request.key), () => ops.prepare(repoUrl, request)),
 		baseline: (worktreePath) => gate.guarded(worktreePath, async () => ops.baseline(await repoOf(worktreePath), worktreePath)),
 		changes: (worktreePath, baseline) => gate.guarded(worktreePath, async () => ops.changes(await repoOf(worktreePath), worktreePath, baseline)),
-		commitLeftovers: (worktreePath, message) => gate.guarded(worktreePath, async () => ops.commitLeftovers(await repoOf(worktreePath), { worktreePath, message })),
+		commitLeftovers: (worktreePath, message, allowProtected) => gate.guarded(worktreePath, async () => ops.commitLeftovers(await repoOf(worktreePath), { worktreePath, message, ...(allowProtected === undefined ? {} : { allowProtected }) })),
 		publish: (worktreePath, branch, target) =>
 			gate.guarded(worktreePath, async () => {
 				const repoUrl = await repoOf(worktreePath);
