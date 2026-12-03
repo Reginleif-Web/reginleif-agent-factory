@@ -11,9 +11,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { INERT_GIT_CONFIG, inertGitArgs } from "../lib/git-inert.ts";
 import { GitLayerError, createWorktree, publishBranch, runGit, runRemoteGit, type GitLayerPaths, type GitSeams } from "../worker/git/index.ts";
-import { REMOTES_ARGS } from "../adapters/codex/repository.ts";
 import type { OwnedDir } from "../deploy/owned.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
 
@@ -256,11 +254,8 @@ describe("the class has no other site", () => {
 				if (/\b(?:spawn|spawnSync|execFile|execFileSync|exec)\(\s*["'`]git["'`]|\.run\(\s*[\w.]*gitPath\b/u.test(text)) found.add(fwd(path.relative(factory, file)));
 			}
 		}
-		assert.deepEqual([...found].sort(), ["adapters/codex/repository.ts", "adapters/common-checks.ts", "worker/git/hardening.ts"]);
-		assert.deepEqual(REMOTES_ARGS.slice(-2), ["remote", "-v"]);
-		assert.deepEqual(REMOTES_ARGS.slice(0, -2), inertGitArgs());
-		for (const [key, value] of INERT_GIT_CONFIG) assert.ok(REMOTES_ARGS.includes(`${key}=${value}`), key);
-		assert.ok(REMOTES_ARGS.includes("--no-pager"));
+		// The Codex adapter no longer reads `git remote -v` in the worktree (T52): the visibility comes from the worker's record.
+		assert.deepEqual([...found].sort(), ["adapters/common-checks.ts", "worker/git/hardening.ts"]);
 	});
 
 	test("the guard's own children and every call of the layer start Git through the one function that carries the settings", () => {

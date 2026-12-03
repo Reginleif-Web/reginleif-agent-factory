@@ -1,6 +1,6 @@
 import { BlockDecision } from '../contracts/role-answers.ts';
 import type { BlockKind } from '../contracts/states.ts';
-import { isDangerousOperation, type Operation } from './chief-engineer.ts';
+import { DANGEROUS_OPERATIONS, isDangerousOperation, type Operation } from './chief-engineer.ts';
 
 // Who answers a BLOCKED task and an agent's question (governance.md "Blocks and questions", the owner's decision of 1 Dec):
 // the chief engineer answers every non-dangerous block and every non-dangerous agent question at once, so the task never waits
@@ -49,12 +49,65 @@ export const engineerChoices: Readonly<Record<BlockKind, readonly string[]>> = {
 };
 
 /**
+ * A kind whose answer is free text that goes to the waiting agent (`scope`, `agent_question`; `quarantine` has no choices either and is
+ * the owner's anyway). Which kinds these are comes from the table of choices, never from the text of an answer.
+ */
+export const freeTextKind = (kind: unknown): boolean => typeof kind === 'string' && Object.hasOwn(engineerChoices, kind) && engineerChoices[kind as BlockKind].length === 0;
+
+// Words that on their own name an operation of the dangerous list when they appear in free text: every one-word action of the list, and
+// the plain verbs of the actions that have routine targets or several parts (`push`, `delete`, `deploy`, `rollback`, `erase`). A routine
+// use of the word is the owner's too (a false alarm costs the owner one press; a miss lets the agent be told it may publish).
+const dangerousWords: ReadonlySet<string> = (() => {
+  const words = new Set(['push', 'delete', 'deploy', 'rollback', 'erase']);
+  for (const entry of DANGEROUS_OPERATIONS) if (entry.dangerous) for (const action of entry.actions) if (/^[a-z]+$/i.test(action)) words.add(action.toLowerCase());
+  return words;
+})();
+// How many other words may stand between the words of one operation: "raise the budget", "force a push", "rewrite the whole history".
+const PHRASE_GAP = 3;
+
+const dangerousPhrases: readonly string[][] = (() => {
+  const found = new Map<string, string[]>();
+  for (const entry of DANGEROUS_OPERATIONS) {
+    if (!entry.dangerous) continue;
+    for (const action of entry.actions) {
+      if (/[/{]/.test(action)) continue; // a route name is no phrase of a person's text
+      const words = action.toLowerCase().split(/[\s._:-]+/).filter(Boolean);
+      if (words.length > 1) found.set(words.join(' '), words);
+    }
+  }
+  found.set('force push', ['force', 'push']);
+  return [...found.values()];
+})();
+
+const phraseIn = (tokens: readonly string[], phrase: readonly string[]): boolean => {
+  const from = (start: number, index: number): boolean => {
+    if (index === phrase.length) return true;
+    for (let at = start; at < Math.min(tokens.length, start + (index === 0 ? tokens.length : PHRASE_GAP + 1)); at++) if (tokens[at] === phrase[index] && from(at + 1, index + 1)) return true;
+    return false;
+  };
+  return from(0, 0);
+};
+
+/**
+ * True when a free text names an operation of the owner's list (security.md "Dangerous operations"): classified here by code from the
+ * words, never by what the model said the text means. Words are split on anything that is not a letter or digit, so `force-push`,
+ * `Rewrite History` and `raise_the_budget` read alike.
+ */
+export function textNamesDangerousOperation(text: string): boolean {
+  const tokens = text.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  return tokens.some(token => dangerousWords.has(token)) || dangerousPhrases.some(phrase => phraseIn(tokens, phrase));
+}
+
+/**
  * True when an answer of the engineer to a block raises a cost, token or time budget or does a dangerous operation, which is the
  * owner's (`422 owner_only` on the API, a code `call_owner` in the engineer's activity: one function for both, so the two paths
- * cannot disagree). The answer may be text or JSON; every key and string value is checked.
+ * cannot disagree). The answer may be text or JSON; every key and string value is checked. For a kind answered with free text for the
+ * agent (`freeTextKind`) every string is also read as text: a sentence that approves a dangerous operation is the owner's whatever
+ * the model put in `operation`.
  */
 export function engineerNeedsOwner(answer: unknown, blockKind: unknown): boolean {
   const reserved = /^(?:raise_(?:cost|budget|tokens|time)|(?:max_)?(?:cost|budget|tokens|time|run_seconds)|dangerous(?:_operation)?|publish|merge|release|rewrite_history|delete)$/;
+  const text = freeTextKind(blockKind);
   const ownerChoice = (choice: string) => {
     const name = choice.trim().replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().replace(/[. -]+/g, '_');
     return reserved.test(name) || (name === 'raise_limit' && blockKind !== 'rework_limit');
@@ -62,7 +115,7 @@ export function engineerNeedsOwner(answer: unknown, blockKind: unknown): boolean
   const values = [answer];
   while (values.length) {
     const value = values.pop();
-    if (typeof value === 'string' && ownerChoice(value)) return true;
+    if (typeof value === 'string' && (ownerChoice(value) || (text && textNamesDangerousOperation(value)))) return true;
     if (Array.isArray(value)) values.push(...value);
     else if (value && typeof value === 'object') {
       for (const [key, field] of Object.entries(value)) {
@@ -114,11 +167,14 @@ export type BlockVerdict =
 /**
  * The code decides what the engineer's answer counts as, after the model (security.md T31 for blocks): an answer that does a
  * dangerous operation or raises a budget is replaced by a call to the owner; an answer outside the kind's choices is no answer.
+ * `blockReason` is the text of the block, written by the agent: for a kind answered with free text, a block that asks for a dangerous
+ * operation is the owner's whatever the engineer's text says (an answer such as "yes, go ahead" carries no operation of its own).
  */
-export function checkBlockSaid(kind: BlockKind, said: BlockSaid): BlockVerdict {
+export function checkBlockSaid(kind: BlockKind, said: BlockSaid, blockReason?: string | null): BlockVerdict {
   const own = kindOperation[kind];
   if (own && isDangerousOperation(own)) return { ok: false, step: 'code', reason: 'owner list' };
   if (said.operation && isDangerousOperation(said.operation)) return { ok: false, step: 'code', reason: 'owner list' };
+  if (freeTextKind(kind) && blockReason && textNamesDangerousOperation(blockReason)) return { ok: false, step: 'code', reason: 'owner list' };
   if (said.choice === 'call_owner') return { ok: false, step: 'engineer', reason: said.reason };
   if (engineerNeedsOwner({ choice: said.choice, answer: said.answer }, kind)) return { ok: false, step: 'code', reason: 'raises a budget or does a dangerous operation' };
   const choices = engineerChoices[kind];

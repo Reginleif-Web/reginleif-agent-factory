@@ -448,6 +448,19 @@ test('ops-matrix API and database side: every state and decision plus the chief-
   assert.deepEqual([...seen].sort(), expected.sort());
 });
 
+test('a scope block\'s free text is read by code on the API too: a sentence that approves a dangerous operation is the owner\'s (T52)', async () => {
+  const project = await makeProject();
+  const task = await makeTask(project.id);
+  await drive(task.id, 'BLOCKED', 'scope');
+  await newRun(task.id, worker, 'chief_engineer');
+  const body = { block_kind: 'scope', revision_number: 1 };
+  for (const answer of ['Yes, go ahead and merge it into main.', 'Fine, force-push the branch.', 'You may publish the package.']) {
+    refused(await decide(task.id, 'resolve_block', { ...body, answer }, 'worker'), 422, 'owner_only');
+  }
+  const accepted = await recorded(task.id, 'resolve_block', await decide(task.id, 'resolve_block', { ...body, answer: 'Use the existing helper.' }, 'worker'));
+  assert.equal(accepted.actorId, null);
+});
+
 const exitByState: Partial<Record<TaskState, { kind: DecisionKind; next: TaskState }>> = {
   CREATED: { kind: 'pause', next: 'PAUSED' }, PLANNING: { kind: 'cancel', next: 'CANCELLED' },
   READY: { kind: 'pause', next: 'PAUSED' }, WAITING_DEPENDENCIES: { kind: 'pause', next: 'PAUSED' },

@@ -32,6 +32,9 @@ export const claudeFiles = (executionDir: string): ClaudeFiles => {
 	return { folder, task: path.join(folder, "task.md"), settings: path.join(folder, "settings.json"), profile: path.join(folder, "profile.json"), run: path.join(folder, "run.json") };
 };
 
+/** The settings sources of every factory run, whatever its role: the owner's user settings only. */
+export const SETTING_SOURCES = "user";
+
 /** Variables the agent gets besides the runner's base allowlist. Constants only: no value is ever copied from the parent. */
 export const AGENT_ENV: Readonly<Record<string, string>> = {
 	// No credential prompt can be answered in a factory run, and none may be saved by it.
@@ -112,6 +115,11 @@ export function buildLaunchSpec(settings: ClaudeSettings, input: LaunchInput, pr
 		String(settings.maxTurns),
 		"--settings",
 		files.settings,
+		// Only the owner's user-level settings (their global hooks load in every factory run by design) and the factory's own file above:
+		// never `<worktree>/.claude/settings.json` or `settings.local.json`, which an earlier run of an agent may have written (security.md
+		// "Agent-authored configuration"). Checked with a real `claude -p`: without this flag a project hook runs beside the `--settings` one.
+		"--setting-sources",
+		SETTING_SOURCES,
 		"--strict-mcp-config",
 		"--append-system-prompt",
 		networkAllowlistText(input.extraNetworkHosts),

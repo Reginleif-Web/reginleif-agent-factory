@@ -208,16 +208,16 @@ export function createCodexAdapter(deps: CodexAdapterDeps): AgentAdapter {
 		return known.efforts.includes(choice.effort) ? { name: CHECK_MODEL, status: "pass", detail: known.slug } : { name: CHECK_MODEL, status: "fail", detail: `${known.slug} does not support effort ${choice.effort}` };
 	};
 
-	const checkPrivate = async (worktreePath: string | undefined): Promise<EnvironmentCheck> => {
+	const checkPrivate = async (worktreePath: string | undefined, repositoryUrl: string | undefined): Promise<EnvironmentCheck> => {
 		if (worktreePath === undefined) return { name: CHECK_PRIVATE, status: "unknown", detail: "no repository path given" };
-		const answer = await deps.visibility.check(worktreePath);
+		const answer = await deps.visibility.check(worktreePath, repositoryUrl);
 		return { name: CHECK_PRIVATE, status: answer.visibility === "private" ? "pass" : answer.visibility === "public" ? "fail" : "unknown", detail: answer.detail.slice(0, 200) };
 	};
 
 	const validateEnvironment: AgentAdapter["validateEnvironment"] = async (request = {}) => {
 		const checks: EnvironmentCheck[] = [await attempt(CHECK_EXECUTABLE, checkExecutable)];
 		checks.push(...(await supervisorChecks(request.model)));
-		checks.push(await attempt(CHECK_PRIVATE, () => checkPrivate(request.repositoryPath)));
+		checks.push(await attempt(CHECK_PRIVATE, () => checkPrivate(request.repositoryPath, request.repositoryUrl)));
 		checks.push(
 			...(await commonChecks({
 				commands: deps.commands,
@@ -318,7 +318,7 @@ export function createCodexAdapter(deps: CodexAdapterDeps): AgentAdapter {
 			throw new AdapterError("PermissionDenied", "the worktree is inside a protected folder");
 		}
 
-		const checks = await validateEnvironment({ model: input.model, repositoryPath: worktree });
+		const checks = await validateEnvironment({ model: input.model, repositoryPath: worktree, ...(input.repositoryUrl === undefined ? {} : { repositoryUrl: input.repositoryUrl }) });
 		const named = (name: string): EnvironmentCheck | undefined => checks.find((check) => check.name === name);
 		const privacy = named(CHECK_PRIVATE);
 		if (privacy?.status === "fail") throw new AdapterError("PermissionDenied", `Codex runs are for private repositories only: ${privacy.detail ?? "the repository is public"}`);

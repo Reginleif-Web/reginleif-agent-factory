@@ -123,7 +123,7 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 				settings: codex,
 				openFolder: open,
 				client: createCodexRunClient({ commands, settings: codex }),
-				visibility: createGitHubVisibility({ commands, gitPath: codex.gitPath, ghPath: codex.ghPath }),
+				visibility: createGitHubVisibility({ commands, repositories: settings.repositories, ghPath: codex.ghPath }),
 				commands,
 				clock,
 				serverTime: serverNow,

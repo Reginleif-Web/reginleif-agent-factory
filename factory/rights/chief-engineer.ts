@@ -49,6 +49,7 @@ export const DANGEROUS_OPERATIONS: readonly DangerousEntry[] = [
   { id: 'automatic_acceptance', doc: 'Turn on automatic acceptance', dangerous: true, actions: ['enable_automatic_acceptance'] },
   { id: 'restore_migrate', doc: 'Restore a backup or run a migration', dangerous: true, actions: ['restore_backup', 'run_migration'] },
   { id: 'profile_reach', doc: 'Allow network or push in a profile', dangerous: true, actions: ['allow_network', 'allow_push'] },
+  { id: 'protected_paths', doc: 'Allow a run to change protected paths', dangerous: true, actions: ['change_protected_path'] },
   { id: 'regulation', doc: 'Activate or revoke a regulation version', dangerous: true, actions: ['activate_regulation', 'revoke_regulation', 'POST /regulation/versions/{id}/activate', 'POST /regulation/versions/{id}/revoke'] },
   { id: 'close_task', doc: 'REJECT, CANCEL and force-close of a task', dangerous: true, actions: ['reject', 'cancel', 'force_close'] },
   { id: 'personnel_mode', doc: '`personnel.mode` set to `enforce`', dangerous: true, actions: ['set_personnel_mode_enforce', 'PUT /personnel/mode'] },

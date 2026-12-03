@@ -122,6 +122,8 @@ export const StartInputSchema = z.object({
 	maxSeconds: z.number().positive(),
 	/** Hosts an owner-approved record added on top of the default network allowlist. */
 	extraNetworkHosts: z.array(z.string()).default([]),
+	/** The repository address the server named for the task (the worker's own record of it): facts about the repository, such as its visibility, are read from the record, never from the worktree. */
+	repositoryUrl: z.string().min(1).optional(),
 });
 export type StartInput = z.input<typeof StartInputSchema>;
 
@@ -135,8 +137,8 @@ export interface StartResult {
 
 export interface AgentAdapter {
 	getCapabilities(): Promise<AdapterCapabilities>;
-	/** Side-effect free. `model` is the requested model, `repositoryPath` the project repository. */
-	validateEnvironment(request?: { readonly model?: string; readonly repositoryPath?: string }): Promise<EnvironmentCheck[]>;
+	/** Side-effect free. `model` is the requested model, `repositoryPath` the project repository, `repositoryUrl` the worker's record of it. */
+	validateEnvironment(request?: { readonly model?: string; readonly repositoryPath?: string; readonly repositoryUrl?: string }): Promise<EnvironmentCheck[]>;
 	/** Writes the intent first, then launches through the runner. A repeat with the same `executionId` never starts a second agent. */
 	start(input: StartInput): Promise<StartResult>;
 	attach(executionId: string): Promise<AttachOutcome>;

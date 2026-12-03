@@ -118,9 +118,13 @@ export class FakeGit implements GitOps {
 		this.events.push(`git:baseline:${worktreePath}`);
 		return { head: "base-1", branch: "b", porcelain: [], untracked: [] };
 	}
-	async commitLeftovers(_repo: string, request: { worktreePath: string; message: string }): ReturnType<GitOps["commitLeftovers"]> {
+	/** Protected paths the fake finds changed (the real layer reads them from Git); the allow lists it was called with. */
+	refused: readonly string[] = [];
+	readonly allowSeen: (readonly string[] | undefined)[] = [];
+	async commitLeftovers(_repo: string, request: { worktreePath: string; message: string; allowProtected?: readonly string[] }): ReturnType<GitOps["commitLeftovers"]> {
 		this.events.push(`git:commit:${request.worktreePath}`);
-		return { committed: false, head: "base-1" };
+		this.allowSeen.push(request.allowProtected);
+		return this.refused.length > 0 ? { committed: false, head: "base-1", refused: this.refused } : { committed: false, head: "base-1" };
 	}
 	async changes(_repo: string, worktreePath: string, baseline: Parameters<GitOps["changes"]>[2]): ReturnType<GitOps["changes"]> {
 		this.events.push(`git:changes:${worktreePath}`);

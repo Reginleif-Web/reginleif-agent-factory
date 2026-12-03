@@ -14,7 +14,7 @@ import type { Repo } from '../../db/repo/index.ts';
 import { DependencyRefusedError, TaskDeleteRefusedError } from '../../db/repo/tasks.ts';
 import { DecisionProblem, recordDecision, requestFingerprint, type DecisionKind } from '../decisions.ts';
 import { confirmationHeader } from '../second-press.ts';
-import { engineerNeedsOwner } from '../../rights/blocks.ts';
+import { engineerNeedsOwner, freeTextKind, textNamesDangerousOperation } from '../../rights/blocks.ts';
 import type { createApiServer, Handler, HandlerContext } from '../server.ts';
 
 type Api = ReturnType<typeof createApiServer>;
@@ -390,12 +390,14 @@ export function registerTasks(api: Api, repo: Repo, { clock = () => new Date(), 
       const telegram = identity.role === 'relay';
       const worker = identity.role === 'worker';
       if (!telegram && (press !== undefined || telegramUser !== undefined)) fail('validation_failed', 422);
-      await taskAt(repo, taskId);
+      const current = await taskAt(repo, taskId);
       if (kind === 'resolve_block') validate(z.enum(phaseTwoBlockKinds), body.block_kind);
       if (worker) checkContract(context, contractVersion);
       const engineer = worker ? await repo.taskReads.engineerRun(taskId, identity.workerId!, identity.runId, true) : undefined;
       if (worker && !engineer) fail('forbidden', 403);
       if (engineer && engineerNeedsOwner(body.answer, body.block_kind)) fail('owner_only', 422);
+      // A block that asks for a dangerous operation (the agent wrote the text) is the owner's whatever the engineer's text says; code reads it, not the model.
+      if (engineer && kind === 'resolve_block' && freeTextKind(body.block_kind) && current.blockReason && textNamesDangerousOperation(current.blockReason)) fail('owner_only', 422);
       const owner = worker ? undefined : telegram ? (await mappedOwner(repo, press, telegramUser))?.id : actorId(context);
       if (!worker && !owner) fail('forbidden', 403);
       const result = await recordDecision(repo, { taskId, kind, body, wireBody: telegram ? context.body : undefined, actorId: owner, engineerRunId: engineer?.id,

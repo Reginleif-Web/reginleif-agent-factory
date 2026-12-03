@@ -10,6 +10,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import { allowedByBrief, globCouldBeProtected, isProtectedPath, PROTECTED_PATH_RIGHT } from "../../lib/protected-paths.ts";
 import type { ClaudeProfile } from "./profile.ts";
 import { hostAllowed, hostOfReference, hostsInText } from "./network.ts";
 
@@ -62,10 +63,23 @@ function parseRule(rule: string): { name: string; arg: string | null } {
 
 const rulesOf = (rules: readonly string[], tool: string): (string | null)[] => rules.map(parseRule).filter((rule) => rule.name === tool).map((rule) => rule.arg);
 
-const FILE_TOOLS_READ = new Set(["Read", "Glob", "Grep"]);
-const FILE_TOOLS_WRITE = new Set(["Edit", "Write", "NotebookEdit"]);
-/** Folders an agent never writes in, inside its own worktree: Git internals (hooks, config) and the policy files of the agents. */
-const NO_WRITE_SEGMENTS = new Set([".git", ".claude", ".raf", ".agent-rig"]);
+export const FILE_TOOLS_READ: ReadonlySet<string> = new Set(["Read", "Glob", "Grep"]);
+export const FILE_TOOLS_WRITE: ReadonlySet<string> = new Set(["Edit", "Write", "NotebookEdit"]);
+
+/**
+ * THE rule of every write channel (security.md "Agent-authored configuration"): a path an agent never authors, inside its own worktree,
+ * is refused whatever tool, redirect or program writes it. The list is lib/protected-paths.ts (Git internals, the policy folders of the
+ * agents, instruction files), shared with the collect step that refuses the same paths in the diff. A right of the brief
+ * (`change_protected_path`) lifts it for the path it names. Returns the reason, or null when the target is not protected (or is not in
+ * a directory this run may write at all: the confinement judges that).
+ */
+export function protectedWriteReason(profile: ClaudeProfile, target: string): string | null {
+	const root = profile.writeDirs.find((dir) => isInside(dir, target));
+	if (root === undefined) return null;
+	const relative = path.relative(norm(realish(root)), norm(realish(target)));
+	const lifted = profile.rights.filter((right) => right.action.toLowerCase() === PROTECTED_PATH_RIGHT).map((right) => right.target);
+	return isProtectedPath(relative) && !allowedByBrief(relative, lifted) ? "a write into Git internals, agent policy files or instruction files" : null;
+}
 
 const stringOf = (value: unknown): string | null => (typeof value === "string" && value.length > 0 ? value : null);
 
@@ -79,9 +93,8 @@ function fileDecision(profile: ClaudeProfile, tool: string, input: Record<string
 	const target = path.resolve(cwd, raw);
 	if (writing) {
 		if (!insideAny(profile.writeDirs, target)) return deny(`${tool} outside the directories this run may change`);
-		const root = profile.writeDirs.find((dir) => isInside(dir, target)) ?? "";
-		const relative = path.relative(norm(realish(root)), norm(realish(target)));
-		if (relative.split(/[\\/]/u).some((segment) => NO_WRITE_SEGMENTS.has(segment))) return deny(`${tool} into Git internals or agent policy files`);
+		const protectedReason = protectedWriteReason(profile, target);
+		if (protectedReason !== null) return deny(`${tool}: ${protectedReason}`);
 		return allow(`${tool} inside the worktree`);
 	}
 	return insideAny(profile.readDirs, target) ? allow(`${tool} inside the run's directories`) : deny(`${tool} outside the directories this run may read`);
@@ -151,6 +164,8 @@ export function parseCommand(command: string): Segment[] | null {
 			continue;
 		}
 		if ((c === "<" && (next === "<" || next === "(")) || (c === ">" && next === "(")) return null;
+		// A group or a subshell can change the directory the rest of the command runs in: not read completely.
+		if (c === "(" || c === ")") return null;
 		if (c === "&" && next === ">") continue; // `&>file` is a redirect; the `>` below handles it
 		if (c === ">") {
 			// A redirect: digits before it are the descriptor, the next word is the target (`2>&1` has none).
@@ -211,16 +226,75 @@ const withoutAssignments = (words: readonly string[]): string[] => {
 	return rest;
 };
 
+/** Words in front of the program that run it: `sudo rm x` is `rm x`. */
+const WRAPPERS = new Set(["{", "!", "command", "builtin", "exec", "nohup", "time", "env", "sudo", "xargs"]);
+
+/** The words of a segment from the program on: assignments and wrappers (with their options) dropped. */
+function unwrap(words: readonly string[]): string[] {
+	let rest = withoutAssignments(words);
+	while (rest.length > 0 && WRAPPERS.has(stripName(rest[0] ?? ""))) {
+		rest = withoutAssignments(rest.slice(1));
+		while (rest.length > 0 && (rest[0] ?? "").startsWith("-")) rest = rest.slice(1);
+	}
+	return rest;
+}
+
+/** Programs whose path arguments are files they write, move, link or delete: each argument goes through the same protected-path rule as an Edit. */
+export const WRITE_PROGRAMS: ReadonlySet<string> = new Set([
+	"tee", "cp", "mv", "rm", "rmdir", "unlink", "shred", "touch", "mkdir", "mkfifo", "mknod", "ln", "install", "truncate", "dd", "chmod", "chown", "chgrp", "setfacl",
+	"sed", "perl", "awk", "gawk", "patch", "rename", "tar", "unzip", "7z", "cpio",
+	// cmd.exe programs of a Windows machine
+	"copy", "xcopy", "robocopy", "move", "del", "erase", "ren", "rd", "md", "attrib", "icacls",
+]);
+/** Git subcommands that write the working tree from their path arguments. */
+export const GIT_WRITE_SUBCOMMANDS: ReadonlySet<string> = new Set(["checkout", "restore", "rm", "mv", "apply", "clean", "am", "switch", "stash", "cherry-pick", "merge", "revert", "rebase"]);
+
+/** The path-like value of a word of a writing program: `of=x` and `--target-directory=x` give `x`; a bare option gives null. */
+const pathOfWord = (word: string): string | null => {
+	const assigned = /^(?:-{1,2}[\w-]+|[a-z]+)=(.*)$/u.exec(word);
+	if (assigned !== null) return assigned[1] ?? null;
+	return word.startsWith("-") || word === "" ? null : word;
+};
+
+/** The directory the rest of a command line runs in after `cd`/`pushd` with a plain target; unchanged for any other segment. */
+function directoryAfter(words: readonly string[], here: string): string {
+	const rest = unwrap(words);
+	const program = stripName(rest[0] ?? "");
+	return (program === "cd" || program === "pushd") && rest[1] !== undefined ? path.resolve(here, rest[1]) : here;
+}
+
+/** The arguments of a program that writes files: none may name, or expand to, a protected path (the same rule as an Edit and a redirect). */
+function writeArgumentsDecision(profile: ClaudeProfile, args: readonly string[], cwd: string): Decision | null {
+	for (const word of args) {
+		const value = pathOfWord(word);
+		if (value === null) continue;
+		if (/^~|\$[\w{(@*#?!-]/u.test(value)) return deny("a write to a target that cannot be resolved");
+		if (globCouldBeProtected(value)) return deny("a write to a target that may expand to a protected path");
+		const protectedReason = protectedWriteReason(profile, path.resolve(cwd, value));
+		if (protectedReason !== null) return deny(protectedReason);
+	}
+	return null;
+}
+
 function segmentDecision(profile: ClaudeProfile, segment: Segment, cwd: string): Decision | null {
-	const words = withoutAssignments(segment.words);
+	const words = unwrap(segment.words);
 	for (const target of segment.redirects) {
 		if (/^(?:\/dev\/null|nul|&\d)$/iu.test(target)) continue;
 		// A target the shell would expand (home, variables) is not the path it looks like.
 		if (/^~|[$%]/u.test(target)) return deny("redirect to a target that cannot be resolved");
-		if (!insideAny(profile.writeDirs, path.resolve(cwd, target))) return deny("redirect to a file outside the worktree");
+		const resolved = path.resolve(cwd, target);
+		if (!insideAny(profile.writeDirs, resolved)) return deny("redirect to a file outside the worktree");
+		if (globCouldBeProtected(target)) return deny("redirect to a target that may expand to a protected path");
+		const protectedReason = protectedWriteReason(profile, resolved);
+		if (protectedReason !== null) return deny(`redirect: ${protectedReason}`);
 	}
 	const program = stripName(words[0] ?? "");
 	if (program === "") return null;
+	if (program === "cd" || program === "pushd" || program === "popd") {
+		// The rest of the command line runs in the new directory, so a target that cannot be resolved makes every later path unknown.
+		const target = words[1];
+		if (target === undefined || /^[-~]|\$\w|\$\{/u.test(target) || globCouldBeProtected(target)) return deny(`${program} to a target that cannot be resolved`);
+	}
 	if (NEVER_TOOLS.has(program)) return deny(`${program} is never allowed in a factory run`);
 	if (SHELLS.has(program) && words.slice(1).some((word) => /^(?:-[a-z]*c[a-z]*|\/[ck])$/iu.test(word))) return deny("a nested shell command cannot be checked");
 	if (FETCH_TOOLS.has(program)) {
@@ -229,9 +303,17 @@ function segmentDecision(profile: ClaudeProfile, segment: Segment, cwd: string):
 		const outside = hosts.find((host) => !hostAllowed(host, profile.networkHosts));
 		if (outside !== undefined) return deny(`host ${outside} is not on the network allowlist`);
 	}
+	if (WRITE_PROGRAMS.has(program)) {
+		const refused = writeArgumentsDecision(profile, words.slice(1), cwd);
+		if (refused !== null) return refused;
+	}
 	if (program === "git") {
 		const git = gitSubcommand(words);
 		if (git === null) return null;
+		if (GIT_WRITE_SUBCOMMANDS.has(git.sub)) {
+			const refused = writeArgumentsDecision(profile, git.rest, cwd);
+			if (refused !== null) return refused;
+		}
 		if (GIT_DENIED.has(git.sub)) return deny(`git ${git.sub} is not allowed: the worker owns remotes, configuration and worktrees`);
 		if (git.sub === "reset" && git.rest.includes("--hard")) return deny("git reset --hard is never allowed");
 		if (git.sub === "branch" && git.rest.some((word) => /^(?:-[a-zA-Z]*[dD][a-zA-Z]*|--delete)$/u.test(word))) return deny("deleting a branch is never allowed");
@@ -256,9 +338,11 @@ function bashDecision(profile: ClaudeProfile, input: Record<string, unknown>, cw
 	if (segments === null) return deny("the command cannot be read completely (substitution, here-document or open quote)");
 	const bashRules = rulesOf(profile.allowedTools, "Bash");
 	if (bashRules.length === 0) return deny("Bash is not in the profile");
+	let here = cwd;
 	for (const segment of segments) {
-		const refused = segmentDecision(profile, segment, cwd);
+		const refused = segmentDecision(profile, segment, here);
 		if (refused !== null) return refused;
+		here = directoryAfter(segment.words, here);
 		const text = normalizeSpaces(withoutAssignments(segment.words).join(" "));
 		for (const rule of rulesOf(profile.disallowedTools, "Bash")) {
 			const prefix = rule?.replace(/:\*$/u, "");
