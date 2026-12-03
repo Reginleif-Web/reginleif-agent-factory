@@ -176,6 +176,31 @@ launch (a restore cut off by a second reboot belongs to the old boot); when the 
 changes nothing. Each restored session gets one event, `session-restored`, in `~/.raf/events.jsonl`, which the hub forwards to the
 owner in Telegram like every Rig event; a failed launch gets `session-restore-failed` (warn) and the next session still starts.
 
+### Waking an interrupted session
+
+A restored session whose work the reboot cut off continues by itself; the others open at their prompt and wait. The code decides
+from the transcript (`src/transcript-tail.ts`, read from the end, one block at a time), by the last record that is part of the
+conversation:
+
+- an assistant record whose `stop_reason` is `tool_use` (the tool call was made, nothing answered it): interrupted;
+- a user record the model never answered (a typed message, a `tool_result`, a message from a channel): interrupted;
+- an assistant record with any other stop (`end_turn`): idle;
+- looked through, because they say nothing about the end: sub-agent lines (`isSidechain`), meta lines of the CLI (`isMeta` without a
+  channel origin), local-command echoes, titles, mode records, and a last line the reboot cut in half; ending on purpose, so idle:
+  a pressed Esc (`[Request interrupted by user`) and a compact summary.
+
+A session the owner ended and a clean end never reach this check: they are out of the selection already ("Which sessions are
+restored"). A transcript that is missing, unreadable or has no conversation is not interrupted.
+
+An interrupted session is launched with a first message, fixed text in the station language (`wakePrompt` in `src/messages.ts`):
+"The station rebooted; continue the interrupted work from where it stopped." It is the positional prompt of the resume launch,
+`claude [--channels ...] --resume <id> [--permission-mode <m>] "<prompt>"` (the CLI reference documents `claude -r "<session>" "query"`;
+a probe with `-p` confirmed that the prompt does not take the place of the session id). It is the last argument: on the Windows
+`cmd.exe` line it is quoted, so the text holds none of `" % ^ & | < > !` (a test checks both languages); through the terminal relay it
+is one element of the argument array. The result's `woken` lists the sessions launched with it (a dry run lists the ones that
+would be), `restore-state.json` and `raf station status` (`lastRestore.woken`) keep it, and the session's `session-restored` event
+says that it was given a first message.
+
 ## Settings
 
 `~/.raf/station/config.json`, every key optional, a wrong value refused with the key named. None of the defaults is measured.
@@ -239,7 +264,10 @@ fake log models what each kind of start does to the event and to the uptime): th
 manual sign-in after a sign-out does not, an unreadable log locks, each kind of refused settings file still locks, and a boot identity taken from the uptime alone fails the Fast
 Startup start (`tests/station-lock.test.ts`); the selection rule, order, cap, gap, hub wait, once-per-boot, dry run, the owner's
 end marker, the restore across a Fast Startup start and after a restart, and the refusal on an unreadable log
-(`tests/station-restore.test.ts`); the tasks' XML, the setup's idempotence, undo, retry, that Fast Startup is never touched,
+(`tests/station-restore.test.ts`); the wake-up (an interrupted transcript gets the first message, an idle one does not, `woken` in the
+result, the dry run, both languages free of `cmd.exe` special characters: `tests/station-restore.test.ts`; the transcript verdicts
+and the first message on each platform's launch line: `tests/transcript-tail.test.ts`; mutation checks by hand: an assistant record
+always read as interrupted, and the prompt passed to every launch, each fail tests); the tasks' XML, the setup's idempotence, undo, retry, that Fast Startup is never touched,
 and a canary password that must appear in no argument, file, answer or event (`tests/station-setup.test.ts`); the boot bridge on a
 real temporary home with a fake hub (`tests/boot-bridge.test.ts`: kill by pid, bridge, start before the first launch, with the hub's task `Ready`; a bridge that
 fails still starts the hub and sends one event; no pending bridge or a dry run leaves the hub alone; live relays are named and nothing is stopped; the same for a `raf install` rerun; mutation checks: skipping the

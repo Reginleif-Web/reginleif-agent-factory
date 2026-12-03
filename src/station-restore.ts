@@ -14,6 +14,7 @@ import { errorText } from "./result.js";
 import { readOwnerEndedAt } from "./session-owner-end.js";
 import { liveAmong, readSession, sessionLive } from "./session-core.js";
 import { readBootIdentity } from "./station-boot.js";
+import { transcriptInterrupted } from "./transcript-tail.js";
 import { readStationConfig, readStationState, writeStationState } from "./station-config.js";
 import { ID_PATTERN, REQUEST_SUFFIX } from "../plugins/agent-rig-window/mod/queue-protocol.js";
 
@@ -136,6 +137,8 @@ export type RestoreResult = {
 	// The sessions the rule chose (newest activity first), the ones launched, and the ones whose launch failed.
 	selected: string[];
 	restored: string[];
+	// The restored sessions the reboot interrupted mid-work, launched with the first message (a dry run lists the ones that would be).
+	woken: string[];
 	failed: Array<{ id: string; code: string }>;
 	skipped: Array<{ id: string; reason: SkipReason }>;
 	hub: "running" | "not-running" | "not-checked";
@@ -143,8 +146,13 @@ export type RestoreResult = {
 	bridge: "none" | "bridged" | "pending" | "failed";
 };
 
-type Launch = (runtime: RuntimePorts, session: SessionRecord, mode: string | null) => Promise<ApiResult<unknown>>;
-const defaultLaunch: Launch = (runtime, session, mode) => runSession(runtime, session, mode, null);
+// `prompt` is the first message of the launch (null: the session opens and waits).
+type Launch = (runtime: RuntimePorts, session: SessionRecord, mode: string | null, prompt: string | null) => Promise<ApiResult<unknown>>;
+const defaultLaunch: Launch = (runtime, session, mode, prompt) => runSession(runtime, session, mode, null, undefined, prompt);
+
+// A restored session is woken when its transcript ends in work the model never finished (src/transcript-tail.ts); the owner's end and a
+// clean end are already out of the selection. An idle session, or one with no readable transcript, opens and waits.
+const interrupted = (runtime: RuntimePorts, session: SessionRecord): Promise<boolean> => transcriptInterrupted(runtime, session.transcriptPath);
 
 const folderName = (cwd: string | null): string => (cwd ?? "").replaceAll("\\", "/").split("/").filter((part) => part.length > 0).at(-1) ?? "";
 
@@ -183,7 +191,7 @@ export const restoreSessions = async (initial: RuntimePorts, options: RestoreOpt
 	const config = await readStationConfig(runtime);
 	if (!config.ok) return apiFail(STATION_CONFIG, config.error);
 	const withConfig = (result: RestoreResult): ApiResult<RestoreAnswer> => apiOk({ ...result, bridge: bridge.status, config: { ...config.value } });
-	const empty: RestoreResult = { status: "done", selected: [], restored: [], failed: [], skipped: [], hub: "not-checked", bridge: bridge.status };
+	const empty: RestoreResult = { status: "done", selected: [], restored: [], woken: [], failed: [], skipped: [], hub: "not-checked", bridge: bridge.status };
 	if (config.value.restoreMax === 0) return withConfig({ ...empty, status: "disabled" });
 	// Without the boot there is no telling which sessions it cut short, nor a restore from its repeat: refuse, loudly.
 	const boot = await readBootIdentity(runtime);
@@ -194,7 +202,14 @@ export const restoreSessions = async (initial: RuntimePorts, options: RestoreOpt
 	if (!collected.ok) return collected;
 	const selection = selectSessions(collected.value, { bootStartMs: boot.atMs, nowMs: runtime.clock.now().getTime(), maxAgeMs: config.value.restoreMaxAgeHours * MS_PER_HOUR, max: config.value.restoreMax });
 	const selected = selection.selected.map((candidate) => candidate.id);
-	if (options.dryRun) return withConfig({ ...empty, status: "dry-run", selected, skipped: selection.skipped });
+	if (options.dryRun) {
+		const woken: string[] = [];
+		for (const id of selected) {
+			const record = await readSession(runtime, id);
+			if (record.ok && await interrupted(runtime, record.value)) woken.push(id);
+		}
+		return withConfig({ ...empty, status: "dry-run", selected, woken, skipped: selection.skipped });
+	}
 	// The boot is marked before the first launch: a restore interrupted halfway (a second reboot is a new boot) must not start twice in one boot.
 	const marked = await writeStationState(runtime, RESTORE_STATE_FILE, { bootId: boot.id, startedAt: runtime.clock.nowText(), selected });
 	if (!marked.ok) return apiFail(SESSION_IO, m.session.io(marked.error));
@@ -209,15 +224,17 @@ export const restoreSessions = async (initial: RuntimePorts, options: RestoreOpt
 		// The selection was made before the hub wait, which can take minutes, and the hub starts a session itself when a topic message arrives:
 		// a session that is running now (a process of it, or a live terminal relay that holds its lock) is never launched a second time.
 		if (await runningNow(runtime, record.value)) { result.skipped.push({ id: candidate.id, reason: "running" }); continue; }
-		const launched = await launch(runtime, record.value, await transcriptMode(runtime, record.value.transcriptPath));
+		const wake = await interrupted(runtime, record.value);
+		const launched = await launch(runtime, record.value, await transcriptMode(runtime, record.value.transcriptPath), wake ? m.station.wakePrompt() : null);
 		if (launched.ok) {
 			result.restored.push(candidate.id);
-			await emitRigEvent(runtime, "session-restored", "info", m.station.sessionRestored(label, candidate.id));
+			if (wake) result.woken.push(candidate.id);
+			await emitRigEvent(runtime, "session-restored", "info", wake ? m.station.sessionWoken(label, candidate.id) : m.station.sessionRestored(label, candidate.id));
 		} else {
 			result.failed.push({ id: candidate.id, code: launched.error.code });
 			await emitRigEvent(runtime, "session-restore-failed", "warn", m.station.sessionRestoreFailed(label, candidate.id, launched.error.message));
 		}
 	}
-	await writeStationState(runtime, RESTORE_STATE_FILE, { bootId: boot.id, finishedAt: runtime.clock.nowText(), restored: result.restored, failed: result.failed.map((failure) => failure.id) });
+	await writeStationState(runtime, RESTORE_STATE_FILE, { bootId: boot.id, finishedAt: runtime.clock.nowText(), restored: result.restored, woken: result.woken, failed: result.failed.map((failure) => failure.id) });
 	return withConfig(result);
 };

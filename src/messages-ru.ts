@@ -167,6 +167,8 @@ export const ru: Messages = {
 		passwordStoredByWindows: (): string => "Пароль не хранится в raf: его ввели в окне Autologon, Windows хранит его в зашифрованном виде (секрет LSA).",
 		factoryAutostartOff: (): string => "Фабрика не настроена на запуск при входе: если она работает на этом компьютере, выполни raf factory install.",
 		sessionRestored: (label: string, id: string): string => `Сессия ${label} (${id}) восстановлена после перезагрузки.`,
+		sessionWoken: (label: string, id: string): string => `Сессия ${label} (${id}) восстановлена после перезагрузки; перезагрузка прервала её работу, поэтому ей отправлено первое сообщение, чтобы она продолжила.`,
+		wakePrompt: (): string => "Станция перезагрузилась; продолжи прерванную работу с того места, где она остановилась.",
 		sessionRestoreFailed: (label: string, id: string, detail: string): string => `Сессию ${label} (${id}) не удалось восстановить после перезагрузки: ${detail}`,
 		ownerChecklist: (): string[] => [
 			"1. Сядь за компьютер под своей учётной записью и открой терминал.",

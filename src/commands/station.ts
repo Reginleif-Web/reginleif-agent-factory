@@ -46,7 +46,7 @@ const statusOf = async (runtime: RuntimePorts): Promise<ApiResult<JsonValue>> =>
 		tasks,
 		boot: boot === null ? null : { id: boot.id, at: new Date(boot.atMs).toISOString() },
 		lastLock: lock === null ? null : { decidedAt: lock.decidedAt ?? null, locked: lock.locked ?? null, reason: lock.reason ?? null } as JsonValue,
-		lastRestore: restore === null ? null : { startedAt: restore.startedAt ?? null, finishedAt: restore.finishedAt ?? null, restored: restore.restored ?? null } as JsonValue,
+		lastRestore: restore === null ? null : { startedAt: restore.startedAt ?? null, finishedAt: restore.finishedAt ?? null, restored: restore.restored ?? null, woken: restore.woken ?? null } as JsonValue,
 		settings: { ...config.value },
 	});
 };

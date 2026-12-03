@@ -14,6 +14,7 @@ import { apiFail, apiOk, ERROR_CODE_USAGE, LAUNCH_FAILED, LAUNCH_ACCOUNT_LOOKUP,
 import { errorText } from "../result.js";
 import { liveProcesses, lookupSession, lookupSessionForCommand, processKey, sessionLive, SESSION_POLL_MS } from "../session-core.js";
 import { withSessionEnding } from "../session-ending.js";
+import { transcriptLinesBackwards } from "../transcript-tail.js";
 import { accountOf, INFO_ERROR_STATE_UNREADABLE } from "./info.js";
 import { readRigState } from "./shared.js";
 import { endSession, stopEndingSession } from "./session-stop.js";
@@ -22,8 +23,6 @@ import { endSession, stopEndingSession } from "./session-stop.js";
 const LAUNCH_EXIT_GRACE_MS = 2000;
 // Most stderr bytes a failed launch returns.
 const STDERR_LIMIT = 1000;
-// The transcript's mode is searched backwards in blocks of this size (1 MiB).
-const MODE_BLOCK_BYTES = 1024 * 1024;
 // Seconds a session run waits when the command gives no timeout of its own.
 const DEFAULT_TIMEOUT_SEC = 90;
 const MS_PER_SECOND = 1000;
@@ -57,7 +56,7 @@ const launcherPath = async (runtime: RuntimePorts, name: string, suffixes: reado
 // a .cmd or .bat shim counts, as cmd.exe /c runs it.
 export const findCswap = async (runtime: RuntimePorts): Promise<string | null> => launcherPath(runtime, "cswap", runtime.platform === "windows" ? WINDOWS_EXECUTABLE_SUFFIXES : [""]);
 
-export const prepareLaunch = async (runtime: RuntimePorts, session: SessionRecord, account: string, mode: string | null, cswapFound: string | null): Promise<ApiResult<string[]>> => {
+export const prepareLaunch = async (runtime: RuntimePorts, session: SessionRecord, account: string, mode: string | null, cswapFound: string | null, prompt: string | null = null): Promise<ApiResult<string[]>> => {
 	const m = messagesFor(runtime.language).session;
 	if (!SESSION_ID.test(session.id)) return invalid(m.launchSessionId());
 	if (account !== "" && !LAUNCH_TOKEN.test(account)) return invalid(m.launchAccount());
@@ -100,31 +99,17 @@ export const prepareLaunch = async (runtime: RuntimePorts, session: SessionRecor
 	if (relayInstalled && node === null) return apiFail(LAUNCH_UNAVAILABLE, m.terminalNodeMissing());
 	const relay = node === null ? undefined : { node, script: relayScript, home: runtime.home, transcript: session.transcriptPath,
 		claude: await launcherPath(runtime, "claude", runtime.platform === "windows" ? WINDOWS_EXECUTABLE_SUFFIXES : [""]) ?? "claude" };
-	const command = buildLaunchCommand({ platform: runtime.platform, cwd: relay ? session.cwd : cwd.value, session: session.id, account, mode, plugins, cswap: relay ? cswapFound : cswap, terminal, tmux, relay });
+	const command = buildLaunchCommand({ platform: runtime.platform, cwd: relay ? session.cwd : cwd.value, session: session.id, account, mode, plugins, cswap: relay ? cswapFound : cswap, terminal, tmux, relay, prompt });
 	return command === null ? apiFail(LAUNCH_UNAVAILABLE, m.launchUnavailable()) : apiOk(command);
 };
 
 export const transcriptMode = async (runtime: RuntimePorts, path: string | null): Promise<string | null> => {
 	if (path === null) return null;
-	try {
-		const stat = await runtime.fs.stat(path);
-		if (stat === null) return null;
-		let end = stat.size;
-		let suffix = Buffer.alloc(0);
-		while (end > 0) {
-			const start = Math.max(0, end - MODE_BLOCK_BYTES);
-			const block = Buffer.concat([await runtime.fs.readRange(path, start, end - start), suffix]);
-			const boundary = start === 0 ? 0 : block.indexOf("\n") + 1;
-			if (start !== 0 && boundary === 0) { suffix = block; end = start; continue; }
-			for (const line of block.subarray(boundary).toString("utf8").split("\n").reverse()) {
-				let value: unknown;
-				try { value = JSON.parse(line); } catch { continue; }
-				if (object(value) && value.type === "permission-mode" && typeof value.permissionMode === "string") return value.permissionMode === "default" ? "manual" : value.permissionMode;
-			}
-			suffix = block.subarray(0, boundary);
-			end = start;
-		}
-	} catch { return null; }
+	for await (const line of transcriptLinesBackwards(runtime, path)) {
+		let value: unknown;
+		try { value = JSON.parse(line); } catch { continue; }
+		if (object(value) && value.type === "permission-mode" && typeof value.permissionMode === "string") return value.permissionMode === "default" ? "manual" : value.permissionMode;
+	}
 	return null;
 };
 
@@ -159,7 +144,7 @@ type ResolvedLaunch = { command: string[]; account: string };
 
 // The whole launch, account included, resolved into a Result before any destructive step. A failed account lookup
 // matters only where cswap could use the account; without cswap the session starts as before 0.7.0, without one.
-export const resolveLaunch = async (runtime: RuntimePorts, session: SessionRecord, mode: string | null, accountOverride: string | null): Promise<ApiResult<ResolvedLaunch>> => {
+export const resolveLaunch = async (runtime: RuntimePorts, session: SessionRecord, mode: string | null, accountOverride: string | null, prompt: string | null = null): Promise<ApiResult<ResolvedLaunch>> => {
 	const m = messagesFor(runtime.language);
 	const cswap = await findCswap(runtime);
 	let accountText = accountOverride ?? "";
@@ -173,15 +158,16 @@ export const resolveLaunch = async (runtime: RuntimePorts, session: SessionRecor
 		else if (cswap !== null) return apiFail(LAUNCH_ACCOUNT_LOOKUP, m.session.launchAccountLookup(account.error));
 	}
 	if (accountText !== "" && !/^\d+$/.test(accountText)) return invalid(m.session.accountNumber());
-	const command = await prepareLaunch(runtime, session, accountText, mode, cswap);
+	const command = await prepareLaunch(runtime, session, accountText, mode, cswap, prompt);
 	return command.ok ? apiOk({ command: command.value, account: accountText }) : command;
 };
 
-export const runSession = async (runtime: RuntimePorts, session: SessionRecord, mode: string | null, accountOverride: string | null, spawnCommand: SpawnLaunch = (command) => spawnLaunch(runtime, command)): Promise<ApiResult<LaunchResult>> => {
+// `prompt` is the first message the resumed session is given (the restore's wake-up of an interrupted session); null opens it and waits.
+export const runSession = async (runtime: RuntimePorts, session: SessionRecord, mode: string | null, accountOverride: string | null, spawnCommand: SpawnLaunch = (command) => spawnLaunch(runtime, command), prompt: string | null = null): Promise<ApiResult<LaunchResult>> => {
 	const live = await sessionLive(runtime, session);
 	if (!live.ok) return live;
 	if (live.value) return apiFail(SESSION_RUNNING, messagesFor(runtime.language).session.alreadyRunning());
-	const launch = await resolveLaunch(runtime, session, mode, accountOverride);
+	const launch = await resolveLaunch(runtime, session, mode, accountOverride, prompt);
 	if (!launch.ok) return launch;
 	const accountText = launch.value.account;
 	const remoteTerminal = launch.value.command[1]?.replaceAll("\\", "/").endsWith("/terminal/main.mjs") === true;

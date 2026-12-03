@@ -182,6 +182,9 @@ export const en = {
 		passwordStoredByWindows: (): string => "The password is not stored by raf: it was typed into the Autologon window, and Windows keeps it encrypted (LSA secret).",
 		factoryAutostartOff: (): string => "The factory is not set to start at logon: run raf factory install if this machine runs it.",
 		sessionRestored: (label: string, id: string): string => `Session ${label} (${id}) was restored after the reboot.`,
+		sessionWoken: (label: string, id: string): string => `Session ${label} (${id}) was restored after the reboot; the reboot interrupted its work, so it was given a first message to continue.`,
+		// The first message of a restored session whose work the reboot interrupted. No quote, ampersand, caret, percent, pipe, angle bracket or exclamation mark: on Windows it travels on a cmd.exe line.
+		wakePrompt: (): string => "The station rebooted; continue the interrupted work from where it stopped.",
 		sessionRestoreFailed: (label: string, id: string, detail: string): string => `Session ${label} (${id}) could not be restored after the reboot: ${detail}`,
 		ownerChecklist: (): string[] => [
 			"1. Sit at the PC, signed in as yourself, and open a terminal.",

@@ -90,8 +90,18 @@ const seedSession = (world: StationWorld, n: number, options: { startedMs?: numb
 
 const launches = (world: StationWorld) => {
 	const started: string[] = [];
-	const launch = async (_runtime: unknown, session: { id: string }) => { started.push(session.id); return apiOk({}); };
-	return { started, launch: launch as Parameters<typeof restoreSessions>[2] };
+	// The first message each launch was given, by session (null: none).
+	const prompts: Record<string, string | null> = {};
+	const launch = async (_runtime: unknown, session: { id: string }, _mode: string | null, prompt: string | null) => { started.push(session.id); prompts[session.id] = prompt; return apiOk({}); };
+	return { started, prompts, launch: launch as Parameters<typeof restoreSessions>[2] };
+};
+// Transcript records, as the CLI writes them (docs/superpowers/specs/telegram-hub-design.md, "Transcript file").
+const assistant = (stop: string | null, content: unknown[] = [{ type: "text", text: "x" }]) => ({ type: "assistant", message: { id: "m", role: "assistant", stop_reason: stop, content } });
+const human = (text: string) => ({ type: "user", origin: { kind: "human" }, promptSource: "typed", message: { role: "user", content: text } });
+const toolResult = { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] } };
+const seedTranscript = (world: StationWorld, id: string, records: unknown[]): void => {
+	world.harness.fs.seed(`/transcripts/${id}.jsonl`, records.map((record) => JSON.stringify(record)).join("\n") + "\n");
+	world.harness.fs.mtimes.set(`/transcripts/${id}.jsonl`, BOOT_ZERO - HOUR);
 };
 const eventTexts = (world: StationWorld): Array<{ type: string; text: string }> =>
 	(world.harness.fs.files.get(`${STATION_ROOT}/events.jsonl`) ?? "").split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as { type: string; text: string });
@@ -110,6 +120,52 @@ describe("restoring after a reboot", () => {
 		expect(notices).toHaveLength(3);
 		expect(notices[0]?.text).toContain("restored after the reboot");
 		expect(notices[0]?.text).toContain("p1");
+	});
+
+	// Wake-up: a session the reboot cut off mid-work gets the first message, the others open and wait. Mutation checks by hand: forcing the
+	// verdict to idle fails the first two tests; passing the prompt to every launch fails the idle one; dropping `woken` fails the result checks.
+	test("a session cut off after a tool call or a user message is launched with the first message, an idle one without", async () => {
+		const world = createStationWorld();
+		const [tool, answered, asked, results] = [seedSession(world, 1), seedSession(world, 2), seedSession(world, 3), seedSession(world, 4)];
+		seedTranscript(world, tool, [human("go"), assistant("tool_use", [{ type: "tool_use", id: "t", name: "Bash", input: {} }])]);
+		seedTranscript(world, answered, [human("go"), assistant("tool_use"), toolResult, assistant("end_turn")]);
+		seedTranscript(world, asked, [assistant("end_turn"), human("next")]);
+		seedTranscript(world, results, [human("go"), assistant("tool_use"), toolResult]);
+		const { prompts, launch } = launches(world);
+		const result = await restoreSessions(world.runtime, { dryRun: false, force: false }, launch);
+		const wake = "The station rebooted; continue the interrupted work from where it stopped.";
+		expect(prompts).toEqual({ [tool]: wake, [answered]: null, [asked]: wake, [results]: wake });
+		expect(result).toMatchObject({ ok: true, value: { restored: [tool, answered, asked, results], woken: [tool, asked, results] } });
+		const notices = eventTexts(world).filter((event) => event.type === "session-restored");
+		expect(notices.map((event) => event.text.includes("first message"))).toEqual([true, false, true, true]);
+		expect(JSON.parse(world.harness.fs.files.get(`${STATION_ROOT}/station/${RESTORE_STATE_FILE}`) ?? "{}")).toMatchObject({ woken: [tool, asked, results] });
+	});
+
+	test("the first message is in the station language, and a failed launch is not counted as woken", async () => {
+		const world = createStationWorld();
+		const [one, two] = [seedSession(world, 1), seedSession(world, 2)];
+		seedTranscript(world, one, [human("go")]);
+		seedTranscript(world, two, [human("go")]);
+		const prompts: Array<string | null> = [];
+		const launch = (async (_runtime: unknown, session: { id: string }, _mode: string | null, prompt: string | null) => { prompts.push(prompt); return session.id === one ? apiFail("launch-failed", "no terminal") : apiOk({}); }) as Parameters<typeof restoreSessions>[2];
+		const result = await restoreSessions({ ...world.runtime, language: "ru" }, { dryRun: false, force: false }, launch);
+		expect(prompts).toEqual(["Станция перезагрузилась; продолжи прерванную работу с того места, где она остановилась.", "Станция перезагрузилась; продолжи прерванную работу с того места, где она остановилась."]);
+		expect(result).toMatchObject({ ok: true, value: { restored: [two], woken: [two], failed: [{ id: one, code: "launch-failed" }] } });
+	});
+
+	test("the first message travels on a cmd.exe line, so neither language holds a character cmd.exe treats specially", async () => {
+		const { messagesFor } = await import("../src/messages.js");
+		for (const language of ["en", "ru"] as const) expect(messagesFor(language).station.wakePrompt()).not.toMatch(/["%^&|<>!]/);
+	});
+
+	test("a dry run lists the sessions it would wake, and launches nothing", async () => {
+		const world = createStationWorld();
+		const [cut, idle] = [seedSession(world, 1), seedSession(world, 2)];
+		seedTranscript(world, cut, [human("go")]);
+		seedTranscript(world, idle, [human("go"), assistant("end_turn")]);
+		const { started, launch } = launches(world);
+		expect(await restoreSessions(world.runtime, { dryRun: true, force: false }, launch)).toMatchObject({ ok: true, value: { status: "dry-run", selected: [cut, idle], woken: [cut], restored: [] } });
+		expect(started).toEqual([]);
 	});
 
 	test("the cap is a setting, and the sessions over it are reported, not launched", async () => {
