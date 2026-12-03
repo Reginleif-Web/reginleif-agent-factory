@@ -249,7 +249,7 @@ export const MACHINE_CONTRACTS = {
 		input: z.strictObject({ contractVersion: version, executionId: ref, fileHash: ref }),
 		output: z.strictObject({ uploadedHash: ref }),
 		heartbeat: null,
-		errors: ["ApiUnavailable", "NetworkError"],
+		errors: ["ApiUnavailable", "NetworkError", "ValidationError"],
 		key: (i) => `${i.executionId}:${i.fileHash}`,
 		remember: () => true,
 	}),

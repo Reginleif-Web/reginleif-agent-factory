@@ -127,14 +127,32 @@ const profileOf = async (db: PostgresJsDatabase<any>, input: RecordRunInput) => 
 	return { participant, roleAssignmentId: assignment?.id ?? null, profileRights: profile, sessionId: agent?.provider === "claude" ? sessionIdOf(input.executionId) : null };
 };
 
-export const RecordRun = async (db: PostgresJsDatabase<any>, input: RecordRunInput, now: Date): Promise<{ readonly recorded: boolean }> => {
-	if (input.limitWaitSeconds !== undefined && input.agentId !== null) await recordLimitGate(db, input.agentId, input.limitWaitSeconds, now);
+/**
+ * A run's status only moves forward: created, starting, running, then the two "going out" states (`cancelling`, `unclear`), then an end
+ * (finished, failed, died, cancelled; an end is final, whichever it is). A late retry or a replayed step with an older status must not
+ * bring an ended run back to `running` (the readers that ask whether a run is live test `finished_at`, and the status would contradict it).
+ */
+const STATUS_RANK: Readonly<Record<RecordRunInput["status"], number>> = {
+	created: 0, starting: 1, running: 2, cancelling: 3, unclear: 3, finished: 4, failed: 4, died: 4, cancelled: 4,
+};
+
+/** Whether a call that names `incoming` may move a run now at `current`: an end is final, every other status moves to the same rank or later. */
+export const statusMayMove = (current: string, incoming: RecordRunInput["status"]): boolean => {
+	const from = STATUS_RANK[current as RecordRunInput["status"]];
+	if (from === undefined) return true;
+	return from < 4 && STATUS_RANK[incoming] >= from;
+};
+
+// The facts of one transition (the limit gate, the run row, the worktree record and its `done` state) are one transaction: a failure
+// anywhere leaves none of them, so a retry of the activity writes the whole transition, never a half of it.
+export const RecordRun = async (db: PostgresJsDatabase<any>, input: RecordRunInput, now: Date): Promise<{ readonly recorded: boolean; readonly statusKept?: string }> => {
 	const started = input.status === "created" ? null : now;
 	const ended = ENDED.has(input.status) ? now : null;
-	const rows = await db.transaction(async (tx) => {
+	return db.transaction(async (tx) => {
+		if (input.limitWaitSeconds !== undefined && input.agentId !== null) await recordLimitGate(tx, input.agentId, input.limitWaitSeconds, now);
 		// Only the call that creates the row works out the profile: a later call finds the row and writes none of it.
-		const known = (await tx.select({ id: taskRuns.id }).from(taskRuns).where(eq(taskRuns.executionId, input.executionId)).limit(1)).length > 0;
-		const profile = known ? {} : await profileOf(tx, input);
+		const existing = (await tx.select({ id: taskRuns.id, status: taskRuns.status }).from(taskRuns).where(eq(taskRuns.executionId, input.executionId)).limit(1).for("update"))[0];
+		const profile = existing !== undefined ? {} : await profileOf(tx, input);
 		const inserted = await tx.insert(taskRuns).values({
 			id: randomUUID(),
 			taskId: input.taskId,
@@ -151,22 +169,30 @@ export const RecordRun = async (db: PostgresJsDatabase<any>, input: RecordRunInp
 			errorCode: input.errorCode ?? null,
 			errorMessage: input.errorMessage ?? null,
 		}).onConflictDoNothing({ target: taskRuns.executionId }).returning({ id: taskRuns.id });
+		let statusKept: string | undefined;
 		if (inserted.length === 0) {
-			await tx.update(taskRuns).set({
-				status: input.status, errorCode: input.errorCode ?? null, errorMessage: input.errorMessage ?? null,
-				workerId: sql`coalesce(${taskRuns.workerId}, ${input.workerId ?? null}::uuid)`,
-				...(started === null ? {} : { startedAt: sql`coalesce(${taskRuns.startedAt}, ${started.toISOString()}::timestamptz)` }),
-				...(ended === null ? {} : { finishedAt: sql`coalesce(${taskRuns.finishedAt}, ${ended.toISOString()}::timestamptz)` }),
-				updatedAt: sql`now()`, rowVersion: sql`${taskRuns.rowVersion} + 1`,
-			}).where(eq(taskRuns.executionId, input.executionId));
+			if (existing !== undefined && existing.status !== null && !statusMayMove(existing.status, input.status)) {
+				// A step back (or a change of an end): the status, the error fields and the stamps stay; only a machine not yet named is filled.
+				statusKept = existing.status;
+				console.warn(`RecordRun: execution ${input.executionId} stays ${existing.status}, a call with ${input.status} is ignored`);
+				await tx.update(taskRuns).set({ workerId: sql`coalesce(${taskRuns.workerId}, ${input.workerId ?? null}::uuid)` }).where(eq(taskRuns.executionId, input.executionId));
+			} else {
+				await tx.update(taskRuns).set({
+					status: input.status, errorCode: input.errorCode ?? null, errorMessage: input.errorMessage ?? null,
+					workerId: sql`coalesce(${taskRuns.workerId}, ${input.workerId ?? null}::uuid)`,
+					...(started === null ? {} : { startedAt: sql`coalesce(${taskRuns.startedAt}, ${started.toISOString()}::timestamptz)` }),
+					...(ended === null ? {} : { finishedAt: sql`coalesce(${taskRuns.finishedAt}, ${ended.toISOString()}::timestamptz)` }),
+					updatedAt: sql`now()`, rowVersion: sql`${taskRuns.rowVersion} + 1`,
+				}).where(eq(taskRuns.executionId, input.executionId));
+			}
 		}
-		return inserted;
+		if (input.workspace !== undefined) await recordWorkspace(tx, input, input.workspace, now);
+		// The agent no longer writes in the worktree once its run ended; the worktree stays until a cleanup order (database.md "Cleanup on command").
+		if (ended !== null) {
+			await tx.update(workspaces).set({ state: "done", updatedAt: now, rowVersion: sql`${workspaces.rowVersion} + 1` })
+				.where(and(inArray(workspaces.state, ["prepared", "in_use"]), inArray(workspaces.id, tx.select({ id: taskRuns.workspaceId }).from(taskRuns).where(eq(taskRuns.executionId, input.executionId)))));
+		}
+		return statusKept === undefined ? { recorded: inserted.length > 0 } : { recorded: false, statusKept };
 	});
-	if (input.workspace !== undefined) await recordWorkspace(db, input, input.workspace, now);
-	// The agent no longer writes in the worktree once its run ended; the worktree stays until a cleanup order (database.md "Cleanup on command").
-	if (ended !== null) {
-		await db.update(workspaces).set({ state: "done", updatedAt: now, rowVersion: sql`${workspaces.rowVersion} + 1` })
-			.where(and(inArray(workspaces.state, ["prepared", "in_use"]), inArray(workspaces.id, db.select({ id: taskRuns.workspaceId }).from(taskRuns).where(eq(taskRuns.executionId, input.executionId)))));
-	}
-	return { recorded: rows.length > 0 };
 };
+

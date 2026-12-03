@@ -6,12 +6,11 @@ import { dirname, join } from "node:path";
 import { ActivityError, MACHINE_CONTRACTS, type ActivityHeartbeat } from "../../contracts/machine-activities.ts";
 import { maskKnownValues } from "../../lib/secret-scan.ts";
 import { stableId } from "../../workflows/stable-id.ts";
+import { WorkerApiRefused } from "../client.ts";
 import { defineActivity, type ActivityFn } from "./wrap.ts";
 import type { MachineDeps } from "./deps.ts";
 
 const sha256 = (bytes: Buffer): string => `sha256-${createHash("sha256").update(bytes).digest("hex")}`;
-/** One file of an upload is read whole; a run's output larger than this is not uploaded (the adapters read at most the same). */
-const MAX_UPLOAD_BYTES = 64 << 20;
 
 interface Candidate {
 	readonly name: string;
@@ -41,7 +40,7 @@ export function resultActivities(deps: MachineDeps): {
 			const secrets = (await deps.knownSecrets?.()) ?? [];
 			for (const candidate of candidates) {
 				const info = await stat(candidate.path).catch(() => null);
-				if (info === null || info.size > MAX_UPLOAD_BYTES) continue;
+				if (info === null) continue;
 				// security.md T12: every known secret value is cut out before upload. The checksum sent is that of the redacted bytes; the API
 				// verifies it against what it receives and then masks the scan patterns itself. A file that holds no secret is sent untouched.
 				const original = await readFile(candidate.path);
@@ -55,14 +54,23 @@ export function resultActivities(deps: MachineDeps): {
 			const chosen = wholeSet ? loaded : loaded.filter((file) => named(file.checksum) || named(file.originalChecksum));
 			if (chosen.length === 0 && !wholeSet) throw new ActivityError("ApiUnavailable", `no file of ${input.executionId} has the hash ${input.fileHash}`);
 			for (const file of chosen) {
-				await deps.api.uploadArtifact(entry.runId, {
-					artifactType: file.candidate.type,
-					bytes: file.bytes,
-					checksum: file.checksum,
-					// The same file of the same run is the same upload: a repeat returns the same row (api.md).
-					clientUploadId: stableId("upload", input.executionId, file.candidate.name, file.checksum),
-					metadata: { name: file.candidate.name },
-				});
+				try {
+					await deps.api.uploadArtifact(entry.runId, {
+						artifactType: file.candidate.type,
+						bytes: file.bytes,
+						checksum: file.checksum,
+						// The same file of the same run is the same upload: a repeat returns the same row (api.md).
+						clientUploadId: stableId("upload", input.executionId, file.candidate.name, file.checksum),
+						metadata: { name: file.candidate.name },
+					});
+				} catch (error) {
+					// The server's `artifacts.maxBytes` (a setting the worker is not told) is the authority: a file over it is never skipped and
+					// never retried (the same bytes are refused again); the run is blocked `execution` with the file named (temporal.md, UploadResults).
+					if (error instanceof WorkerApiRefused && error.status === 413) {
+						throw new ActivityError("ValidationError", `${file.candidate.name} of ${input.executionId} is over the artifact size limit (${file.bytes.length} bytes): the server refused it with 413`);
+					}
+					throw error;
+				}
 			}
 			const uploadedHash = wholeSet ? input.executionId : (chosen[0]?.checksum ?? input.fileHash);
 			return { uploadedHash };

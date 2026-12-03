@@ -111,7 +111,7 @@ export class WorkerApiRefused extends Error {
 	}
 }
 
-const NOT_AN_OUTAGE = new Set([400, 401, 403, 404, 409, 410, 422]);
+const NOT_AN_OUTAGE = new Set([400, 401, 403, 404, 409, 410, 413, 422]);
 
 export function createWorkerApi(deps: WorkerApiDeps): WorkerApi {
 	const doFetch = deps.fetch ?? fetch;
