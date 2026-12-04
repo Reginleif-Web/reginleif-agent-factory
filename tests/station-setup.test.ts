@@ -77,7 +77,7 @@ describe("the logon tasks", () => {
 	test("lockAtBoot false (the default): install registers only the restore task, and deletes a lock task that exists", async () => {
 		const w = createStationWorld();
 		const first = await installStationTasks(w.runtime);
-		expect(first).toEqual({ ok: true, value: { lock: "disabled", restore: "enabled", factory: "disabled" } });
+		expect(first).toEqual({ ok: true, value: { lock: "absent", restore: "enabled", factory: "disabled" } });
 		expect(w.calls.some((call) => call.includes(LOCK_TASK_NAME) && call.startsWith("schtasks /Create"))).toBe(false);
 		expect([...w.tasks.keys()]).toEqual([RESTORE_TASK_NAME]);
 		// A lock task left by an earlier install (or disabled by hand) goes away; the other task stays.
@@ -113,7 +113,7 @@ describe("the logon tasks", () => {
 		const w = createStationWorld();
 		w.tasks.set(FACTORY_TASK, new Uint8Array());
 		expect(await installStationTasks(w.runtime)).toMatchObject({ ok: true, value: { factory: "enabled" } });
-		expect(await removeStationTasks(w.runtime)).toEqual({ ok: true, value: { lock: "disabled", restore: "disabled", factory: "enabled" } });
+		expect(await removeStationTasks(w.runtime)).toEqual({ ok: true, value: { lock: "absent", restore: "absent", factory: "enabled" } });
 		expect(w.tasks.has(FACTORY_TASK)).toBe(true);
 	});
 
@@ -180,7 +180,7 @@ describe("the one-time setup, through a fake command runner", () => {
 			mode: "undo", elevation: "done",
 			helloOnlySignIn: { before: 0, after: 2 },
 			autologon: { before: true, after: false },
-			tasks: { lock: "disabled", restore: "disabled" },
+			tasks: { lock: "absent", restore: "absent" },
 		} });
 		expect(dword(world, WINLOGON_KEY, "AutoAdminLogon")).toBe("0");
 		expect(dword(world, PASSWORDLESS_KEY, "DevicePasswordLessBuildVersion")).toBe("0x2");
@@ -301,7 +301,7 @@ describe("the commands", () => {
 		world.seedDefaults();
 		const { code, out } = await run(world, "station", "status");
 		expect(code).toBe(0);
-		expect(out).toMatchObject({ autologon: { enabled: false }, helloOnlySignIn: 2, boot: { at: "2026-12-03T09:00:00.000Z" }, tasks: { lock: "disabled", restore: "disabled" }, settings: { restoreMax: 6, restoreMaxAgeHours: 48 } });
+		expect(out).toMatchObject({ autologon: { enabled: false }, helloOnlySignIn: 2, boot: { at: "2026-12-03T09:00:00.000Z" }, tasks: { lock: "absent", restore: "absent" }, settings: { restoreMax: 6, restoreMaxAgeHours: 48 } });
 		expect(JSON.stringify(out)).not.toContain(CANARY_PASSWORD);
 	});
 

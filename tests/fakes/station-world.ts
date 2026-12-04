@@ -38,6 +38,8 @@ export type StationWorld = {
 	eventLog: { events: Array<{ recordId: number; atMs: number; bootType: number }>; readable: boolean; queries: number };
 	registry: Map<string, string>;
 	tasks: Map<string, Uint8Array>;
+		// The tasks that are disabled: their status reads "Disabled" in the CSV query; a task created again is enabled.
+		disabledTasks: Set<string>;
 	// Every process call with its arguments, input and environment, as one text: the canary must not be found in it.
 	calls: string[];
 	reads: string[];
@@ -73,6 +75,7 @@ export const createStationWorld = (): StationWorld => {
 	const uptimeOrigin = { at: BOOT_ZERO };
 	const registry = new Map<string, string>();
 	const tasks = new Map<string, Uint8Array>();
+		const disabledTasks = new Set<string>();
 	const calls: string[] = [];
 	const reads: string[] = [];
 	const elevated: StationWorld["elevated"] = [];
@@ -144,9 +147,12 @@ export const createStationWorld = (): StationWorld => {
 				const file = args[args.indexOf("/XML") + 1];
 				if (file !== undefined) tasks.set(name, harness.fs.binaries.get(file.replaceAll("\\", "/")) ?? new TextEncoder().encode(harness.fs.files.get(file.replaceAll("\\", "/")) ?? ""));
 				else tasks.set(name, new Uint8Array());
+					disabledTasks.delete(name);
 				return output("SUCCESS\n");
 			}
-			if (args[0] === "/Delete") { tasks.delete(name); return output("SUCCESS\n"); }
+			if (args[0] === "/Delete") { tasks.delete(name); disabledTasks.delete(name); return output("SUCCESS\n"); }
+				// `/Query /FO CSV /NH` prints the task's row with its status column, "Disabled" or "Ready", as the real tool does.
+				if (args.includes("/FO")) return tasks.has(name) ? output(`"\\${name}","N/A","${disabledTasks.has(name) ? "Disabled" : "Ready"}"\r\n`) : output("", 1, "ERROR: The system cannot find the file specified.");
 			return tasks.has(name) ? output("task\n") : output("", 1, "ERROR: not found");
 		}
 		// `wevtutil qe System /q:<Kernel-Boot event 27> /c:1 /rd:true /f:xml`: the newest matching event, as the real tool prints it.
@@ -181,6 +187,7 @@ export const createStationWorld = (): StationWorld => {
 		eventLog,
 		registry,
 		tasks,
+		disabledTasks,
 		calls,
 		reads,
 		get locks() { return world.locks; },

@@ -14,7 +14,8 @@ import { readStationConfig, stationFile } from "./station-config.js";
 
 export const LOCK_TASK_NAME = "RigStationLock";
 export const RESTORE_TASK_NAME = "RigStationRestore";
-export type TaskState = "enabled" | "disabled";
+// "absent": no such task. "disabled": the task exists and its owner turned it off (in Task Scheduler or with schtasks).
+export type TaskState = "enabled" | "disabled" | "absent";
 
 export type TaskSpec = {
 	name: string;
@@ -130,9 +131,16 @@ const runSchtasks = async (runtime: RuntimePorts, args: string[]): Promise<strin
 	return run.value.exitCode === 0 ? null : (run.value.stderr.trim() || run.value.stdout.trim() || `exit ${run.value.exitCode}`);
 };
 
+// The status is the third column of `schtasks /Query /FO CSV /NH`, e.g. "\RigStationLock","N/A","Disabled". Only the English word
+// "Disabled" is known: a Windows in another language prints its own word here, which then reads as enabled (not verified in other locales).
+const DISABLED_STATUS = "Disabled";
+const STATUS_COLUMN = /^"[^"]*","[^"]*","([^"]*)"/;
+
 export const taskState = async (runtime: RuntimePorts, name: string): Promise<TaskState> => {
-	const run = await runtime.process.run("schtasks", ["/Query", "/TN", name]);
-	return run.ok && run.value.exitCode === 0 ? "enabled" : "disabled";
+	const run = await runtime.process.run("schtasks", ["/Query", "/TN", name, "/FO", "CSV", "/NH"]);
+	if (!run.ok || run.value.exitCode !== 0) return "absent";
+	const status = STATUS_COLUMN.exec(run.value.stdout.trim())?.[1];
+	return status === DISABLED_STATUS ? "disabled" : "enabled";
 };
 
 export type StationTasksStatus = { lock: TaskState; restore: TaskState; factory: AutostartState };
@@ -155,7 +163,7 @@ export const installStationTasks = async (runtime: RuntimePorts): Promise<ApiRes
 	if (user === null) return apiFail(STATION_TASKS, m.noUserName());
 	const cli = await cliPath(runtime);
 	if (cli === null) return apiFail(STATION_TASKS, m.noState());
-	if (!config.value.lockAtBoot && await taskState(runtime, LOCK_TASK_NAME) === "enabled") {
+	if (!config.value.lockAtBoot && await taskState(runtime, LOCK_TASK_NAME) !== "absent") {
 		const deleted = await runSchtasks(runtime, ["/Delete", "/TN", LOCK_TASK_NAME, "/F"]);
 		if (deleted !== null) return failure(deleted);
 	}
@@ -174,7 +182,7 @@ export const installStationTasks = async (runtime: RuntimePorts): Promise<ApiRes
 
 export const removeStationTasks = async (runtime: RuntimePorts): Promise<ApiResult<StationTasksStatus>> => {
 	for (const name of [LOCK_TASK_NAME, RESTORE_TASK_NAME]) {
-		if (await taskState(runtime, name) === "disabled") continue;
+		if (await taskState(runtime, name) === "absent") continue;
 		const failed = await runSchtasks(runtime, ["/Delete", "/TN", name, "/F"]);
 		if (failed !== null) return apiFail(STATION_TASKS, messagesFor(runtime.language).station.tasksFailed(failed));
 	}
