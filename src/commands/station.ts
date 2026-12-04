@@ -3,7 +3,9 @@ import type { RuntimePorts } from "../ports.js";
 
 import { isLanguage, messagesFor } from "../messages.js";
 import { apiFail, apiOk, ERROR_CODE_USAGE, STATION_CONFIG, STATION_UNSUPPORTED } from "../output.js";
+import { CHANNEL_ID, channelFlag, managedSettingsPath, readApprovedChannels } from "../channel-approval.js";
 import { readBootIdentity } from "../station-boot.js";
+import { allowChannel } from "../station-channel.js";
 import { setupAutologon } from "../station-autologon.js";
 import { readStationConfig, readStationState } from "../station-config.js";
 import { LOCK_STATE_FILE, lockAtBoot } from "../station-lock.js";
@@ -14,14 +16,14 @@ import { installStationTasks, removeStationTasks, stationTasksStatus } from "../
 
 // `raf station ...` and `raf session restore`: the commands of the unattended station (docs/superpowers/specs/station-autostart-design.md).
 
-export const STATION_SUBCOMMANDS = ["lock-at-boot", "install", "uninstall", "status", "setup-autologon", "checklist"] as const;
+export const STATION_SUBCOMMANDS = ["lock-at-boot", "install", "uninstall", "status", "setup-autologon", "allow-channel", "checklist"] as const;
 export type StationSubcommand = (typeof STATION_SUBCOMMANDS)[number];
 
 export const isStationSubcommand = (value: string | undefined): value is StationSubcommand => STATION_SUBCOMMANDS.some((name) => name === value);
 
 // The arguments each subcommand takes after its name; the parser rejects anything else.
 export const stationArgumentsValid = (subcommand: StationSubcommand, args: readonly string[]): boolean => {
-	if (subcommand === "setup-autologon") return args.length === 0 || (args.length === 1 && args[0] === "--undo");
+	if (subcommand === "setup-autologon" || subcommand === "allow-channel") return args.length === 0 || (args.length === 1 && args[0] === "--undo");
 	if (subcommand === "checklist") return args.length === 0 || (args.length === 1 && isLanguage(args[0]));
 	return args.length === 0;
 };
@@ -44,7 +46,9 @@ const statusOf = async (runtime: RuntimePorts): Promise<ApiResult<JsonValue>> =>
 	// Docker Desktop must start at logon for the factory (station-docker.ts); a warning only when the factory feature is on.
 	const dockerAutoStart = await readDockerAutoStart(runtime);
 	const warnings = dockerAutoStart !== "on" && await factoryEnabled(runtime) ? [messagesFor(runtime.language).station.dockerAutostartOff(dockerAutoStart)] : [];
+	const approved = await readApprovedChannels(runtime);
 	return apiOk({
+		channel: { approved: approved.includes(CHANNEL_ID), plugin: CHANNEL_ID, managedSettings: managedSettingsPath(runtime), flag: channelFlag(approved, CHANNEL_ID) },
 		docker: { autoStart: dockerAutoStart },
 		warnings,
 		autologon: { enabled: settings.autologon.enabled, user: settings.autologon.user },
@@ -68,6 +72,7 @@ export const runStationCommand = async (runtime: RuntimePorts, subcommand: Stati
 	if (subcommand === "install") return installStationTasks(runtime);
 	if (subcommand === "uninstall") return removeStationTasks(runtime);
 	if (subcommand === "status") return statusOf(runtime);
+	if (subcommand === "allow-channel") return allowChannel(runtime, args[0] === "--undo");
 	return setupAutologon(runtime, args[0] === "--undo");
 };
 

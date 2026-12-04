@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type { ProcessOptions, RuntimePorts } from "../../src/ports.js";
 
 import { ok } from "../../src/result.js";
@@ -16,6 +18,8 @@ export const STATION_USER = "tester";
 // A password that must never show up anywhere: it is put where a careless reader of the Winlogon key would find it.
 export const CANARY_PASSWORD = "CANARY-PASSWORD-9d1f3c7a";
 export const BOOT_ZERO = Date.parse("2026-12-03T09:00:00.000Z");
+// Claude Code's managed settings on the fake machine (no ProgramFiles variable is set, so the default folder applies).
+export const MANAGED_SETTINGS = "C:/Program Files/ClaudeCode/managed-settings.json";
 
 // How the machine started, as event 27 of Microsoft-Windows-Kernel-Boot records it (BootType 0x0 / 0x1), and what each does to the uptime:
 // a cold start and a restart begin the uptime again, a start from the Fast Startup image keeps counting it (that is the trap).
@@ -39,7 +43,13 @@ export type StationWorld = {
 	reads: string[];
 	locks: number;
 	elevated: Array<{ mode: string; flags: string[]; restore: Record<string, string> }>;
-	options: { declineUac: boolean; cancelAutologon: boolean; lockExit: number };
+	// The elevated channel steps: the action, the hash of the file raf read, and the new content (null for a delete).
+	channelSteps: Array<{ action: string; expected: string; content: string | null }>;
+	// Claude Code's managed settings file in the fake machine, and a way to set it (null: remove).
+	managedSettings: () => string | undefined;
+	setManagedSettings: (text: string | null) => void;
+	// channelWriteExit: the exit code of a channel step that fails to write; beforeChannelWrite: runs just before the step checks the file (a change made while the owner answers the UAC prompt).
+	options: { declineUac: boolean; cancelAutologon: boolean; lockExit: number; channelWriteExit: number; beforeChannelWrite: (() => void) | null };
 	setReg: (key: string, name: string, value: string | null) => void;
 	// The state before the owner ever ran the setup: Hello-only on, no autologon.
 	seedDefaults: () => void;
@@ -56,6 +66,7 @@ export const createStationWorld = (): StationWorld => {
 	harness.environment.set("AUTOLOGON_PASSWORD", CANARY_PASSWORD);
 	harness.fs.seed(`${STATION_ROOT}/state.json`, `${JSON.stringify({ mode: "dev", paths: { repo: STATION_REPO, hub: "/hub" }, features: {}, records: {}, badPairs: [], pendingHubRestart: null })}\n`);
 	harness.fs.seed(`${STATION_REPO}/scripts/station/setup-elevated.ps1`, "# fake\n");
+	harness.fs.seed(`${STATION_REPO}/scripts/station/channel-elevated.ps1`, "# fake\n");
 	const clock = { now: BOOT_ZERO + 120_000 };
 	// The machine cold-started at BOOT_ZERO, two minutes before the clock now.
 	const eventLog: StationWorld["eventLog"] = { events: [{ recordId: 72_000, atMs: BOOT_ZERO, bootType: 0 }], readable: true, queries: 0 };
@@ -65,7 +76,8 @@ export const createStationWorld = (): StationWorld => {
 	const calls: string[] = [];
 	const reads: string[] = [];
 	const elevated: StationWorld["elevated"] = [];
-	const options = { declineUac: false, cancelAutologon: false, lockExit: 0 };
+	const options: StationWorld["options"] = { declineUac: false, cancelAutologon: false, lockExit: 0, channelWriteExit: 0, beforeChannelWrite: null };
+	const channelSteps: StationWorld["channelSteps"] = [];
 	const world = { locks: 0 };
 
 	const set = (key: string, name: string, value: string | null): void => {
@@ -74,7 +86,25 @@ export const createStationWorld = (): StationWorld => {
 	const reg = (key: string, name: string): string | undefined => registry.get(regKey(key, name));
 	const output = (stdout: string, exitCode = 0, stderr = "") => ok({ stdout, stderr, exitCode });
 
+	// A model of scripts/station/channel-elevated.ps1: refuses when the file is not what raf read, then writes or deletes the one fixed file.
+	const channelStep = (text: string) => {
+		const action = /'-Action','(Write|Delete)'/.exec(text)?.[1] ?? "";
+		const expected = /'-ExpectedSha256','([0-9a-f]+|absent)'/.exec(text)?.[1] ?? "";
+		const encoded = /'-ContentBase64','([A-Za-z0-9+/=]*)'/.exec(text)?.[1];
+		const content = encoded === undefined ? null : Buffer.from(encoded, "base64").toString("utf8");
+		channelSteps.push({ action, expected, content });
+		if (options.declineUac) return output("", 9, "The operation was canceled by the user.");
+		options.beforeChannelWrite?.();
+		const current = harness.fs.files.get(MANAGED_SETTINGS);
+		if ((current === undefined ? "absent" : createHash("sha256").update(current, "utf8").digest("hex")) !== expected) return output("", 5, "managed settings changed since raf read them");
+		if (options.channelWriteExit !== 0) return output("", options.channelWriteExit, "managed settings write failed");
+		if (action === "Delete") harness.fs.files.delete(MANAGED_SETTINGS);
+		else harness.fs.seed(MANAGED_SETTINGS, content ?? "");
+		return output("");
+	};
+
 	const elevatedStep = (text: string) => {
+		if (text.includes("channel-elevated.ps1")) return channelStep(text);
 		const mode = /'-Mode','(Setup|Undo)'/.exec(text)?.[1] ?? "";
 		const flags = [...text.matchAll(/'(-(?:DisablePasswordless|RunAutologon))'/g)].map((match) => match[1] ?? "");
 		const restore: Record<string, string> = {};
@@ -153,6 +183,9 @@ export const createStationWorld = (): StationWorld => {
 		reads,
 		get locks() { return world.locks; },
 		elevated,
+		channelSteps,
+		managedSettings: () => harness.fs.files.get(MANAGED_SETTINGS),
+		setManagedSettings: (text) => { if (text === null) harness.fs.files.delete(MANAGED_SETTINGS); else harness.fs.seed(MANAGED_SETTINGS, text); },
 		options,
 		setReg: set,
 		seedDefaults: () => {

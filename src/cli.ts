@@ -66,6 +66,7 @@ const USAGE: string[] = [
 	"raf station uninstall",
 	"raf station status",
 	"raf station setup-autologon [--undo]",
+	"raf station allow-channel [--undo]",
 	"raf station checklist [en|ru]",
 	"raf exec start <shell> --cwd <dir>",
 	"raf exec start raf -- <raf arguments>",

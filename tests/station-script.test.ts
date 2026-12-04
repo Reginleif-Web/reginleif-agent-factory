@@ -47,8 +47,47 @@ describe("scripts/station/setup-elevated.ps1", () => {
 	});
 
 	test.skipIf(process.platform !== "win32")("PowerShell's parser accepts it", () => {
-		const command = `$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${SCRIPT.replaceAll("'", "''")}', [ref]$tokens, [ref]$errors); if ($errors.Count -gt 0) { $errors | ForEach-Object { $_.Message }; exit 1 }`;
-		const run = spawnSyncHidden("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8" });
-		expect({ status: run.status, output: run.stdout }).toEqual({ status: 0, output: "" });
+		expect(parserErrors(SCRIPT)).toEqual({ status: 0, output: "" });
+	});
+});
+
+const parserErrors = (path: string): { status: number | null; output: string } => {
+	const command = `$errors = $null; $tokens = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${path.replaceAll("'", "''")}', [ref]$tokens, [ref]$errors); if ($errors.Count -gt 0) { $errors | ForEach-Object { $_.Message }; exit 1 }`;
+	const run = spawnSyncHidden("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8" });
+	return { status: run.status, output: run.stdout };
+};
+
+// The channel script (`raf station allow-channel`) writes one fixed file under Program Files and nothing else.
+const CHANNEL_SCRIPT = join(import.meta.dir, "..", "scripts", "station", "channel-elevated.ps1");
+const channelText = readFileSync(CHANNEL_SCRIPT, "utf8").replaceAll("\r\n", "\n");
+const channelCode = channelText.split("\n").filter((line) => !line.trim().startsWith("#"));
+
+describe("scripts/station/channel-elevated.ps1", () => {
+	test("the target is fixed in the script and is no parameter, so the step can write nowhere else", () => {
+		expect(channelText).toContain("$Folder = Join-Path $env:ProgramFiles 'ClaudeCode'");
+		expect(channelText).toContain("$Target = Join-Path $Folder 'managed-settings.json'");
+		expect(channelText.match(/param\(([\s\S]*?)\n\)/)?.[1]).not.toMatch(/Path|Target|Folder|File\b/);
+	});
+
+	test("it reaches no network, registry or other program, and the only writes and removals are the target and its staging copy", () => {
+		const body = channelCode.join("\n");
+		expect(body).not.toMatch(/https?:|Invoke-WebRequest|Invoke-RestMethod|Start-Process|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty|Invoke-Expression|HKLM/i);
+		const writes = channelCode.filter((line) => /WriteAllBytes|Move-Item|Remove-Item|New-Item/.test(line)).map((line) => line.trim().replace(/\s+/g, " "));
+		expect(writes).toEqual([
+			"if (Test-Path -LiteralPath $Target -PathType Leaf) { Remove-Item -LiteralPath $Target -Force }",
+			"if (-not (Test-Path -LiteralPath $Folder)) { New-Item -ItemType Directory -Path $Folder -Force | Out-Null }",
+			"[IO.File]::WriteAllBytes($staging, $bytes)",
+			"Move-Item -LiteralPath $staging -Destination $Target -Force",
+		]);
+	});
+
+	test("it refuses a file that is not what raf read before it writes or deletes anything", () => {
+		expect(channelText).toContain("if ((Get-TargetSha256) -ne $ExpectedSha256.ToLowerInvariant())");
+		expect(channelText.indexOf("exit 5")).toBeLessThan(channelText.indexOf("WriteAllBytes"));
+		expect(channelText.indexOf("exit 5")).toBeLessThan(channelText.indexOf("Remove-Item"));
+	});
+
+	test.skipIf(process.platform !== "win32")("PowerShell's parser accepts it", () => {
+		expect(parserErrors(CHANNEL_SCRIPT)).toEqual({ status: 0, output: "" });
 	});
 });

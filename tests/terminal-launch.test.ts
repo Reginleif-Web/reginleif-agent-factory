@@ -5,7 +5,7 @@ import { apiOk } from "../src/output.js";
 import { baseManifest, createMemoryRuntime, seedFeature, seedHubManifest } from "./fakes/memory-runtime.js";
 
 test("a remote session starts a detached supervisor with literal cwd and its original history", () => {
-  const facts = { platform: "windows" as const, cwd: "C:/work/a;b", session: "session-id", account: "", mode: "auto", plugins: ["telegram-hub@telegram-hub"], cswap: null, terminal: null, tmux: null,
+  const facts = { platform: "windows" as const, cwd: "C:/work/a;b", session: "session-id", account: "", mode: "auto", plugins: ["telegram-hub@telegram-hub"], approvedChannels: [], cswap: null, terminal: null, tmux: null,
     relay: { node: "C:/tools/node.exe", script: "C:/hub/terminal/main.mjs", home: "C:/owner", transcript: "C:/history.jsonl", claude: "C:/tools/claude.exe" } };
   const command = buildLaunchCommand(facts)!;
   expect(command.slice(0, 2)).toEqual([facts.relay.node, facts.relay.script]);
@@ -16,7 +16,7 @@ test("a remote session starts a detached supervisor with literal cwd and its ori
 });
 
 test("the supervisor preserves the selected cswap account", () => {
-  const command = buildLaunchCommand({ platform: "linux", cwd: "/work", session: "one", account: "2", mode: null, plugins: [], cswap: "/bin/cswap", terminal: null, tmux: null,
+  const command = buildLaunchCommand({ platform: "linux", cwd: "/work", session: "one", account: "2", mode: null, plugins: [], approvedChannels: [], cswap: "/bin/cswap", terminal: null, tmux: null,
     relay: { node: "/bin/node", script: "/hub/terminal/main.mjs", home: "/home/owner", transcript: null, claude: "/bin/claude" } })!;
   expect(JSON.parse(Buffer.from(command[2], "base64url").toString()).args).toEqual(["run", "2", "--share-history", "--", "--resume", "one"]);
 });

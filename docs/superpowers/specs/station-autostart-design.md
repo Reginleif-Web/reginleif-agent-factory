@@ -194,7 +194,8 @@ restored"). A transcript that is missing, unreadable or has no conversation is n
 
 An interrupted session is launched with a first message, fixed text in the station language (`wakePrompt` in `src/messages.ts`):
 "The station rebooted; continue the interrupted work from where it stopped." It is the positional prompt of the resume launch,
-`claude [--channels ...] --resume <id> [--permission-mode <m>] "<prompt>"` (the CLI reference documents `claude -r "<session>" "query"`;
+`claude [<channel flag> plugin:<id>] --resume <id> [--permission-mode <m>] "<prompt>"` (the channel flag is decided by "The channel
+approval" below; the CLI reference documents `claude -r "<session>" "query"`;
 a probe with `-p` confirmed that the prompt does not take the place of the session id). It is the last argument: on the Windows
 `cmd.exe` line it is quoted, so the text holds none of `" % ^ & | < > !` (a test checks both languages); through the terminal relay it
 is one element of the argument array. The result's `woken` lists the sessions launched with it (a dry run lists the ones that
@@ -254,6 +255,42 @@ removes a plain `DefaultPassword` value if some tool left one, puts the Hello-on
 tasks, and opens Autologon so the owner presses Disable, which wipes the stored password. Until then Windows may still hold the
 encrypted password, though it is no longer used. The factory's task is not touched.
 
+## The channel approval
+
+A session that loads the Telegram channel with `--dangerously-load-development-channels` shows a warning dialog ("Loading development
+channels ... 1. I am using this for local development / 2. Exit") that waits for a key press, so an unattended start blocks on it.
+Claude Code's managed settings can approve the channel instead: with `channelsEnabled: true` and the plugin in
+`allowedChannelPlugins`, `--channels plugin:<name>@<marketplace>` loads it with no dialog. A plugin that is not approved, given to
+`--channels`, starts silently without its channel.
+
+**Which flag a launch gets** (`src/channel-approval.ts`, `channelFlag`; every launch line, with or without the terminal relay, takes it
+from there): per plugin, `--channels` when the managed settings approve that plugin, otherwise `--dangerously-load-development-channels`,
+so a station without the approval still gets its channel (with the dialog). `prepareLaunch` reads the file at every launch
+(`readApprovedChannels`) and hands the approved ids to `buildLaunchCommand`; a missing, unreadable or malformed file, a
+`channelsEnabled` that is not exactly `true`, a plugin listed with another marketplace, or a platform other than Windows approves
+nothing. The file is `%ProgramFiles%\ClaudeCode\managed-settings.json` (Claude Code's Windows path for managed settings).
+
+**`raf station allow-channel [--undo]`** (`src/station-channel.ts`, `scripts/station/channel-elevated.ps1`). The merge is done in
+TypeScript on the file as it was read; the one elevated step only writes the result:
+
+- Allow sets `channelsEnabled: true` and appends `{"plugin": "telegram-hub", "marketplace": "telegram-hub"}` to
+  `allowedChannelPlugins` (created if absent), keeps every other key and every other approved plugin in place, and creates the folder
+  or the file when they are missing. Written as indented JSON. A file that is not one JSON object, or a list key that is not a list,
+  is refused untouched. With the approval already there, nothing is asked and nothing is written.
+- One UAC prompt. The script takes the new content as base64 and the SHA-256 of the file as raf read it (`absent` when there was
+  none), and refuses (exit 5) when the file is no longer that, so an edit made while the prompt was open is never overwritten. Its
+  target is fixed in the script (it is no parameter), it reaches no network and no registry, and it writes through a staging file
+  moved over the target. Exit codes: 0 done, 4 write failed, 5 file changed, 6 content not one JSON object, 9 (from raf) the prompt
+  was declined.
+- What raf set is recorded in `station/channel.json` through the runtime ports (`addedEntry`, how `channelsEnabled` stood before,
+  whether raf created the list and the file); a repeat keeps the first record, and a failed or declined write puts the earlier record
+  back. `--undo` removes only that: its entry, `channelsEnabled` only if raf set it (back to the owner's earlier value, or removed)
+  and only while it is still `true`, the list if raf created it and it is empty, the file if raf created it and nothing else is in it.
+  Without a record there is nothing to undo, so an approval the owner wrote by hand stays.
+- Sessions already running keep their old start; the next start of each uses the approval.
+
+`raf station status` shows `channel: { approved, plugin, managedSettings, flag }`: the flag the next launch gets.
+
 ## Checklist for the owner
 
 The Russian text is in the message catalogue (`src/messages-ru.ts`, `station.ownerChecklist`; this repository allows Cyrillic in no
@@ -267,10 +304,14 @@ other file) and `raf station checklist ru` prints it. The steps, in English (`ra
 5. Close the Autologon window. The command prints what it set: autologon must show as on.
 6. If this machine runs the factory: in Docker Desktop open Settings, General and turn on "Start Docker Desktop when you sign in".
    Without it Docker does not start at logon, and the factory and its database stay down.
-7. Restart the PC once to check, then shut it down and power it on once more (Fast Startup stays on, and that start must work
+7. Run: `raf station allow-channel`. Windows asks for permission once more (UAC): press Yes. It approves the Telegram channel in
+   Claude Code's managed settings, so sessions start with no "development channels" warning that would wait for a key press
+   (`raf station status` shows `channel: approved`).
+8. Restart the PC once to check, then shut it down and power it on once more (Fast Startup stays on, and that start must work
    too): each time it must sign in by itself. In a couple of minutes the Telegram hub, the factory and your Claude sessions come
    back by themselves.
-8. To undo everything: `raf station setup-autologon --undo` (the Autologon window opens again: press Disable).
+9. To undo everything: `raf station setup-autologon --undo` (the Autologon window opens again: press Disable) and
+   `raf station allow-channel --undo`.
 
 ## Tests
 
@@ -293,7 +334,12 @@ throughout and the hub only in the process list (`tests/station-restore.test.ts`
 became live during the wait, or whose terminal lock a live relay holds, is not launched); `lockAtBoot` off registers no lock task,
 deletes an existing one, and makes `lock-at-boot` exit without locking (`tests/station-setup.test.ts`, `tests/station-lock.test.ts`);
 the service query and the restart script (`tests/service-bus.test.ts`); each of these mutation-checked by hand; the script's rules
-on its text and PowerShell's parser (`tests/station-script.test.ts`).
+on its text and PowerShell's parser (`tests/station-script.test.ts`). The channel approval (`tests/station-channel.test.ts`, with the
+fake's model of `channel-elevated.ps1`): the merge keeps other keys and plugins, the undo removes only raf's own, a stale file, a
+declined prompt and a failed write change nothing, and the launcher picks the flag from the file (approved, not approved, absent,
+malformed, another platform); 21 mutation checks by hand (flag always one value, a loose approval rule, a merge or an undo that drops
+other keys, no stale check, a record not kept or not rolled back, ...) each fail a test. The script's own exit codes were run by hand
+against a copy that points at a scratch folder (write, stale file 5, bad content 6, delete).
 
 Not covered by a test, because it needs the real machine: a real reboot with autologon, the lock appearing before the shell, `wt.exe`
 opening in a locked session, `conhost --headless` under Task Scheduler at logon, and a SessionEnd hook that does or does not run when

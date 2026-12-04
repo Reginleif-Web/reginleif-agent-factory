@@ -140,7 +140,7 @@ describe("session run and mode", () => {
 	});
 	test("builds commands for every platform and rejects unsafe inputs", async () => {
 		const h = setup();
-		const facts = { platform: "windows", cwd: "/work", session: ID, account: "12", mode: "plan", plugins: ["custom@market"], cswap: "cswap.exe", terminal: null, tmux: null } as const;
+		const facts = { platform: "windows", cwd: "/work", session: ID, account: "12", mode: "plan", plugins: ["custom@market"], approvedChannels: ["custom@market"], cswap: "cswap.exe", terminal: null, tmux: null } as const;
 		expect(buildLaunchCommand({ ...facts, plugins: [...facts.plugins] })).toEqual(["cmd.exe", "/c", "start", "", "wt.exe", "-w", "new", "-d", "/work", "cmd.exe", "/c", `"cswap.exe" run 12 --share-history -- --channels plugin:custom@market --resume ${ID} --permission-mode plan & exit /b 0`]);
 		expect(buildLaunchCommand({ ...facts, plugins: [], account: "", mode: null, cswap: null })).toEqual(["cmd.exe", "/c", "start", "", "wt.exe", "-w", "new", "-d", "/work", "cmd.exe", "/c", `claude --resume ${ID} & exit /b 0`]);
 		expect(buildLaunchCommand({ ...facts, plugins: [], account: "", mode: null })).toContain(`"cswap.exe" run --share-history -- --resume ${ID} & exit /b 0`);

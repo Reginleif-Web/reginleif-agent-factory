@@ -4,6 +4,7 @@ import type { SessionRecord } from "../session-core.js";
 import type { SessionEnding } from "../session-ending.js";
 
 import { localPluginOrigin, readMarketplaceManifest } from "../apply.js";
+import { readApprovedChannels } from "../channel-approval.js";
 import { findOnPath } from "../executable-path.js";
 import { readFeature } from "../feature.js";
 import { joinPath } from "../file-system.js";
@@ -99,7 +100,8 @@ export const prepareLaunch = async (runtime: RuntimePorts, session: SessionRecor
 	if (relayInstalled && node === null) return apiFail(LAUNCH_UNAVAILABLE, m.terminalNodeMissing());
 	const relay = node === null ? undefined : { node, script: relayScript, home: runtime.home, transcript: session.transcriptPath,
 		claude: await launcherPath(runtime, "claude", runtime.platform === "windows" ? WINDOWS_EXECUTABLE_SUFFIXES : [""]) ?? "claude" };
-	const command = buildLaunchCommand({ platform: runtime.platform, cwd: relay ? session.cwd : cwd.value, session: session.id, account, mode, plugins, cswap: relay ? cswapFound : cswap, terminal, tmux, relay, prompt });
+	const approvedChannels = plugins.length === 0 ? [] : await readApprovedChannels(runtime);
+	const command = buildLaunchCommand({ platform: runtime.platform, cwd: relay ? session.cwd : cwd.value, session: session.id, account, mode, plugins, approvedChannels, cswap: relay ? cswapFound : cswap, terminal, tmux, relay, prompt });
 	return command === null ? apiFail(LAUNCH_UNAVAILABLE, m.launchUnavailable()) : apiOk(command);
 };
 

@@ -77,7 +77,7 @@ describe("is the work at the end of the transcript unfinished", () => {
 });
 
 describe("the first message on the launch line", () => {
-	const facts = { platform: "linux" as const, cwd: "/work", session: "sid", account: "", mode: "auto", plugins: ["telegram-hub@telegram-hub"], cswap: null, terminal: "/usr/bin/term", tmux: null };
+	const facts = { platform: "linux" as const, cwd: "/work", session: "sid", account: "", mode: "auto", plugins: ["telegram-hub@telegram-hub"], approvedChannels: ["telegram-hub@telegram-hub"], cswap: null, terminal: "/usr/bin/term", tmux: null };
 	const prompt = "The station rebooted; continue the interrupted work from where it stopped.";
 
 	test("it is the last argument of the resume, after the mode, and absent when there is none", () => {

@@ -262,13 +262,13 @@ describe("the commands", () => {
 		return { code, out: JSON.parse(lines.at(-1) ?? "null") };
 	};
 
-	test("the owner's checklist is five to eight plain steps in each language", async () => {
+	test("the owner's checklist is five to nine plain steps in each language", async () => {
 		const world = createStationWorld();
 		for (const language of ["en", "ru"]) {
 			const { out } = await run(world, "station", "checklist", language);
 			const steps = (out as { steps: string[] }).steps;
 			expect(steps.length).toBeGreaterThanOrEqual(5);
-			expect(steps.length).toBeLessThanOrEqual(8);
+			expect(steps.length).toBeLessThanOrEqual(9);
 			expect(steps.join("\n")).toContain("Start Docker Desktop when you sign in");
 			expect(steps.join("\n")).toContain("raf station setup-autologon");
 			expect(steps.join("\n")).toContain("--undo");
@@ -279,7 +279,7 @@ describe("the commands", () => {
 		const world = createStationWorld();
 		for (const language of ["en", "ru"]) {
 			const { out } = await run(world, "station", "checklist", language);
-			const step = (out as { steps: string[] }).steps[6] ?? "";
+			const step = (out as { steps: string[] }).steps[7] ?? "";
 			expect(step).toContain("Telegram");
 			expect(step.toLowerCase()).not.toMatch(/lock|\u0437\u0430\u0431\u043b\u043e\u043a|pin|\u0440\u0430\u0437\u0431\u043b\u043e\u043a/);
 		}

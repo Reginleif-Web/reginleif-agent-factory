@@ -110,8 +110,10 @@ stopped process stays stopped).
 The factory's task above starts the factory at logon. For a reboot with nobody there (a Windows update, a power cut, a remote
 reboot) the PC also has to sign in by itself, lock, and bring the Claude sessions back; that is the station
 ([station-autostart-design.md](../superpowers/specs/station-autostart-design.md)). The owner sets it up once at the PC with
-`raf station setup-autologon` (one UAC prompt, the password typed into Autologon's own window; `--undo` takes it back), and
-`raf station status` shows autologon, the tasks, the last lock decision and the last restore. `raf station checklist ru` prints the
+`raf station setup-autologon` (one UAC prompt, the password typed into Autologon's own window; `--undo` takes it back) and
+`raf station allow-channel` (one UAC prompt; approves the Telegram channel in Claude Code's managed settings, so a session starts
+without the development-channels warning dialog; `--undo` takes it back), and
+`raf station status` shows autologon, the channel approval, the tasks, the last lock decision and the last restore. `raf station checklist ru` prints the
 owner's steps in Russian. After a reboot:
 
 - **The screen is locked** within seconds of the sign-in (`lastLock`); unlock it with the PIN. A manual sign-in later in the same

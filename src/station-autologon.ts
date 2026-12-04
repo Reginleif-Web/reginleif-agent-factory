@@ -35,23 +35,26 @@ export type SetupSummary = {
 	notes: string[];
 };
 
-const psQuote = (value: string): string => `'${value.replaceAll("'", "''")}'`;
+export const psQuote = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 // A Start-Process argument list does not quote its elements: an element with a space is wrapped in double quotes itself.
-const argument = (value: string): string => psQuote(`"${value}"`);
+export const argument = (value: string): string => psQuote(`"${value}"`);
 
-// The PowerShell text that runs the script elevated, waits for it, and ends with its exit code (9 when the prompt was declined or could not start).
-export const elevatedCommand = (script: string, user: string, mode: "Setup" | "Undo", flags: readonly string[], restore: { passwordless: number | null }): string => {
-	const items = [
-		psQuote("-NoProfile"), psQuote("-ExecutionPolicy"), psQuote("Bypass"), psQuote("-File"), argument(script.replaceAll("/", "\\")),
-		psQuote("-Mode"), psQuote(mode), psQuote("-UserName"), argument(user),
-		...flags.map(psQuote),
-		...(restore.passwordless === null ? [] : [psQuote("-RestorePasswordless"), psQuote(String(restore.passwordless))]),
-	];
+// The PowerShell text that runs an elevated script, waits for it, and ends with its exit code (9 when the prompt was declined or could not start).
+// `parameters` are the script's arguments after `-File <script>`, each already quoted for the argument list (psQuote or argument).
+export const elevatedScriptCommand = (script: string, parameters: readonly string[]): string => {
+	const items = [psQuote("-NoProfile"), psQuote("-ExecutionPolicy"), psQuote("Bypass"), psQuote("-File"), argument(script.replaceAll("/", "\\")), ...parameters];
 	return [
 		"$ErrorActionPreference = 'Stop'; try { $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden",
 		`-ArgumentList @(${items.join(",")}); exit $p.ExitCode } catch { [Console]::Error.WriteLine($_.Exception.Message); exit ${EXIT_ELEVATION} }`,
 	].join(" ");
 };
+
+export const elevatedCommand = (script: string, user: string, mode: "Setup" | "Undo", flags: readonly string[], restore: { passwordless: number | null }): string =>
+	elevatedScriptCommand(script, [
+		psQuote("-Mode"), psQuote(mode), psQuote("-UserName"), argument(user),
+		...flags.map(psQuote),
+		...(restore.passwordless === null ? [] : [psQuote("-RestorePasswordless"), psQuote(String(restore.passwordless))]),
+	]);
 
 const dwordOrNull = (value: unknown): number | null => typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
 const wasOn = (settings: SignInSettings, user: string): boolean | "unknown" =>
