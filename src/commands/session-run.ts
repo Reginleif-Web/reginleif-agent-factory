@@ -13,7 +13,7 @@ import { launchPath, LAUNCH_TOKEN } from "../launch-safety.js";
 import { messagesFor } from "../messages.js";
 import { apiFail, apiOk, ERROR_CODE_USAGE, LAUNCH_FAILED, LAUNCH_ACCOUNT_LOOKUP, LAUNCH_INVALID, LAUNCH_UNAVAILABLE, LAUNCH_TIMEOUT, SESSION_ENDING, SESSION_RUNNING } from "../output.js";
 import { errorText } from "../result.js";
-import { liveProcesses, lookupSession, lookupSessionForCommand, processKey, sessionLive, SESSION_POLL_MS } from "../session-core.js";
+import { liveRecordedProcesses, lookupSession, lookupSessionForCommand, processKey, sessionLive, SESSION_POLL_MS } from "../session-core.js";
 import { withSessionEnding } from "../session-ending.js";
 import { transcriptLinesBackwards } from "../transcript-tail.js";
 import { accountOf, INFO_ERROR_STATE_UNREADABLE } from "./info.js";
@@ -196,7 +196,7 @@ export const runSession = async (runtime: RuntimePorts, session: SessionRecord, 
 		const earlier = new Set(session.processes.map(processKey));
 		const started = current.value.processes.filter((process) => !earlier.has(processKey(process)));
 		if (started.length > 0) {
-			const currentLive = await liveProcesses(runtime, { ...current.value, processes: started });
+			const currentLive = await liveRecordedProcesses(runtime, { ...current.value, processes: started });
 			if (!currentLive.ok) return currentLive;
 			const [first] = currentLive.value;
 			if (first !== undefined) return apiOk({ session: session.id, pid: first.pid, mode, account: accountText === "" ? null : Number(accountText) });

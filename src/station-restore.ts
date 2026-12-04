@@ -12,6 +12,7 @@ import { messagesFor } from "./messages.js";
 import { apiFail, apiOk, SESSION_IO, STATION_BOOT, STATION_CONFIG } from "./output.js";
 import { errorText } from "./result.js";
 import { readOwnerEndedAt } from "./session-owner-end.js";
+import { relayProcess } from "./session-relay.js";
 import { liveAmong, readSession, sessionLive } from "./session-core.js";
 import { dockerStartsAtLogon, factoryEnabled, waitForDockerEngine } from "./station-docker.js";
 import { readBootIdentity } from "./station-boot.js";
@@ -113,12 +114,15 @@ export const collectCandidates = async (runtime: RuntimePorts): Promise<ApiResul
 		if (record.cwd !== null) { try { await runtime.fs.listDirectory(record.cwd); cwdExists = true; } catch { cwdExists = false; } }
 		const transcript = record.transcriptPath === null ? null : await runtime.fs.stat(record.transcriptPath);
 		const times = [transcript?.mtimeMs ?? null, newestStart(record.processes)].filter((time): time is number => time !== null);
+		// A session whose claude runs in a terminal relay is running even when its hook has not registered a process (src/session-relay.ts).
+		const relay = await relayProcess(runtime, record.id);
+		if (!relay.ok) return relay;
 		candidates.push({
 			id: record.id,
 			cwd: record.cwd,
 			cwdExists,
 			processes: record.processes,
-			live: liveAmong(record.processes, created).length > 0,
+			live: liveAmong(record.processes, created).length > 0 || relay.value !== null,
 			lastActivityMs: times.length === 0 ? null : Math.max(...times),
 			ownerEndedAtMs: await readOwnerEndedAt(runtime, record.id),
 		});
@@ -176,8 +180,8 @@ const waitForHub = async (runtime: RuntimePorts, minutes: number): Promise<Resto
 	}
 };
 
-// A process of the session is alive, or a terminal relay holds its lock (`terminals/<id>.lock`): the relay is up before the Claude process
-// has registered in the session record, and a second launch would start a second relay on the same session.
+// A process of the session is alive (a recorded one, or the claude of its terminal relay: `sessionLive`), or a terminal relay holds its lock
+// (`terminals/<id>.lock`): the relay is up before it has written its own record, and a second launch would start a second relay on the same session.
 const runningNow = async (runtime: RuntimePorts, session: SessionRecord): Promise<boolean> => {
 	const live = await sessionLive(runtime, session);
 	if (live.ok && live.value) return true;

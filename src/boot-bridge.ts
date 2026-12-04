@@ -11,6 +11,7 @@ import { messagesFor } from "./messages.js";
 import { bridgeLegacyHome, detectLayout, recordExternalWrites, recordSnapshot } from "./migration.js";
 import { PROGRESS_CODE_DATA_BRIDGED } from "./output.js";
 import { errorText, err, ok } from "./result.js";
+import { RELAY_CREATED_TOLERANCE_MS } from "./session-relay.js";
 import { readState } from "./state.js";
 
 // Finishes a pending bridge (docs/superpowers/specs/raf-migration-design.md, "A pending bridge"). `bridgeLegacyHome` renames `~/.agent-rig`;
@@ -62,8 +63,6 @@ export type RelayHolder = { session: string; pid: number };
 
 const TERMINALS_DIRECTORY = "terminals";
 const LOCK_SUFFIX = ".lock";
-// The relay writes its lock after its process exists; a process of the same number created later is not the relay (the number was reused).
-const CREATED_TOLERANCE_MS = 2000;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -101,7 +100,7 @@ export const liveRelayHolders = async (runtime: RuntimePorts, dataRoot: string =
 			const born = created.value[String(lock.pid)];
 			if (born === null || born === undefined) return false;
 			const bornMs = Date.parse(born);
-			return !Number.isFinite(bornMs) || bornMs <= lock.lockedAtMs + CREATED_TOLERANCE_MS;
+			return !Number.isFinite(bornMs) || bornMs <= lock.lockedAtMs + RELAY_CREATED_TOLERANCE_MS;
 		})
 		.map((lock) => ({ session: lock.session, pid: lock.pid }));
 };

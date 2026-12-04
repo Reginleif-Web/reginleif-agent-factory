@@ -8,6 +8,7 @@ import { messagesFor } from "../messages.js";
 import { compactSessionCore, liveAmong, liveProcesses, lookupSession, processKey, readSession, requestSession, sessionLive, SESSION_POLL_MS, SESSION_TIMEOUTS } from "../session-core.js";
 import { withSessionEnding } from "../session-ending.js";
 import { markOwnerEnded } from "../session-owner-end.js";
+import { disposeRelay, relayProcess } from "../session-relay.js";
 
 // A stop compacts the session first only when it holds more tokens than this. The threshold is rig's own; its origin is not recorded in this repo.
 const STOP_COMPACT_TOKENS = 120_000;
@@ -33,7 +34,11 @@ export const endSession = async (runtime: RuntimePorts, session: SessionRecord):
 	for (;;) {
 		const current = await liveProcesses(runtime, session);
 		if (!current.ok) return current;
-		if (current.value.length === 0) return apiOk(true);
+		if (current.value.length === 0) {
+			// The child is dead; its relay is retired through its own end so it does not linger holding the session's lock.
+			await disposeRelay(runtime, session.id);
+			return apiOk(true);
+		}
 		const remaining = deadline - runtime.clock.now().getTime();
 		if (remaining <= 0) return apiFail(SESSION_STOP_TIMEOUT, messagesFor(runtime.language).session.stopTimeout());
 		await runtime.clock.sleep(Math.min(SESSION_POLL_MS, remaining));
@@ -70,7 +75,16 @@ export const stopEndingSession = async (runtime: RuntimePorts, session: SessionR
 	return compacted === null ? apiOk({ session: session.id, stopped: false, reason: "not-running" }) : apiOk({ session: session.id, stopped: false, reason: "not-running", compacted });
 };
 
-export const stopSession = (runtime: RuntimePorts, session: SessionRecord, progress: (event: ProgressEvent) => void): Promise<ApiResult<StopResult>> => withSessionEnding<StopResult>(runtime, session.id,
+// The owner's stop is their word that the session is ended, whether or not anything was running to kill: the marker is written for every stop
+// that did not fail, so the restore after a reboot never revives it (a session stuck before Claude Code registered it has nothing running by
+// the hook's record, and the owner still ended it).
+export const stopSession = async (runtime: RuntimePorts, session: SessionRecord, progress: (event: ProgressEvent) => void): Promise<ApiResult<StopResult>> => {
+	const result = await stopWithEnding(runtime, session, progress);
+	if (result.ok) await markOwnerEnded(runtime, session.id);
+	return result;
+};
+
+const stopWithEnding = (runtime: RuntimePorts, session: SessionRecord, progress: (event: ProgressEvent) => void): Promise<ApiResult<StopResult>> => withSessionEnding<StopResult>(runtime, session.id,
 	(ending) => stopEndingSession(runtime, session, progress, ending),
 	async (observe) => {
 		let stopped = false;
@@ -82,7 +96,9 @@ export const stopSession = (runtime: RuntimePorts, session: SessionRecord, progr
 		for (;;) {
 			const current = await readSession(runtime, session.id);
 			if (!current.ok && current.error.code !== SESSION_UNKNOWN) return current;
-			const candidates = new Map((current.ok ? current.value.processes : []).map((process) => [processKey(process), process]));
+			const relay = await relayProcess(runtime, session.id);
+			if (!relay.ok) return relay;
+			const candidates = new Map([...(current.ok ? current.value.processes : []), ...(relay.value === null ? [] : [relay.value])].map((process) => [processKey(process), process]));
 			for (const [key, pending] of terminating) candidates.set(key, pending.process);
 			const processes = [...candidates.values()];
 			const observed = await observe(processes.filter((process) => process.pidCreated !== null).map((process) => process.pid));
@@ -102,7 +118,10 @@ export const stopSession = (runtime: RuntimePorts, session: SessionRecord, progr
 				stopped = true;
 			}
 			if (!observed.value.waiting) {
-				if (finalizing && live.length === 0) return stopped ? apiOk({ session: session.id, stopped: true, compacted: null }) : apiOk({ session: session.id, stopped: false, reason: "not-running" });
+				if (finalizing && live.length === 0) {
+					if (stopped) await disposeRelay(runtime, session.id);
+					return stopped ? apiOk({ session: session.id, stopped: true, compacted: null }) : apiOk({ session: session.id, stopped: false, reason: "not-running" });
+				}
 				finalizing = true;
 			}
 			if (observed.value.waiting || live.length > 0) await runtime.clock.sleep(Math.min(SESSION_POLL_MS, observed.value.registrationRemainingMs ?? SESSION_POLL_MS));

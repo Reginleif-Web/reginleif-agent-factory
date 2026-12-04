@@ -8,6 +8,7 @@ import { messagesFor } from "./messages.js";
 import { apiFail, apiOk, PROGRESS_CODE_SESSION_RUNNING, PROGRESS_CODE_SESSION_WAITING, SESSION_BAD_ID, SESSION_BAD_RESPONSE, SESSION_CLAIM_LOST, SESSION_ENDED, SESSION_INVALID, SESSION_IO, SESSION_MODULE_ERROR, SESSION_NO_MODULE, SESSION_TIMEOUT, SESSION_UNKNOWN } from "./output.js";
 import { errorText } from "./result.js";
 import { removeSessionUnlessEnding } from "./session-ending.js";
+import { relayProcess } from "./session-relay.js";
 import { resolveTranscriptPath } from "./transcript-path.js";
 
 // A pid file holds a positive decimal integer (the module validates the same shape before writing it).
@@ -102,8 +103,8 @@ export const liveAmong = (candidates: readonly SessionProcess[], created: Record
 	candidates.filter((process) => process.pidCreated !== null && created[String(process.pid)] === process.pidCreated).sort((a, b) => (a.pidCreated ?? "").localeCompare(b.pidCreated ?? ""));
 const checkable = (processes: readonly SessionProcess[]): number[] => [...new Set(processes.filter((process) => process.pidCreated !== null).map((process) => process.pid))];
 
-// Every live process of the session; one creation-time query covers all of them.
-export const liveProcesses = async (r: RuntimePorts, session: SessionRecord): Promise<ApiResult<SessionProcess[]>> => {
+// The live processes among the ones the hook recorded; one creation-time query covers all of them.
+export const liveRecordedProcesses = async (r: RuntimePorts, session: SessionRecord): Promise<ApiResult<SessionProcess[]>> => {
 	const pids = checkable(session.processes);
 	if (pids.length === 0) return apiOk([]);
 	const created = await r.process.createdAt(pids);
@@ -111,6 +112,22 @@ export const liveProcesses = async (r: RuntimePorts, session: SessionRecord): Pr
 	if (pids.some((pid) => created.value[String(pid)] === undefined)) return apiFail(SESSION_IO, messagesFor(r.language).session.io(messagesFor(r.language).failure.processTableIncomplete()));
 	return apiOk(liveAmong(session.processes, created.value));
 };
+
+// `live` plus the claude process of the session's terminal relay when it is alive and not already among them. The hook writes the process file
+// only once Claude Code has started the session (a startup dialog stops it earlier), so for a session Rig launched itself the relay's record is
+// the other witness of its process (src/session-relay.ts).
+export const withRelayProcess = async (r: RuntimePorts, id: string, live: ApiResult<SessionProcess[]>): Promise<ApiResult<SessionProcess[]>> => {
+	if (!live.ok) return live;
+	const relay = await relayProcess(r, id);
+	if (!relay.ok) return relay;
+	const child = relay.value;
+	if (child === null || live.value.some((process) => process.pid === child.pid)) return live;
+	return apiOk([...live.value, child].sort((a, b) => (a.pidCreated ?? "").localeCompare(b.pidCreated ?? "")));
+};
+
+// Every live process of the session, however it is known: a hook-recorded one or the one of its terminal relay. The one place that answers
+// "is the session running, and which process is it"; stop, cleanup, mode, run, list and the restore all ask it.
+export const liveProcesses = async (r: RuntimePorts, session: SessionRecord): Promise<ApiResult<SessionProcess[]>> => withRelayProcess(r, session.id, await liveRecordedProcesses(r, session));
 
 export const sessionLive = async (r: RuntimePorts, session: SessionRecord): Promise<ApiResult<boolean>> => {
 	const live = await liveProcesses(r, session);
@@ -180,11 +197,11 @@ export const listSessions = async (r: RuntimePorts): Promise<ApiResult<{ session
 	const created = pids.length === 0 ? null : await r.process.createdAt(pids);
 	for (const record of records) {
 		const { id } = record;
-		const live = created !== null && !created.ok && checkable(record.processes).length > 0
+		const live = await withRelayProcess(r, id, created !== null && !created.ok && checkable(record.processes).length > 0
 			? apiFail(SESSION_IO, messagesFor(r.language).session.io(created.error))
 			: created !== null && created.ok && checkable(record.processes).some((pid) => created.value[String(pid)] === undefined)
 			? apiFail(SESSION_IO, messagesFor(r.language).session.io(messagesFor(r.language).failure.processTableIncomplete()))
-			: apiOk(created !== null && created.ok ? liveAmong(record.processes, created.value) : []);
+			: apiOk(created !== null && created.ok ? liveAmong(record.processes, created.value) : []));
 		const retained = await retainSession(r, record, async () => live);
 		if (!retained.ok) { if (retained.error.code !== SESSION_UNKNOWN) sessions.push({ id, error: retained.error }); continue; }
 		const retainedLive = retained.value === record ? live : await liveProcesses(r, retained.value);
