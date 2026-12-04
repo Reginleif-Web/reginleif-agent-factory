@@ -22,6 +22,9 @@
 - Never kill processes by image name (`taskkill /IM`, `Stop-Process -Name`, `pkill` without `-f`, `killall`): it also
   kills other sessions' processes of that name, such as the telegram-hub hub and its plugins. Kill by PID or by a
   command-line match.
+- Never link a dependency folder (`node_modules`, `.venv`) into a worktree or copy with a junction or symlink; install
+  it there. Removing the copy (`git worktree remove --force`, a recursive delete) follows the link and deletes the
+  live folder it points at.
 - Never commit a fix whose check was not run; the check must fail on the old code.
 - Examples in model prompts are invented, never from the data a check runs on.
 - A working (production) database is read-only for ad-hoc, manual or dev work; tests use their own disposable database.
