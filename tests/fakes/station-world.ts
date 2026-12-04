@@ -133,8 +133,10 @@ export const createStationWorld = (): StationWorld => {
 			reads.push(`${key} ${name}`);
 			const value = reg(key, name);
 			if (value === undefined) return output("", 1, "ERROR: The system was unable to find the specified registry key or value.");
-			const type = value.startsWith("0x") ? "REG_DWORD" : "REG_SZ";
-			return output(`\r\n${key.replace("HKLM", "HKEY_LOCAL_MACHINE")}\r\n    ${name}    ${type}    ${value}\r\n\r\n`);
+			// "bin:<hex>" is a REG_BINARY, printed as the bare hex string like the real tool.
+			const type = value.startsWith("0x") ? "REG_DWORD" : value.startsWith("bin:") ? "REG_BINARY" : "REG_SZ";
+			const shown = value.startsWith("bin:") ? value.slice(4) : value;
+			return output(`\r\n${key.replace("HKLM", "HKEY_LOCAL_MACHINE").replace("HKCU", "HKEY_CURRENT_USER")}\r\n    ${name}    ${type}    ${shown}\r\n\r\n`);
 		}
 		if (command === "schtasks") {
 			const name = args[args.indexOf("/TN") + 1] ?? "";

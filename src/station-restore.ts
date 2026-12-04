@@ -13,7 +13,7 @@ import { apiFail, apiOk, SESSION_IO, STATION_BOOT, STATION_CONFIG } from "./outp
 import { errorText } from "./result.js";
 import { readOwnerEndedAt } from "./session-owner-end.js";
 import { liveAmong, readSession, sessionLive } from "./session-core.js";
-import { factoryEnabled, waitForDockerEngine } from "./station-docker.js";
+import { dockerStartsAtLogon, factoryEnabled, waitForDockerEngine } from "./station-docker.js";
 import { readBootIdentity } from "./station-boot.js";
 import { transcriptInterrupted } from "./transcript-tail.js";
 import { readStationConfig, readStationState, writeStationState } from "./station-config.js";
@@ -242,7 +242,11 @@ export const restoreSessions = async (initial: RuntimePorts, options: RestoreOpt
 	// The factory needs Docker's engine; sessions do not, so this look comes after them. One event when the engine is still down at the end of the hub wait window.
 	if (await factoryEnabled(runtime)) {
 		result.docker = await waitForDockerEngine(runtime, startedMs, config.value.hubWaitMinutes) ? "running" : "not-running";
-		if (result.docker === "not-running") await emitRigEvent(runtime, "docker-engine-down", "warn", m.station.dockerEngineDown(config.value.hubWaitMinutes));
+		if (result.docker === "not-running") {
+			// The same three-switch check as `raf station status`: an engine that is down because Docker was never set to start says which switch.
+			const startup = await dockerStartsAtLogon(runtime);
+			await emitRigEvent(runtime, "docker-engine-down", "warn", m.station.dockerEngineDown(config.value.hubWaitMinutes, startup.state === "on" ? null : startup.reason));
+		}
 	}
 	await writeStationState(runtime, RESTORE_STATE_FILE, { bootId: boot.id, finishedAt: runtime.clock.nowText(), restored: result.restored, woken: result.woken, failed: result.failed.map((failure) => failure.id) });
 	return withConfig(result);

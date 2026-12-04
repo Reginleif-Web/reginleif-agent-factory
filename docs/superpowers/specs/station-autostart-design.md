@@ -204,17 +204,29 @@ says that it was given a first message.
 
 ## Docker Desktop
 
-The factory needs Docker's engine. Docker Desktop's Run-key entry `Docker Desktop.exe -Autostart` exits at once while Docker's own
-setting `AutoStart` is false (`%APPDATA%\Docker\settings-store.json`); found at a real reboot, where Docker stayed down and nothing
-said so. Both checks live in `src/station-docker.ts` and apply only when the `factory` feature is on:
+The factory needs Docker's engine. Docker starts at logon only when all three hold, each found at a real reboot where Docker stayed
+down and nothing said so:
 
-- `raf station status` reports `docker.autoStart` (`on`, `off` or `unknown`; the file is only read, never written). Anything but `on`
-  (a false value, a missing or unreadable file, a missing key or a non-boolean value) adds a text to `warnings`.
+1. the Run entry `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `Docker Desktop` exists (`Docker Desktop.exe -Autostart`);
+2. Windows' Startup-apps toggle has not disabled it: under `HKCU\...\Explorer\StartupApproved\Run` the value `Docker Desktop` (12-byte
+   REG_BINARY) is absent or its first byte is even (`02` enabled; `03` disabled, which the toggle in Task Manager, Startup apps writes);
+3. Docker's own `AutoStart` is true (`%APPDATA%\Docker\settings-store.json`; the Run entry exits at once while it is false).
+
+One function, `dockerStartsAtLogon` in `src/station-docker.ts`, reads the three (registry and file are only read, never written) and
+returns `on`, `off` or `unknown` with a reason: `ok`, or the failing switch (`run-missing`, `startup-disabled`, `autostart-off`; an
+unreadable one is `run-unreadable`, `startup-unreadable`, `autostart-unreadable`). An off switch wins over an unreadable one. Both
+checks apply only when the `factory` feature is on:
+
+- `raf station status` reports `docker.autoStart` (the state) and `docker.reason`. Anything but `on` adds a text to `warnings` that names
+  the failing switch and how to turn it on: for `startup-disabled` Task Manager, Startup apps, Docker Desktop, Enable; otherwise
+  Docker's setting "Start Docker Desktop when you sign in" (which recreates a missing Run entry).
 - At the end of the restore (after the sessions, which do not need Docker) the engine is probed with `docker info` (15 s per probe,
   the factory supervisor's probe limit, polled every 5 s like the hub wait) until the window of `hubWaitMinutes` counted from the
   start of the restore has passed, at least once. An engine still down then gives one event, `docker-engine-down` (warn), which the
-  hub forwards like every Rig event, and `docker: not-running` in the result. A dry run checks nothing.
-- The checklist tells the owner to switch on "Start Docker Desktop when you sign in". Rig never changes Docker's settings.
+  hub forwards like every Rig event, and `docker: not-running` in the result. A dry run checks nothing. The event runs the same
+  `dockerStartsAtLogon` check and, when it is not `on`, appends the failing switch and its fix to the text.
+- The checklist tells the owner to switch on "Start Docker Desktop when you sign in" and to check that Task Manager, Startup apps shows
+  Docker Desktop as Enabled. Rig never changes Docker's settings or the registry.
 
 ## Settings
 
@@ -303,7 +315,8 @@ other file) and `raf station checklist ru` prints it. The steps, in English (`ra
    account (not the PIN) and press Enable. The password goes only into that window; Windows stores it encrypted.
 5. Close the Autologon window. The command prints what it set: autologon must show as on.
 6. If this machine runs the factory: in Docker Desktop open Settings, General and turn on "Start Docker Desktop when you sign in".
-   Without it Docker does not start at logon, and the factory and its database stay down.
+   Then check that Task Manager, Startup apps shows Docker Desktop as Enabled (Windows can switch it off separately). Without both Docker
+   does not start at logon, and the factory and its database stay down.
 7. Run: `raf station allow-channel`. Windows asks for permission once more (UAC): press Yes. It approves the Telegram channel in
    Claude Code's managed settings, so sessions start with no "development channels" warning that would wait for a key press
    (`raf station status` shows `channel: approved`).

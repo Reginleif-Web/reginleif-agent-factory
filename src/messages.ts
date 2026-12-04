@@ -17,6 +17,11 @@ export const isLanguage = (value: unknown): value is Language => LANGUAGES.some(
 export type TranslatedLanguage = Exclude<Language, "en">;
 export const isTranslatedLanguage = (value: unknown): value is TranslatedLanguage => isLanguage(value) && value !== DEFAULT_LANGUAGE;
 
+// How to turn Docker Desktop's start at logon on, by the failing switch (a DockerStartupReason, src/station-docker.ts).
+const dockerFix = (reason: string): string => reason === "startup-disabled"
+	? "open Task Manager, Startup apps, select Docker Desktop and press Enable"
+	: "in Docker Desktop turn on Settings, General, \"Start Docker Desktop when you sign in\"";
+
 export const en = {
 	languageNames: { en: "English", ru: "Russian" },
 	language: {
@@ -186,8 +191,15 @@ export const en = {
 		// The first message of a restored session whose work the reboot interrupted. No quote, ampersand, caret, percent, pipe, angle bracket or exclamation mark: on Windows it travels on a cmd.exe line.
 		wakePrompt: (): string => "The station rebooted; continue the interrupted work from where it stopped.",
 		sessionRestoreFailed: (label: string, id: string, detail: string): string => `Session ${label} (${id}) could not be restored after the reboot: ${detail}`,
-		dockerAutostartOff: (state: string): string => `Docker Desktop will not start at logon (its AutoStart setting is ${state}), so the factory and its database stay down after a reboot: in Docker Desktop turn on Settings, General, "Start Docker Desktop when you sign in".`,
-		dockerEngineDown: (minutes: number): string => `Docker's engine did not answer within ${minutes} min after the boot: the factory and its database are down.`,
+		// `reason` is a DockerStartupReason (src/station-docker.ts): which of the three switches failed.
+		dockerAutostartOff: (reason: string): string => {
+			const cause = reason === "run-missing" ? "Docker Desktop will not start at logon (its startup entry in the Windows registry is missing)"
+				: reason === "startup-disabled" ? "Docker Desktop will not start at logon (Windows' Startup apps switch for it is off)"
+				: reason === "autostart-off" ? "Docker Desktop will not start at logon (its AutoStart setting is off)"
+				: "Docker Desktop may not start at logon (its startup switches could not be read)";
+			return `${cause}, so the factory and its database stay down after a reboot: ${dockerFix(reason)}.`;
+		},
+		dockerEngineDown: (minutes: number, reason: string | null): string => `Docker's engine did not answer within ${minutes} min after the boot: the factory and its database are down.${reason === null ? "" : ` Docker Desktop is not set to start at logon: ${dockerFix(reason)}.`}`,
 		channelFileInvalid: (path: string, detail: string): string => `Claude Code's managed settings file ${path} cannot be used (${detail}); fix or remove it by hand, raf changed nothing.`,
 		channelListInvalid: (path: string): string => `Claude Code's managed settings file ${path} has an allowedChannelPlugins value that is not a list; fix it by hand, raf changed nothing.`,
 		channelScriptMissing: (path: string): string => `The elevated channel script is missing: ${path}`,
@@ -203,7 +215,7 @@ export const en = {
 			"3. Windows asks for permission (a UAC prompt): press Yes. It appears once.",
 			"4. The Microsoft Autologon window opens. Accept the license, check that the user name is yours, type the password of your Windows account (not the PIN) and press Enable. The password goes only into that window; Windows stores it encrypted.",
 			"5. Close the Autologon window. The command prints what it set: autologon must show as on.",
-			"6. If this machine runs the factory: open Docker Desktop, Settings, General, and turn on \"Start Docker Desktop when you sign in\". Without it Docker does not start at logon and the factory and its database stay down (raf station status warns about it).",
+			"6. If this machine runs the factory: open Docker Desktop, Settings, General, and turn on \"Start Docker Desktop when you sign in\", then check that Task Manager, Startup apps shows Docker Desktop as Enabled (Windows can switch it off separately). Without both Docker does not start at logon and the factory and its database stay down (raf station status warns about it).",
 			"7. Run: raf station allow-channel. Windows asks for permission once more (UAC): press Yes. It approves the Telegram channel in Claude Code's managed settings, so sessions start with no \"development channels\" warning that would wait for a key press (raf station status shows channel: approved).",
 			"8. Restart the PC once to check, then shut it down and power it on once more (Fast Startup stays on, and that start must work too): each time it must sign in by itself. In a couple of minutes the Telegram hub, the factory and your Claude sessions come back by themselves.",
 			"9. To undo everything: raf station setup-autologon --undo (the Autologon window opens again: press Disable) and raf station allow-channel --undo.",

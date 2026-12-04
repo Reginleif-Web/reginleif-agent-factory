@@ -8,6 +8,7 @@ import { messagesFor } from "../src/messages.js";
 import { apiFail, apiOk } from "../src/output.js";
 import { readOwnerEndedAt } from "../src/session-owner-end.js";
 import { readSession } from "../src/session-core.js";
+import { DOCKER_VALUE, RUN_KEY, STARTUP_APPROVED_KEY } from "../src/station-docker.js";
 import { collectCandidates, RESTORE_STATE_FILE, restoreSessions, selectSessions } from "../src/station-restore.js";
 import { BOOT_ZERO, createStationWorld, STATION_ROOT } from "./fakes/station-world.js";
 
@@ -369,6 +370,26 @@ describe("restoring after a reboot", () => {
 		// The default window is five minutes: five-second looks on the injected clock, the first at once.
 		expect(world.harness.sleeps.filter((ms) => ms === 5000)).toHaveLength(60);
 		expect(docker.state.probes).toBe(61);
+	});
+
+	test("a down engine's event names the failing startup switch (the same check as status); with all three on it names none", async () => {
+		const disabled = createStationWorld();
+		disabled.harness.fs.seed(`${STATION_ROOT}/state.json`, FACTORY_STATE);
+		disabled.setReg(RUN_KEY, DOCKER_VALUE, "docker -Autostart");
+		disabled.setReg(STARTUP_APPROVED_KEY, DOCKER_VALUE, "bin:030000000000000000000000");
+		disabled.harness.environment.set("APPDATA", "/appdata");
+		disabled.harness.fs.seed("/appdata/Docker/settings-store.json", JSON.stringify({ AutoStart: true }));
+		await restoreSessions(withDocker(disabled, () => 1).runtime, { dryRun: false, force: false }, launches(disabled).launch);
+		expect(dockerEvents(disabled).map((event) => event.text)).toEqual([messagesFor("en").station.dockerEngineDown(5, "startup-disabled")]);
+		expect(dockerEvents(disabled)[0]?.text).toContain("Task Manager, Startup apps");
+
+		const allOn = createStationWorld();
+		allOn.harness.fs.seed(`${STATION_ROOT}/state.json`, FACTORY_STATE);
+		allOn.setReg(RUN_KEY, DOCKER_VALUE, "docker -Autostart");
+		allOn.harness.environment.set("APPDATA", "/appdata");
+		allOn.harness.fs.seed("/appdata/Docker/settings-store.json", JSON.stringify({ AutoStart: true }));
+		await restoreSessions(withDocker(allOn, () => 1).runtime, { dryRun: false, force: false }, launches(allOn).launch);
+		expect(dockerEvents(allOn).map((event) => event.text)).toEqual([messagesFor("en").station.dockerEngineDown(5, null)]);
 	});
 
 	test("an engine that answers late ends the wait with no event, one that answers at once is probed once, and no factory feature means no probe", async () => {

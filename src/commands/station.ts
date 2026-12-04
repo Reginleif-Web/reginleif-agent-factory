@@ -9,7 +9,7 @@ import { allowChannel } from "../station-channel.js";
 import { setupAutologon } from "../station-autologon.js";
 import { readStationConfig, readStationState } from "../station-config.js";
 import { LOCK_STATE_FILE, lockAtBoot } from "../station-lock.js";
-import { factoryEnabled, readDockerAutoStart } from "../station-docker.js";
+import { dockerStartsAtLogon, factoryEnabled } from "../station-docker.js";
 import { readSignInSettings } from "../station-registry.js";
 import { RESTORE_STATE_FILE, restoreSessions } from "../station-restore.js";
 import { installStationTasks, removeStationTasks, stationTasksStatus } from "../station-tasks.js";
@@ -44,12 +44,12 @@ const statusOf = async (runtime: RuntimePorts): Promise<ApiResult<JsonValue>> =>
 		readStationState(runtime, RESTORE_STATE_FILE),
 	]);
 	// Docker Desktop must start at logon for the factory (station-docker.ts); a warning only when the factory feature is on.
-	const dockerAutoStart = await readDockerAutoStart(runtime);
-	const warnings = dockerAutoStart !== "on" && await factoryEnabled(runtime) ? [messagesFor(runtime.language).station.dockerAutostartOff(dockerAutoStart)] : [];
+	const dockerStartup = await dockerStartsAtLogon(runtime);
+	const warnings = dockerStartup.state !== "on" && await factoryEnabled(runtime) ? [messagesFor(runtime.language).station.dockerAutostartOff(dockerStartup.reason)] : [];
 	const approved = await readApprovedChannels(runtime);
 	return apiOk({
 		channel: { approved: approved.includes(CHANNEL_ID), plugin: CHANNEL_ID, managedSettings: managedSettingsPath(runtime), flag: channelFlag(approved, CHANNEL_ID) },
-		docker: { autoStart: dockerAutoStart },
+		docker: { autoStart: dockerStartup.state, reason: dockerStartup.reason },
 		warnings,
 		autologon: { enabled: settings.autologon.enabled, user: settings.autologon.user },
 		helloOnlySignIn: settings.passwordless,

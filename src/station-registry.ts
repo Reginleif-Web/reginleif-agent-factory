@@ -7,7 +7,8 @@ import type { RuntimePorts } from "./ports.js";
 export const WINLOGON_KEY = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
 export const PASSWORDLESS_KEY = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\PasswordLess\\Device";
 const REG_TIMEOUT_MS = 10_000;
-const VALUE_LINE = /^\s+\S+\s+(REG_[A-Z_]+)(?:\s+(.*))?$/;
+// The value name may hold spaces ("Docker Desktop"), so it is matched lazily up to the first type token.
+const VALUE_LINE = /^\s+.+?\s+(REG_[A-Z_]+)(?:\s+(.*))?$/;
 
 // `value` null: the value does not exist. `error` set: the query itself could not be run, so nothing is known.
 export type RegistryRead = { value: string | null; error: string | null };

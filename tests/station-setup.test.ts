@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 
 import { runCli } from "../src/cli.js";
 import { elevatedCommand, setupAutologon, SETUP_RECORD } from "../src/station-autologon.js";
+import { messagesFor } from "../src/messages.js";
+import { DOCKER_VALUE, RUN_KEY, STARTUP_APPROVED_KEY } from "../src/station-docker.js";
 import { PASSWORDLESS_KEY, WINLOGON_KEY } from "../src/station-registry.js";
 import { installStationTasks, LOCK_TASK_NAME, removeStationTasks, RESTORE_TASK_NAME, stationTasks, taskXml, utf16File } from "../src/station-tasks.js";
 import { CANARY_PASSWORD, createStationWorld, STATION_ROOT, STATION_USER } from "./fakes/station-world.js";
@@ -305,24 +307,59 @@ describe("the commands", () => {
 
 	// Docker Desktop's own setting (src/station-docker.ts): the status reads it and warns only when the factory feature is on.
 	const DOCKER_SETTINGS = "/appdata/Docker/settings-store.json";
-	const dockerStatus = async (options: { factory: boolean; settings?: string }) => {
+	// `run`: the Run entry exists (default); `approved`: the StartupApproved value as hex (undefined: no value, the enabled default).
+	type DockerSwitches = { factory: boolean; settings?: string; run?: boolean; approved?: string; language?: string };
+	const dockerStatus = async (options: DockerSwitches) => {
 		const world = createStationWorld();
 		world.seedDefaults();
 		world.harness.environment.set("APPDATA", "/appdata");
 		if (options.factory) world.harness.fs.seed(`${STATION_ROOT}/state.json`, JSON.stringify({ mode: "dev", paths: { repo: "/repo", hub: "/hub" }, features: { factory: true }, records: {}, badPairs: [], pendingHubRestart: null }));
 		if (options.settings !== undefined) world.harness.fs.seed(DOCKER_SETTINGS, options.settings);
-		return (await run(world, "station", "status")).out as { docker: { autoStart: string }; warnings: string[] };
+		if (options.run !== false) world.setReg(RUN_KEY, DOCKER_VALUE, "\"C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe\" -Autostart");
+		if (options.approved !== undefined) world.setReg(STARTUP_APPROVED_KEY, DOCKER_VALUE, `bin:${options.approved}`);
+		if (options.language === "ru") world.runtime = { ...world.runtime, language: "ru" };
+		return (await run(world, "station", "status")).out as { docker: { autoStart: string; reason: string }; warnings: string[] };
 	};
+	const ENABLED = "020000000000000000000000";
+	const DISABLED = "030000000000000000000000";
+	const ON = JSON.stringify({ AutoStart: true });
 
-	test("status warns when Docker Desktop does not start at logon: false, missing and unreadable settings; true is quiet", async () => {
-		expect(await dockerStatus({ factory: true, settings: JSON.stringify({ AutoStart: false }) })).toMatchObject({ docker: { autoStart: "off" }, warnings: [expect.stringContaining("will not start at logon")] });
-		expect(await dockerStatus({ factory: true })).toMatchObject({ docker: { autoStart: "unknown" }, warnings: [expect.stringContaining("will not start at logon")] });
-		expect(await dockerStatus({ factory: true, settings: "{ not json" })).toMatchObject({ docker: { autoStart: "unknown" }, warnings: [expect.stringContaining("will not start at logon")] });
-		expect(await dockerStatus({ factory: true, settings: JSON.stringify({ AutoStart: true }) })).toMatchObject({ docker: { autoStart: "on" }, warnings: [] });
+	test("status warns when Docker Desktop will not start at logon, naming the failing switch and how to turn it on", async () => {
+		// This morning's defect: AutoStart true, the Run entry present, but the Windows Startup-apps toggle had disabled it (first byte 03).
+		const startupOff = await dockerStatus({ factory: true, settings: ON, approved: DISABLED });
+		expect(startupOff).toMatchObject({ docker: { autoStart: "off", reason: "startup-disabled" } });
+		expect(startupOff.warnings).toEqual([messagesFor("en").station.dockerAutostartOff("startup-disabled")]);
+		expect(startupOff.warnings[0]).toContain("Task Manager, Startup apps");
+		expect(startupOff.warnings[0]).toContain("Enable");
+		const runMissing = await dockerStatus({ factory: true, settings: ON, run: false });
+		expect(runMissing).toMatchObject({ docker: { autoStart: "off", reason: "run-missing" } });
+		expect(runMissing.warnings[0]).toContain("Start Docker Desktop when you sign in");
+		const settingOff = await dockerStatus({ factory: true, settings: JSON.stringify({ AutoStart: false }), approved: ENABLED });
+		expect(settingOff).toMatchObject({ docker: { autoStart: "off", reason: "autostart-off" } });
+		expect(settingOff.warnings[0]).toContain("will not start at logon");
+		expect(settingOff.warnings[0]).toContain("Start Docker Desktop when you sign in");
 	});
 
-	test("without the factory feature the Docker setting is reported but never a warning", async () => {
-		expect(await dockerStatus({ factory: false, settings: JSON.stringify({ AutoStart: false }) })).toMatchObject({ docker: { autoStart: "off" }, warnings: [] });
+	test("the warning is translated: the Russian text comes from the catalog", async () => {
+		const ru = messagesFor("ru").station;
+		const result = await dockerStatus({ factory: true, settings: ON, approved: DISABLED, language: "ru" });
+		expect(result.warnings).toEqual([ru.dockerAutostartOff("startup-disabled")]);
+		expect(ru.dockerAutostartOff("startup-disabled")).not.toBe(messagesFor("en").station.dockerAutostartOff("startup-disabled"));
+	});
+
+	test("an unreadable switch is unknown, an off switch wins over an unreadable one, all three on is quiet", async () => {
+		expect(await dockerStatus({ factory: true })).toMatchObject({ docker: { autoStart: "unknown", reason: "autostart-unreadable" }, warnings: [expect.stringContaining("may not start at logon")] });
+		expect(await dockerStatus({ factory: true, settings: "{ not json" })).toMatchObject({ docker: { autoStart: "unknown", reason: "autostart-unreadable" } });
+		expect(await dockerStatus({ factory: true, settings: ON, approved: "zz" })).toMatchObject({ docker: { autoStart: "unknown", reason: "startup-unreadable" } });
+		expect(await dockerStatus({ factory: true, run: false })).toMatchObject({ docker: { autoStart: "off", reason: "run-missing" } });
+		expect(await dockerStatus({ factory: true, settings: ON })).toMatchObject({ docker: { autoStart: "on", reason: "ok" }, warnings: [] });
+		// An even first byte other than 02 is also enabled (06 is seen on real machines); an odd one is disabled.
+		expect(await dockerStatus({ factory: true, settings: ON, approved: "060000000000000000000000" })).toMatchObject({ docker: { autoStart: "on" } });
+		expect(await dockerStatus({ factory: true, settings: ON, approved: ENABLED })).toMatchObject({ docker: { autoStart: "on" } });
+	});
+
+	test("without the factory feature the Docker switches are reported but never a warning", async () => {
+		expect(await dockerStatus({ factory: false, settings: ON, approved: DISABLED })).toMatchObject({ docker: { autoStart: "off", reason: "startup-disabled" }, warnings: [] });
 	});
 
 	test("a settings file with a wrong value is refused with the key named", async () => {

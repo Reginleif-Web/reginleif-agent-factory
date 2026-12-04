@@ -2,6 +2,11 @@ import type { Messages } from "./messages.js";
 
 // The Russian catalog: the only source file under src/ that may contain Cyrillic. Its type is `Messages`, so every key
 // of the English catalog must be present here.
+// Как включить запуск Docker Desktop при входе, по сработавшему переключателю (DockerStartupReason, src/station-docker.ts).
+const dockerFix = (reason: string): string => reason === "startup-disabled"
+	? "открой Диспетчер задач, «Автозагрузка приложений», выбери Docker Desktop и нажми «Включить»"
+	: "в Docker Desktop включи Settings, General, «Start Docker Desktop when you sign in»";
+
 export const ru: Messages = {
 	languageNames: { en: "английский", ru: "русский" },
 	language: {
@@ -170,8 +175,14 @@ export const ru: Messages = {
 		sessionWoken: (label: string, id: string): string => `Сессия ${label} (${id}) восстановлена после перезагрузки; перезагрузка прервала её работу, поэтому ей отправлено первое сообщение, чтобы она продолжила.`,
 		wakePrompt: (): string => "Станция перезагрузилась; продолжи прерванную работу с того места, где она остановилась.",
 		sessionRestoreFailed: (label: string, id: string, detail: string): string => `Сессию ${label} (${id}) не удалось восстановить после перезагрузки: ${detail}`,
-		dockerAutostartOff: (state: string): string => `Docker Desktop не запустится при входе (его настройка AutoStart: ${state}), поэтому после перезагрузки фабрика и её база останутся выключенными: в Docker Desktop включи Settings, General, «Start Docker Desktop when you sign in».`,
-		dockerEngineDown: (minutes: number): string => `Движок Docker не ответил за ${minutes} мин после загрузки: фабрика и её база выключены.`,
+		dockerAutostartOff: (reason: string): string => {
+			const cause = reason === "run-missing" ? "Docker Desktop не запустится при входе (в реестре Windows нет его записи автозапуска)"
+				: reason === "startup-disabled" ? "Docker Desktop не запустится при входе (переключатель Windows «Автозагрузка приложений» для него выключен)"
+				: reason === "autostart-off" ? "Docker Desktop не запустится при входе (его настройка AutoStart выключена)"
+				: "Docker Desktop может не запуститься при входе (его переключатели запуска не удалось прочитать)";
+			return `${cause}, поэтому после перезагрузки фабрика и её база останутся выключенными: ${dockerFix(reason)}.`;
+		},
+		dockerEngineDown: (minutes: number, reason: string | null): string => `Движок Docker не ответил за ${minutes} мин после загрузки: фабрика и её база выключены.${reason === null ? "" : ` Docker Desktop не настроен на запуск при входе: ${dockerFix(reason)}.`}`,
 		channelFileInvalid: (path: string, detail: string): string => `Файл управляемых настроек Claude Code ${path} нельзя использовать (${detail}); исправь или удали его вручную, raf ничего не изменил.`,
 		channelListInvalid: (path: string): string => `В файле управляемых настроек Claude Code ${path} значение allowedChannelPlugins не является списком; исправь его вручную, raf ничего не изменил.`,
 		channelScriptMissing: (path: string): string => `Нет скрипта административного шага для канала: ${path}`,
@@ -187,7 +198,7 @@ export const ru: Messages = {
 			"3. Windows спросит разрешение (окно UAC): нажми «Да». Оно появится один раз.",
 			"4. Откроется окно Autologon от Microsoft. Прими лицензию, проверь, что имя пользователя твоё, введи пароль от учётной записи Windows (не PIN-код) и нажми Enable. Пароль вводится только в это окно, Windows хранит его в зашифрованном виде.",
 			"5. Закрой окно Autologon. Команда напишет, что настроено: autologon должен быть включён.",
-			"6. Если на этом компьютере работает фабрика: открой Docker Desktop, Settings, General и включи «Start Docker Desktop when you sign in». Без этого Docker не запустится при входе, и фабрика с её базой останутся выключенными (raf station status предупредит об этом).",
+			"6. Если на этом компьютере работает фабрика: открой Docker Desktop, Settings, General и включи «Start Docker Desktop when you sign in», затем проверь, что в Диспетчере задач, «Автозагрузка приложений», Docker Desktop показан как «Включено» (Windows может выключить его отдельно). Без обоих Docker не запустится при входе, и фабрика с её базой останутся выключенными (raf station status предупредит об этом).",
 			"7. Выполни: raf station allow-channel. Windows ещё раз спросит разрешение (UAC): нажми «Да». Команда одобряет канал Telegram в управляемых настройках Claude Code, и сессии запускаются без предупреждения «development channels», которое ждёт нажатия клавиши (raf station status покажет channel: approved).",
 			"8. Перезагрузи компьютер один раз для проверки, затем выключи его и включи ещё раз (быстрый запуск остаётся включённым, и такой запуск тоже должен работать): каждый раз он сам войдёт в Windows. Через пару минут хаб Telegram, фабрика и твои сессии Claude вернутся сами.",
 			"9. Чтобы всё отменить: raf station setup-autologon --undo (снова откроется окно Autologon: нажми Disable) и raf station allow-channel --undo.",
