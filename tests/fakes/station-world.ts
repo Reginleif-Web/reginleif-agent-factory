@@ -38,7 +38,7 @@ export type StationWorld = {
 	eventLog: { events: Array<{ recordId: number; atMs: number; bootType: number }>; readable: boolean; queries: number };
 	registry: Map<string, string>;
 	tasks: Map<string, Uint8Array>;
-		// The tasks that are disabled: their status reads "Disabled" in the CSV query; a task created again is enabled.
+		// The tasks that are turned off: their Settings Enabled reads false in the XML query; a task created again is enabled.
 		disabledTasks: Set<string>;
 	// Every process call with its arguments, input and environment, as one text: the canary must not be found in it.
 	calls: string[];
@@ -58,6 +58,14 @@ export type StationWorld = {
 };
 
 const regKey = (key: string, name: string): string => `${key}|${name}`;
+// A task's definition as `schtasks /Query /XML` prints it: a logon trigger and the Settings block, whose Enabled says whether the task is turned off.
+const taskDocument = (disabled: boolean): string => [
+	"<?xml version=\"1.0\" encoding=\"UTF-16\"?>",
+	"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">",
+	"  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>",
+	`  <Settings><Enabled>${disabled ? "false" : "true"}</Enabled></Settings>`,
+	"</Task>",
+].join("\r\n");
 const dword = (value: number): string => `0x${value.toString(16)}`;
 
 export const createStationWorld = (): StationWorld => {
@@ -151,8 +159,8 @@ export const createStationWorld = (): StationWorld => {
 				return output("SUCCESS\n");
 			}
 			if (args[0] === "/Delete") { tasks.delete(name); disabledTasks.delete(name); return output("SUCCESS\n"); }
-				// `/Query /FO CSV /NH` prints the task's row with its status column, "Disabled" or "Ready", as the real tool does.
-				if (args.includes("/FO")) return tasks.has(name) ? output(`"\\${name}","N/A","${disabledTasks.has(name) ? "Disabled" : "Ready"}"\r\n`) : output("", 1, "ERROR: The system cannot find the file specified.");
+				// `/Query /TN <name> /XML` prints the task's definition; its Settings Enabled is false when the task is turned off, as the real tool does.
+				if (args.includes("/XML")) return tasks.has(name) ? output(taskDocument(disabledTasks.has(name))) : output("", 1, "ERROR: The system cannot find the file specified.");
 			return tasks.has(name) ? output("task\n") : output("", 1, "ERROR: not found");
 		}
 		// `wevtutil qe System /q:<Kernel-Boot event 27> /c:1 /rd:true /f:xml`: the newest matching event, as the real tool prints it.

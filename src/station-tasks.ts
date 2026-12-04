@@ -131,16 +131,18 @@ const runSchtasks = async (runtime: RuntimePorts, args: string[]): Promise<strin
 	return run.value.exitCode === 0 ? null : (run.value.stderr.trim() || run.value.stdout.trim() || `exit ${run.value.exitCode}`);
 };
 
-// The status is the third column of `schtasks /Query /FO CSV /NH`, e.g. "\RigStationLock","N/A","Disabled". Only the English word
-// "Disabled" is known: a Windows in another language prints its own word here, which then reads as enabled (not verified in other locales).
-const DISABLED_STATUS = "Disabled";
-const STATUS_COLUMN = /^"[^"]*","[^"]*","([^"]*)"/;
+// The state is read from the task's XML, not from schtasks' status text: that text is printed in the Windows display language (a Russian
+// Windows prints a localized word), so comparing it with an English word would read a disabled task as enabled. The XML is language-neutral.
+// The task's own "Enabled" in <Settings> says whether it is turned off; triggers have their own <Enabled>, so the match is scoped to <Settings>.
+// The Task Scheduler schema defaults an absent Settings Enabled to true, so only an explicit "false" is disabled.
+const SETTINGS_BLOCK = /<Settings>([\s\S]*?)<\/Settings>/;
+const ENABLED_ELEMENT = /<Enabled>\s*([^<]*?)\s*<\/Enabled>/;
 
 export const taskState = async (runtime: RuntimePorts, name: string): Promise<TaskState> => {
-	const run = await runtime.process.run("schtasks", ["/Query", "/TN", name, "/FO", "CSV", "/NH"]);
+	const run = await runtime.process.run("schtasks", ["/Query", "/TN", name, "/XML"]);
 	if (!run.ok || run.value.exitCode !== 0) return "absent";
-	const status = STATUS_COLUMN.exec(run.value.stdout.trim())?.[1];
-	return status === DISABLED_STATUS ? "disabled" : "enabled";
+	const enabled = ENABLED_ELEMENT.exec(SETTINGS_BLOCK.exec(run.value.stdout)?.[1] ?? "")?.[1];
+	return enabled === "false" ? "disabled" : "enabled";
 };
 
 export type StationTasksStatus = { lock: TaskState; restore: TaskState; factory: AutostartState };
