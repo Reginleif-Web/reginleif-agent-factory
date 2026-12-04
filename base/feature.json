@@ -364,6 +364,10 @@
       "target": "claude"
     },
     {
+      "path": "rules/claude-compacting-the-context.md",
+      "target": "claude"
+    },
+    {
       "path": "rules/shared-specs-are-living-documents.md",
       "target": "shared"
     },
@@ -377,6 +381,10 @@
     },
     {
       "path": "rules/shared-finishing-a-stage.md",
+      "target": "shared"
+    },
+    {
+      "path": "rules/shared-missing-tools.md",
       "target": "shared"
     }
   ],

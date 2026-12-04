@@ -46,6 +46,7 @@ const FIXTURES: Record<string, Fixture> = {
 	"info": { success: ["info", "--session", SESSION_ID], failure: ["info", "--session", "missing-session"], failureSeeding: "installed", usage: ["info"] },
 	"session": { success: ["session", "list"], failure: null, failureSeeding: "none", usage: ["session", "unknown"] },
 	"exec": { success: ["exec", "list"], failure: ["exec", "stop", "../bad"], failureSeeding: "none", usage: ["exec", "unknown"] },
+	"gap": { success: ["gap", "list"], failure: ["gap", "close", "missing", "done"], failureSeeding: "none", usage: ["gap"] },
 	// The station commands work on Windows only: `checklist` runs anywhere, and the others fail while running on this Linux harness.
 	"station": { success: ["station", "checklist"], failure: ["station", "status"], failureSeeding: "none", usage: ["station", "install", "--undo"] },
 	"factory": { success: ["factory", "status"], failure: ["factory", "start"], failureSeeding: "none", usage: ["factory", "status", "--bogus"] },

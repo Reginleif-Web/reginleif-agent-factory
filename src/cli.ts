@@ -19,6 +19,7 @@ import { superviseFactory } from "./factory-supervisor.js";
 import { runRegistryCommand, type RegistryAction } from "./commands/registry.js";
 import { isSessionCommand, runSessionCommand } from "./commands/session.js";
 import { runExecCommand } from "./commands/exec.js";
+import { isGapSubcommand, runGapCommand, type GapSubcommand } from "./commands/gap.js";
 import { isStationSubcommand, runStationCommand, stationArgumentsValid, type StationSubcommand } from "./commands/station.js";
 import { runExecRunner } from "./exec-core.js";
 import { buildShellLaunch } from "./exec-shell.js";
@@ -53,6 +54,7 @@ const USAGE: string[] = [
 	"raf language [en|ru] [--json]",
 	"raf info --session <id>",
 	"raf session list",
+	"raf session compact",
 	"raf session compact <id> [--instructions <text>]",
 	"raf session rename <id> <name...>",
 	"raf session autocompact <id> <N|auto>",
@@ -61,6 +63,9 @@ const USAGE: string[] = [
 	"raf session run <id> [--mode <mode>] [--account <n>]",
 	"raf session mode <id> <mode>",
 	"raf session restore [--dry-run] [--force]",
+	"raf gap add <text>",
+	"raf gap list",
+	"raf gap close <id> <resolution>",
 	"raf station lock-at-boot",
 	"raf station install",
 	"raf station uninstall",
@@ -100,6 +105,7 @@ export type Command =
 	| { name: "info"; session: string }
 	| { name: "session"; subcommand: string; args: string[] }
 	| { name: "exec"; subcommand: string; args: string[] }
+	| { name: "gap"; subcommand: GapSubcommand; args: string[] }
 	| { name: "station"; subcommand: StationSubcommand; args: string[] }
 	| { name: "factory"; action: FactoryAction; args: string[] }
 	| { name: "factory-registry"; action: RegistryAction; args: string[] }
@@ -130,6 +136,9 @@ export const parseCommand = (args: string[]): ParsedCommand => {
 	if (head === "exec") return rest.length >= 1 && ["start", "status", "stop", "list"].includes(rest[0])
 		? { ok: true, command: { name: "exec", subcommand: rest[0], args: rest.slice(1) } }
 		: { ok: false, error: (messages) => messages.exec.usage() };
+	if (head === "gap") return isGapSubcommand(rest[0])
+		? { ok: true, command: { name: "gap", subcommand: rest[0], args: rest.slice(1) } }
+		: { ok: false, error: (messages) => messages.gap.usage() };
 	if (head === "station") return isStationSubcommand(rest[0]) && stationArgumentsValid(rest[0], rest.slice(1))
 		? { ok: true, command: { name: "station", subcommand: rest[0], args: rest.slice(1) } }
 		: { ok: false, error: (messages) => messages.station.usage() };
@@ -232,6 +241,7 @@ const COMMAND_NAMES = {
 	"info": true,
 	"session": true,
 	"exec": true,
+	"gap": true,
 	"station": true,
 	factory: true,
 	"factory-registry": true,
@@ -324,6 +334,8 @@ const execute = async (command: Command, context: CommandContext): Promise<Comma
 			return { kind: "json", result: await runSessionCommand(runtime, command.subcommand, command.args, context.writeProgress) };
 		case "exec":
 			return { kind: "json", result: await runExecCommand(runtime, command.subcommand, command.args) };
+		case "gap":
+			return { kind: "json", result: await runGapCommand(runtime, command.subcommand, command.args) };
 		case "station":
 			return { kind: "json", result: await runStationCommand(runtime, command.subcommand, command.args) };
 		case "factory":
