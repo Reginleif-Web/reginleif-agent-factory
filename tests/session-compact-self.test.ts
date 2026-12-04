@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { runCli } from "../src/cli.js";
+import { messagesFor } from "../src/messages.js";
 import { createMemoryRuntime } from "./fakes/memory-runtime.js";
 
 // `raf session compact` with no arguments: the agent asks the terminal relay of its own session to compact it after the turn.
@@ -63,7 +64,11 @@ describe("raf session compact (own session)", () => {
 		harness.runtime.language = "ru";
 		const result = await run(harness);
 		expect(result.code).toBe(0);
-		expect(result.output[0]?.message).toBe("Сжатие контекста выполнится после окончания текущего хода.");
+		const message = result.output[0]?.message;
+		// The Russian text comes from the Russian catalog: it is Cyrillic and differs from the English one.
+		expect(message).toBe(messagesFor("ru").session.compactQueued());
+		expect(message).not.toBe(messagesFor("en").session.compactQueued());
+		expect(String(message)).toMatch(/\p{Script=Cyrillic}/u);
 	});
 
 	test("outside a raf session (no session id in the environment) it fails without any request", async () => {

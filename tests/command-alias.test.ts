@@ -11,10 +11,10 @@ const SETTINGS_PATH = `${HOME}/.claude/settings.json`;
 // One argument vector per line of `raf help`, in the same order: a new command without a vector fails the length check.
 const VECTORS: string[][] = [
 	["install", "--dev", "--hub", "/hub"], ["install", "--check", "--dev"], ["install", "--rollback"], ["apply"], ["feature", "--json"], ["feature", "demo", "enable"], ["update", "--pending"], ["status", "--json"], ["check"],
-	["language", "en", "--json"], ["info", "--session", "s1"], ["session", "list"], ["session", "compact", "s1", "--instructions", "x"],
+	["language", "en", "--json"], ["info", "--session", "s1"], ["session", "list"], ["session", "compact"], ["session", "compact", "s1", "--instructions", "x"],
 	["session", "rename", "s1", "a", "b"], ["session", "autocompact", "s1", "auto"], ["session", "stop", "s1"], ["session", "cleanup", "s1"],
 	["session", "run", "s1", "--mode", "plan", "--account", "1"], ["session", "mode", "s1", "plan"],
-	["session", "restore", "--dry-run", "--force"], ["station", "lock-at-boot"], ["station", "install"], ["station", "uninstall"], ["station", "status"], ["station", "setup-autologon", "--undo"], ["station", "allow-channel", "--undo"],["station", "checklist", "ru"],
+	["session", "restore", "--dry-run", "--force"], ["gap", "add", "text"], ["gap", "list"], ["gap", "close", "g1", "fixed"], ["station", "lock-at-boot"], ["station", "install"], ["station", "uninstall"], ["station", "status"], ["station", "setup-autologon", "--undo"], ["station", "allow-channel", "--undo"],["station", "checklist", "ru"],
 	["exec", "start", "bash", "--cwd", "/work"], ["exec", "start", "raf", "--", "status"], ["exec", "status", "id1", "--from", "0", "--wait", "5"],
 	["exec", "stop", "id1"], ["exec", "list"], ["factory", "install", "--rollback", "--no-autostart"], ["factory", "machine", "add", "laptop"], ["factory", "owner", "token"], ["factory", "start"], ["factory", "stop", "--kill-agents"],
 	["factory", "status"], ["factory", "diagnose"], ["factory", "registry", "find", "p", "c"], ["factory", "registry", "verdict", "i", "r", "v"],
