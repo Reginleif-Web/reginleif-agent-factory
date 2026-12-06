@@ -1,7 +1,9 @@
 import type { MapRuntime } from "./runtime.js";
 import type { MapStore } from "./store.js";
 
-// The history seam. Task 3 (history from git) replaces `createDefaultHistory`. ensureFresh calls `needsUpdate` in its cheap
+import { createGitHistory } from "./history-ingest.js";
+
+// The history seam; createDefaultHistory is the git reader of history-ingest.ts (queries: history-query.ts). ensureFresh calls `needsUpdate` in its cheap
 // check and `update` while it holds the update lock, after the working tree is brought up to date. Everything the history
 // writes goes to the store's repository-wide tables (commits, commit_files, file_history, cochange, symbol_history) and to the
 // build state of the scope HISTORY_SCOPE.
@@ -31,4 +33,4 @@ export const stubHistory: HistoryIngest = {
 	update: async () => undefined,
 };
 
-export const createDefaultHistory = (): HistoryIngest => stubHistory;
+export const createDefaultHistory = (): HistoryIngest => createGitHistory(HISTORY_SCOPE);

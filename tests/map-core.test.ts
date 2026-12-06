@@ -9,7 +9,7 @@ import type { MapWorld } from "./helpers/map-world.js";
 import { MAX_TEXT_FILE_BYTES } from "../src/map/files.js";
 import { ensureFresh } from "../src/map/fresh.js";
 import { discoverRepository } from "../src/map/git.js";
-import { HISTORY_SCOPE } from "../src/map/history.js";
+import { HISTORY_SCOPE, stubHistory } from "../src/map/history.js";
 import { acquireUpdateLock, MAP_BUSY } from "../src/map/lock.js";
 import { databasePaths, openStore, treeScope } from "../src/map/store.js";
 import { messagesFor } from "../src/messages.js";
@@ -210,9 +210,9 @@ describe("map core: worktrees and keys", () => {
 		await world.write("only-second.ts", "function second() {}\n", second);
 		const parser = createCountingParser();
 
-		const first = await open({ parser });
+		const first = await open({ parser, history: stubHistory });
 		first.db.query("INSERT INTO commits (hash, time, author, subject, parents, changed_files) VALUES ('abc', 1, 'a', 'shared', 1, 1)").run();
-		const other = await open({ parser }, second);
+		const other = await open({ parser, history: stubHistory }, second);
 
 		expect(other.repo.repoKey).toBe(first.repo.repoKey);
 		expect(other.repo.worktreeKey).not.toBe(first.repo.worktreeKey);
@@ -373,7 +373,8 @@ describe("map core: schema version and history seam", () => {
 
 		expect(second.stamp).not.toBe(first.stamp);
 		expect(second.getMeta("schema")).toBe(second.stamp);
-		expect(second.db.query("SELECT COUNT(*) AS n FROM commits").get()).toEqual({ n: 0 });
+		// The fake row of the old schema is gone; the history is read again from git.
+		expect(second.db.query("SELECT subject FROM commits").all()).toEqual([{ subject: "commit" }]);
 		expect(symbolNames(second)).toEqual(["alpha"]);
 		expect(parser.calls).toEqual(["a.ts", "a.ts"]);
 		// The same version again changes nothing.

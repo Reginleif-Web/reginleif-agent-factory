@@ -92,7 +92,7 @@ const edgesGroup: SchemaGroup = {
 const historyGroup: SchemaGroup = {
 	name: "history",
 	statements: [
-		// Repository-wide (shared by every worktree). time: author time, seconds since the epoch. parents: number of parents
+		// Repository-wide (shared by every worktree); holds exactly the commits reachable from the HEAD the history last read (history-ingest.ts). time: author time, seconds since the epoch. parents: number of parents
 		// (a merge has more than one). changed_files: how many files the commit touched (mass commits are skipped for co-change).
 		`CREATE TABLE commits (
 			id INTEGER PRIMARY KEY,
@@ -104,12 +104,13 @@ const historyGroup: SchemaGroup = {
 			changed_files INTEGER NOT NULL
 		)`,
 		"CREATE INDEX commits_time ON commits (time)",
-		// What a commit did to a file (repository-relative path). Lines are null for a binary file.
+		// What a commit did to a file (repository-relative path). Lines are null for a binary file. old_path is set when the commit renamed the file: path is the new name and old_path the name before.
 		`CREATE TABLE commit_files (
 			commit_id INTEGER NOT NULL REFERENCES commits(id) ON DELETE CASCADE,
 			path TEXT NOT NULL,
 			added INTEGER,
 			removed INTEGER,
+				old_path TEXT,
 			PRIMARY KEY (commit_id, path)
 		) WITHOUT ROWID`,
 		"CREATE INDEX commit_files_path ON commit_files (path)",
@@ -147,15 +148,18 @@ const cochangeGroup: SchemaGroup = {
 const symbolHistoryGroup: SchemaGroup = {
 	name: "symbol-history",
 	statements: [
-		// The cached history of one symbol at one line range of one file content: the answer is valid while the file hash is the same.
+		// The cached history of one symbol at one line range of one file content: the answer is valid while the file hash is the same
+			// and the commits touching the file are the same (history_token: their count and the newest one; a new commit that restores the
+			// old content, or a rewritten history, changes it although the file hash does not). result: JSON, see history-query.ts.
 		`CREATE TABLE symbol_history (
 			path TEXT NOT NULL,
 			name TEXT NOT NULL,
 			start_line INTEGER NOT NULL,
 			end_line INTEGER NOT NULL,
 			file_hash TEXT NOT NULL,
+				history_token TEXT NOT NULL,
 			result TEXT NOT NULL,
-			PRIMARY KEY (path, name, start_line, end_line, file_hash)
+			PRIMARY KEY (path, name, start_line, end_line, file_hash, history_token)
 		) WITHOUT ROWID`,
 	],
 };
