@@ -1,0 +1,143 @@
+# MemoryMap
+
+`raf map` is a code map of a repository that agents query instead of indexing the repository themselves and running
+`git log` / `git blame` for every question. It answers where things are (files, functions, types), how they connect
+(imports, calls, references) and how they changed (commits per file and symbol, files that change together). An agent
+reads only the ranges the map points to.
+
+## Why
+
+Agents re-read the same code at the start of every task and after every compaction. Sonnet subagents with a 130k window
+compacted about 12 times in a ~38-minute run, about a third of the run, and re-read files after each compaction. The map
+makes "where is X, who uses it, what changed" one cheap command whose answer is a few hundred tokens, so a fresh or
+compacted context gets back to work without re-reading the repository.
+
+## Goals, non-goals, anti-goals
+
+Goals:
+- one shared Rig tool for agents in every project, Claude and Codex alike, through the CLI; later the factory hands the
+  same command to its own agents;
+- facts only: everything in the map is derived from the code and from git, so it is free to build and never disagrees
+  with them;
+- every language in the owner's projects from the first version (TypeScript/JavaScript, Python, C#, C++, C, Dart, Go,
+  Rust, Java, shell; a file in another language is still listed, without symbols);
+- answers reflect the working tree as it is now, an agent's own uncommitted edits included.
+
+Non-goals (first version): model-written descriptions or summaries, semantic or vector search, a cross-repository graph,
+IDE features (rename, go-to-definition in an editor), an MCP server.
+
+Anti-goals: a map that is silently stale (an answer that disagrees with the files is worse than no map); a map that
+needs a hook, a daemon or a commit in the owner's repositories; a query slow enough that agents go back to grep;
+answers so long that they cost what reading the files cost.
+
+## Approaches
+
+- Own map in Rig (chosen, the owner left the how to me): tree-sitter grammars for structure in every language, the
+  TypeScript compiler for precise TypeScript references, `git log` for history, one SQLite database per repository
+  with full-text search, queried through `raf map`. Works for any agent that has a shell; no resident process.
+- A language-server MCP server (Serena-like): precise references, but one language server per language resident in
+  memory, reachable only from Claude, and no history; the history part would still be ours. Rejected.
+- ctags plus scripts: definitions only, no calls and no history; the rest would be the first approach done worse.
+  Rejected.
+
+## What the map holds
+
+Per repository, keyed by its common git directory, so all worktrees of one repository share the history part; the file
+and symbol part is per worktree path, because worktrees hold different content.
+
+- Files: path, language, size, content hash. Only tracked files plus untracked files git does not ignore; binary files and
+  files above a size limit (a constant with its source noted) are listed without content.
+- Symbols: name, kind (function, method, class, type, interface, enum, constant, module-level variable), file, line
+  range, the enclosing symbol, exported or not.
+- Edges: imports between files (resolved to a file in the repository where the language allows), references and calls
+  from a symbol to a name, resolved to a symbol where precise (TypeScript through the compiler) and by name otherwise; an
+  answer says which edges are by name, so the agent knows they may include namesakes.
+- History: commits (hash, time, author, subject) and the files each touched with line counts. Symbol history is computed
+  on demand for the symbol asked (line-range history at the current range) and cached by file hash.
+- Co-change: for each pair of files, how many commits changed both, out of how many changed each, and the last time.
+  Merge commits and commits touching more files than a threshold (mass renames, reformatting; constant noted) are
+  skipped, so they do not tie unrelated files together.
+
+## Commands
+
+All commands work in the repository of the current directory (its worktree root) and refuse outside a git repository.
+The default output is compact text written for an agent: one line per hit with `path:line`, the hit and, where it
+matters, a short reason; `--json` gives the same as data. Every list has a default cap and says how many hits it left out.
+
+| Command | Answers |
+| --- | --- |
+| `raf map find <text>` | Symbols, files and commit subjects matching the words, best first |
+| `raf map file <path>` | The file's symbols with line ranges, its imports and importers, recent commits, top co-changed files |
+| `raf map symbol <name>` | Where it is defined (all namesakes, with kind and file), its callers and what it calls |
+| `raf map callers <name>` | Who calls or references it, with `path:line` of each use |
+| `raf map history <path or symbol>` | Commits that changed it: when, who, subject, lines |
+| `raf map related <path>` | Files that usually change with it, with counts |
+| `raf map status` | What is indexed, last commit seen, files pending, languages without a grammar |
+
+## Freshness
+
+There is no hook and no background process. Every command first brings the map up to date and then answers:
+- new commits since the last one seen are read from `git log` (incrementally, from the stored commit);
+- the working tree is compared with the stored file list by size, modification time and, where those differ, hash;
+  changed, added and deleted files are re-parsed or dropped; this covers uncommitted edits;
+- a branch switch or a rewritten history (the stored commit is no longer an ancestor) re-reads the affected history.
+
+The first command in a repository builds the whole map; it reports progress on stderr and is the only slow call. Later
+calls re-parse only what changed. Several agents may query one repository at once: SQLite in WAL mode lets readers
+proceed, and one writer at a time updates under a lock; a reader that finds an update in progress waits for it rather
+than answering from a half-updated map. A file that fails to parse is listed with its error and does not stop the update.
+
+An interrupted build (the process killed midway) leaves the map consistent: files are written in batches, each batch one
+transaction, and the stored "last commit seen" moves only when the history read is complete. The next writer continues
+from what is there. The write lock is SQLite's own, so a dead writer holds nothing; `raf map status` shows a build that
+has not finished.
+
+Targets, from the owner's repositories as they are (the largest has about 8,000 tracked files of which about 1,200 are
+code; this repository about 1,150 and 900): the first build of such a repository within 60 seconds on this machine under
+its usual load, a query after a few edits within 1 second, a query with nothing changed within 300 ms. Parsing may use
+several workers, leaving one core free. The measured numbers and their conditions are written here during the stage.
+
+## Storage
+
+`~/.raf/maps/<repository key>/map.sqlite`, outside the repositories, never committed and never sent anywhere. The key is
+derived from the common git directory path. `raf map status` shows the database path. Deleting the folder only costs a
+rebuild. The schema carries a version; a Rig update with a new version rebuilds the map on first use.
+
+## Agents use it
+
+A shared rule chunk (Claude and Codex): to find where something is, who uses it or what changed, ask `raf map` first and
+read only the ranges it names; fall back to search tools when the map says a language has no grammar or an edge is by
+name only. The factory's agents get the same command later through their tool list.
+
+## Readiness checks
+
+- Each language of the goal list: a fixture repository whose symbols, imports and calls the map reports correctly.
+- TypeScript precision: a namesake in another module is not reported as a caller.
+- Freshness: an uncommitted edit, an added file, a deleted file, a new commit, a branch switch and a rewritten history are
+  each reflected by the next query, with no stale hit.
+- Co-change ignores merges and mass commits; history of a symbol follows its line range.
+- Concurrency: two parallel queries during an update both answer from a complete map.
+- Worktrees of one repository share history and keep separate file indexes.
+- Output stays within its caps on a large repository.
+- The measured timing targets above are met.
+- No model call and no network access anywhere in the map.
+
+## Settled before building
+
+- The command is an ordinary Rig command (`src/commands/map.ts` and its modules), registered like the others, with its
+  messages in the English and Russian catalogs, its usage lines in the alias vectors and its errors in the common form.
+  The rule chunk (Agents use it) is part of this stage and is applied with `raf apply` when the checks pass.
+- `raf` runs from source under Bun on this machine; it may also be compiled. Grammars come as packaged WASM files in
+  Rig's own dependencies, never downloaded at run time; a compiled `raf` embeds them. The TypeScript compiler is Rig's
+  own dependency, loaded only when a TypeScript reference question needs it, never taken from the target repository.
+- Imports are resolved to files wherever the language makes it a path question (TypeScript/JavaScript, Python, Go, Rust,
+  Dart, local `#include`); C# `using`, Java packages and C++ namespaces stay by name. Calls are precise in TypeScript and
+  by name everywhere else, and answers say so.
+- Submodules and nested repositories are listed as one entry and not entered; ignored folders (`.tmp`, plans, build
+  output, `node_modules`, Unity `Library`) are skipped because git ignores them.
+
+## Left to the builder
+
+Library choice for tree-sitter under Bun (WASM grammars or native bindings, whichever runs in both the Bun run and the
+compiled `raf`), the schema, the ranking of `find`, the exact caps and thresholds (each with its source noted), and how
+the TypeScript compiler is loaded on demand so other languages do not pay for it.
