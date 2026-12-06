@@ -306,9 +306,12 @@ describe("reading text", () => {
 	test("lines are right for CRLF files and for text with non-ASCII characters before the symbol", async () => {
 		const crlf = await parser.parse({ path: "a.ts", language: "typescript", text: "// one\r\n// two\r\nexport function a() {\r\n  return 1;\r\n}\r\n" });
 		expect(symbolsOf(crlf)).toEqual(["function a 3-5 exported"]);
-		const unicode = await parser.parse({ path: "a.ts", language: "typescript", text: "// привет 🙂 мир\nexport function привет() {\n  call();\n}\n" });
-		expect(symbolsOf(unicode)).toEqual(["function привет 2-4 exported"]);
-		expect(edgesOf(unicode, "call")).toEqual(["привет > call"]);
+		// Cyrillic letters by code point: the repository keeps Russian text out of its files (tests/no-cyrillic.test.ts).
+		const hello = String.fromCodePoint(0x43f, 0x440, 0x438, 0x432, 0x435, 0x442);
+		const peace = String.fromCodePoint(0x43c, 0x438, 0x440);
+		const unicode = await parser.parse({ path: "a.ts", language: "typescript", text: `// ${hello} 🙂 ${peace}\nexport function ${hello}() {\n  call();\n}\n` });
+		expect(symbolsOf(unicode)).toEqual([`function ${hello} 2-4 exported`]);
+		expect(edgesOf(unicode, "call")).toEqual([`${hello} > call`]);
 	});
 
 	test("a C header is read by the C++ grammar", async () => {

@@ -204,3 +204,34 @@ the TypeScript compiler is loaded on demand so other languages do not pay for it
   unless written as a module. Rust `use` through a re-export resolves only to the module file that is named. Most grammars
   are from the 0.20 generation; a newer syntax a grammar does not know gives a partial tree (the symbols around the error
   are still found; a file that yields nothing and has errors is listed with its error).
+
+## Commands as built
+
+`src/commands/map.ts` (arguments, dispatch, progress), `src/map/answers.ts` (the data of each answer and the caps),
+`src/map/render.ts` (the text; every sentence is in the message catalogs), `src/map/target.ts` (path and `path:name` arguments).
+`raf map <find|file|symbol|callers|history|related|status> <argument> [--json] [--limit N]`.
+
+- **Output.** The default is compact text on stdout in one write: `path:line` first, a short tag after it; `--json` is the same
+  answer values as the one JSON object. A failure is always the JSON error object (`map-not-git-repository`, `map-unknown-path`,
+  `map-unknown-symbol`, plus the store and git codes). The CLI got a `text` outcome next to `json` for this; the API output guard
+  lists `map` as a text command whose failure and usage output it still checks.
+- **Caps** (`CAPS` in `answers.ts`, by sight): find 20, file 60 symbols / 25 imports / 15 importers / 5 commits / 8 co-changed,
+  symbol 15 definitions with callers and calls for the first 3 (10 callers, 15 calls each), callers 30 uses per group and 5
+  groups, history 15, related 20. A cut list ends with `… N more`; `--limit N` sets every list of the command.
+- **Arguments.** A path is repo-relative or absolute, forward or back slashes, `./` and `..` folded, case-insensitive on Windows,
+  and relative to the current folder when it is inside the worktree. `path:name` is taken only when what precedes the last colon is
+  a listed file, so `Type::method` and `E:/repo/a.ts` stay what they are.
+- **Ranking of `find`.** One list: symbols (name contains a word; substring, because an identifier is one FTS token), files (path
+  contains a word) and commit subjects (all words, FTS). A hit that matches more words always outranks one that matches fewer; then
+  an exact or prefix name, exported, kind (class, function before constants), and code before test files. A commit that matches every
+  word ranks below a symbol or file that does.
+- **Precision.** Callers of a TypeScript or JavaScript symbol come from the precise resolver, one group per namesake; by-name uses
+  of one name are one group listing all its definitions, with the reason (`language`, `budget`, ...). Uses in code come before uses in
+  tests. The calls of a TypeScript symbol are made precise by asking the resolver about the definitions of the names it uses (at most
+  12 names, each with at most 3 definitions); a name the compiler does not resolve stays `by name`, with its definitions in the
+  repository, or marked as outside it.
+- **Status** reads the map without updating it, so an unfinished build shows; pending is files added, deleted or changed since the
+  last update (a file listed only because it is inside the racy window is not pending). It creates no database for a repository nobody
+  has asked about.
+- **Progress.** Events `map-files {done,total}` and `map-history {done,total}` go to stderr as the usual progress lines, only for a
+  build of at least 200 files or 100 commits, so a small repository and an update after a few edits are silent.

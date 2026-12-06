@@ -133,3 +133,8 @@ export const PROGRESS_CODE_MANAGED_PROGRAM_INSTALL = "managed-program-install";
 
 // A git merge or reset during rig update; data: {program, args}.
 export const PROGRESS_CODE_GIT_COMMAND = "git-command";
+
+// `raf map` is building or updating the code map of the repository: the files read so far, and the commits read so far.
+// data: {done, total} and {done, total}.
+export const PROGRESS_CODE_MAP_FILES = "map-files";
+export const PROGRESS_CODE_MAP_HISTORY = "map-history";

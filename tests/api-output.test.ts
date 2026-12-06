@@ -47,6 +47,9 @@ const FIXTURES: Record<string, Fixture> = {
 	"session": { success: ["session", "list"], failure: null, failureSeeding: "none", usage: ["session", "unknown"] },
 	"exec": { success: ["exec", "list"], failure: ["exec", "stop", "../bad"], failureSeeding: "none", usage: ["exec", "unknown"] },
 	"gap": { success: ["gap", "list"], failure: ["gap", "close", "missing", "done"], failureSeeding: "none", usage: ["gap"] },
+	// `raf map` answers in compact text by default and in JSON with --json (tests/map-cli.test.ts runs it against real repositories);
+	// the memory runtime has no git, so here it fails while running, which is the JSON error object.
+	"map": { success: ["map", "status", "--json"], failure: ["map", "status"], failureSeeding: "none", usage: ["map", "find"] },
 	// The station commands work on Windows only: `checklist` runs anywhere, and the others fail while running on this Linux harness.
 	"station": { success: ["station", "checklist"], failure: ["station", "status"], failureSeeding: "none", usage: ["station", "install", "--undo"] },
 	"factory": { success: ["factory", "status"], failure: ["factory", "start"], failureSeeding: "none", usage: ["factory", "status", "--bogus"] },
@@ -62,6 +65,10 @@ const PENDING_COMMANDS: readonly string[] = [];
 // `rig update` runs `update-step` as a child and reads its stdout and exit code as text (runUpdateStepProcess in
 // src/commands/update.ts); it is a process-internal protocol, not part of the API.
 const INTERNAL_COMMANDS: readonly string[] = ["update-step", "exec-runner"];
+
+// Commands whose default success output is text by design and whose `--json` form is the one JSON object. They are checked against
+// real repositories in their own test files; the memory runtime here has no git, so only their failure and usage output run here.
+const TEXT_COMMANDS: readonly string[] = ["map"];
 
 // `installed`: state, features, a session and the generated files that `check` reads are seeded.
 // The factory registry commands talk to a server named by the environment; a fake one answers every request.
@@ -114,7 +121,7 @@ const isErrorObject = (output: string[]): boolean => {
 };
 
 const names = (): string[] => [...commandNames];
-const jsonCommands = (): string[] => names().filter((name) => !PENDING_COMMANDS.includes(name) && !INTERNAL_COMMANDS.includes(name));
+const jsonCommands = (): string[] => names().filter((name) => !PENDING_COMMANDS.includes(name) && !INTERNAL_COMMANDS.includes(name) && !TEXT_COMMANDS.includes(name));
 
 describe("API output guard", () => {
 	test("every command of the dispatcher has fixtures, and each fixture parses to its command", () => {

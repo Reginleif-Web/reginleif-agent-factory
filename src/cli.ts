@@ -20,6 +20,7 @@ import { runRegistryCommand, type RegistryAction } from "./commands/registry.js"
 import { isSessionCommand, runSessionCommand } from "./commands/session.js";
 import { runExecCommand } from "./commands/exec.js";
 import { isGapSubcommand, runGapCommand, type GapSubcommand } from "./commands/gap.js";
+import { isMapSubcommand, parseMapArguments, runMapCommand, type MapSubcommand } from "./commands/map.js";
 import { isStationSubcommand, runStationCommand, stationArgumentsValid, type StationSubcommand } from "./commands/station.js";
 import { runExecRunner } from "./exec-core.js";
 import { buildShellLaunch } from "./exec-shell.js";
@@ -66,6 +67,13 @@ const USAGE: string[] = [
 	"raf gap add <text>",
 	"raf gap list",
 	"raf gap close <id> <resolution>",
+	"raf map find <text...> [--json] [--limit <N>]",
+	"raf map file <path> [--json] [--limit <N>]",
+	"raf map symbol <name|path:name> [--json] [--limit <N>]",
+	"raf map callers <name|path:name> [--json] [--limit <N>]",
+	"raf map history <path|path:name> [--json] [--limit <N>]",
+	"raf map related <path> [--json] [--limit <N>]",
+	"raf map status [--json]",
 	"raf station lock-at-boot",
 	"raf station install",
 	"raf station uninstall",
@@ -106,6 +114,7 @@ export type Command =
 	| { name: "session"; subcommand: string; args: string[] }
 	| { name: "exec"; subcommand: string; args: string[] }
 	| { name: "gap"; subcommand: GapSubcommand; args: string[] }
+	| { name: "map"; subcommand: MapSubcommand; args: string[]; json: boolean; limit: number | null }
 	| { name: "station"; subcommand: StationSubcommand; args: string[] }
 	| { name: "factory"; action: FactoryAction; args: string[] }
 	| { name: "factory-registry"; action: RegistryAction; args: string[] }
@@ -139,6 +148,13 @@ export const parseCommand = (args: string[]): ParsedCommand => {
 	if (head === "gap") return isGapSubcommand(rest[0])
 		? { ok: true, command: { name: "gap", subcommand: rest[0], args: rest.slice(1) } }
 		: { ok: false, error: (messages) => messages.gap.usage() };
+	if (head === "map") {
+		const subcommand = rest[0];
+		const options = isMapSubcommand(subcommand) ? parseMapArguments(subcommand, rest.slice(1)) : null;
+		return isMapSubcommand(subcommand) && options !== null
+			? { ok: true, command: { name: "map", subcommand, ...options } }
+			: { ok: false, error: (messages) => messages.map.usage() };
+	}
 	if (head === "station") return isStationSubcommand(rest[0]) && stationArgumentsValid(rest[0], rest.slice(1))
 		? { ok: true, command: { name: "station", subcommand: rest[0], args: rest.slice(1) } }
 		: { ok: false, error: (messages) => messages.station.usage() };
@@ -210,11 +226,14 @@ const realRuntimeFactory: RuntimeFactory = { readLanguage: readRealLanguage, cre
 // - json: the command's typed result; the CLI prints it as the one JSON object (success) or the error object (failure).
 // - legacy: a command not yet moved to typed results; it printed its own text lines through `writeLine`. Its failure is
 //   still printed as the JSON error object. The guard test (tests/api-output.test.ts) lists these until they move.
+// - text: `raf map`, whose default answer is compact text for an agent (its `--json` answer is a json outcome). A failure is still the
+//   JSON error object.
 // - internal: `update-step`, which `raf update` runs as a child and reads as text. It owns its stdout and exit code and
 //   is outside the JSON contract.
 export type CommandOutcome =
 	| { kind: "json"; result: ApiResult<JsonValue> }
 	| { kind: "legacy"; result: Result<void> }
+	| { kind: "text"; result: ApiResult<string> }
 	| { kind: "internal"; exitCode: number };
 
 export type CommandContext = {
@@ -242,6 +261,7 @@ const COMMAND_NAMES = {
 	"session": true,
 	"exec": true,
 	"gap": true,
+	"map": true,
 	"station": true,
 	factory: true,
 	"factory-registry": true,
@@ -288,7 +308,7 @@ export const runCli = async (
 				: reportFailure(command, runtime.language, { code: ERROR_CODE_FAILED, message: outcome.result.error }, writeLine);
 		}
 		if (!outcome.result.ok) return reportFailure(command, runtime.language, outcome.result.error, writeLine);
-		writeLine(renderSuccess(outcome.result.value));
+		writeLine(outcome.kind === "text" ? outcome.result.value : renderSuccess(outcome.result.value));
 		return SUCCESS_EXIT_CODE;
 	} catch (error) {
 		return reportFailure(command, runtime.language, { code: ERROR_CODE_INTERNAL, message: messagesFor(runtime.language).failure.unexpectedFailure(errorText(error)) }, writeLine);
@@ -336,6 +356,11 @@ const execute = async (command: Command, context: CommandContext): Promise<Comma
 			return { kind: "json", result: await runExecCommand(runtime, command.subcommand, command.args) };
 		case "gap":
 			return { kind: "json", result: await runGapCommand(runtime, command.subcommand, command.args) };
+		case "map": {
+			const answer = await runMapCommand(runtime, command.subcommand, command, context.writeProgress);
+			if (!answer.ok) return { kind: "json", result: answer };
+			return answer.value.kind === "text" ? { kind: "text", result: apiOk(answer.value.text) } : { kind: "json", result: apiOk(answer.value.value) };
+		}
 		case "station":
 			return { kind: "json", result: await runStationCommand(runtime, command.subcommand, command.args) };
 		case "factory":

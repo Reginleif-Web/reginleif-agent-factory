@@ -1,3 +1,4 @@
+import type { RuntimePorts } from "../../src/ports.js";
 import type { MapRuntime } from "../../src/map/runtime.js";
 import type { MapStore } from "../../src/map/store.js";
 import type { LanguageParser, ParseOutput } from "../../src/map/parser.js";
@@ -29,6 +30,8 @@ export type MapWorld = {
 	// The repository's working tree (slash form).
 	repo: string;
 	runtime: MapRuntime;
+	// The same runtime as the full ports a command runs on, its current directory at the repository's root.
+	ports: RuntimePorts;
 	// Stores to close at dispose: pass every store a test opens through `track`.
 	track(store: MapStore): MapStore;
 	write(path: string, text: string, root?: string): Promise<void>;
@@ -55,6 +58,7 @@ export const createMapWorld = async (): Promise<MapWorld> => {
 		folder,
 		repo,
 		runtime,
+		ports: { ...real.value, ...runtime, currentDirectory: repo },
 		track: (store) => { stores.push(store); return store; },
 		write: async (path, text, root = repo) => {
 			const target = join(root, path);

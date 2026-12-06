@@ -386,6 +386,10 @@
     {
       "path": "rules/shared-missing-tools.md",
       "target": "shared"
+    },
+    {
+      "path": "rules/shared-code-map.md",
+      "target": "shared"
     }
   ],
   "hooks": [

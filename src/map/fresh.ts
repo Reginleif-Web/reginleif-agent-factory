@@ -30,7 +30,8 @@ const PARSE_ERROR_MAX_CHARS = 500;
 
 export type FreshProgress =
 	| { phase: "files"; done: number; total: number }
-	| { phase: "history" };
+	// text: the history reader's own progress text, e.g. `history 300/589`.
+	| { phase: "history"; text: string };
 
 export type FreshOptions = {
 	// The parser and history readers; Task 2 and Task 3 supply the real ones through createDefaultParser / createDefaultHistory.
@@ -69,7 +70,7 @@ const historyContext = (environment: Environment): HistoryContext => ({
 	runtime: environment.runtime,
 	store: environment.store,
 	root: environment.store.repo.root,
-	progress: () => environment.options.progress?.({ phase: "history" }),
+	progress: (text) => environment.options.progress?.({ phase: "history", text }),
 });
 
 type Scan = { diff: TreeDiff; scanned: ScannedFile[]; stored: Map<string, StoredFile> };
@@ -99,6 +100,27 @@ const isFresh = async (environment: Environment): Promise<ApiResult<boolean>> =>
 	if (await environment.history.needsUpdate(historyContext(environment))) return apiOk(false);
 	// Last: a writer that started while the checks above ran has marked its scope unfinished by now (it marks before its first write).
 	return apiOk(!store.anyUnfinished([HISTORY_SCOPE, treeScope(worktree.key)]));
+};
+
+// How many files the tree differs from the stored rows by (added, maybe changed, deleted), without writing anything: what
+// `raf map status` calls pending. Null while the worktree has no row yet (nothing was ever built for it).
+export type PendingFiles = { added: number; maybeChanged: number; deleted: number };
+export const countPendingFiles = async (runtime: MapRuntime, store: MapStore, parser: LanguageParser = createDefaultParser()): Promise<ApiResult<PendingFiles | null>> => {
+	const worktree = store.findWorktree();
+	if (worktree === null) return apiOk(null);
+	const environment: Environment = { runtime, store, parser, history: createDefaultHistory(), options: {} };
+	const scan = await scanTree(environment, worktree);
+	if (!scan.ok) return scan;
+	// A file listed only because it is within the racy window (same size and time as stored, parsed by the current parser) is read
+	// again by the next update but has not changed, so it is not pending work.
+	const changed = scan.value.diff.maybeChanged.filter((file) => {
+		const row = scan.value.stored.get(file.path);
+		if (row === undefined) return true;
+		const language = detectLanguage(file.path);
+		const reparse = row.kind === "text" && language !== null && parser.supports(language) && row.parsedWith !== parser.version;
+		return reparse || row.size !== file.size || row.mtimeMs !== file.mtimeMs || (file.kind === "file" ? row.kind !== "text" && row.kind !== "binary" : row.kind !== file.kind);
+	});
+	return apiOk({ added: scan.value.diff.added.length, maybeChanged: changed.length, deleted: scan.value.diff.deleted.length });
 };
 
 // ---- the update ------------------------------------------------------------------------------------------------------------------
