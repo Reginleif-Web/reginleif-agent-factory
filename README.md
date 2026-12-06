@@ -10,6 +10,7 @@ The command is `raf` (`rig` still works as a compatibility alias: the same progr
 
 `raf session list` lists recorded Claude Code sessions with their liveness and module availability.
 `raf session compact <id> [--instructions <text>]` compacts a live session and returns raw token counts or a hook skip.
+`raf session renew --handoff <path>` (from inside a session that runs under a terminal relay, at a stage boundary) starts a fresh session in the same project from a checked handoff file and, once it is up and the old one is idle, stops the old one; it returns at once. Off by default: enable it with `raf feature session-renewal enable`.
 `raf session rename <id> <name...>` renames a live session and returns the name reported by its window.
 `raf session stop <id>` compacts a large context if needed and stops the session.
 `raf session cleanup <id>` compacts, stops, and clears remembered skills from the transcript.

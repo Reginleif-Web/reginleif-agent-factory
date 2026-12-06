@@ -9,15 +9,19 @@ type LaunchFacts = { platform: Platform; cwd: string; session: string; account: 
 	// The plugins the managed settings approve (channel-approval.ts): an approved plugin starts with `--channels`, any other with the development flag.
 	approvedChannels: readonly string[]; cswap: string | null; terminal: string | null; tmux: string | null; relay?: RelayLaunch;
 	// The first message of the resumed session (`claude --resume <id> "<prompt>"` sends it as the first turn); absent or null: the session opens and waits.
-	prompt?: string | null };
+	prompt?: string | null;
+	// How the session id is given to claude: `resume` (the default, `--resume <id>`) reopens an existing session, `new` (`--session-id <id>`) starts a fresh one under the id.
+	start?: "resume" | "new";
+	// Variables added to the environment of claude. Only a relay launch carries them (the relay merges them into the child's environment, raf-hub terminal/server.mjs); the other launch forms ignore them.
+	environment?: Readonly<Record<string, string>> };
 
 const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 
 export const buildLaunchCommand = (facts: LaunchFacts): string[] | null => {
-	const args = [...facts.plugins.flatMap((plugin) => [channelFlag(facts.approvedChannels, plugin), `plugin:${plugin}`]), "--resume", facts.session, ...(facts.mode === null ? [] : ["--permission-mode", facts.mode]), ...(facts.prompt ? [facts.prompt] : [])];
+	const args = [...facts.plugins.flatMap((plugin) => [channelFlag(facts.approvedChannels, plugin), `plugin:${plugin}`]), facts.start === "new" ? "--session-id" : "--resume", facts.session, ...(facts.mode === null ? [] : ["--permission-mode", facts.mode]), ...(facts.prompt ? [facts.prompt] : [])];
 	const claude = facts.cswap === null ? [facts.relay?.claude ?? "claude", ...args] : [facts.cswap, "run", ...(facts.account === "" ? [] : [facts.account]), "--share-history", "--", ...args];
 	if (facts.relay) {
-		const payload = { session: facts.session, cwd: facts.cwd, home: facts.relay.home, transcript: facts.relay.transcript, command: claude[0], args: claude.slice(1) };
+		const payload = { session: facts.session, cwd: facts.cwd, home: facts.relay.home, transcript: facts.relay.transcript, command: claude[0], args: claude.slice(1), ...(facts.environment === undefined || Object.keys(facts.environment).length === 0 ? {} : { env: facts.environment }) };
 		return [facts.relay.node, facts.relay.script, Buffer.from(JSON.stringify(payload)).toString("base64url")];
 	}
 	// Windows: the cswap path may hold spaces, so it is quoted on the line. Probed with the real wt.exe and a cswap.cmd in

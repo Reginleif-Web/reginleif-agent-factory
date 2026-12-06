@@ -57,7 +57,10 @@ const launcherPath = async (runtime: RuntimePorts, name: string, suffixes: reado
 // a .cmd or .bat shim counts, as cmd.exe /c runs it.
 export const findCswap = async (runtime: RuntimePorts): Promise<string | null> => launcherPath(runtime, "cswap", runtime.platform === "windows" ? WINDOWS_EXECUTABLE_SUFFIXES : [""]);
 
-export const prepareLaunch = async (runtime: RuntimePorts, session: SessionRecord, account: string, mode: string | null, cswapFound: string | null, prompt: string | null = null): Promise<ApiResult<string[]>> => {
+// What a launch adds to a plain resume: `start: "new"` opens a fresh session under the record's id (`--session-id`), `environment` is handed to claude through the relay.
+export type LaunchExtras = { start?: "resume" | "new"; environment?: Readonly<Record<string, string>> };
+
+export const prepareLaunch = async (runtime: RuntimePorts, session: SessionRecord, account: string, mode: string | null, cswapFound: string | null, prompt: string | null = null, extras: LaunchExtras = {}): Promise<ApiResult<string[]>> => {
 	const m = messagesFor(runtime.language).session;
 	if (!SESSION_ID.test(session.id)) return invalid(m.launchSessionId());
 	if (account !== "" && !LAUNCH_TOKEN.test(account)) return invalid(m.launchAccount());
@@ -101,7 +104,7 @@ export const prepareLaunch = async (runtime: RuntimePorts, session: SessionRecor
 	const relay = node === null ? undefined : { node, script: relayScript, home: runtime.home, transcript: session.transcriptPath,
 		claude: await launcherPath(runtime, "claude", runtime.platform === "windows" ? WINDOWS_EXECUTABLE_SUFFIXES : [""]) ?? "claude" };
 	const approvedChannels = plugins.length === 0 ? [] : await readApprovedChannels(runtime);
-	const command = buildLaunchCommand({ platform: runtime.platform, cwd: relay ? session.cwd : cwd.value, session: session.id, account, mode, plugins, approvedChannels, cswap: relay ? cswapFound : cswap, terminal, tmux, relay, prompt });
+	const command = buildLaunchCommand({ platform: runtime.platform, cwd: relay ? session.cwd : cwd.value, session: session.id, account, mode, plugins, approvedChannels, cswap: relay ? cswapFound : cswap, terminal, tmux, relay, prompt, start: extras.start, environment: extras.environment });
 	return command === null ? apiFail(LAUNCH_UNAVAILABLE, m.launchUnavailable()) : apiOk(command);
 };
 
@@ -115,7 +118,7 @@ export const transcriptMode = async (runtime: RuntimePorts, path: string | null)
 	return null;
 };
 
-const spawnLaunch = async (runtime: RuntimePorts, command: string[], ending?: SessionEnding): Promise<ApiResult<number>> => {
+export const spawnLaunch = async (runtime: RuntimePorts, command: string[], ending?: SessionEnding): Promise<ApiResult<number>> => {
 	const directory = joinPath(runtime.dataRoot, "launch-stderr");
 	const now = runtime.clock.now().getTime();
 	const path = joinPath(directory, `${now}-${runtime.ids.next()}.log`);
@@ -146,7 +149,7 @@ type ResolvedLaunch = { command: string[]; account: string };
 
 // The whole launch, account included, resolved into a Result before any destructive step. A failed account lookup
 // matters only where cswap could use the account; without cswap the session starts as before 0.7.0, without one.
-export const resolveLaunch = async (runtime: RuntimePorts, session: SessionRecord, mode: string | null, accountOverride: string | null, prompt: string | null = null): Promise<ApiResult<ResolvedLaunch>> => {
+export const resolveLaunch = async (runtime: RuntimePorts, session: SessionRecord, mode: string | null, accountOverride: string | null, prompt: string | null = null, extras: LaunchExtras = {}): Promise<ApiResult<ResolvedLaunch>> => {
 	const m = messagesFor(runtime.language);
 	const cswap = await findCswap(runtime);
 	let accountText = accountOverride ?? "";
@@ -160,7 +163,7 @@ export const resolveLaunch = async (runtime: RuntimePorts, session: SessionRecor
 		else if (cswap !== null) return apiFail(LAUNCH_ACCOUNT_LOOKUP, m.session.launchAccountLookup(account.error));
 	}
 	if (accountText !== "" && !/^\d+$/.test(accountText)) return invalid(m.session.accountNumber());
-	const command = await prepareLaunch(runtime, session, accountText, mode, cswap, prompt);
+	const command = await prepareLaunch(runtime, session, accountText, mode, cswap, prompt, extras);
 	return command.ok ? apiOk({ command: command.value, account: accountText }) : command;
 };
 

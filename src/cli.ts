@@ -57,6 +57,7 @@ const USAGE: string[] = [
 	"raf session list",
 	"raf session compact",
 	"raf session compact <id> [--instructions <text>]",
+	"raf session renew --handoff <path>",
 	"raf session rename <id> <name...>",
 	"raf session autocompact <id> <N|auto>",
 	"raf session stop <id>",

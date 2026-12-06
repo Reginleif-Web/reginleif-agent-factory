@@ -43,7 +43,13 @@ const readRelayRecord = async (runtime: RuntimePorts, id: string): Promise<Relay
 	} catch { return null; }
 };
 
-const bornBeforeRecord = (created: string | null | undefined, record: RelayRecord): created is string => {
+// The loopback port and bearer token of the session's relay, or null when it has no valid record (what `raf session compact` and the renewal use to talk to it).
+export const readRelayConnection = async (runtime: RuntimePorts, id: string): Promise<{ port: number; token: string } | null> => {
+	const record = await readRelayRecord(runtime, id);
+	return record === null || record.port === null || record.token === null ? null : { port: record.port, token: record.token };
+};
+
+const bornBeforeRecord =(created: string | null | undefined, record: RelayRecord): created is string => {
 	if (created === null || created === undefined) return false;
 	const bornMs = Date.parse(created);
 	return Number.isFinite(bornMs) && bornMs <= record.recordedAtMs + RELAY_CREATED_TOLERANCE_MS;

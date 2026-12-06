@@ -40,6 +40,35 @@ Checks in code (any failure refuses with the reason, nothing is launched):
 
 The command itself returns at once with the new session id; the old session finishes its turn normally.
 
+## Mechanics in Rig
+
+Off by default; enabled by `raf feature session-renewal enable`. The Rig feature `session-renewal` (`enabledByDefault:
+false`) carries the rule chunk (`features/session-renewal/rules/claude-session-renewal.md`), so the rule reaches the
+generated CLAUDE.md only while the feature is on, and `raf session renew` refuses with `renew-disabled` until then.
+
+- `raf session renew --handoff <path>` answers `{old, new, handoff, finisherPid}`. The checks above refuse with the codes
+  `renew-not-in-session`, `renew-no-relay`, `renew-in-progress`, `renew-dirty-tree`, `renew-no-upstream`, `renew-unpushed`,
+  `renew-git-failed`, `renew-handoff-missing`, `renew-handoff-stale` (not modified after the session's current claude
+  process started, which the relay record dates), `renew-handoff-incomplete` (headings are exact, any level, curly
+  apostrophe accepted; a section's body runs to the next heading of the same or a higher level), and
+  `renew-no-relay-launch` (only a relay launch carries the environment variable to claude: the relay's launch payload has
+  an `env` object that raf-hub's terminal merges into the child's environment). The git checks run in the old session's
+  recorded launch directory, the one the new session starts in.
+- The new session's Rig record (`sessions/<new>.json`, with the old session's `config_dir`, so its account follows) exists
+  before its first process; the SessionStart hook keeps it. `sessions/<old>/renew.json` holds the renewal's state
+  (`starting`, `waiting-registration`, `waiting-idle`, `done`, `failed`); a marker still in progress after the finisher's own
+  bounds added up counts as stale and blocks nothing.
+- The finisher is the hidden session subcommand `raf session renew-finish <old> <new>`, started detached and hidden before
+  the launch (a failed launch stops it). "Registered" is what `raf session run` counts as running: a live hook-recorded
+  process or the relay's live claude child. Rig cannot see the hub's topic, so the topic move is not waited for.
+- Bounds: registration `LAUNCH_REGISTRATION_WAIT_MS` (90 s, as for `raf session run`); the old session's idle prompt
+  `COMPACT_TIMEOUT_MS` (10 min, as a queued `/compact`), holding for 600 ms (the relay's own settle before it types);
+  the idle test is the relay's `/screen` read with the same prompt logic as raf-hub's `promptState`
+  (`src/terminal-screen.ts`). The stop skips the compaction a plain `raf session stop` of a large session would start first.
+- An old session that is not idle within its bound is left running next to the new one (stopping a working agent loses
+  work) and the failure is recorded in `renew.json` and as a `session-renew-failed` event in `events.jsonl`; so is a new
+  session that never registers (it is stopped, the old one stays). A success is a `session-renewed` event.
+
 ## Not in scope
 
 Deciding automatically that a stage is finished (the agent decides by the rule); renewing sessions without a terminal

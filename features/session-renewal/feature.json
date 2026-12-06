@@ -1,0 +1,34 @@
+{
+  "name": "session-renewal",
+  "description": "Renewing the session at a stage boundary: the rule that tells the agent to hand over to a fresh session with `raf session renew`. Off by default; `raf session renew` refuses while it is off.",
+  "translations": {
+    "ru": {
+      "description": "Обновление сессии на границе этапа: правило, по которому агент передаёт работу свежей сессии командой `raf session renew`. По умолчанию выключено; пока оно выключено, `raf session renew` отказывает."
+    }
+  },
+  "enabledByDefault": false,
+  "platforms": [
+    "linux",
+    "windows",
+    "darwin"
+  ],
+  "dependencies": [],
+  "rules": [
+    {
+      "path": "rules/claude-session-renewal.md",
+      "target": "claude",
+      "whenEnabled": [
+        "session-renewal"
+      ]
+    }
+  ],
+  "hooks": [],
+  "settings": [],
+  "plugins": [],
+  "files": [],
+  "assets": [],
+  "agents": [],
+  "skills": [],
+  "hubCommands": [],
+  "programs": []
+}

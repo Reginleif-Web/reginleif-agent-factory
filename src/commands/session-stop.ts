@@ -46,13 +46,16 @@ export const endSession = async (runtime: RuntimePorts, session: SessionRecord):
 };
 
 // Used by mode while it holds ownership through both this stop and its following launch.
-export const stopEndingSession = async (runtime: RuntimePorts, session: SessionRecord, progress: (event: ProgressEvent) => void, ending: SessionEnding): Promise<ApiResult<StopResult>> => {
+// `compact: false` skips the compaction a stop of a large session starts first: a session that is replaced (`raf session renew`) is not worth compacting.
+export type StopOptions = { compact?: boolean };
+
+export const stopEndingSession = async (runtime: RuntimePorts, session: SessionRecord, progress: (event: ProgressEvent) => void, ending: SessionEnding, options: StopOptions = {}): Promise<ApiResult<StopResult>> => {
 	const live = await sessionLive(runtime, session);
 	if (!live.ok) return live;
 	if (!live.value) return apiOk({ session: session.id, stopped: false, reason: "not-running" });
 	let compacted: Compact | null = null;
-	const usage = await requestSession(runtime, session, "usage", {}, SESSION_TIMEOUTS.usage, progress);
-	if (usage.ok && object(usage.value) && object(usage.value.context)) {
+	const usage = options.compact === false ? null : await requestSession(runtime, session, "usage", {}, SESSION_TIMEOUTS.usage, progress);
+	if (usage !== null && usage.ok && object(usage.value) && object(usage.value.context)) {
 		const context = usage.value.context;
 		const tokens = typeof context.tokens === "number" ? context.tokens : object(context.breakdown) && typeof context.breakdown.totalTokens === "number" ? context.breakdown.totalTokens : null;
 		if (tokens !== null && tokens > STOP_COMPACT_TOKENS) {
@@ -78,14 +81,14 @@ export const stopEndingSession = async (runtime: RuntimePorts, session: SessionR
 // The owner's stop is their word that the session is ended, whether or not anything was running to kill: the marker is written for every stop
 // that did not fail, so the restore after a reboot never revives it (a session stuck before Claude Code registered it has nothing running by
 // the hook's record, and the owner still ended it).
-export const stopSession = async (runtime: RuntimePorts, session: SessionRecord, progress: (event: ProgressEvent) => void): Promise<ApiResult<StopResult>> => {
-	const result = await stopWithEnding(runtime, session, progress);
+export const stopSession = async (runtime: RuntimePorts, session: SessionRecord, progress: (event: ProgressEvent) => void, options: StopOptions = {}): Promise<ApiResult<StopResult>> => {
+	const result = await stopWithEnding(runtime, session, progress, options);
 	if (result.ok) await markOwnerEnded(runtime, session.id);
 	return result;
 };
 
-const stopWithEnding = (runtime: RuntimePorts, session: SessionRecord, progress: (event: ProgressEvent) => void): Promise<ApiResult<StopResult>> => withSessionEnding<StopResult>(runtime, session.id,
-	(ending) => stopEndingSession(runtime, session, progress, ending),
+const stopWithEnding = (runtime: RuntimePorts, session: SessionRecord, progress: (event: ProgressEvent) => void, options: StopOptions): Promise<ApiResult<StopResult>> => withSessionEnding<StopResult>(runtime, session.id,
+	(ending) => stopEndingSession(runtime, session, progress, ending, options),
 	async (observe) => {
 		let stopped = false;
 		let announced = false;
