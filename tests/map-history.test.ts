@@ -7,7 +7,7 @@ import type { MapWorld } from "./helpers/map-world.js";
 
 import { ensureFresh } from "../src/map/fresh.js";
 import { HISTORY_SCOPE } from "../src/map/history.js";
-import { COCHANGE_MAX_FILES, createGitHistory, parseGitLog } from "../src/map/history-ingest.js";
+import { COCHANGE_MAX_FILES, createGitHistory, parseGitLog, worktreeScope } from "../src/map/history-ingest.js";
 import { mapRangeToHead, parseHunks, pathHistory, relatedFiles, searchCommits, symbolHistory } from "../src/map/history-query.js";
 import { createCountingParser, createMapWorld } from "./helpers/map-world.js";
 
@@ -32,9 +32,11 @@ const commitFile = async (path: string, text: string, message: string): Promise<
 };
 
 const subjects = (store: MapStore, path: string): string[] => pathHistory(store, path, 100).commits.map((commit) => commit.subject);
-const hashesInStore = (store: MapStore): string[] => (store.db.query("SELECT hash FROM commits ORDER BY id").all() as { hash: string }[]).map((row) => row.hash);
-const pairCount = (store: MapStore, a: string, b: string): number => (store.db.query("SELECT commits FROM cochange WHERE path_a = ? AND path_b = ?").get(a < b ? a : b, a < b ? b : a) as { commits: number } | null)?.commits ?? 0;
-const fileCount = (store: MapStore, path: string): number => (store.db.query("SELECT commits FROM file_history WHERE path = ?").get(path) as { commits: number } | null)?.commits ?? 0;
+const wid = (store: MapStore): number => store.worktree?.id ?? -1;
+// The commits of the store's worktree.
+const hashesInStore = (store: MapStore): string[] => (store.db.query("SELECT c.hash AS hash FROM commits c JOIN commit_members m ON m.commit_id = c.id WHERE m.worktree_id = ? ORDER BY c.id").all(wid(store)) as { hash: string }[]).map((row) => row.hash);
+const pairCount = (store: MapStore, a: string, b: string): number => (store.db.query("SELECT commits FROM cochange WHERE worktree_id = ? AND path_a = ? AND path_b = ?").get(wid(store), a < b ? a : b, a < b ? b : a) as { commits: number } | null)?.commits ?? 0;
+const fileCount = (store: MapStore, path: string): number => (store.db.query("SELECT commits FROM file_history WHERE worktree_id = ? AND path = ?").get(wid(store), path) as { commits: number } | null)?.commits ?? 0;
 const tableCount = (store: MapStore, table: string): number => (store.db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 
 describe("map history: reading git log", () => {
@@ -79,13 +81,13 @@ describe("map history: reading git log", () => {
 		expect(searchCommits(second, "alpha").commits.map((commit) => commit.subject).sort()).toEqual(["feat: add alpha module", "fix: alpha rounding"]);
 		expect(searchCommits(second, "rounding")).toMatchObject({ total: 1 });
 		expect(searchCommits(second, "nothing-like-this")).toEqual({ commits: [], total: 0 });
-		expect(second.getBuildState(HISTORY_SCOPE)).toMatchObject({ unfinished: false, lastCommit: world.git(["rev-parse", "HEAD"]) });
+		expect(second.getBuildState(worktreeScope(HISTORY_SCOPE, second.repo.worktreeKey))).toMatchObject({ unfinished: false, lastCommit: world.git(["rev-parse", "HEAD"]) });
 	});
 
 	test("a repository without commits has an empty history, and the first commit then appears", async () => {
 		const empty = await open();
 		expect(tableCount(empty, "commits")).toBe(0);
-		expect(empty.getBuildState(HISTORY_SCOPE)?.lastCommit ?? null).toBeNull();
+		expect(empty.getBuildState(worktreeScope(HISTORY_SCOPE, empty.repo.worktreeKey))?.lastCommit ?? null).toBeNull();
 
 		await commitFile("a.ts", "x\n", "first");
 		const next = await open();
@@ -249,6 +251,72 @@ describe("map history: branch switch and rewritten history leave no stale commit
 		const mainAgain = await open();
 		expect(subjects(mainAgain, "only-main.ts")).toEqual(["main work"]);
 		expect(subjects(mainAgain, "only-other.ts")).toEqual([]);
+	});
+
+	test("worktrees on diverged branches, updated alternately and at the same moment, each answer only their own branch", async () => {
+		await world.write("shared.ts", "0\n");
+		await world.write("x.ts", "0\n");
+		world.git(["add", "-A"]);
+		world.git(["commit", "-m", "base touches shared and x"]);
+		const second = `${world.folder}/second`;
+		world.git(["worktree", "add", second, "-b", "other"]);
+		await world.write("shared.ts", "m\n");
+		await world.write("m.ts", "m\n");
+		world.git(["add", "-A"]);
+		world.git(["commit", "-m", "main shared and m"]);
+		await world.write("shared.ts", "o\n", second);
+		await world.write("o.ts", "o\n", second);
+		world.git(["add", "-A"], second);
+		world.git(["commit", "-m", "other shared and o"], second);
+
+		// What one worktree answers must be its own branch's, whatever the other worktree's history holds in the shared tables.
+		const expectOwn = (store: MapStore, root: string, own: string, foreign: string, ownFile: string, foreignFile: string, ownCommits: number): void => {
+			expect(subjects(store, "shared.ts")).toHaveLength(ownCommits + 1);
+			expect(subjects(store, "shared.ts").every((subject) => subject.startsWith(own) || subject.startsWith("base"))).toBe(true);
+			expect(pairCount(store, "shared.ts", ownFile)).toBe(ownCommits);
+			expect(pairCount(store, "shared.ts", foreignFile)).toBe(0);
+			expect(fileCount(store, "shared.ts")).toBe(ownCommits + 1);
+			expect(relatedFiles(store, "shared.ts", { existingOnly: false }).files.map((file) => file.path).sort()).toEqual([ownFile, "x.ts"]);
+			expect(pathHistory(store, foreignFile).commits).toEqual([]);
+			expect(searchCommits(store, foreign).total).toBe(0);
+			expect(hashesInStore(store).sort()).toEqual(world.git(["rev-list", "HEAD"], root).split("\n").sort());
+		};
+		const expectViews = (main: MapStore, other: MapStore, commits: number): void => {
+			expectOwn(main, world.repo, "main", "other", "m.ts", "o.ts", commits);
+			expectOwn(other, second, "other", "main", "o.ts", "m.ts", commits);
+		};
+
+		const [first, firstOther] = await Promise.all([open(), open({}, second)]);
+		expectViews(first, firstOther, 1);
+
+		// Alternately: each update leaves the other worktree's answers as they were, also on the connections opened before it.
+		const otherAgain = await open({}, second);
+		const mainAgain = await open();
+		expectViews(mainAgain, otherAgain, 1);
+		expectViews(first, firstOther, 1);
+
+		// New commits on both branches, updated at the same moment.
+		await world.write("shared.ts", "m2\n");
+		await world.write("m.ts", "m2\n");
+		world.git(["add", "-A"]);
+		world.git(["commit", "-m", "main shared and m again"]);
+		await world.write("shared.ts", "o2\n", second);
+		await world.write("o.ts", "o2\n", second);
+		world.git(["add", "-A"], second);
+		world.git(["commit", "-m", "other shared and o again"], second);
+		const [mainLast, otherLast] = await Promise.all([open(), open({}, second)]);
+		expectViews(mainLast, otherLast, 2);
+		// A reader that still holds a connection from before sees its worktree's last state, never the other branch's commits.
+		expect(searchCommits(first, "other").total).toBe(0);
+		expect(searchCommits(firstOther, "main").total).toBe(0);
+
+		// The shared base commit is stored once; a removed worktree takes its own commits with it at the next update.
+		expect(tableCount(mainLast, "commits")).toBe(5);
+		world.git(["worktree", "remove", "--force", second]);
+		await world.write("y.ts", "y\n");
+		const afterRemoval = await open();
+		expect(tableCount(afterRemoval, "commits")).toBe(3);
+		expectOwn(afterRemoval, world.repo, "main", "other", "m.ts", "o.ts", 2);
 	});
 });
 

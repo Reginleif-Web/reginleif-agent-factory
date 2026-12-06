@@ -42,8 +42,11 @@ answers so long that they cost what reading the files cost.
 
 ## What the map holds
 
-Per repository, keyed by its common git directory, so all worktrees of one repository share the history part; the file
-and symbol part is per worktree path, because worktrees hold different content.
+Per repository, keyed by its common git directory. Worktrees of one repository share only the raw commit data (a commit is
+immutable and named by its hash, so it is read from git once); everything an answer is built from is per worktree, because
+worktrees hold different content and sit on different branches: the file and symbol part, and the history view (which
+commits are in this worktree's history, its co-change counts, its symbol-history cache). An answer for a worktree
+reflects only that worktree's HEAD, whatever other worktrees do at the same moment.
 
 - Files: path, language, size, content hash. Only tracked files plus untracked files git does not ignore; binary files and
   files above a size limit (a constant with its source noted) are listed without content.
@@ -52,7 +55,8 @@ and symbol part is per worktree path, because worktrees hold different content.
 - Edges: imports between files (resolved to a file in the repository where the language allows), references and calls
   from a symbol to a name, resolved to a symbol where precise (TypeScript through the compiler) and by name otherwise; an
   answer says which edges are by name, so the agent knows they may include namesakes.
-- History: commits (hash, time, author, subject) and the files each touched with line counts. Symbol history is computed
+- History: commits (hash, time, author, subject) and the files each touched with line counts; a worktree's history is
+  the commits reachable from its HEAD (renames are followed in a file's history). Symbol history is computed
   on demand for the symbol asked (line-range history at the current range) and cached by file hash.
 - Co-change: for each pair of files, how many commits changed both, out of how many changed each, and the last time.
   Merge commits and commits touching more files than a threshold (mass renames, reformatting; constant noted) are
@@ -80,7 +84,10 @@ There is no hook and no background process. Every command first brings the map u
 - new commits since the last one seen are read from `git log` (incrementally, from the stored commit);
 - the working tree is compared with the stored file list by size, modification time and, where those differ, hash;
   changed, added and deleted files are re-parsed or dropped; this covers uncommitted edits;
-- a branch switch or a rewritten history (the stored commit is no longer an ancestor) re-reads the affected history.
+- a branch switch or a rewritten history (the worktree's stored commit is no longer an ancestor) takes the commits that
+  are no longer reachable out of that worktree's history (and out of its counts) and reads only the commits it has not
+  seen; a commit no worktree has any more is deleted. An update of one worktree never changes what another worktree
+  answers.
 
 The first command in a repository builds the whole map; it reports progress on stderr and is the only slow call. Later
 calls re-parse only what changed. Several agents may query one repository at once: SQLite in WAL mode lets readers
@@ -120,7 +127,9 @@ name only. The factory's agents get the same command later through their tool li
   each reflected by the next query, with no stale hit.
 - Co-change ignores merges and mass commits; history of a symbol follows its line range.
 - Concurrency: two parallel queries during an update both answer from a complete map.
-- Worktrees of one repository share history and keep separate file indexes.
+- Worktrees of one repository read each commit once but keep separate file indexes and separate history views: two
+  worktrees on diverged branches, updated alternately or at the same moment, each answer only their own branch's commits
+  and co-change pairs.
 - Output stays within its caps on a large repository.
 - The measured timing targets above are met.
 - No model call and no network access anywhere in the map.

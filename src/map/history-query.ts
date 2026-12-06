@@ -6,8 +6,12 @@ import { apiOk } from "../output.js";
 import { runGit } from "./git.js";
 
 // What the history tables answer (the commands of Task 5 call these) and the history of one symbol read from git on demand.
-// All of them see the commits reachable from the HEAD the map was last brought up to date with (see history-ingest.ts), so call
-// them on a store returned by ensureFresh.
+// All of them see only the commits of this store's worktree: those reachable from the HEAD its history was last brought up to date
+// with (see history-ingest.ts), whatever other worktrees of the repository do; call them on a store returned by ensureFresh.
+
+// Worktree ids start at 1: a store that has no worktree row yet matches nothing.
+const NO_WORKTREE = -1;
+const worktreeIdOf = (store: MapStore): number => store.worktree?.id ?? NO_WORKTREE;
 
 // Default caps of the lists; a command passes its own. The command layer owns the output caps of the spec, these only keep a
 // careless caller from reading a whole history.
@@ -91,7 +95,7 @@ export const pathHistory = (store: MapStore, path: string, limit: number = PATH_
 	let current = path;
 	let until: number | null = null;
 	for (let hop = 0; hop <= MAX_RENAME_HOPS; hop += 1) {
-		const rows = store.db.query("SELECT c.hash AS hash, c.time AS time, c.author AS author, c.subject AS subject, cf.path AS path, cf.added AS added, cf.removed AS removed, cf.old_path AS old_path FROM commit_files cf JOIN commits c ON c.id = cf.commit_id WHERE cf.path = ? AND (? IS NULL OR c.time <= ?) ORDER BY c.time DESC, c.id DESC").all(current, until, until) as PathRow[];
+		const rows = store.db.query("SELECT c.hash AS hash, c.time AS time, c.author AS author, c.subject AS subject, cf.path AS path, cf.added AS added, cf.removed AS removed, cf.old_path AS old_path FROM commit_files cf JOIN commits c ON c.id = cf.commit_id JOIN commit_members m ON m.commit_id = c.id AND m.worktree_id = ? WHERE cf.path = ? AND (? IS NULL OR c.time <= ?) ORDER BY c.time DESC, c.id DESC").all(worktreeIdOf(store), current, until, until) as PathRow[];
 		let next: { path: string; time: number } | null = null;
 		for (const row of rows) {
 			if (seen.has(row.hash)) continue;
@@ -113,14 +117,14 @@ export const pathHistory = (store: MapStore, path: string, limit: number = PATH_
 export const relatedFiles = (store: MapStore, path: string, options: RelatedOptions = {}): RelatedFiles => store.snapshot(() => {
 	const limit = options.limit ?? RELATED_DEFAULT_LIMIT;
 	const minCommits = options.minCommits ?? 1;
-	const worktreeId = options.existingOnly === false ? null : (store.worktree?.id ?? null);
-	const existing = worktreeId === null ? "" : "AND EXISTS (SELECT 1 FROM files f WHERE f.worktree_id = ? AND f.path = pair.other)";
-	const from = `FROM (SELECT path_b AS other, commits, last_time FROM cochange WHERE path_a = ? UNION ALL SELECT path_a AS other, commits, last_time FROM cochange WHERE path_b = ?) AS pair WHERE pair.commits >= ? ${existing}`;
-	const parameters: (string | number)[] = [path, path, minCommits];
-	if (worktreeId !== null) parameters.push(worktreeId);
-	const rows = store.db.query(`SELECT pair.other AS path, pair.commits AS commits, COALESCE((SELECT h.commits FROM file_history h WHERE h.path = pair.other), pair.commits) AS fileCommits, pair.last_time AS lastTime ${from} ORDER BY pair.commits DESC, pair.last_time DESC, pair.other ASC LIMIT ?`).all(...parameters, limit) as RelatedFile[];
+	const worktreeId = worktreeIdOf(store);
+	const existing = options.existingOnly === false ? "" : "AND EXISTS (SELECT 1 FROM files f WHERE f.worktree_id = ? AND f.path = pair.other)";
+	const from = `FROM (SELECT path_b AS other, commits, last_time FROM cochange WHERE worktree_id = ? AND path_a = ? UNION ALL SELECT path_a AS other, commits, last_time FROM cochange WHERE worktree_id = ? AND path_b = ?) AS pair WHERE pair.commits >= ? ${existing}`;
+	const parameters: (string | number)[] = [worktreeId, path, worktreeId, path, minCommits];
+	if (options.existingOnly !== false) parameters.push(worktreeId);
+	const rows = store.db.query(`SELECT pair.other AS path, pair.commits AS commits, COALESCE((SELECT h.commits FROM file_history h WHERE h.worktree_id = ? AND h.path = pair.other), pair.commits) AS fileCommits, pair.last_time AS lastTime ${from} ORDER BY pair.commits DESC, pair.last_time DESC, pair.other ASC LIMIT ?`).all(worktreeId, ...parameters, limit) as RelatedFile[];
 	const total = (store.db.query(`SELECT COUNT(*) AS n ${from}`).get(...parameters) as { n: number }).n;
-	const own = store.db.query("SELECT commits FROM file_history WHERE path = ?").get(path) as { commits: number } | null;
+	const own = store.db.query("SELECT commits FROM file_history WHERE worktree_id = ? AND path = ?").get(worktreeId, path) as { commits: number } | null;
 	return { files: rows, total, pathCommits: own?.commits ?? 0 };
 });
 
@@ -129,8 +133,9 @@ export const searchCommits = (store: MapStore, text: string, limit: number = COM
 	const words = text.match(/[\p{L}\p{N}_]+/gu) ?? [];
 	if (words.length === 0) return { commits: [], total: 0 };
 	const query = words.map((word) => `"${word}"`).join(" AND ");
-	const rows = store.db.query("SELECT c.hash AS hash, c.time AS time, c.author AS author, c.subject AS subject FROM commits_fts JOIN commits c ON c.id = commits_fts.rowid WHERE commits_fts MATCH ? ORDER BY rank, c.time DESC LIMIT ?").all(query, limit) as CommitRow[];
-	const total = (store.db.query("SELECT COUNT(*) AS n FROM commits_fts WHERE commits_fts MATCH ?").get(query) as { n: number }).n;
+	const worktreeId = worktreeIdOf(store);
+	const rows = store.db.query("SELECT c.hash AS hash, c.time AS time, c.author AS author, c.subject AS subject FROM commits_fts JOIN commits c ON c.id = commits_fts.rowid JOIN commit_members m ON m.commit_id = c.id AND m.worktree_id = ? WHERE commits_fts MATCH ? ORDER BY rank, c.time DESC LIMIT ?").all(worktreeId, query, limit) as CommitRow[];
+	const total = (store.db.query("SELECT COUNT(*) AS n FROM commits_fts JOIN commit_members m ON m.commit_id = commits_fts.rowid AND m.worktree_id = ? WHERE commits_fts MATCH ?").get(worktreeId, query) as { n: number }).n;
 	return { commits: rows, total };
 });
 
@@ -176,16 +181,17 @@ type CachedSymbolHistory = { hashes: string[]; capped: boolean; inHead: boolean;
 // What the commits that touch the file are right now: their number and the newest one. Part of the cache key, because the same
 // file content can come back with other commits (a revert, a rewritten history).
 const historyToken = (store: MapStore, path: string): string => {
-	const newest = store.db.query("SELECT c.hash AS hash FROM commit_files cf JOIN commits c ON c.id = cf.commit_id WHERE cf.path = ? ORDER BY c.time DESC, c.id DESC LIMIT 1").get(path) as { hash: string } | null;
-	const count = store.db.query("SELECT COUNT(*) AS n FROM commit_files WHERE path = ?").get(path) as { n: number };
+	const worktreeId = worktreeIdOf(store);
+	const newest = store.db.query("SELECT c.hash AS hash FROM commit_files cf JOIN commits c ON c.id = cf.commit_id JOIN commit_members m ON m.commit_id = c.id AND m.worktree_id = ? WHERE cf.path = ? ORDER BY c.time DESC, c.id DESC LIMIT 1").get(worktreeId, path) as { hash: string } | null;
+	const count = store.db.query("SELECT COUNT(*) AS n FROM commit_files cf JOIN commit_members m ON m.commit_id = cf.commit_id AND m.worktree_id = ? WHERE cf.path = ?").get(worktreeId, path) as { n: number };
 	return newest === null ? "none" : `${count.n}:${newest.hash}`;
 };
 
 const commitsOf = (store: MapStore, hashes: readonly string[]): CommitInfo[] => {
 	const found: CommitInfo[] = [];
-	const query = store.db.query("SELECT hash, time, author, subject FROM commits WHERE hash = ?");
+	const query = store.db.query("SELECT c.hash AS hash, c.time AS time, c.author AS author, c.subject AS subject FROM commits c JOIN commit_members m ON m.commit_id = c.id AND m.worktree_id = ? WHERE c.hash = ?");
 	for (const hash of hashes) {
-		const row = query.get(hash) as CommitRow | null;
+		const row = query.get(worktreeIdOf(store), hash) as CommitRow | null;
 		if (row !== null) found.push(row);
 	}
 	return found;
@@ -205,9 +211,9 @@ export const symbolHistory = async (runtime: MapRuntime, store: MapStore, reques
 	const worktreeId = store.worktree?.id ?? null;
 	const fileHash = worktreeId === null ? null : ((store.db.query("SELECT hash FROM files WHERE worktree_id = ? AND path = ?").get(worktreeId, request.path) as { hash: string | null } | null)?.hash ?? null);
 	const token = historyToken(store, request.path);
-	const key = [request.path, name, request.startLine, request.endLine, fileHash ?? "", token] as const;
+	const key = [worktreeIdOf(store), request.path, name, request.startLine, request.endLine, fileHash ?? "", token] as const;
 	if (fileHash !== null) {
-		const row = store.db.query("SELECT result FROM symbol_history WHERE path = ? AND name = ? AND start_line = ? AND end_line = ? AND file_hash = ? AND history_token = ?").get(...key) as { result: string } | null;
+		const row = store.db.query("SELECT result FROM symbol_history WHERE worktree_id = ? AND path = ? AND name = ? AND start_line = ? AND end_line = ? AND file_hash = ? AND history_token = ?").get(...key) as { result: string } | null;
 		if (row !== null) return apiOk(toResult(store, JSON.parse(row.result) as CachedSymbolHistory, limit, true));
 	}
 
@@ -230,8 +236,8 @@ export const symbolHistory = async (runtime: MapRuntime, store: MapStore, reques
 	if (fileHash !== null) {
 		store.transaction(() => {
 			// A row of the same symbol at an older content or older commits is dead: dropped so the cache does not grow with every edit.
-			store.db.query("DELETE FROM symbol_history WHERE path = ? AND name = ? AND start_line = ? AND end_line = ?").run(request.path, name, request.startLine, request.endLine);
-			store.db.query("INSERT INTO symbol_history (path, name, start_line, end_line, file_hash, history_token, result) VALUES (?, ?, ?, ?, ?, ?, ?)").run(...key, JSON.stringify(cached));
+			store.db.query("DELETE FROM symbol_history WHERE worktree_id = ? AND path = ? AND name = ? AND start_line = ? AND end_line = ?").run(worktreeIdOf(store), request.path, name, request.startLine, request.endLine);
+			store.db.query("INSERT INTO symbol_history (worktree_id, path, name, start_line, end_line, file_hash, history_token, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(...key, JSON.stringify(cached));
 		});
 	}
 	return apiOk(toResult(store, cached, limit, false));

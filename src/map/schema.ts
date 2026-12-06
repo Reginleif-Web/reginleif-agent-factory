@@ -92,8 +92,9 @@ const edgesGroup: SchemaGroup = {
 const historyGroup: SchemaGroup = {
 	name: "history",
 	statements: [
-		// Repository-wide (shared by every worktree); holds exactly the commits reachable from the HEAD the history last read (history-ingest.ts). time: author time, seconds since the epoch. parents: number of parents
-		// (a merge has more than one). changed_files: how many files the commit touched (mass commits are skipped for co-change).
+		// Repository-wide and shared by every worktree: a commit is immutable and named by its hash, so it is read from git once.
+		// Which commits belong to a worktree's history is commit_members. time: author time, seconds since the epoch. parents: number of
+		// parents (a merge has more than one). changed_files: how many files the commit touched (mass commits are skipped for co-change).
 		`CREATE TABLE commits (
 			id INTEGER PRIMARY KEY,
 			hash TEXT NOT NULL UNIQUE,
@@ -104,16 +105,30 @@ const historyGroup: SchemaGroup = {
 			changed_files INTEGER NOT NULL
 		)`,
 		"CREATE INDEX commits_time ON commits (time)",
-		// What a commit did to a file (repository-relative path). Lines are null for a binary file. old_path is set when the commit renamed the file: path is the new name and old_path the name before.
+		// What a commit did to a file (repository-relative path). Lines are null for a binary file. old_path is set when the commit
+		// renamed the file: path is the new name and old_path the name before (the old name has no row of its own in that commit).
 		`CREATE TABLE commit_files (
 			commit_id INTEGER NOT NULL REFERENCES commits(id) ON DELETE CASCADE,
 			path TEXT NOT NULL,
 			added INTEGER,
 			removed INTEGER,
-				old_path TEXT,
+			old_path TEXT,
 			PRIMARY KEY (commit_id, path)
 		) WITHOUT ROWID`,
 		"CREATE INDEX commit_files_path ON commit_files (path)",
+		// The history of one worktree: exactly the commits reachable from the HEAD that worktree's history last read (history-ingest.ts).
+		// Every answer about history is read through this table, so it reflects that worktree's HEAD whatever other worktrees do. A commit
+		// that no worktree has any more (branch switch, amend, reset, rebase, a removed worktree) is deleted with its file rows.
+		`CREATE TABLE commit_members (
+			worktree_id INTEGER NOT NULL REFERENCES worktrees(id) ON DELETE CASCADE,
+			commit_id INTEGER NOT NULL REFERENCES commits(id) ON DELETE CASCADE,
+			PRIMARY KEY (worktree_id, commit_id)
+		) WITHOUT ROWID`,
+		"CREATE INDEX commit_members_commit ON commit_members (commit_id)",
+		// A commit that no worktree has any more is deleted, whatever removed the last member (an update, a removed worktree).
+		`CREATE TRIGGER commit_members_orphan AFTER DELETE ON commit_members BEGIN
+			DELETE FROM commits WHERE id = old.commit_id AND NOT EXISTS (SELECT 1 FROM commit_members m WHERE m.commit_id = old.commit_id);
+		END`,
 		"CREATE VIRTUAL TABLE commits_fts USING fts5(subject, content='commits', content_rowid='id')",
 		`CREATE TRIGGER commits_fts_insert AFTER INSERT ON commits BEGIN
 			INSERT INTO commits_fts (rowid, subject) VALUES (new.id, new.subject);
@@ -127,39 +142,45 @@ const historyGroup: SchemaGroup = {
 const cochangeGroup: SchemaGroup = {
 	name: "cochange",
 	statements: [
-		// How many commits changed each file (counting only commits that count for co-change) and when last.
+		// Per worktree (counted over its commit_members): how many commits changed each file (counting only commits that count for
+		// co-change) and when last.
 		`CREATE TABLE file_history (
-			path TEXT PRIMARY KEY,
+			worktree_id INTEGER NOT NULL REFERENCES worktrees(id) ON DELETE CASCADE,
+			path TEXT NOT NULL,
 			commits INTEGER NOT NULL,
-			last_time INTEGER NOT NULL
+			last_time INTEGER NOT NULL,
+			PRIMARY KEY (worktree_id, path)
 		) WITHOUT ROWID`,
-		// A pair of files changed together: path_a < path_b, how many commits changed both, the last time.
+		// Per worktree: a pair of files changed together: path_a < path_b, how many commits changed both, the last time.
 		`CREATE TABLE cochange (
+			worktree_id INTEGER NOT NULL REFERENCES worktrees(id) ON DELETE CASCADE,
 			path_a TEXT NOT NULL,
 			path_b TEXT NOT NULL,
 			commits INTEGER NOT NULL,
 			last_time INTEGER NOT NULL,
-			PRIMARY KEY (path_a, path_b)
+			PRIMARY KEY (worktree_id, path_a, path_b)
 		) WITHOUT ROWID`,
-		"CREATE INDEX cochange_b ON cochange (path_b)",
+		"CREATE INDEX cochange_b ON cochange (worktree_id, path_b)",
 	],
 };
 
 const symbolHistoryGroup: SchemaGroup = {
 	name: "symbol-history",
 	statements: [
-		// The cached history of one symbol at one line range of one file content: the answer is valid while the file hash is the same
-			// and the commits touching the file are the same (history_token: their count and the newest one; a new commit that restores the
-			// old content, or a rewritten history, changes it although the file hash does not). result: JSON, see history-query.ts.
+		// The cached history of one symbol at one line range of one file content in one worktree: the answer is valid while the file
+		// hash is the same and the commits touching the file are the same (history_token: their count and the newest one; a new commit
+		// that restores the old content, or a rewritten history, changes it although the file hash does not). result: JSON, see
+		// history-query.ts.
 		`CREATE TABLE symbol_history (
+			worktree_id INTEGER NOT NULL REFERENCES worktrees(id) ON DELETE CASCADE,
 			path TEXT NOT NULL,
 			name TEXT NOT NULL,
 			start_line INTEGER NOT NULL,
 			end_line INTEGER NOT NULL,
 			file_hash TEXT NOT NULL,
-				history_token TEXT NOT NULL,
+			history_token TEXT NOT NULL,
 			result TEXT NOT NULL,
-			PRIMARY KEY (path, name, start_line, end_line, file_hash, history_token)
+			PRIMARY KEY (worktree_id, path, name, start_line, end_line, file_hash, history_token)
 		) WITHOUT ROWID`,
 	],
 };
