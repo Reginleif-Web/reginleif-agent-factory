@@ -5,12 +5,18 @@ import { err, errorText, ok } from "./result.js";
 
 export type DirectoryEntry = { name: string; directory: boolean };
 export type FileStat = { size: number; mtimeMs: number };
+// What a path is itself, a symbolic link (or a Windows junction) not followed: `link` for a link whatever it points to.
+export type EntryKind = "file" | "link" | "directory" | "other";
+export type EntryStat = FileStat & { kind: EntryKind };
 
 export type FileSystem = {
 	readText(path: string): Promise<string>;
 	readHead(path: string, maxBytes: number): Promise<string>;
 	// Size and modification time of a file; null when it does not exist.
 	stat(path: string): Promise<FileStat | null>;
+	// The path itself, without following a link in its last part (lstat); null when it does not exist. Any other failure (access
+	// denied, a loop in a folder above) is thrown.
+	lstat(path: string): Promise<EntryStat | null>;
 	// Modification time in milliseconds of a file or a directory; null when neither exists.
 	modifiedAt(path: string): Promise<number | null>;
 	// At most `length` bytes starting at byte `start`; fewer at the end of the file. For files that grow without bound

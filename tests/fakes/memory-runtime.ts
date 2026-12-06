@@ -1,4 +1,4 @@
-import type { DirectoryEntry, FileStat, FileSystem } from "../../src/file-system.js";
+import type { DirectoryEntry, EntryStat, FileStat, FileSystem } from "../../src/file-system.js";
 import type { RuntimePorts, ProcessOptions, ProcessOutput, StreamingRun } from "../../src/ports.js";
 import type { Result } from "../../src/result.js";
 import type { FileContent } from "../../src/content-hash.js";
@@ -57,6 +57,13 @@ export class MemoryFileSystem implements FileSystem {
 	async stat(path: string): Promise<FileStat | null> {
 		const value = this.files.get(path);
 		return value === undefined ? null : { size: this.binaries.get(path)?.length ?? new TextEncoder().encode(value).length, mtimeMs: this.mtimes.get(path) ?? 0 };
+	}
+
+	async lstat(path: string): Promise<EntryStat | null> {
+		if (this.links.has(path)) return { kind: "link", size: 0, mtimeMs: this.mtimes.get(path) ?? 0 };
+		const file = await this.stat(path);
+		if (file !== null) return { kind: "file", ...file };
+		return this.directories.has(path) ? { kind: "directory", size: 0, mtimeMs: this.mtimes.get(path) ?? 0 } : null;
 	}
 
 	async modifiedAt(path: string): Promise<number | null> {

@@ -48,6 +48,7 @@ class MemoryFileSystem implements FileSystem {
 	async writeDurable(path: string, value: string): Promise<void> { this.files.set(path, value); }
 	async syncFile(): Promise<void> {}
 	async stat(): Promise<FileStat | null> { return null; }
+	async lstat(): Promise<null> { return null; }
 	async modifiedAt(): Promise<number | null> { return null; }
 	async readRange(): Promise<Uint8Array> { return new Uint8Array(0); }
 	async readHead(path: string, maxBytes: number): Promise<string> { return new TextDecoder().decode(new TextEncoder().encode(await this.readText(path)).subarray(0, maxBytes)); }

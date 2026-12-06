@@ -37,6 +37,11 @@ export const CAPS = {
 	// `callers`: uses per group and groups (a group is one precise namesake or all by-name uses of one name).
 	callers: 30,
 	callerGroups: 5,
+	// `callers`: the namesakes the compiler is asked about (each question can build a program), and the others listed by place. The
+	// first number is twice the groups shown, so by-name namesakes that merge and precise ones that split both fill the groups.
+	// Fixed: `--limit` shortens lists, it does not buy more questions.
+	callerNamesakes: 10,
+	callerUnresolved: 15,
 	// `history`: commits of a file, and of a symbol.
 	history: 15,
 	// `related`: co-changed files.
@@ -210,6 +215,7 @@ export const fileAnswer = (store: MapStore, parser: LanguageParser, path: string
 
 export type Use = { path: string; line: number; kind: "call" | "reference"; in: { name: string; kind: string } | null };
 // One answer to "who uses it": precise for one definition, or by name for every definition of one name (the uses are the same).
+// `targets` are the definitions the group answers for (at most CAPS.callerNamesakes: only those were asked about).
 export type CallersGroup = { precision: "precise" | "by-name"; reason: ByNameReason | null; targets: SymbolRef[]; uses: Page<Use>; imports: number };
 export type Callee = { name: string; kind: "call" | "reference"; line: number; precision: "precise" | "by-name"; definitions: SymbolRef[]; definitionsTotal: number };
 
@@ -284,7 +290,8 @@ const calleesOf = async (store: MapStore, runtime: MapRuntime, resolver: Precise
 
 export type SymbolDetail = { symbol: SymbolRef; precision: "precise" | "by-name"; reason: ByNameReason | null; callers: Page<Use>; imports: number; callees: Page<Callee> };
 export type SymbolAnswer = { name: string; definitions: Page<SymbolRef>; details: SymbolDetail[] };
-export type CallersAnswer = { name: string; groups: CallersGroup[]; groupsMore: number };
+// `unresolved`: the definitions of the name beyond the namesakes asked about, by place.
+export type CallersAnswer = { name: string; groups: CallersGroup[]; groupsMore: number; unresolved: Page<SymbolRef> };
 
 // The definitions a name or `path:name` argument stands for: null when the map has none.
 export const definitionsOf = (store: MapStore, name: string, path: string | null): SymbolRow[] => symbolsNamed(store, name, path);
@@ -300,9 +307,17 @@ export const symbolAnswer = async (store: MapStore, runtime: MapRuntime, resolve
 	return { name: first?.name ?? "", definitions: pageOf(rows.map(publicSymbol), limit ?? CAPS.symbolDefinitions), details };
 };
 
+// The namesakes worth a question first: exported ones (what other files can call), code before tests, then file order.
+const rankNamesakes = (rows: readonly SymbolRow[]): SymbolRow[] =>
+	rows.map((row, position) => ({ row, position })).sort((a, b) => Number(b.row.exported) - Number(a.row.exported) || Number(TEST_PATH.test(a.row.path)) - Number(TEST_PATH.test(b.row.path)) || a.position - b.position).map((entry) => entry.row);
+
 export const callersAnswer = async (store: MapStore, runtime: MapRuntime, resolver: PreciseResolver, rows: readonly SymbolRow[], limit: number | null): Promise<CallersAnswer> => {
-	const groups = await callersGroups(store, runtime, resolver, rows, limit ?? CAPS.callers);
-	return { name: rows[0]?.name ?? "", groups: groups.slice(0, CAPS.callerGroups), groupsMore: Math.max(0, groups.length - CAPS.callerGroups) };
+	const ranked = rankNamesakes(rows);
+	const asked = new Set(ranked.slice(0, CAPS.callerNamesakes));
+	// The namesakes asked about keep file order; the others are listed in rank order, best first.
+	const groups = await callersGroups(store, runtime, resolver, rows.filter((row) => asked.has(row)), limit ?? CAPS.callers);
+	const unresolved = ranked.slice(CAPS.callerNamesakes).map(publicSymbol);
+	return { name: rows[0]?.name ?? "", groups: groups.slice(0, CAPS.callerGroups), groupsMore: Math.max(0, groups.length - CAPS.callerGroups), unresolved: pageOf(unresolved, limit ?? CAPS.callerUnresolved) };
 };
 
 // ---- history and related ---------------------------------------------------------------------------------------------------------

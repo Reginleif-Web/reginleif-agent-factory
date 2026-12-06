@@ -254,7 +254,17 @@ export const createFileSystem = (messages: Messages, hostKind: HostPlatform = ho
 			throw error;
 		}
 	},
-	modifiedAt: async (path) => {
+	lstat: async (path) => {
+			try {
+				const info = await fs.lstat(path);
+				const kind = info.isSymbolicLink() ? "link" : info.isFile() ? "file" : info.isDirectory() ? "directory" : "other";
+				return { kind, size: info.size, mtimeMs: info.mtimeMs };
+			} catch (error) {
+				if (isMissingPath(error)) return null;
+				throw error;
+			}
+		},
+		modifiedAt: async (path) => {
 		try {
 			return (await fs.stat(path)).mtimeMs;
 		} catch (error) {

@@ -105,6 +105,11 @@ export const renderCallers = (m: MapMessages, answer: CallersAnswer): string => 
 		if (group.imports > 0) lines.push(`${INDENT}${m.importsNotShown(group.imports)}`);
 	}
 	if (answer.groupsMore > 0) lines.push(m.more(answer.groupsMore));
+	if (answer.unresolved.total > 0) {
+		lines.push(m.moreDefinitions(answer.unresolved.total));
+		for (const symbol of answer.unresolved.items) lines.push(`${INDENT}${locator(symbol)}  ${symbol.kind} ${qualified(symbol)}`);
+		for (const more of moreLine(m, answer.unresolved)) lines.push(`${INDENT}${more}`);
+	}
 	return lines.join("\n");
 };
 

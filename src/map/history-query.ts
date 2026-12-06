@@ -218,16 +218,18 @@ export const symbolHistory = async (runtime: MapRuntime, store: MapStore, reques
 	}
 
 	const root = store.repo.root;
-	const inHead = await runGit(runtime, root, ["cat-file", "-e", `HEAD:${request.path}`]);
+	// The tree entry, not `cat-file -e` of the file: in a partial clone the content of a file may be left on the remote, which would
+	// read as "not in HEAD" and be cached so.
+	const inHead = await runGit(runtime, root, ["ls-tree", "-z", "HEAD", "--", request.path]);
 	let cached: CachedSymbolHistory;
-	if (!inHead.ok) cached = { hashes: [], capped: false, inHead: false, uncommittedInRange: true };
+	if (!inHead.ok || inHead.value === "") cached = { hashes: [], capped: false, inHead: false, uncommittedInRange: true };
 	else {
-		const diff = await runGit(runtime, root, ["diff", "HEAD", "-U0", "--no-ext-diff", "--no-renames", "--", request.path]);
+		const diff = await runGit(runtime, root, ["diff", "HEAD", "-U0", "--no-color", "--no-textconv", "--no-ext-diff", "--no-renames", "--", request.path]);
 		if (!diff.ok) return diff;
 		const range = mapRangeToHead(parseHunks(diff.value), request.startLine, request.endLine);
 		if (range.start > range.end) cached = { hashes: [], capped: false, inHead: true, uncommittedInRange: true };
 		else {
-			const log = await runGit(runtime, root, ["log", `-L${range.start},${range.end}:${request.path}`, "-s", "--no-color", "--format=%H", "-n", String(SYMBOL_HISTORY_MAX_COMMITS + 1)]);
+			const log = await runGit(runtime, root, ["log", `-L${range.start},${range.end}:${request.path}`, "-s", "--no-color", "--no-textconv", "--no-ext-diff", "--format=%H", "-n", String(SYMBOL_HISTORY_MAX_COMMITS + 1)]);
 			if (!log.ok) return log;
 			const hashes = log.value.split(/\r?\n/u).map((line) => line.trim()).filter((line) => /^[0-9a-f]{40,64}$/u.test(line));
 			cached = { hashes: hashes.slice(0, SYMBOL_HISTORY_MAX_COMMITS), capped: hashes.length > SYMBOL_HISTORY_MAX_COMMITS, inHead: true, uncommittedInRange: range.changed };

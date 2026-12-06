@@ -96,6 +96,7 @@ export const ru: Messages = {
 		unknownLanguage: (): string => "Язык, которого карта не знает: файл в списке без символов.",
 		parseError: (error: string): string => `Файл не разобрался: ${error}`,
 		definitions: (name: string, count: number): string => `${name}: определений ${count}`,
+		moreDefinitions: (count: number): string => `… ещё ${count} определений, не разобраны; укажи путь:имя, чтобы выбрать одно:`,
 		detailHint: (shown: number): string => `Вызывающие и вызываемые показаны для первых ${shown}; укажи путь:имя, чтобы выбрать одно.`,
 		byNameNote: (reason: string): string => `Только по имени (${reason}): среди использований могут быть однофамильцы.`,
 		reason: { language: "для этого языка нет точного разбора", budget: "программа не уложилась в предел времени или размера", declaration: "объявление не найдено в тексте файла", compiler: "компилятор завершился ошибкой" },

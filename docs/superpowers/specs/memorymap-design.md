@@ -49,7 +49,12 @@ commits are in this worktree's history, its co-change counts, its symbol-history
 reflects only that worktree's HEAD, whatever other worktrees do at the same moment.
 
 - Files: path, language, size, content hash. Only tracked files plus untracked files git does not ignore; binary files and
-  files above a size limit (a constant with its source noted) are listed without content.
+  files above a size limit (a constant with its source noted) are listed without content. Every path is looked at without
+  following links (lstat): a symbolic link, tracked or not, is a `link` row without content and never read, and a file below
+  a folder that is itself a link is left out, so nothing outside the worktree is read, hashed or parsed. A listed path that
+  is absolute or holds `..` is dropped. A file the operating system refuses (access denied, locked, a loop) is listed
+  without content (kind `binary`) with the error as its row's error, and the update goes on with the other files; it is read
+  again when its size or time changes.
 - Symbols: name, kind (function, method, class, type, interface, enum, constant, module-level variable), file, line
   range, the enclosing symbol, exported or not.
 - Edges: imports between files (resolved to a file in the repository where the language allows), references and calls
@@ -157,7 +162,11 @@ name only. The factory's agents get the same command later through their tool li
   and co-change pairs.
 - Output stays within its caps on a large repository.
 - The measured timing targets above are met.
-- No model call and no network access anywhere in the map.
+- No model call and no network access anywhere in the map. Every git call of the map goes through one runner that sets
+  `GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=none` (the same for a git older than 2.44) and `GIT_TERMINAL_PROMPT=0`, and fixes
+  the output form by configuration in the environment (no colour, unquoted paths, no signature text); `diff` also gets
+  `--no-color --no-textconv --no-ext-diff`. In a partial clone (`--filter=blob:none`) a `log --numstat` that needs a content
+  that is not on the machine is read again as `--raw` and its files get unknown line counts, so the history is still built.
 
 ## Settled before building
 
@@ -242,7 +251,9 @@ the TypeScript compiler is loaded on demand so other languages do not pay for it
   lists `map` as a text command whose failure and usage output it still checks.
 - **Caps** (`CAPS` in `answers.ts`, by sight): find 20, file 60 symbols / 25 imports / 15 importers / 5 commits / 8 co-changed,
   symbol 15 definitions with callers and calls for the first 3 (10 callers, 15 calls each), callers 30 uses per group and 5
-  groups, history 15, related 20. A cut list ends with `… N more`; `--limit N` sets every list of the command.
+  groups, history 15, related 20. A cut list ends with `… N more`; `--limit N` sets every list of the command. `callers` asks the
+  resolver about at most 10 namesakes (exported first, code before tests, then file order; fixed, `--limit` does not change it)
+  and lists the other definitions as `… N more definitions` with their `path:line` (15 shown), in text and in JSON.
 - **Arguments.** A path is repo-relative or absolute, forward or back slashes, `./` and `..` folded, case-insensitive on Windows,
   and relative to the current folder when it is inside the worktree. `path:name` is taken only when what precedes the last colon is
   a listed file, so `Type::method` and `E:/repo/a.ts` stay what they are.

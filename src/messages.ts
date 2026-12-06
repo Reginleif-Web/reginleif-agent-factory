@@ -111,6 +111,7 @@ export const en = {
 		unknownLanguage: (): string => "A language the map does not know: the file is listed without symbols.",
 		parseError: (error: string): string => `The file did not parse: ${error}`,
 		definitions: (name: string, count: number): string => `${name}: ${count} definition${count === 1 ? "" : "s"}`,
+		moreDefinitions: (count: number): string => `… ${count} more definitions, not looked into; pass path:name to choose one:`,
 		detailHint: (shown: number): string => `Callers and calls are shown for the first ${shown}; pass path:name to choose one.`,
 		byNameNote: (reason: string): string => `By name only (${reason}): the uses may include namesakes.`,
 		reason: { language: "the language has no precise resolver", budget: "the program is over the time or size budget", declaration: "the declaration was not found in the file's text", compiler: "the compiler failed" },
