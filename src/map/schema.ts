@@ -160,6 +160,23 @@ const symbolHistoryGroup: SchemaGroup = {
 	],
 };
 
+const preciseGroup: SchemaGroup = {
+	name: "precise",
+	statements: [
+		// The answer of the TypeScript compiler for one symbol, valid while program_key is the same: program_key is a hash of the
+		// content hashes of every TypeScript/JavaScript file (and config file) of the worktree, so the same content in two worktrees
+		// shares the answer and any edit makes it unreachable. result is JSON: the references as {path, line, kind}.
+		`CREATE TABLE precise_results (
+			program_key TEXT NOT NULL,
+			path TEXT NOT NULL,
+			name TEXT NOT NULL,
+			start_line INTEGER NOT NULL,
+			result TEXT NOT NULL,
+			PRIMARY KEY (program_key, path, name, start_line)
+		) WITHOUT ROWID`,
+	],
+};
+
 const buildStateGroup: SchemaGroup = {
 	name: "build-state",
 	statements: [
@@ -181,7 +198,7 @@ const buildStateGroup: SchemaGroup = {
 	],
 };
 
-export const SCHEMA_GROUPS: readonly SchemaGroup[] = [filesGroup, symbolsGroup, edgesGroup, historyGroup, cochangeGroup, symbolHistoryGroup, buildStateGroup];
+export const SCHEMA_GROUPS: readonly SchemaGroup[] = [filesGroup, symbolsGroup, edgesGroup, historyGroup, cochangeGroup, symbolHistoryGroup, preciseGroup, buildStateGroup];
 
 export const schemaStatements = (): string[] => SCHEMA_GROUPS.flatMap((group) => [...group.statements]);
 

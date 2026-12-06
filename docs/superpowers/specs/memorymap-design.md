@@ -139,6 +139,23 @@ name only. The factory's agents get the same command later through their tool li
 - Submodules and nested repositories are listed as one entry and not entered; ignored folders (`.tmp`, plans, build
   output, `node_modules`, Unity `Library`) are skipped because git ignores them.
 
+## Precise TypeScript references
+
+`src/map/precise.ts`. The compiler is Rig's `typescript-api` (TypeScript 5; the `typescript` package is the native compiler
+without a JavaScript API), imported dynamically on the first question that needs a program. A symbol of another language is
+answered by name without loading it, and so is any question whose answer is stored.
+
+- The program is a language service over the worktree's TypeScript/JavaScript files as the map lists them, with their text
+  read from disk (an uncommitted edit is seen once `ensureFresh` has seen it) and the options of the root `tsconfig.json` or
+  `jsconfig.json`, else defaults with `allowJs`.
+- The answer for one symbol is stored in `precise_results`, keyed by a hash of the content hashes of every TypeScript/JavaScript
+  and config file (and the budget), so any edit makes it unreachable and the same content in two worktrees shares it. A kept
+  program is reused for further questions of the same process, reading only the files whose hash changed.
+- Each answer writes `edges` with `precise = 1` and `to_symbol_id` (a by-name edge on the same line and name is upgraded, a use
+  the parser did not report is inserted); edges the symbol had before are released first.
+- Budget: a program over 20 MB of source is not tried; one that takes over 20 s is stopped and remembered for that content.
+  Both answer by name with `reason: "budget"`.
+
 ## Left to the builder
 
 Library choice for tree-sitter under Bun (WASM grammars or native bindings, whichever runs in both the Bun run and the
