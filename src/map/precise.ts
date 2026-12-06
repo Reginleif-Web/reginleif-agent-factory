@@ -130,10 +130,10 @@ const isDataPath = (path: string): boolean => path.endsWith(".json");
 // appearance or removal, can change what a precise edge of any file of the worktree resolves to.
 export const isProgramInput = (path: string, language: string | null): boolean => isSourcePath(language) || isDataPath(path);
 
-type ProgramInput = { sources: SourceFileRow[]; configs: SourceFileRow[]; key: string; bytes: number };
+type ProgramInput = { sources: SourceFileRow[]; configs: SourceFileRow[]; key: string; bytes: number; compilerVersion: string };
 
 // The files the program is made of and the key of their content, from the map alone (no disk read).
-const programInput = (store: MapStore, worktreeId: number, budgetMs: number): ProgramInput => {
+const programInput = (store: MapStore, worktreeId: number, budgetMs: number, compilerVersion: string): ProgramInput => {
 	const rows = store.db.query("SELECT path, language, hash, size FROM files WHERE worktree_id = ? AND kind = 'text' AND hash IS NOT NULL ORDER BY path").all(worktreeId) as { path: string; language: string | null; hash: string; size: number }[];
 	const sources: SourceFileRow[] = [];
 	const configs: SourceFileRow[] = [];
@@ -144,8 +144,8 @@ const programInput = (store: MapStore, worktreeId: number, budgetMs: number): Pr
 			bytes += row.size;
 		} else if (isDataPath(row.path)) configs.push({ path: row.path, hash: row.hash, size: row.size });
 	}
-	const text = [RESOLVER_VERSION, String(budgetMs), ...sources.map((row) => `s ${row.path} ${row.hash}`), ...configs.map((row) => `c ${row.path} ${row.hash}`)].join("\n");
-	return { sources, configs, key: sha(text), bytes };
+	const text = [RESOLVER_VERSION, compilerVersion, String(budgetMs), ...sources.map((row) => `s ${row.path} ${row.hash}`), ...configs.map((row) => `c ${row.path} ${row.hash}`)].join("\n");
+	return { sources, configs, key: sha(text), bytes, compilerVersion };
 };
 
 const enclosingOf = (store: MapStore, fileId: number, line: number): PreciseReference["enclosing"] => {
@@ -184,7 +184,7 @@ const byNameReferences = (store: MapStore, symbol: SymbolRow): PreciseReference[
 const persist = (store: MapStore, symbol: SymbolRow, input: ProgramInput, budgetMs: number, raw: readonly RawReference[]): PreciseReference[] =>
 	store.derivedTransaction(() => {
 		const references = withEnclosing(store, symbol.worktreeId, raw);
-		if (readSymbol(store, symbol.id) === null || programInput(store, symbol.worktreeId, budgetMs).key !== input.key) return references;
+		if (readSymbol(store, symbol.id) === null || programInput(store, symbol.worktreeId, budgetMs, input.compilerVersion).key !== input.key) return references;
 		store.db.query("UPDATE edges SET precise = 0, to_symbol_id = NULL WHERE to_symbol_id = ? AND inferred = 0").run(symbol.id);
 		store.db.query("DELETE FROM edges WHERE to_symbol_id = ? AND inferred = 1").run(symbol.id);
 		const ids = fileIdsOf(store, symbol.worktreeId);
@@ -439,7 +439,16 @@ export const createPreciseResolver = (options: PreciseOptions = {}): PreciseReso
 		const summary = { id: symbol.id, name: symbol.name, path: symbol.path, startLine: symbol.startLine };
 		const byName = (reason: ByNameReason): PreciseResult => ({ symbol: summary, precision: "by-name", reason, references: byNameReferences(store, symbol), cached: false });
 		if (!isSourcePath(symbol.language) || symbol.hash === null) return byName("language");
-		const input = programInput(store, symbol.worktreeId, budgetMs);
+		// The compiler is loaded before the key is made: its version is part of the key, so an upgrade of the package drops stored answers.
+		let api: TypeScriptApi | undefined;
+		try {
+			compiler ??= loader();
+			api = await compiler;
+		} catch {
+			compiler = undefined;
+			return byName("compiler");
+		}
+		const input = programInput(store, symbol.worktreeId, budgetMs, api.version);
 		const stored = store.db.query("SELECT result FROM precise_results WHERE program_key = ? AND path = ? AND name = ? AND start_line = ?").get(input.key, symbol.path, symbol.name, symbol.startLine) as { result: string } | null;
 		if (stored !== null) {
 			options.beforeWrite?.();
@@ -450,11 +459,8 @@ export const createPreciseResolver = (options: PreciseOptions = {}): PreciseReso
 		const now = options.now ?? ((): number => runtime.clock.now().getTime());
 		let outcome: { references: RawReference[] } | "declaration";
 		const sessionKey = store.repo.worktreeKey;
-		let api: TypeScriptApi | undefined;
+		const ts = api;
 		try {
-			compiler ??= loader();
-			const ts = await compiler;
-			api = ts;
 			let session = sessions.get(sessionKey);
 			if (session === undefined) {
 				session = createSession(ts, store.repo.root, now);
@@ -465,13 +471,12 @@ export const createPreciseResolver = (options: PreciseOptions = {}): PreciseReso
 		} catch (error) {
 			// A session that threw halfway may hold a half-updated program: it is rebuilt by the next question.
 			sessions.delete(sessionKey);
-			if (api === undefined) compiler = undefined;
 			if (error instanceof StaleText) {
 				// The disk is ahead of the map: by name from the map, nothing stored under its key, and the caller is told.
 				staleText = true;
 				return byName("declaration");
 			}
-			if (error instanceof BudgetExceeded || (api !== undefined && error instanceof api.OperationCanceledException)) {
+			if (error instanceof BudgetExceeded || error instanceof ts.OperationCanceledException) {
 				store.setMeta(BUDGET_META_KEY, input.key);
 				return byName("budget");
 			}

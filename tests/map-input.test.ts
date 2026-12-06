@@ -234,6 +234,7 @@ describe("map answers: every list is bounded", () => {
 				calls.push(symbolId);
 				return { symbol: { id: symbolId, name: "render", path: "", startLine: 1 }, precision, reason: precision === "precise" ? null : "language", references: [], cached: false };
 			},
+			sawStaleText: () => false,
 			dispose: () => undefined,
 		};
 	};

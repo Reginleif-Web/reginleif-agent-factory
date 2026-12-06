@@ -503,6 +503,17 @@ describe("map history: history of a symbol", () => {
 		expect(tableCount(next, "symbol_history")).toBe(1);
 	});
 
+	test("writing the symbol-history cache does not move the map generation", async () => {
+		await commitFile("m.ts", source("1", "1"), "create both");
+		const store = await open();
+		const generation = store.generation();
+
+		expect((await symbol(store, ALPHA)).cached).toBe(false);
+		expect(tableCount(store, "symbol_history")).toBe(1);
+
+		expect(store.generation()).toBe(generation);
+	});
+
 	test("the same content with other commits is not served from the cache (a change and its revert)", async () => {
 		await commitFile("m.ts", source("1", "1"), "create both");
 		const store = await open();

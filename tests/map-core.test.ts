@@ -71,14 +71,15 @@ describe("map core: listing", () => {
 	});
 
 	test("a registered submodule is one entry and is not entered", async () => {
-		const upstream = `${world.folder}/upstream`;
-		await mkdir(upstream, { recursive: true });
-		initRepository(upstream);
-		await writeFile(join(upstream, "lib.ts"), "function lib() {}\n");
-		world.git(["add", "-A"], upstream);
-		world.git(["commit", "-m", "lib"], upstream);
-		world.git(["-c", "protocol.file.allow=always", "submodule", "add", upstream, "vendor/lib"]);
+		// A gitlink entry in the index is all a registered submodule is to the scanner; `git submodule add` would clone (slow, and
+		// scanned by antivirus). Any commit sha of the repository serves as the gitlink target.
 		await world.write("main.ts", "function main() {}\n");
+		commitAll("base");
+		const sha = world.git(["rev-parse", "HEAD"]).trim();
+		await world.write(".gitmodules", '[submodule "vendor/lib"]\n\tpath = vendor/lib\n\turl = ./upstream\n');
+		world.git(["update-index", "--add", "--cacheinfo", `160000,${sha},vendor/lib`]);
+		// The folder with a source file inside: entering it would list and parse the file.
+		await world.write("vendor/lib/lib.ts", "function lib() {}\n");
 		commitAll();
 
 		const store = await open({ parser: createCountingParser() });

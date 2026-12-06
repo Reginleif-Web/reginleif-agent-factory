@@ -236,7 +236,7 @@ export const symbolHistory = async (runtime: MapRuntime, store: MapStore, reques
 		}
 	}
 	if (fileHash !== null) {
-		store.transaction(() => {
+		store.derivedTransaction(() => {
 			// A row of the same symbol at an older content or older commits is dead: dropped so the cache does not grow with every edit.
 			store.db.query("DELETE FROM symbol_history WHERE worktree_id = ? AND path = ? AND name = ? AND start_line = ? AND end_line = ?").run(worktreeIdOf(store), request.path, name, request.startLine, request.endLine);
 			store.db.query("INSERT INTO symbol_history (worktree_id, path, name, start_line, end_line, file_hash, history_token, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(...key, JSON.stringify(cached));

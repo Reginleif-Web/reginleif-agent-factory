@@ -11,7 +11,8 @@ import type { MapStore, WorktreeRef } from "./store.js";
 import { messagesFor } from "../messages.js";
 import { apiFail, apiOk } from "../output.js";
 import { errorText } from "../result.js";
-import { fileIndexOf } from "./file-index.js";
+import { joinPath } from "../file-system.js";
+import { fileIndexOf,READ_TEXT_MAX_BYTES, RESOLUTION_TEXT_FILES } from "./file-index.js";
 import { diffTree, isStale, listWorktreeFiles, mapLimit, readContent, scanFiles } from "./files.js";
 import { discoverRepository } from "./git.js";
 import { createDefaultHistory, HISTORY_SCOPE } from "./history.js";
@@ -292,7 +293,15 @@ const updateTree = async (environment: Environment, worktree: WorktreeRef, scan:
 	const { runtime, store, options } = environment;
 	const batchFiles = options.batchFiles ?? BATCH_FILES;
 	const paths = new Set(scan.scanned.map((file) => file.path));
-	const base = fileIndexOf(paths, store.repo.root);
+	const texts = new Map<string, string>();
+	for (const file of scan.scanned) {
+		if (file.kind !== "file" || file.error !== undefined || file.size > READ_TEXT_MAX_BYTES || !RESOLUTION_TEXT_FILES.has(file.path.slice(file.path.lastIndexOf("/") + 1))) continue;
+		try {
+			const bytes = await runtime.fs.readRange(joinPath(store.repo.root, file.path), 0, file.size + 1);
+			if (bytes.length === file.size) texts.set(file.path, new TextDecoder().decode(bytes));
+		} catch { /* unreadable: resolves as if absent */ }
+	}
+	const base = fileIndexOf(paths, texts);
 	// Which files the resolvers read while this update resolves imports: they are inputs of the stored resolutions (settleImports).
 	const reads = new Set<string>();
 	const index: FileIndex = { ...base, readText: (path) => { reads.add(path); return base.readText?.(path) ?? null; } };

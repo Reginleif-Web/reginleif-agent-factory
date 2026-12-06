@@ -177,8 +177,29 @@ describe("map precise references (TypeScript compiler)", () => {
 		const after = await second.references(db, world.runtime, symbolId(db, "a.ts", "process"));
 		expect(after?.cached).toBe(true);
 		expect(sites(after)).toEqual(sites(before));
-		expect(counter.loads()).toBe(0);
+		// The compiler is loaded once (its version is part of the key), but no program is built.
+		expect(counter.loads()).toBe(1);
 		expect(preciseEdges(db).map((edge) => `${edge.path}:${edge.line}`)).toEqual(["use-a.ts:3"]);
+	});
+
+	test("a stored answer is not reused after the compiler's version changes", async () => {
+		await seedTwoModules();
+		const db = await refresh();
+		const withVersion = (version: string): CompilerLoader => async () => ({ ...(await loadTypeScript()), version });
+		const target = symbolId(db, "a.ts", "process");
+
+		const old = createPreciseResolver({ loader: withVersion("5.0.0-test") });
+		expect((await old.references(db, world.runtime, target))?.cached).toBe(false);
+		expect((await old.references(db, world.runtime, target))?.cached).toBe(true);
+		old.dispose();
+
+		const same = createPreciseResolver({ loader: withVersion("5.0.0-test") });
+		expect((await same.references(db, world.runtime, target))?.cached).toBe(true);
+		same.dispose();
+
+		const upgraded = createPreciseResolver({ loader: withVersion("5.0.1-test") });
+		expect((await upgraded.references(db, world.runtime, target))?.cached).toBe(false);
+		upgraded.dispose();
 	});
 
 	test("a question about a symbol of another language never loads the compiler", async () => {
@@ -250,7 +271,8 @@ describe("map precise references (TypeScript compiler)", () => {
 		const loadsBefore = counter.loads();
 		const again = createPreciseResolver({ loader: counter.loader, budgetMs: 50 });
 		expect((await again.references(db, world.runtime, symbolId(db, "a.ts", "process")))?.reason).toBe("budget");
-		expect(counter.loads()).toBe(loadsBefore);
+		// The new resolver loads the compiler once (for the version in the key) and builds no program.
+		expect(counter.loads()).toBe(loadsBefore + 1);
 
 		// A larger budget is another question and succeeds.
 		const roomy = createPreciseResolver();
@@ -267,6 +289,7 @@ describe("map precise references (TypeScript compiler)", () => {
 		const result = await resolver.references(db, world.runtime, symbolId(db, "a.ts", "process"));
 
 		expect(result?.reason).toBe("budget");
-		expect(counter.loads()).toBe(0);
+		// Loaded once for the version in the key; no program is built.
+		expect(counter.loads()).toBe(1);
 	});
 });
