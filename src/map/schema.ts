@@ -54,6 +54,8 @@ const symbolsGroup: SchemaGroup = {
 		)`,
 		"CREATE INDEX symbols_file ON symbols (file_id)",
 		"CREATE INDEX symbols_name ON symbols (name)",
+		// The foreign key of parent_id: without an index every deleted symbol scans the whole table to find its children.
+		"CREATE INDEX symbols_parent ON symbols (parent_id)",
 		// Full-text search over symbol names, kept by triggers (external content: the names are stored once).
 		"CREATE VIRTUAL TABLE symbols_fts USING fts5(name, content='symbols', content_rowid='id')",
 		`CREATE TRIGGER symbols_fts_insert AFTER INSERT ON symbols BEGIN
@@ -86,6 +88,8 @@ const edgesGroup: SchemaGroup = {
 		"CREATE INDEX edges_target ON edges (kind, target)",
 		"CREATE INDEX edges_to_file ON edges (to_file_id)",
 		"CREATE INDEX edges_to_symbol ON edges (to_symbol_id)",
+		// The foreign key of from_symbol_id (ON DELETE CASCADE): without an index deleting one symbol scans every edge.
+		"CREATE INDEX edges_from_symbol ON edges (from_symbol_id)",
 	],
 };
 

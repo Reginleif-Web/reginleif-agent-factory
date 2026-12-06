@@ -105,7 +105,32 @@ update never takes it.
 Targets, from the owner's repositories as they are (the largest has about 8,000 tracked files of which about 1,200 are
 code; this repository about 1,150 and 900): the first build of such a repository within 60 seconds on this machine under
 its usual load, a query after a few edits within 1 second, a query with nothing changed within 300 ms. Parsing may use
-several workers, leaving one core free. The measured numbers and their conditions are written here during the stage.
+several workers, leaving one core free.
+
+Measured on the owner's machine (i7-13700KF, 24 logical cores, Windows 11, bun 1.4.5) under its usual load, not an idle machine: an
+Android emulator (qemu) using about 6 to 8 cores, Unity about 1.3 cores, Docker and Claude sessions; total CPU 25 to 50 percent. Each
+cold build used a fresh data root (`USERPROFILE` pointed at an empty folder); times are wall clock of `bun src/cli.ts map find x` from
+process start to exit, three runs each. last-train: 8,004 tracked files (10,910 with untracked), 1,172 of them ts/cs/js/py, 1,352
+commits on HEAD. This repository: 1,145 tracked files (1,152 with untracked), 612 commits.
+
+| Case | last-train | this repository | Target |
+|---|---|---|---|
+| First build, cold data root | 11.0, 10.9, 10.8 s | 5.0, 8.9, 4.6 s | 60 s |
+| Query, nothing changed | 0.69, 0.74, 0.72 s | 0.60, 0.61, 0.61 s | 300 ms |
+| Query after 3 edited files | 0.92, 0.91, 0.89 s | 0.75, 0.76, 0.76 s | 1 s |
+| `callers` on a TypeScript symbol, cold / warm | n/a | 7.2 s / 0.6 s | |
+
+The first build and the query after edits are within target. A query with nothing changed misses 300 ms as a whole-process time: about
+290 ms of it is the start of `raf` itself (`raf --version` takes the same), leaving 240 ms for the map in last-train (two `git ls-files`
+runs, a stat of every file, the history check); the map's own part is within the target, the process is not.
+
+Two findings of the measurement. A query after edits took 1.4 to 1.6 s until the schema got an index on `edges.from_symbol_id` and
+`symbols.parent_id`: both are foreign keys with `ON DELETE CASCADE`, and without an index SQLite scanned every edge (257,000 in last-train)
+for each symbol deleted when a file is parsed again, 500 ms per file. A first build in a worktree whose files were just written (a
+fresh `git worktree add` of last-train) took 24 to 27 s instead of 6 s: the same files read a second time cost 5 s, so the extra 18 to 20 s
+is not map work: it disappears when the files are read again, and real-time antivirus, which scans a file on its first read after
+it is written, is on (its exclusions need administrator rights to read, so it was not tried switched off). A first-ever build after a large checkout or a Unity import writing many files is slow for the
+same reason.
 
 ## Storage
 
