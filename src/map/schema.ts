@@ -1,0 +1,198 @@
+// The schema of the map database. Two tasks may add their own tables later, so the tables are in named groups and each
+// group is independent of the others except through the foreign keys written below.
+//
+// Version: a map is rebuilt on first use when its stored stamp differs from the stamp this code computes. The stamp is
+// `SCHEMA_VERSION` (bumped by hand when a change keeps the DDL text but changes what a table means) plus a fingerprint of the
+// DDL itself, so a changed table definition rebuilds the map even when nobody remembered to bump the number.
+
+export const SCHEMA_VERSION = 1;
+
+type SchemaGroup = { name: string; statements: readonly string[] };
+
+const filesGroup: SchemaGroup = {
+	name: "files",
+	statements: [
+		// One row per worktree of the repository; a row whose root folder is gone is removed by the next update.
+		`CREATE TABLE worktrees (
+			id INTEGER PRIMARY KEY,
+			key TEXT NOT NULL UNIQUE,
+			root TEXT NOT NULL
+		)`,
+		// A file of one worktree. kind: text (content read, hashed, parsed when its language is supported), binary (a NUL in the first
+		// bytes) and large (over the size limit): listed without content; submodule (a submodule or nested repository, one entry,
+		// never entered); link (a symbolic link, not followed). hash is the sha256 of the bytes, null unless kind is text.
+		// indexed_ms is when the row was written: a file modified within the racy window before it is hashed again next time.
+		`CREATE TABLE files (
+			id INTEGER PRIMARY KEY,
+			worktree_id INTEGER NOT NULL REFERENCES worktrees(id) ON DELETE CASCADE,
+			path TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			language TEXT,
+			size INTEGER NOT NULL,
+			mtime_ms REAL NOT NULL,
+			indexed_ms INTEGER NOT NULL,
+			hash TEXT,
+			parsed_with TEXT,
+			parse_error TEXT,
+			UNIQUE (worktree_id, path)
+		)`,
+	],
+};
+
+const symbolsGroup: SchemaGroup = {
+	name: "symbols",
+	statements: [
+		`CREATE TABLE symbols (
+			id INTEGER PRIMARY KEY,
+			file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			start_line INTEGER NOT NULL,
+			end_line INTEGER NOT NULL,
+			parent_id INTEGER REFERENCES symbols(id) ON DELETE CASCADE,
+			exported INTEGER NOT NULL
+		)`,
+		"CREATE INDEX symbols_file ON symbols (file_id)",
+		"CREATE INDEX symbols_name ON symbols (name)",
+		// Full-text search over symbol names, kept by triggers (external content: the names are stored once).
+		"CREATE VIRTUAL TABLE symbols_fts USING fts5(name, content='symbols', content_rowid='id')",
+		`CREATE TRIGGER symbols_fts_insert AFTER INSERT ON symbols BEGIN
+			INSERT INTO symbols_fts (rowid, name) VALUES (new.id, new.name);
+		END`,
+		`CREATE TRIGGER symbols_fts_delete AFTER DELETE ON symbols BEGIN
+			INSERT INTO symbols_fts (symbols_fts, rowid, name) VALUES ('delete', old.id, old.name);
+		END`,
+	],
+};
+
+const edgesGroup: SchemaGroup = {
+	name: "edges",
+	statements: [
+		// kind: import | call | reference. file_id/from_symbol_id: where the use is. target is the name or module specifier as written.
+		// to_file_id: the file an import resolves to (null: by name or not in the repository). to_symbol_id: the symbol a call or
+		// reference resolves to, set only by precise resolution (TypeScript compiler); precise is 1 then, 0 for a by-name edge.
+		`CREATE TABLE edges (
+			id INTEGER PRIMARY KEY,
+			file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+			from_symbol_id INTEGER REFERENCES symbols(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL,
+			target TEXT NOT NULL,
+			line INTEGER NOT NULL,
+			to_file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+			to_symbol_id INTEGER REFERENCES symbols(id) ON DELETE SET NULL,
+			precise INTEGER NOT NULL DEFAULT 0
+		)`,
+		"CREATE INDEX edges_file ON edges (file_id)",
+		"CREATE INDEX edges_target ON edges (kind, target)",
+		"CREATE INDEX edges_to_file ON edges (to_file_id)",
+		"CREATE INDEX edges_to_symbol ON edges (to_symbol_id)",
+	],
+};
+
+const historyGroup: SchemaGroup = {
+	name: "history",
+	statements: [
+		// Repository-wide (shared by every worktree). time: author time, seconds since the epoch. parents: number of parents
+		// (a merge has more than one). changed_files: how many files the commit touched (mass commits are skipped for co-change).
+		`CREATE TABLE commits (
+			id INTEGER PRIMARY KEY,
+			hash TEXT NOT NULL UNIQUE,
+			time INTEGER NOT NULL,
+			author TEXT NOT NULL,
+			subject TEXT NOT NULL,
+			parents INTEGER NOT NULL,
+			changed_files INTEGER NOT NULL
+		)`,
+		"CREATE INDEX commits_time ON commits (time)",
+		// What a commit did to a file (repository-relative path). Lines are null for a binary file.
+		`CREATE TABLE commit_files (
+			commit_id INTEGER NOT NULL REFERENCES commits(id) ON DELETE CASCADE,
+			path TEXT NOT NULL,
+			added INTEGER,
+			removed INTEGER,
+			PRIMARY KEY (commit_id, path)
+		) WITHOUT ROWID`,
+		"CREATE INDEX commit_files_path ON commit_files (path)",
+		"CREATE VIRTUAL TABLE commits_fts USING fts5(subject, content='commits', content_rowid='id')",
+		`CREATE TRIGGER commits_fts_insert AFTER INSERT ON commits BEGIN
+			INSERT INTO commits_fts (rowid, subject) VALUES (new.id, new.subject);
+		END`,
+		`CREATE TRIGGER commits_fts_delete AFTER DELETE ON commits BEGIN
+			INSERT INTO commits_fts (commits_fts, rowid, subject) VALUES ('delete', old.id, old.subject);
+		END`,
+	],
+};
+
+const cochangeGroup: SchemaGroup = {
+	name: "cochange",
+	statements: [
+		// How many commits changed each file (counting only commits that count for co-change) and when last.
+		`CREATE TABLE file_history (
+			path TEXT PRIMARY KEY,
+			commits INTEGER NOT NULL,
+			last_time INTEGER NOT NULL
+		) WITHOUT ROWID`,
+		// A pair of files changed together: path_a < path_b, how many commits changed both, the last time.
+		`CREATE TABLE cochange (
+			path_a TEXT NOT NULL,
+			path_b TEXT NOT NULL,
+			commits INTEGER NOT NULL,
+			last_time INTEGER NOT NULL,
+			PRIMARY KEY (path_a, path_b)
+		) WITHOUT ROWID`,
+		"CREATE INDEX cochange_b ON cochange (path_b)",
+	],
+};
+
+const symbolHistoryGroup: SchemaGroup = {
+	name: "symbol-history",
+	statements: [
+		// The cached history of one symbol at one line range of one file content: the answer is valid while the file hash is the same.
+		`CREATE TABLE symbol_history (
+			path TEXT NOT NULL,
+			name TEXT NOT NULL,
+			start_line INTEGER NOT NULL,
+			end_line INTEGER NOT NULL,
+			file_hash TEXT NOT NULL,
+			result TEXT NOT NULL,
+			PRIMARY KEY (path, name, start_line, end_line, file_hash)
+		) WITHOUT ROWID`,
+	],
+};
+
+const buildStateGroup: SchemaGroup = {
+	name: "build-state",
+	statements: [
+		// Free-form facts of the map as a whole: `schema` (the stamp). The parser version a file was parsed with is on its row.
+		`CREATE TABLE meta (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		) WITHOUT ROWID`,
+		// One row per scope: HISTORY_SCOPE for the history, treeScope(key) for a worktree's files. unfinished is 1 from the start of an
+		// update until it ends; a row left at 1 means the writer died and the next writer continues. last_commit is the last commit
+		// the history read completely (history scope only).
+		`CREATE TABLE build_state (
+			scope TEXT PRIMARY KEY,
+			unfinished INTEGER NOT NULL DEFAULT 0,
+			last_commit TEXT,
+			started_at TEXT,
+			finished_at TEXT
+		) WITHOUT ROWID`,
+	],
+};
+
+export const SCHEMA_GROUPS: readonly SchemaGroup[] = [filesGroup, symbolsGroup, edgesGroup, historyGroup, cochangeGroup, symbolHistoryGroup, buildStateGroup];
+
+export const schemaStatements = (): string[] => SCHEMA_GROUPS.flatMap((group) => [...group.statements]);
+
+// FNV-1a over the text of every statement: a stable fingerprint, not a security hash.
+const fingerprint = (text: string): string => {
+	let hash = 0x811c9dc5;
+	for (let index = 0; index < text.length; index += 1) {
+		hash ^= text.charCodeAt(index);
+		hash = Math.imul(hash, 0x01000193) >>> 0;
+	}
+	return hash.toString(16).padStart(8, "0");
+};
+
+export const schemaStamp = (version: number = SCHEMA_VERSION): string => `${version}:${fingerprint(schemaStatements().join(";\n"))}`;

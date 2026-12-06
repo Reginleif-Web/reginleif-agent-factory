@@ -78,6 +78,12 @@ export const en = {
 		closed: (id: string): string => `Entry ${id} is closed.`,
 		io: (detail: string): string => `Gaps: ${detail}`,
 	},
+	map: {
+		notGitRepository: (directory: string): string => `${directory} is not inside a git repository; the code map needs one.`,
+		gitFailed: (detail: string): string => `git failed while building the code map: ${detail}`,
+		storeFailed: (detail: string): string => `The code map database failed: ${detail}`,
+		busy: (minutes: number): string => `Another process has been updating the code map for more than ${minutes} minutes; try again later.`,
+	},
 	factory: {
 		usage: (): string => "Usage: raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <absolute path> [--env AF_NAME=value ...] [--owner-name <name>] [--telegram-user-id <id>] | --no-server | --join [<code>]]; machine add <name>; owner token; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
 		notInstalled: (): string => "No factory release is installed. Run raf factory install first.",

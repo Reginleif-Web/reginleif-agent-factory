@@ -90,7 +90,10 @@ than answering from a half-updated map. A file that fails to parse is listed wit
 An interrupted build (the process killed midway) leaves the map consistent: files are written in batches, each batch one
 transaction, and the stored "last commit seen" moves only when the history read is complete. The next writer continues
 from what is there. The write lock is SQLite's own, so a dead writer holds nothing; `raf map status` shows a build that
-has not finished.
+has not finished. The database's own write lock lasts one transaction and an update is many, so the lock held for a whole
+update is a `BEGIN IMMEDIATE` on a small second SQLite file next to the database (`update.lock.sqlite`); a caller that
+finds it held waits by polling (the SQLite binding blocks the whole process while it waits), and a caller with nothing to
+update never takes it.
 
 Targets, from the owner's repositories as they are (the largest has about 8,000 tracked files of which about 1,200 are
 code; this repository about 1,150 and 900): the first build of such a repository within 60 seconds on this machine under

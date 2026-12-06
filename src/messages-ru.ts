@@ -63,6 +63,12 @@ export const ru: Messages = {
 		closed: (id: string): string => `Запись ${id} закрыта.`,
 		io: (detail: string): string => `Пробелы в инструментах: ${detail}`,
 	},
+	map: {
+		notGitRepository: (directory: string): string => `${directory} не внутри git-репозитория; карте кода он нужен.`,
+		gitFailed: (detail: string): string => `git завершился ошибкой при построении карты кода: ${detail}`,
+		storeFailed: (detail: string): string => `База карты кода дала сбой: ${detail}`,
+		busy: (minutes: number): string => `Другой процесс обновляет карту кода уже больше ${minutes} мин.; повтори позже.`,
+	},
 	factory: {
 		usage: (): string => "Использование: raf factory install [--rollback] [--no-autostart] [--server --secrets-dir <абсолютный путь> [--env AF_NAME=value ...] [--owner-name <имя>] [--telegram-user-id <id>] | --no-server | --join [<код>]]; machine add <имя>; owner token; start; stop [--kill-agents]; status; diagnose; registry <find|verdict|propose|import> ...",
 		notInstalled: (): string => "Релиз фабрики не установлен. Сначала выполни raf factory install.",
