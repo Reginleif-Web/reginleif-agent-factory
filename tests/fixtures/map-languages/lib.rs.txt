@@ -1,0 +1,49 @@
+use std::collections::HashMap;
+use crate::store::{Db, open};
+use self::util::slug as make_slug;
+
+mod store;
+pub mod util;
+mod inline {
+    pub fn nested() {}
+}
+
+pub const MAX: u32 = 10;
+static GREETING: &str = "hi";
+pub type Id = u32;
+
+pub struct Server {
+    name: String,
+}
+
+pub enum Level {
+    Low,
+    High,
+}
+
+pub trait Handler {
+    fn serve(&self, path: &str) -> bool;
+}
+
+impl Server {
+    pub fn new(name: String) -> Server {
+        Server { name }
+    }
+
+    fn check(&self) -> bool {
+        open(&self.name);
+        self.name.is_empty()
+    }
+}
+
+impl Handler for Server {
+    fn serve(&self, path: &str) -> bool {
+        make_slug(path);
+        self.check()
+    }
+}
+
+pub fn run() {
+    let _db = Db::new();
+    println!("running");
+}

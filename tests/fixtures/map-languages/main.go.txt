@@ -1,0 +1,44 @@
+package main
+
+import (
+	"fmt"
+
+	"example.com/app/internal/store"
+)
+
+const Version = "1.0"
+
+const (
+	modeFast = iota
+	modeSlow
+)
+
+var counter int
+
+type Server struct {
+	Name string
+}
+
+type Handler interface {
+	Serve(path string) error
+}
+
+type ID string
+
+func NewServer(name string) *Server {
+	return &Server{Name: name}
+}
+
+func (s *Server) Start() error {
+	store.Open(s.Name)
+	fmt.Println("up")
+	return s.check()
+}
+
+func (s *Server) check() error {
+	return nil
+}
+
+func main() {
+	NewServer("x").Start()
+}

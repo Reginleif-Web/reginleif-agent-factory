@@ -170,3 +170,37 @@ answered by name without loading it, and so is any question whose answer is stor
 Library choice for tree-sitter under Bun (WASM grammars or native bindings, whichever runs in both the Bun run and the
 compiled `raf`), the schema, the ranking of `find`, the exact caps and thresholds (each with its source noted), and how
 the TypeScript compiler is loaded on demand so other languages do not pay for it.
+
+## Languages as built
+
+- **Runtime and grammars.** `web-tree-sitter` (WASM) with the grammar files of `tree-sitter-wasms` (TypeScript, TSX,
+  JavaScript, Python, C#, C++, C, Dart, Go, Rust, Java) and, for bash only, `@vscode/tree-sitter-wasm`: the bash grammar
+  of `tree-sitter-wasms` imports `isalpha`, which the runtime does not provide, so it fails on real scripts. All twelve
+  languages have a grammar; a language without one (the parser can be built with a shorter list) is listed without symbols
+  and `status` names it. A test keeps the link check: every C library function a grammar imports must be one the runtime
+  exports (`__assert_fail` aside), so a package upgrade that breaks one fails in the suite, not on a user's repository.
+- **Loading.** Grammars are loaded the first time a file of their language is parsed; the runtime and `src/map/grammars.ts`
+  are loaded on the first parse, not at import. The parser `version` names the packages and the visitor version; bump
+  `EXTRACTOR_VERSION` in `tree-sitter-parser.ts` whenever a visitor or `resolve.ts` can answer differently for the same text.
+- **Compiled `raf`.** Every `.wasm` is imported with `with { type: "file" }`, so `bun build --compile` copies it into the
+  executable (about 19 MB for all grammars and the runtime) and the same code reads it through `Bun.file`. Checked: a
+  compiled program parses TypeScript and Python with `node_modules` moved away.
+- **What a file gives.** Symbols: function, method, class (also struct, record, union, mixin, extension), interface (also
+  trait), enum, type (alias, typedef, delegate), constant, variable (module level only), with line ranges, the enclosing
+  symbol, and an exported flag (the language's own rule: `export`, `pub`, `public`, a capital letter in Go, no leading
+  underscore in Python and Dart). Namespaces (C#, C++, inline Rust `mod`) are transparent: their members are the file's.
+  Locals inside a function are not symbols; calls inside them belong to the function. A method defined away from its type
+  (Rust `impl`, a Go receiver, C++ `Type::method`) hangs under the type when the file declares it. Edges: imports (always
+  from the file), calls and references by name, one per (kind, source symbol, name) at its first line.
+- **Imports resolved to a file** (`src/map/resolve.ts`): TypeScript and JavaScript (relative specifiers, extensions,
+  `./a.js` standing for `a.ts`, index files), Python (relative and absolute modules, packages, `from . import name`),
+  Go (module path from the nearest `go.mod`; a package is a folder, the edge points at its first non-test file), Rust
+  (`mod name;`, `crate::`, `self::`, `super::`, the longest prefix that is a module file), Dart (relative and `package:`
+  into `lib/`), C and C++ (a quoted include beside the file, up the tree, or in `include/`; `<...>` stays by name), shell
+  (`source` relative to the script, else the root). C# `using`, Java imports and system headers stay by name.
+- **Known limits, open.** A `.h` is read by the C++ grammar (it reads C). TypeScript `paths` and `baseUrl` aliases and
+  workspace packages are not resolved (their imports stay by name until the TypeScript compiler path of the precise
+  references takes them). Python imports of a name from a package resolve to the package, not to a submodule of that name
+  unless written as a module. Rust `use` through a re-export resolves only to the module file that is named. Most grammars
+  are from the 0.20 generation; a newer syntax a grammar does not know gives a partial tree (the symbols around the error
+  are still found; a file that yields nothing and has errors is listed with its error).

@@ -1,0 +1,46 @@
+import 'dart:io';
+import 'package:app/models/user.dart';
+import 'src/helper.dart' as helper;
+export 'src/api.dart';
+part 'main.g.dart';
+
+const int maxUsers = 10;
+final String _title = 'app';
+var counter = 0;
+
+enum Mode { fast, slow }
+
+typedef Callback = void Function(int code);
+
+mixin Logger {
+  void log(String message) {
+    print(message);
+  }
+}
+
+abstract class Repository extends Base implements Store {
+  Repository(this.path);
+  final String path;
+
+  List<User> find(String name) {
+    final users = load(path);
+    return users.where((u) => u.name == name).toList();
+  }
+
+  void _reset() {}
+
+  static Repository create() => MemoryRepository();
+}
+
+extension Slug on String {
+  String slug() => toLowerCase();
+}
+
+List<User> load(String path) {
+  helper.read(path);
+  return [];
+}
+
+void main() {
+  print(load('x'));
+}

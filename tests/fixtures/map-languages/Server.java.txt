@@ -1,0 +1,37 @@
+package com.example.app;
+
+import java.util.List;
+import static java.lang.Math.max;
+import com.example.app.store.*;
+
+public class Server extends BaseServer implements Handler, Closeable {
+    public static final int MAX = 10;
+    private int count;
+
+    public Server(String name) {
+        super(name);
+    }
+
+    public List<String> start() {
+        Store.open(name());
+        return helper();
+    }
+
+    private List<String> helper() {
+        return new ArrayList<>();
+    }
+
+    public enum Mode { FAST, SLOW }
+
+    interface Callback {
+        void done();
+    }
+}
+
+interface Handler {
+    void serve(String path);
+}
+
+enum Level { LOW, HIGH }
+
+record Point(int x, int y) {}

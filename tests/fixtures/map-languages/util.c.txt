@@ -1,0 +1,34 @@
+#include <stdio.h>
+#include "util.h"
+
+#define BUFFER_SIZE 128
+#define SQUARE(x) ((x) * (x))
+
+typedef unsigned int uint;
+
+struct node {
+    int value;
+    struct node *next;
+};
+
+enum color { RED, GREEN };
+
+static int counter = 0;
+const char *name = "util";
+
+static void bump(void) {
+    counter++;
+}
+
+int sum(struct node *head) {
+    int total = 0;
+    while (head) {
+        total += head->value;
+        head = head->next;
+    }
+    bump();
+    printf("%d\n", total);
+    return total;
+}
+
+int sum(struct node *head);

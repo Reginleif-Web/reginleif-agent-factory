@@ -9,6 +9,7 @@ import type { MapStore, WorktreeRef } from "./store.js";
 import { messagesFor } from "../messages.js";
 import { apiFail, apiOk } from "../output.js";
 import { errorText } from "../result.js";
+import { fileIndexOf } from "./file-index.js";
 import { diffTree, isStale, listWorktreeFiles, mapLimit, readContent, scanFiles } from "./files.js";
 import { discoverRepository } from "./git.js";
 import { createDefaultHistory, HISTORY_SCOPE } from "./history.js";
@@ -214,7 +215,7 @@ const updateTree = async (environment: Environment, worktree: WorktreeRef, scan:
 	const { runtime, store, options } = environment;
 	const batchFiles = options.batchFiles ?? BATCH_FILES;
 	const paths = new Set(scan.scanned.map((file) => file.path));
-	const index: FileIndex = { has: (path) => paths.has(path) };
+	const index = fileIndexOf(paths, store.repo.root);
 	const work = [...scan.diff.added, ...scan.diff.maybeChanged];
 	const total = work.length + scan.diff.deleted.length;
 	let done = 0;

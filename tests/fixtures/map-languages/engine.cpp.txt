@@ -1,0 +1,45 @@
+#include "engine.h"
+#include "core/util.h"
+#include <vector>
+
+#define MAX_ITEMS 16
+
+namespace game {
+
+enum class Mode { Fast, Slow };
+
+typedef struct {
+    int x;
+} Point;
+
+class Engine : public Base {
+public:
+    Engine();
+    void start();
+    int count() const { return items_.size(); }
+private:
+    std::vector<int> items_;
+};
+
+Engine::Engine() {}
+
+void Engine::start() {
+    helper();
+    items_.push_back(compute(1));
+}
+
+static int helper() { return 0; }
+
+template <typename T>
+T compute(T value) { return value; }
+
+const int kLimit = 5;
+int total = 0;
+
+}  // namespace game
+
+int main() {
+    game::Engine engine;
+    engine.start();
+    return 0;
+}

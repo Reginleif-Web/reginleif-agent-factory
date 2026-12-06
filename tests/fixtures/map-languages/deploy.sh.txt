@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+source ./lib/common.sh
+. "./lib/log.sh"
+
+TARGET="staging"
+retries=3
+readonly LIMIT=5
+
+log() {
+  echo "$1"
+}
+
+function deploy {
+  local name="$1"
+  log "deploying $name"
+  build_image "$name"
+  git push origin main
+}
+
+_cleanup() {
+  rm -rf "$TMPDIR"
+}
+
+deploy "$TARGET"

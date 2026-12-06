@@ -1,0 +1,51 @@
+import { readFile } from "node:fs/promises";
+import type { Config } from "./config";
+import Store, { open } from "./store";
+export * from "./util";
+
+export interface Options {
+	retries: number;
+	load(name: string): Promise<string>;
+}
+
+export type Handler = (name: string) => void;
+
+export enum Level {
+	Low,
+	High,
+}
+
+export const MAX_RETRIES = 3;
+let counter = 0;
+
+export function createService(config: Config): Service {
+	return new Service(config);
+}
+
+const helper = (value: number) => format(value);
+
+export abstract class Base {
+	protected abstract run(): void;
+}
+
+export class Service extends Base implements Options {
+	retries = 2;
+	constructor(private readonly config: Config) {
+		super();
+	}
+	async load(name: string): Promise<string> {
+		const text = await readFile(name, "utf8");
+		this.log(text);
+		return helper(text.length);
+	}
+	private log(message: string): void {
+		console.log(message);
+	}
+	run(): void {}
+}
+
+function internal(): void {
+	open();
+}
+
+export { internal as renamed };

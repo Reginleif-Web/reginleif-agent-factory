@@ -1,0 +1,48 @@
+using System;
+using System.Collections.Generic;
+using static System.Math;
+using Json = Newtonsoft.Json.JsonConvert;
+
+namespace Game.Services
+{
+    public interface IService
+    {
+        void Start();
+    }
+
+    public enum State { Idle, Running }
+
+    public delegate void Callback(int code);
+
+    public class Service : MonoBehaviour, IService
+    {
+        public const int Max = 4;
+        private int count;
+
+        public int Count { get; set; }
+
+        public Service(int count)
+        {
+            this.count = count;
+        }
+
+        public void Start()
+        {
+            Helper();
+            var list = new List<int>();
+            Debug.Log(Json.Serialize(list));
+        }
+
+        private static int Helper()
+        {
+            return Max;
+        }
+    }
+
+    internal struct Point
+    {
+        public int X;
+    }
+
+    public record Person(string Name);
+}

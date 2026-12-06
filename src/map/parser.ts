@@ -1,6 +1,8 @@
 import type { LanguageId } from "./language.js";
 
-// The parser seam. Task 2 (languages) replaces `createDefaultParser`; ensureFresh calls the parser for every added or changed
+import { createTreeSitterParser } from "./tree-sitter-parser.js";
+
+// The parser seam. ensureFresh calls the parser for every added or changed
 // text file whose language the parser supports, and stores what it returns. Nothing else in src/map/ knows a grammar.
 
 export const SYMBOL_KINDS = ["function", "method", "class", "type", "interface", "enum", "constant", "variable"] as const;
@@ -35,7 +37,9 @@ export type ParseOutput = { symbols: ParsedSymbol[]; edges: RawEdge[] };
 export type ParseRequest = { path: string; language: LanguageId; text: string };
 
 // The files of one worktree as repository-relative slash paths, for resolving an import to a file.
-export type FileIndex = { has(path: string): boolean };
+// `filesIn` lists the files directly inside a folder (a Go import names a folder); `readText` reads a small file of the tree (Go's
+// `go.mod`, for the module path). Both are optional: a parser that does not need them works with an index that has only `has`.
+export type FileIndex = { has(path: string): boolean; filesIn?(directory: string): readonly string[]; readText?(path: string): string | null };
 
 export type LanguageParser = {
 	// Names the parser and its query set. A file is parsed again when the stored version differs, so a change of queries or
@@ -58,5 +62,5 @@ export const stubParser: LanguageParser = {
 	parse: async () => ({ symbols: [], edges: [] }),
 };
 
-// The parser ensureFresh uses unless a caller passes another. Task 2 returns the tree-sitter parser here.
-export const createDefaultParser = (): LanguageParser => stubParser;
+// The parser ensureFresh uses unless a caller passes another: tree-sitter, with the grammars of every language of the map.
+export const createDefaultParser = (): LanguageParser => createTreeSitterParser();

@@ -1,0 +1,29 @@
+const path = require("node:path");
+const { parse } = require("./parser");
+import { render } from "./render.js";
+
+const LIMIT = 10;
+var cache = new Map();
+
+function load(name) {
+	const full = path.join("data", name);
+	return parse(full);
+}
+
+class Loader {
+	constructor(root) {
+		this.root = root;
+	}
+	run(name) {
+		return render(load(name));
+	}
+	static create() {
+		return new Loader(".");
+	}
+}
+
+const fast = function (x) {
+	return load(x);
+};
+
+module.exports = { load, Loader };

@@ -1,0 +1,44 @@
+import os
+import json as js
+from . import config
+from .models import User
+from ..shared.util import slug
+from pkg.tools import run
+
+MAX_USERS = 10
+registry = {}
+_private_state = None
+
+
+def load_users(path):
+    """Read users."""
+    with open(path) as handle:
+        return [User(**row) for row in js.load(handle)]
+
+
+def _helper():
+    return slug("x")
+
+
+class Repository(Base):
+    table = "users"
+
+    def __init__(self, path):
+        self.path = path
+
+    def find(self, name):
+        users = load_users(self.path)
+        return [u for u in users if u.name == name]
+
+    @property
+    def size(self):
+        return len(self.find(""))
+
+    class Meta:
+        ordering = ["name"]
+
+
+@decorator
+async def serve(port):
+    run(port)
+    os.getcwd()
