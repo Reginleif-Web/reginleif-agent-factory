@@ -1,7 +1,8 @@
 import type { ApiResult, JsonValue, ProgressEvent } from "../output.js";
 import type { RuntimePorts } from "../ports.js";
 import type { SymbolRow } from "../map/answers.js";
-import type { FreshProgress } from "../map/fresh.js";
+import type { FreshOptions, FreshProgress } from "../map/fresh.js";
+import type { PreciseOptions } from "../map/precise.js";
 import type { MapStore } from "../map/store.js";
 
 import { messagesFor } from "../messages.js";
@@ -10,10 +11,11 @@ import { errorText } from "../result.js";
 import { callersAnswer, definitionsOf, fileAnswer, fileHistoryAnswer, findAnswer, notBuiltStatus, relatedAnswer, statusAnswer, symbolAnswer, symbolHistoryAnswer } from "../map/answers.js";
 import { ensureFresh } from "../map/fresh.js";
 import { discoverRepository } from "../map/git.js";
+import { HISTORY_SCOPE } from "../map/history.js";
 import { createPreciseResolver } from "../map/precise.js";
 import { createDefaultParser } from "../map/parser.js";
 import { renderCallers, renderFile, renderFind, renderHistory, renderRelated, renderStatus, renderSymbol } from "../map/render.js";
-import { databasePaths, MAP_STORE_FAILED, openStore } from "../map/store.js";
+import { databasePaths, MAP_STORE_FAILED, openStore, treeScope } from "../map/store.js";
 import { findIndexedPath, splitSymbolArgument } from "../map/target.js";
 
 // `raf map ...`: the commands over the code map (src/map/). Every command but `status` first brings the map up to date
@@ -67,19 +69,55 @@ const progressReporter = (writeProgress: (event: ProgressEvent) => void): ((even
 	if (counts === null || total >= PROGRESS_MIN_COMMITS) writeProgress({ code: PROGRESS_CODE_MAP_HISTORY, data: { done, total } });
 };
 
-export const runMapCommand = async (runtime: RuntimePorts, subcommand: MapSubcommand, options: MapOptions, writeProgress: (event: ProgressEvent) => void): Promise<ApiResult<MapOutput>> => {
+// Seams for tests: options of the update and of the precise resolver.
+export type MapDependencies = { fresh?: FreshOptions; precise?: PreciseOptions };
+
+// An answer is computed again when the map changed while it ran, or when a file on disk was ahead of the map; this many times at most.
+// 5: a change needs another process's update to land inside the answer's few hundred milliseconds, and the next attempt starts from
+// a map that update has finished, so a second change in a row is already rare.
+export const MAX_ANSWER_ATTEMPTS = 5;
+
+// The map's state an answer starts from: the generation, and whether an update is mid-way (its batches would be read half done).
+const answerStart = (store: MapStore): { generation: number; updating: boolean } =>
+	store.snapshot(() => ({ generation: store.generation(), updating: store.anyUnfinished([HISTORY_SCOPE, treeScope(store.repo.worktreeKey)]) }));
+
+export const runMapCommand = async (runtime: RuntimePorts, subcommand: MapSubcommand, options: MapOptions, writeProgress: (event: ProgressEvent) => void, dependencies: MapDependencies = {}): Promise<ApiResult<MapOutput>> => {
 	if (subcommand === "status") return statusCommand(runtime, options);
-	const fresh = await ensureFresh(runtime, runtime.currentDirectory, { progress: progressReporter(writeProgress) });
-	if (!fresh.ok) return fresh;
-	const store = fresh.value;
-	const resolver = createPreciseResolver();
-	try {
-		return await answer(runtime, store, resolver, subcommand, options);
-	} catch (error) {
-		return apiFail(MAP_STORE_FAILED, messagesFor(runtime.language).map.storeFailed(errorText(error)));
-	} finally {
-		resolver.dispose();
-		store.close();
+	const messages = messagesFor(runtime.language).map;
+	// An answer reads the map across awaits, so it is not one state by itself. It is valid when the map's generation (advanced by every
+	// write that changes what an answer reads, from any process) is the same when the answer is done as when it started and no
+	// update was mid-way at the start; else it is computed again from a fresh map. Its own derived writes (precise edges) do not count.
+	for (let attempt = 1; ; attempt += 1) {
+		const fresh = await ensureFresh(runtime, runtime.currentDirectory, { progress: progressReporter(writeProgress), ...dependencies.fresh });
+		if (!fresh.ok) return fresh;
+		const store = fresh.value;
+		const resolver = createPreciseResolver(dependencies.precise);
+		try {
+			let result: ApiResult<MapOutput> | undefined;
+			let failure: unknown;
+			let moved: boolean;
+			try {
+				const start = answerStart(store);
+				if (!start.updating) {
+					try {
+						result = await answer(runtime, store, resolver, subcommand, options);
+					} catch (error) {
+						failure = error;
+					}
+				}
+				moved = start.updating || store.generation() !== start.generation;
+			} catch (error) {
+				return apiFail(MAP_STORE_FAILED, messages.storeFailed(errorText(error)));
+			}
+			// An answer of a map that moved under it, or one that met a file the map had not seen, is not returned while there is a turn left.
+			if ((moved || resolver.sawStaleText()) && attempt < MAX_ANSWER_ATTEMPTS) continue;
+			if (moved) return apiFail(MAP_STORE_FAILED, messages.changedWhileAnswering(attempt));
+			if (failure !== undefined || result === undefined) return apiFail(MAP_STORE_FAILED, messages.storeFailed(errorText(failure)));
+			return result;
+		} finally {
+			resolver.dispose();
+			store.close();
+		}
 	}
 };
 

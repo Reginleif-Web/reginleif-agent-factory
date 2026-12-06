@@ -68,6 +68,7 @@ export const ru: Messages = {
 		gitFailed: (detail: string): string => `git завершился ошибкой при построении карты кода: ${detail}`,
 		storeFailed: (detail: string): string => `База карты кода дала сбой: ${detail}`,
 		busy: (minutes: number): string => `Другой процесс обновляет карту кода уже больше ${minutes} мин.; повтори позже.`,
+		changedWhileAnswering: (attempts: number): string => `Карта кода менялась, пока считался ответ (попыток: ${attempts}); повтори.`,
 		usage: (): string => "Использование: raf map find <текст...> | file <путь> | symbol <имя|путь:имя> | callers <имя|путь:имя> | history <путь|путь:имя> | related <путь> | status; опции: [--json] [--limit <N>]",
 		more: (count: number): string => `… ещё ${count}`,
 		unknownPath: (path: string): string => `${path} не файл карты кода этой рабочей копии.`,

@@ -16,7 +16,12 @@ const filesGroup: SchemaGroup = {
 		`CREATE TABLE worktrees (
 			id INTEGER PRIMARY KEY,
 			key TEXT NOT NULL UNIQUE,
-			root TEXT NOT NULL
+			root TEXT NOT NULL,
+			-- What the stored import resolutions (edges.to_file_id) of this worktree were computed from: a hash of the parser version and
+			-- the stored paths, and the files the resolvers read (path -> hash, JSON). A stored resolution is current while both are.
+			-- Null until a resolution pass ended. Part of the worktree's row so that it goes with the row.
+			resolution_key TEXT,
+			resolution_inputs TEXT
 		)`,
 		// A file of one worktree. kind: text (content read, hashed, parsed when its language is supported), binary (a NUL in the first
 		// bytes) and large (over the size limit): listed without content; submodule (a submodule or nested repository, one entry,
@@ -82,7 +87,11 @@ const edgesGroup: SchemaGroup = {
 			line INTEGER NOT NULL,
 			to_file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
 			to_symbol_id INTEGER REFERENCES symbols(id) ON DELETE SET NULL,
-			precise INTEGER NOT NULL DEFAULT 0
+			precise INTEGER NOT NULL DEFAULT 0,
+			-- 1: the row was made by precise resolution (a use the parser did not report), not by the parser. A precise edge is true only for
+			-- the program it was computed under (see precise.ts): when any file of the program changes, precise edges are reset and
+			-- inferred rows are deleted (fresh.ts).
+			inferred INTEGER NOT NULL DEFAULT 0
 		)`,
 		"CREATE INDEX edges_file ON edges (file_id)",
 		"CREATE INDEX edges_target ON edges (kind, target)",

@@ -107,6 +107,24 @@ update is a `BEGIN IMMEDIATE` on a small second SQLite file next to the database
 finds it held waits by polling (the SQLite binding blocks the whole process while it waits), and a caller with nothing to
 update never takes it.
 
+Stored derived facts and answers follow one rule: every stored derived fact is invalidated by every input it depends on, and
+an answer is computed from one consistent state of the map.
+- Everything kept for a worktree goes with its row: rows hang on it by cascade, and the build states and meta keys named
+  `<what>:<worktree key>` are deleted in the same transaction (`MapStore.deleteWorktree`); a new row also starts by forgetting
+  state left under its key, so a worktree created again at the same path inherits nothing.
+- An import edge's target (`to_file_id`) is derived from the set of files and from the files the resolver reads (`go.mod`).
+  The worktree row stores a key of the parser version and the stored paths, and the hashes of the files the resolvers read;
+  when either differs, every import edge of the worktree is resolved again (measured: 5,900 edges in this repository, about
+  0.3 s with the scan), otherwise only the edges of rewritten files.
+- A precise edge is true for the program it was computed under (the sources and JSON files of the worktree). Any update that
+  adds, changes or removes such a file resets every precise edge of the worktree in the same transaction (by-name again;
+  edges the parser did not report, `edges.inferred`, are deleted), and precise resolution writes its edges only when the
+  program's key at write time is the one it computed under.
+- An answer is valid only if the map's generation (meta `generation`, advanced by every `MapStore.transaction`, from any
+  process; the precise resolver's own derived writes do not advance it) is the same when the answer is done as when it
+  started, and no update was mid-way at the start. Otherwise `raf map` computes it again from a fresh map (five attempts, then
+  a clear error). The same retry covers a file on disk that is ahead of the map when a precise answer meets it.
+
 Targets, from the owner's repositories as they are (the largest has about 8,000 tracked files of which about 1,200 are
 code; this repository about 1,150 and 900): the first build of such a repository within 60 seconds on this machine under
 its usual load, a query after a few edits within 1 second, a query with nothing changed within 300 ms. Parsing may use
@@ -189,10 +207,12 @@ without a JavaScript API), imported dynamically on the first question that needs
 answered by name without loading it, and so is any question whose answer is stored.
 
 - The program is a language service over the worktree's TypeScript/JavaScript files as the map lists them, with their text
-  read from disk (an uncommitted edit is seen once `ensureFresh` has seen it) and the options of the root `tsconfig.json` or
-  `jsconfig.json`, else defaults with `allowJs`.
+  read from disk and the options of the root `tsconfig.json` or `jsconfig.json` (and what it extends), else defaults with
+  `allowJs`. Every file's bytes are checked against the hash the map holds before the program uses them; a file that differs
+  (an edit the map has not seen) or is gone makes the answer by name (`reason: "declaration"`), stores nothing, and
+  `raf map` brings the map up to date and asks again.
 - The answer for one symbol is stored in `precise_results`, keyed by a hash of the content hashes of every TypeScript/JavaScript
-  and config file (and the budget), so any edit makes it unreachable and the same content in two worktrees shares it. A kept
+  and JSON file (and the budget), so any edit makes it unreachable and the same content in two worktrees shares it. A kept
   program is reused for further questions of the same process, reading only the files whose hash changed.
 - Each answer writes `edges` with `precise = 1` and `to_symbol_id` (a by-name edge on the same line and name is upgraded, a use
   the parser did not report is inserted); edges the symbol had before are released first.

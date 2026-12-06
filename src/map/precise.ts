@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { dirname } from "node:path";
 
 import type * as Ts from "typescript-api";
 
@@ -74,20 +75,27 @@ export type PreciseOptions = {
 	maxSourceBytes?: number;
 	// Milliseconds; tests inject a clock to cross the budget without waiting.
 	now?: () => number;
+	// Test seam: called after the answer is computed and before it is written to the map, where another process's update can land.
+	beforeWrite?: () => void;
 };
 
 export type PreciseResolver = {
 	// null when no symbol has this id.
 	references(store: MapStore, runtime: MapRuntime, symbolId: number): Promise<PreciseResult | null>;
+	// True once a question found a file whose text on disk is not the text the map holds the hash of (an edit the map has not seen):
+	// that answer was by name and nothing was stored for it, and the caller should bring the map up to date and ask again.
+	sawStaleText(): boolean;
 	// The program kept for a worktree is dropped.
 	dispose(): void;
 };
 
 type SymbolRow = { id: number; name: string; kind: string; startLine: number; endLine: number; fileId: number; path: string; language: string | null; hash: string | null; worktreeId: number };
-type SourceFileRow = { path: string; hash: string };
+type SourceFileRow = { path: string; hash: string; size: number };
 type RawReference = { path: string; line: number; kind: ReferenceKind };
 
 class BudgetExceeded extends Error {}
+// The disk holds other bytes for a file than the map's hash says (or no longer holds it).
+class StaleText extends Error {}
 
 // A program kept between questions of one process: the language service, the text it reads and the hashes the text was read for.
 type Session = {
@@ -96,6 +104,14 @@ type Session = {
 	root: string;
 	texts: Map<string, string>;
 	hashes: Map<string, string>;
+	// The JSON files of the worktree (configs and data modules): read by the compiler but not roots of the program.
+	data: Map<string, string>;
+	dataHashes: Map<string, string>;
+	// What the compiler may read from disk (see createSession).
+	disk: ConfigHost;
+	// The folders (folded, slash form) that hold a file of the map, the worktree root included.
+	dirs: Set<string>;
+	fold: (text: string) => string;
 	options: Ts.CompilerOptions;
 	configKey: string;
 	deadline: number;
@@ -103,9 +119,16 @@ type Session = {
 };
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+const decoder = new TextDecoder("utf-8");
 
 const isSourcePath = (language: string | null): boolean => language !== null && (SOURCE_LANGUAGES as readonly string[]).includes(language);
-const isConfigPath = (path: string): boolean => /(^|\/)(tsconfig[^/]*|jsconfig[^/]*|package)\.json$/u.test(path);
+// Every JSON file is an input of the program: tsconfig/jsconfig and what they extend, package.json, and data modules imported under
+// resolveJsonModule. A config can name any file, so no narrower pattern is safe.
+const isDataPath = (path: string): boolean => path.endsWith(".json");
+
+// Whether a file is part of what the TypeScript program is built from (and so of its key): a change of such a file, or its
+// appearance or removal, can change what a precise edge of any file of the worktree resolves to.
+export const isProgramInput = (path: string, language: string | null): boolean => isSourcePath(language) || isDataPath(path);
 
 type ProgramInput = { sources: SourceFileRow[]; configs: SourceFileRow[]; key: string; bytes: number };
 
@@ -117,9 +140,9 @@ const programInput = (store: MapStore, worktreeId: number, budgetMs: number): Pr
 	let bytes = 0;
 	for (const row of rows) {
 		if (isSourcePath(row.language)) {
-			sources.push({ path: row.path, hash: row.hash });
+			sources.push({ path: row.path, hash: row.hash, size: row.size });
 			bytes += row.size;
-		} else if (isConfigPath(row.path)) configs.push({ path: row.path, hash: row.hash });
+		} else if (isDataPath(row.path)) configs.push({ path: row.path, hash: row.hash, size: row.size });
 	}
 	const text = [RESOLVER_VERSION, String(budgetMs), ...sources.map((row) => `s ${row.path} ${row.hash}`), ...configs.map((row) => `c ${row.path} ${row.hash}`)].join("\n");
 	return { sources, configs, key: sha(text), bytes };
@@ -133,6 +156,7 @@ const enclosingOf = (store: MapStore, fileId: number, line: number): PreciseRefe
 const fileIdsOf = (store: MapStore, worktreeId: number): Map<string, number> =>
 	new Map((store.db.query("SELECT id, path FROM files WHERE worktree_id = ?").all(worktreeId) as { id: number; path: string }[]).map((row) => [row.path, row.id]));
 
+// The references with the innermost symbol that contains each, from the map as it is now: the caller's snapshot or transaction.
 const withEnclosing = (store: MapStore, worktreeId: number, raw: readonly RawReference[]): PreciseReference[] => {
 	const ids = fileIdsOf(store, worktreeId);
 	return raw.map((reference) => {
@@ -150,17 +174,23 @@ const byNameReferences = (store: MapStore, symbol: SymbolRow): PreciseReference[
 };
 
 // Marks the use sites the compiler resolved to this symbol: a by-name edge on the same line and name is upgraded, a use the parser
-// did not report becomes a new edge. Edges the symbol had before are released first, so a use that is gone does not stay precise.
-// One transaction; skipped when the symbol was replaced or removed since it was read (the answer is still returned).
-const writeEdges = (store: MapStore, symbol: SymbolRow, references: readonly PreciseReference[]): void => {
-	store.transaction(() => {
-		const current = store.db.query("SELECT f.hash AS hash FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?").get(symbol.id) as { hash: string | null } | null;
-		if (current === null || current.hash !== symbol.hash) return;
-		store.db.query("UPDATE edges SET precise = 0, to_symbol_id = NULL WHERE to_symbol_id = ?").run(symbol.id);
+// did not report becomes a new edge (inferred). Edges the symbol had before are released first, so a use that is gone does not stay
+// precise. Returns the references with their enclosing symbols.
+//
+// One transaction, and every id in it (the symbol, the files, the enclosing symbols) is read inside it: the answer was computed from
+// a map that another process may have updated since, and an id read before could name a row that is gone. Nothing is written when
+// the symbol was replaced or removed, or when the program is not the one the answer was computed for (a file of it changed): a
+// precise edge is true only for its program. The references are still returned, as of the map the transaction saw.
+const persist = (store: MapStore, symbol: SymbolRow, input: ProgramInput, budgetMs: number, raw: readonly RawReference[]): PreciseReference[] =>
+	store.derivedTransaction(() => {
+		const references = withEnclosing(store, symbol.worktreeId, raw);
+		if (readSymbol(store, symbol.id) === null || programInput(store, symbol.worktreeId, budgetMs).key !== input.key) return references;
+		store.db.query("UPDATE edges SET precise = 0, to_symbol_id = NULL WHERE to_symbol_id = ? AND inferred = 0").run(symbol.id);
+		store.db.query("DELETE FROM edges WHERE to_symbol_id = ? AND inferred = 1").run(symbol.id);
 		const ids = fileIdsOf(store, symbol.worktreeId);
 		const free = store.db.query("SELECT id FROM edges WHERE file_id = ? AND line = ? AND target = ? AND kind IN ('call', 'reference') AND to_symbol_id IS NULL AND precise = 0 LIMIT 1");
 		const upgrade = store.db.query("UPDATE edges SET to_symbol_id = ?, precise = 1, kind = ? WHERE id = ?");
-		const insert = store.db.query("INSERT INTO edges (file_id, from_symbol_id, kind, target, line, to_symbol_id, precise) VALUES (?, ?, ?, ?, ?, ?, 1)");
+		const insert = store.db.query("INSERT INTO edges (file_id, from_symbol_id, kind, target, line, to_symbol_id, precise, inferred) VALUES (?, ?, ?, ?, ?, ?, 1, 1)");
 		for (const reference of references) {
 			if (reference.kind === "import") continue;
 			const fileId = ids.get(reference.path);
@@ -169,8 +199,8 @@ const writeEdges = (store: MapStore, symbol: SymbolRow, references: readonly Pre
 			if (open !== null) upgrade.run(symbol.id, reference.kind, open.id);
 			else insert.run(fileId, reference.enclosing?.id ?? null, reference.kind, symbol.name, reference.line, symbol.id);
 		}
+		return references;
 	});
-};
 
 // ---- the compiler side ----------------------------------------------------------------------------------------------------------------
 
@@ -220,7 +250,11 @@ const classify = (ts: TypeScriptApi, identifier: Ts.Identifier): ReferenceKind =
 	return "reference";
 };
 
-const readConfig = (ts: TypeScriptApi, root: string, configs: readonly SourceFileRow[]): Ts.CompilerOptions => {
+// The file system the compiler reads the configs through: the repository's JSON files come from memory (verified against the map's
+// hashes), anything else from disk.
+type ConfigHost = { readFile(path: string): string | undefined; fileExists(path: string): boolean };
+
+const readConfig = (ts: TypeScriptApi, root: string, configs: readonly SourceFileRow[], host: ConfigHost): Ts.CompilerOptions => {
 	const base: Ts.CompilerOptions = {
 		target: ts.ScriptTarget.ESNext,
 		module: ts.ModuleKind.ESNext,
@@ -233,10 +267,10 @@ const readConfig = (ts: TypeScriptApi, root: string, configs: readonly SourceFil
 	const rootConfig = configs.find((row) => row.path === "tsconfig.json") ?? configs.find((row) => row.path === "jsconfig.json");
 	let options = base;
 	if (rootConfig !== undefined) {
-		const read = ts.readConfigFile(`${root}/${rootConfig.path}`, (path) => ts.sys.readFile(path));
+		const read = ts.readConfigFile(`${root}/${rootConfig.path}`, (path) => host.readFile(path));
 		if (read.config !== undefined) {
 			// No file listing: the program's files are the map's, not the config's include patterns.
-			const parsed = ts.parseJsonConfigFileContent(read.config, { ...ts.sys, readDirectory: () => [] }, root, undefined, `${root}/${rootConfig.path}`);
+			const parsed = ts.parseJsonConfigFileContent(read.config, { ...ts.sys, readFile: (path) => host.readFile(path), fileExists: (path) => host.fileExists(path), readDirectory: () => [] }, root, undefined, `${root}/${rootConfig.path}`);
 			options = { ...base, ...parsed.options };
 		}
 	}
@@ -245,26 +279,48 @@ const readConfig = (ts: TypeScriptApi, root: string, configs: readonly SourceFil
 };
 
 const createSession = (ts: TypeScriptApi, root: string, now: () => number): Session => {
-	const session: Session = { ts, service: undefined as unknown as Ts.LanguageService, root, texts: new Map(), hashes: new Map(), options: {}, configKey: "", deadline: Number.POSITIVE_INFINITY, now };
-	// The repository's files come from memory (what the map holds, edits included); anything else (the compiler's libraries, typings
-	// in node_modules) from disk.
-	const lookup = (fileName: string): string | undefined => session.texts.get(fileName.replaceAll("\\", "/"));
+	// The disk is read only for what is not the repository: the compiler's own library files, and paths outside the worktree (a
+	// config extending a shared base). A path under the worktree root is the map's or nothing: an ignored file, a file reached through
+	// a symbolic link, a typing in node_modules are not part of the map, and a link could lead outside the repository altogether.
+	const fold = (text: string): string => (ts.sys.useCaseSensitiveFileNames ? text : text.toLowerCase());
+	const slashed = (path: string): string => path.replaceAll("\\", "/");
+	const rootPrefix = fold(`${slashed(root).replace(/\/+$/u, "")}/`);
+	const libraryPrefix = fold(`${slashed(dirname(ts.getDefaultLibFilePath({})))}/`);
+	const mayReadDisk = (path: string): boolean => {
+		const name = fold(slashed(path));
+		return name.startsWith(libraryPrefix) || !name.startsWith(rootPrefix);
+	};
+	const disk: ConfigHost = {
+		readFile: (path) => (mayReadDisk(path) ? ts.sys.readFile(path) : undefined),
+		fileExists: (path) => mayReadDisk(path) && ts.sys.fileExists(path),
+	};
+	const session: Session = { ts, service: undefined as unknown as Ts.LanguageService, root, texts: new Map(), hashes: new Map(), data: new Map(), dataHashes: new Map(), disk, dirs: new Set(), fold, options: {}, configKey: "", deadline: Number.POSITIVE_INFINITY, now };
+	// The repository's files come from memory (what the map holds, checked against its hashes); anything else from `disk`.
+	const lookup = (fileName: string): string | undefined => {
+		const name = fileName.replaceAll("\\", "/");
+		return session.texts.get(name) ?? session.data.get(name);
+	};
 	const host: Ts.LanguageServiceHost = {
 		getCompilationSettings: () => session.options,
 		getScriptFileNames: () => [...session.texts.keys()],
-		getScriptVersion: (fileName) => session.hashes.get(fileName.replaceAll("\\", "/")) ?? "0",
+		getScriptVersion: (fileName) => {
+			const name = fileName.replaceAll("\\", "/");
+			return session.hashes.get(name) ?? session.dataHashes.get(name) ?? "0";
+		},
 		getScriptSnapshot: (fileName) => {
 			if (session.now() > session.deadline) throw new BudgetExceeded("program build over budget");
-			const text = lookup(fileName) ?? ts.sys.readFile(fileName);
+			const text = lookup(fileName) ?? disk.readFile(fileName);
 			return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
 		},
 		getCurrentDirectory: () => root,
 		getDefaultLibFileName: (options) => ts.getDefaultLibFilePath(options),
-		fileExists: (fileName) => session.texts.has(fileName.replaceAll("\\", "/")) || ts.sys.fileExists(fileName),
-		readFile: (fileName) => lookup(fileName) ?? ts.sys.readFile(fileName),
-		directoryExists: (path) => ts.sys.directoryExists(path),
-		getDirectories: (path) => ts.sys.getDirectories(path),
-		realpath: ts.sys.realpath,
+		fileExists: (fileName) => lookup(fileName) !== undefined || disk.fileExists(fileName),
+		readFile: (fileName) => lookup(fileName) ?? disk.readFile(fileName),
+		// Under the worktree a folder exists when the map has a file in it (a folder the map knows nothing of is not part of the repository).
+		directoryExists: (path) => (mayReadDisk(path) ? ts.sys.directoryExists(path) : session.dirs.has(fold(slashed(path)).replace(/\/+$/u, ""))),
+		getDirectories: (path) => (mayReadDisk(path) ? ts.sys.getDirectories(path) : []),
+		// A path under the worktree is its own real path: a link is never followed out of the repository.
+		realpath: (path) => (mayReadDisk(path) ? (ts.sys.realpath?.(path) ?? path) : path),
 		useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
 		getCancellationToken: () => ({ isCancellationRequested: () => session.now() > session.deadline }),
 	};
@@ -272,31 +328,48 @@ const createSession = (ts: TypeScriptApi, root: string, now: () => number): Sess
 	return session;
 };
 
-// Reads the text of the files whose content differs from what the session holds and drops the files that are gone.
-const syncSession = async (session: Session, runtime: MapRuntime, input: ProgramInput): Promise<void> => {
-	const wanted = new Map(input.sources.map((row) => [`${session.root}/${row.path}`, row]));
-	for (const name of [...session.texts.keys()]) {
-		if (!wanted.has(name)) {
-			session.texts.delete(name);
-			session.hashes.delete(name);
-		}
+// The text of a file of the map, read with the same call the update reads it with and accepted only when its bytes are the ones the
+// map holds the hash of. A different text (an edit the map has not seen, a file that is gone) must not become part of a program whose
+// answer is stored under the map's key: it throws StaleText and nothing is kept.
+const readVerified = async (runtime: MapRuntime, root: string, row: SourceFileRow): Promise<string> => {
+	let bytes: Uint8Array;
+	try {
+		bytes = await runtime.fs.readRange(joinPath(root, row.path), 0, row.size + 1);
+	} catch {
+		throw new StaleText(`${row.path} is gone`);
 	}
-	const changed = [...wanted].filter(([name, row]) => session.hashes.get(name) !== row.hash);
-	await mapLimit(changed, READ_CONCURRENCY, async ([name, row]) => {
-		if (session.now() > session.deadline) throw new BudgetExceeded("reading the sources took too long");
-		let text: string;
-		try {
-			text = await runtime.fs.readText(joinPath(session.root, row.path));
-		} catch {
-			// Gone since the map looked: the program goes without it; the next update removes the row.
-			return;
+	if (bytes.length !== row.size || createHash("sha256").update(bytes).digest("hex") !== row.hash) throw new StaleText(`${row.path} changed on disk`);
+	return decoder.decode(bytes);
+};
+
+// Brings the session to the map's files: reads (and verifies) what differs from what the session holds, drops what is gone.
+const syncSession = async (session: Session, runtime: MapRuntime, input: ProgramInput): Promise<void> => {
+	const sync = async (rows: readonly SourceFileRow[], texts: Map<string, string>, hashes: Map<string, string>): Promise<void> => {
+		const wanted = new Map(rows.map((row) => [`${session.root}/${row.path}`, row]));
+		for (const name of [...texts.keys()]) {
+			if (!wanted.has(name)) {
+				texts.delete(name);
+				hashes.delete(name);
+			}
 		}
-		session.texts.set(name, text);
-		session.hashes.set(name, row.hash);
-	});
+		const changed = [...wanted].filter(([name, row]) => hashes.get(name) !== row.hash);
+		await mapLimit(changed, READ_CONCURRENCY, async ([name, row]) => {
+			if (session.now() > session.deadline) throw new BudgetExceeded("reading the sources took too long");
+			const text = await readVerified(runtime, session.root, row);
+			texts.set(name, text);
+			hashes.set(name, row.hash);
+		});
+	};
+	await sync(input.sources, session.texts, session.hashes);
+	await sync(input.configs, session.data, session.dataHashes);
+	session.dirs.clear();
+	const rootName = session.fold(session.root.replaceAll("\\", "/").replace(/\/+$/u, ""));
+	for (const name of [...session.texts.keys(), ...session.data.keys()]) {
+		for (let folder = session.fold(name.slice(0, name.lastIndexOf("/"))); folder.length >= rootName.length && !session.dirs.has(folder); folder = folder.slice(0, folder.lastIndexOf("/"))) session.dirs.add(folder);
+	}
 	const configKey = sha(input.configs.map((row) => `${row.path} ${row.hash}`).join("\n"));
 	if (configKey !== session.configKey) {
-		session.options = readConfig(session.ts, session.root, input.configs);
+		session.options = readConfig(session.ts, session.root, input.configs, { readFile: (path) => session.data.get(path.replaceAll("\\", "/")) ?? session.disk.readFile(path), fileExists: (path) => session.data.has(path.replaceAll("\\", "/")) || session.disk.fileExists(path) });
 		session.configKey = configKey;
 	}
 };
@@ -355,6 +428,7 @@ export const createPreciseResolver = (options: PreciseOptions = {}): PreciseReso
 	const budgetMs = options.budgetMs ?? PROGRAM_BUDGET_MS;
 	const maxSourceBytes = options.maxSourceBytes ?? MAX_PROGRAM_SOURCE_BYTES;
 	let compiler: Promise<TypeScriptApi> | undefined;
+	let staleText = false;
 	const sessions = new Map<string, Session>();
 	// Questions are answered one at a time: a session is not safe for two at once.
 	let queue: Promise<unknown> = Promise.resolve();
@@ -368,8 +442,8 @@ export const createPreciseResolver = (options: PreciseOptions = {}): PreciseReso
 		const input = programInput(store, symbol.worktreeId, budgetMs);
 		const stored = store.db.query("SELECT result FROM precise_results WHERE program_key = ? AND path = ? AND name = ? AND start_line = ?").get(input.key, symbol.path, symbol.name, symbol.startLine) as { result: string } | null;
 		if (stored !== null) {
-			const references = withEnclosing(store, symbol.worktreeId, JSON.parse(stored.result) as RawReference[]);
-			writeEdges(store, symbol, references);
+			options.beforeWrite?.();
+			const references = persist(store, symbol, input, budgetMs, JSON.parse(stored.result) as RawReference[]);
 			return { symbol: summary, precision: "precise", reason: null, references, cached: true };
 		}
 		if (store.getMeta(BUDGET_META_KEY) === input.key || input.bytes > maxSourceBytes) return byName("budget");
@@ -392,6 +466,11 @@ export const createPreciseResolver = (options: PreciseOptions = {}): PreciseReso
 			// A session that threw halfway may hold a half-updated program: it is rebuilt by the next question.
 			sessions.delete(sessionKey);
 			if (api === undefined) compiler = undefined;
+			if (error instanceof StaleText) {
+				// The disk is ahead of the map: by name from the map, nothing stored under its key, and the caller is told.
+				staleText = true;
+				return byName("declaration");
+			}
 			if (error instanceof BudgetExceeded || (api !== undefined && error instanceof api.OperationCanceledException)) {
 				store.setMeta(BUDGET_META_KEY, input.key);
 				return byName("budget");
@@ -399,16 +478,18 @@ export const createPreciseResolver = (options: PreciseOptions = {}): PreciseReso
 			return byName("compiler");
 		}
 		if (outcome === "declaration") return byName("declaration");
-		store.transaction(() => {
+		// Stored under the key of the content it was computed from (every text the program read was verified against its hash).
+		store.derivedTransaction(() => {
 			store.db.query("DELETE FROM precise_results WHERE path = ? AND name = ? AND start_line = ?").run(symbol.path, symbol.name, symbol.startLine);
 			store.db.query("INSERT INTO precise_results (program_key, path, name, start_line, result) VALUES (?, ?, ?, ?, ?)").run(input.key, symbol.path, symbol.name, symbol.startLine, JSON.stringify(outcome.references));
 		});
-		const references = withEnclosing(store, symbol.worktreeId, outcome.references);
-		writeEdges(store, symbol, references);
+		options.beforeWrite?.();
+		const references = persist(store, symbol, input, budgetMs, outcome.references);
 		return { symbol: summary, precision: "precise", reason: null, references, cached: false };
 	};
 
 	return {
+		sawStaleText: () => staleText,
 		references: (store, runtime, symbolId) => {
 			const next = queue.then(() => answer(store, runtime, symbolId));
 			queue = next.catch(() => undefined);

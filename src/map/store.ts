@@ -18,6 +18,8 @@ const BUSY_TIMEOUT_MS = 5000;
 
 export const treeScope = (worktreeKey: string): string => `tree:${worktreeKey}`;
 
+const GENERATION_KEY = "generation";
+
 export type BuildState = { scope: string; unfinished: boolean; lastCommit: string | null; startedAt: string | null; finishedAt: string | null };
 export type WorktreeRef = { id: number; key: string; root: string };
 
@@ -46,8 +48,26 @@ export class MapStore {
 	}
 
 	// One write transaction: BEGIN IMMEDIATE, the callback, COMMIT; any throw rolls it back. The callback must not await.
+	// Every such transaction advances the map's generation (below), so a write that changes what an answer could have read is never
+	// invisible to a reader; a write that only stores something derived from the map uses `derivedTransaction`.
 	transaction<T>(body: () => T): T {
+		return this.db.transaction(() => {
+			const result = body();
+			this.db.query("INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + 1").run(GENERATION_KEY);
+			return result;
+		}).immediate();
+	}
+
+	// A write transaction for facts derived from the map (precise edges, caches): it does not advance the generation, because it
+	// changes nothing an answer computed from the map as it was would have to be redone for.
+	derivedTransaction<T>(body: () => T): T {
 		return this.db.transaction(body).immediate();
+	}
+
+	// Changes whenever any connection commits a `transaction`. An answer reads it when it starts and again when it is done; if it
+	// moved, something it read may have changed in between and the answer is computed again.
+	generation(): number {
+		return Number(this.getMeta(GENERATION_KEY) ?? 0);
 	}
 
 	// Reads in one snapshot (a deferred transaction): the statements inside see the map as of one moment even while a writer commits.
@@ -119,12 +139,40 @@ export class MapStore {
 		}
 	}
 
-	// The worktree row for this worktree, created when missing.
+	// Everything kept for a worktree outside its own row and the rows that cascade from it is named `<what>:<worktree key>`
+	// (build_state scopes, meta keys); the key is a hash of the root path, so a worktree created again at the same path has the
+	// same key. This forgets all of it: nothing dead may be inherited by a worktree of the same key. Inside the caller's transaction.
+	private forgetKeyedState(key: string): void {
+		const suffix = `:${key}`;
+		this.db.query("DELETE FROM build_state WHERE length(scope) > length(?1) AND substr(scope, -length(?1)) = ?1").run(suffix);
+		this.db.query("DELETE FROM meta WHERE length(key) > length(?1) AND substr(key, -length(?1)) = ?1").run(suffix);
+	}
+
+	// Removes a worktree and everything that belongs to it: its rows (files and what hangs on them, its history membership and
+	// counts, its stored resolutions) by cascade, the state keyed on it by `forgetKeyedState`.
+	deleteWorktree(worktree: { id: number; key: string }): void {
+		this.transaction(() => {
+			this.db.query("DELETE FROM worktrees WHERE id = ?").run(worktree.id);
+			this.forgetKeyedState(worktree.key);
+		});
+	}
+
+	// The worktree row for this worktree, created when missing. A new row starts with no state: whatever is still keyed on the same
+	// key belonged to a worktree that was here before and is gone.
 	ensureWorktree(): WorktreeRef {
-		this.db.query("INSERT INTO worktrees (key, root) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET root = excluded.root").run(this.repo.worktreeKey, this.repo.root);
-		const row = this.db.query("SELECT id, key, root FROM worktrees WHERE key = ?").get(this.repo.worktreeKey) as WorktreeRef;
-		this.worktree = row;
-		return row;
+		const { worktreeKey, root } = this.repo;
+		return this.transaction(() => {
+			const existing = this.findWorktree();
+			if (existing === null) {
+				this.forgetKeyedState(worktreeKey);
+				this.db.query("INSERT INTO worktrees (key, root) VALUES (?, ?)").run(worktreeKey, root);
+			} else if (existing.root !== root) {
+				this.db.query("UPDATE worktrees SET root = ? WHERE id = ?").run(root, existing.id);
+			}
+			const row = this.findWorktree();
+			if (row === null) throw new Error("the worktree row was not created");
+			return row;
+		});
 	}
 
 	findWorktree(): WorktreeRef | null {

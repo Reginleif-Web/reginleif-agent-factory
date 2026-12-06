@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type { ApiResult } from "../output.js";
 import type { FileKind, ScannedFile, StoredFile, TreeDiff } from "./files.js";
 import type { HistoryContext, HistoryIngest } from "./history.js";
@@ -16,6 +18,7 @@ import { createDefaultHistory, HISTORY_SCOPE } from "./history.js";
 import { detectLanguage } from "./language.js";
 import { acquireUpdateLock, LOCK_WAIT_LIMIT_MS } from "./lock.js";
 import { createDefaultParser, EDGE_KINDS, SYMBOL_KINDS } from "./parser.js";
+import { isProgramInput } from "./precise.js";
 import { databasePaths, MAP_STORE_FAILED, openStore, treeScope } from "./store.js";
 
 // Files prepared (read, hashed, parsed) and then written in one transaction. The most a killed build loses is one batch: about 100
@@ -139,6 +142,9 @@ const checkOutput = (output: ParseOutput): void => {
 	}
 };
 
+// A file the reader could not read is listed as binary with the reason (`error` on the binary content); a plain binary has none.
+const unreadableError = (content: { kind: "binary" }): string | null => (content as { error?: string }).error ?? null;
+
 // Reads and parses one file; nothing is written. A file that fails to parse is still prepared, with its error.
 const prepareFile = async (environment: Environment, file: ScannedFile, existing: StoredFile | undefined): Promise<Prepared> => {
 	const { runtime, store, parser } = environment;
@@ -148,7 +154,7 @@ const prepareFile = async (environment: Environment, file: ScannedFile, existing
 	}
 	const content = await readContent(runtime, store.repo.root, file);
 	if (content === null) return { action: "skip" };
-	if (content.kind === "binary") return { action: "replace", file, existing, kind: "binary", language: null, hash: null, parsedWith: null, parseError: null, output: null };
+	if (content.kind === "binary") return { action: "replace", file, existing, kind: "binary", language: null, hash: null, parsedWith: null, parseError: unreadableError(content), output: null };
 	const language = detectLanguage(file.path);
 	const supported = language !== null && parser.supports(language);
 	if (existing !== undefined && existing.kind === "text" && existing.hash === content.hash && (!supported || existing.parsedWith === parser.version)) return { action: "touch", file, existing };
@@ -164,7 +170,16 @@ const prepareFile = async (environment: Environment, file: ScannedFile, existing
 
 // Edges that point into the symbols of a file stop being precise when the file's symbols are replaced or removed.
 const detachPrecise = (store: MapStore, fileId: number): void => {
+	store.db.query("DELETE FROM edges WHERE inferred = 1 AND to_symbol_id IN (SELECT id FROM symbols WHERE file_id = ?)").run(fileId);
 	store.db.query("UPDATE edges SET precise = 0, to_symbol_id = NULL WHERE to_symbol_id IN (SELECT id FROM symbols WHERE file_id = ?)").run(fileId);
+};
+
+// A precise edge is true for the TypeScript program it was computed under: the sources and JSON files of the worktree (precise.ts).
+// When any of them changes, appears or goes, every precise edge of the worktree is stale: the ones the parser made are by name
+// again, the ones precise resolution added (inferred) are removed. Inside the transaction that changes the file.
+const invalidatePrecise = (store: MapStore, worktreeId: number): void => {
+	store.db.query("DELETE FROM edges WHERE inferred = 1 AND file_id IN (SELECT id FROM files WHERE worktree_id = ?)").run(worktreeId);
+	store.db.query("UPDATE edges SET precise = 0, to_symbol_id = NULL WHERE precise = 1 AND file_id IN (SELECT id FROM files WHERE worktree_id = ?)").run(worktreeId);
 };
 
 const removeFile = (store: MapStore, file: StoredFile): void => {
@@ -210,34 +225,77 @@ const writeFile = (environment: Environment, worktree: WorktreeRef, now: number,
 	}
 };
 
-// Imports that did not resolve (the target file was added later, or a target was deleted and a replacement exists) are tried again
-// against the whole tree. Skipped when the parser resolves nothing.
-const resolveOpenImports = async (environment: Environment, worktree: WorktreeRef, index: FileIndex): Promise<void> => {
+// ---- import resolution -------------------------------------------------------------------------------------------------------------
+//
+// An import edge's target file (edges.to_file_id) is derived from what the resolver looked at: the set of files, and the few files whose
+// text it reads (go.mod). The worktree row keeps a key of that (`resolutionKey`: parser version and the stored paths) and the hashes of
+// the files that were read; when either differs from what the stored resolutions were computed from, every import edge of the
+// worktree is resolved again, so a stored resolution is never older than its inputs. An edit that changes neither (the common case)
+// resolves only the edges of the files it wrote.
+
+type Resolution = { key: string | null; inputs: Record<string, string | null> };
+
+const resolutionKey = (store: MapStore, worktreeId: number, parser: LanguageParser): string => {
+	const paths = (store.db.query("SELECT path FROM files WHERE worktree_id = ? ORDER BY path").all(worktreeId) as { path: string }[]).map((row) => row.path);
+	return createHash("sha256").update(`${parser.version}\0${paths.join("\0")}`).digest("hex");
+};
+
+const storedResolution = (store: MapStore, worktreeId: number): Resolution => {
+	const row = store.db.query("SELECT resolution_key AS key, resolution_inputs AS inputs FROM worktrees WHERE id = ?").get(worktreeId) as { key: string | null; inputs: string | null } | null;
+	return { key: row?.key ?? null, inputs: row?.inputs === null || row?.inputs === undefined ? {} : (JSON.parse(row.inputs) as Record<string, string | null>) };
+};
+
+// The hash of each file the resolvers read, as the map holds it now (null: no such file or no hash).
+const inputHashes = (store: MapStore, worktreeId: number, paths: Iterable<string>): Record<string, string | null> => {
+	const query = store.db.query("SELECT hash FROM files WHERE worktree_id = ? AND path = ?");
+	return Object.fromEntries([...paths].sort().map((path) => [path, (query.get(worktreeId, path) as { hash: string | null } | null)?.hash ?? null]));
+};
+
+// Every import edge of the worktree is resolved against the whole tree: a target that appeared, went, or moved is followed.
+const resolveAllImports = async (environment: Environment, worktree: WorktreeRef, index: FileIndex): Promise<void> => {
 	const { store, parser } = environment;
 	if (parser.resolveImport === undefined) return;
 	const ids = new Map((store.db.query("SELECT id, path FROM files WHERE worktree_id = ?").all(worktree.id) as { id: number; path: string }[]).map((row) => [row.path, row.id]));
-	const open = store.db.query("SELECT e.id AS id, e.target AS target, f.path AS path, f.language AS language FROM edges e JOIN files f ON f.id = e.file_id WHERE f.worktree_id = ? AND e.kind = 'import' AND e.to_file_id IS NULL").all(worktree.id) as { id: number; target: string; path: string; language: LanguageId | null }[];
-	for (let start = 0; start < open.length; start += IMPORT_PASS_ROWS) {
-		const chunk = open.slice(start, start + IMPORT_PASS_ROWS);
+	const edges = store.db.query("SELECT e.id AS id, e.target AS target, e.to_file_id AS current, f.path AS path, f.language AS language FROM edges e JOIN files f ON f.id = e.file_id WHERE f.worktree_id = ? AND e.kind = 'import'").all(worktree.id) as { id: number; target: string; current: number | null; path: string; language: LanguageId | null }[];
+	for (let start = 0; start < edges.length; start += IMPORT_PASS_ROWS) {
+		const chunk = edges.slice(start, start + IMPORT_PASS_ROWS);
 		store.transaction(() => {
 			const update = store.db.query("UPDATE edges SET to_file_id = ? WHERE id = ?");
 			for (const edge of chunk) {
 				if (edge.language === null) continue;
 				const resolved = parser.resolveImport?.({ path: edge.path, language: edge.language }, edge.target, index) ?? null;
-				const target = resolved === null || !index.has(resolved) ? undefined : ids.get(resolved);
-				if (target !== undefined) update.run(target, edge.id);
+				const target = resolved === null || !index.has(resolved) ? null : (ids.get(resolved) ?? null);
+				if (target !== edge.current) update.run(target, edge.id);
 			}
 		});
 		await Promise.resolve();
 	}
 };
 
+// After the files of an update are written: resolves every import edge again when the stored resolutions are older than their inputs
+// (or the update before did not end), and records what the resolutions are now current for.
+const settleImports = async (environment: Environment, worktree: WorktreeRef, index: FileIndex, reads: ReadonlySet<string>, unfinished: boolean): Promise<void> => {
+	const { store, parser } = environment;
+	if (parser.resolveImport === undefined) return;
+	const stored = storedResolution(store, worktree.id);
+	const key = resolutionKey(store, worktree.id, parser);
+	const current = inputHashes(store, worktree.id, Object.keys(stored.inputs));
+	const stale = unfinished || stored.key !== key || Object.entries(stored.inputs).some(([path, hash]) => current[path] !== hash);
+	if (stale) await resolveAllImports(environment, worktree, index);
+	// A full pass read everything its edges depend on; after a partial one the inputs of the earlier passes still count.
+	const inputs = inputHashes(store, worktree.id, stale ? reads : [...Object.keys(stored.inputs), ...reads]);
+	store.transaction(() => { store.db.query("UPDATE worktrees SET resolution_key = ?, resolution_inputs = ? WHERE id = ?").run(key, JSON.stringify(inputs), worktree.id); });
+};
+
 // Brings the stored rows of the worktree level with the tree, in batches of one transaction each.
-const updateTree = async (environment: Environment, worktree: WorktreeRef, scan: Scan, resolveAll: boolean): Promise<void> => {
+const updateTree = async (environment: Environment, worktree: WorktreeRef, scan: Scan, unfinished: boolean): Promise<void> => {
 	const { runtime, store, options } = environment;
 	const batchFiles = options.batchFiles ?? BATCH_FILES;
 	const paths = new Set(scan.scanned.map((file) => file.path));
-	const index = fileIndexOf(paths, store.repo.root);
+	const base = fileIndexOf(paths, store.repo.root);
+	// Which files the resolvers read while this update resolves imports: they are inputs of the stored resolutions (settleImports).
+	const reads = new Set<string>();
+	const index: FileIndex = { ...base, readText: (path) => { reads.add(path); return base.readText?.(path) ?? null; } };
 	const work = [...scan.diff.added, ...scan.diff.maybeChanged];
 	const total = work.length + scan.diff.deleted.length;
 	let done = 0;
@@ -250,7 +308,10 @@ const updateTree = async (environment: Environment, worktree: WorktreeRef, scan:
 	};
 	for (let start = 0; start < scan.diff.deleted.length; start += batchFiles) {
 		const chunk = scan.diff.deleted.slice(start, start + batchFiles);
-		store.transaction(() => { for (const file of chunk) removeFile(store, file); });
+		store.transaction(() => {
+			for (const file of chunk) removeFile(store, file);
+			if (chunk.some((file) => isProgramInput(file.path, file.language))) invalidatePrecise(store, worktree.id);
+		});
 		await finishBatch(chunk.length);
 	}
 	for (let start = 0; start < work.length; start += batchFiles) {
@@ -258,22 +319,27 @@ const updateTree = async (environment: Environment, worktree: WorktreeRef, scan:
 		const prepared = await mapLimit(chunk, PREPARE_CONCURRENCY, (file) => prepareFile(environment, file, scan.stored.get(file.path)));
 		const now = runtime.clock.now().getTime();
 		store.transaction(() => {
+			let touchesProgram = false;
 			for (const item of prepared) {
-				if (item.action === "replace") writeFile(environment, worktree, now, index, item);
-				else if (item.action === "touch") store.db.query("UPDATE files SET size = ?, mtime_ms = ?, indexed_ms = ? WHERE id = ?").run(item.file.size, item.file.mtimeMs, now, item.existing.id);
+				if (item.action === "replace") {
+					writeFile(environment, worktree, now, index, item);
+					touchesProgram ||= isProgramInput(item.file.path, item.language) || (item.existing !== undefined && isProgramInput(item.existing.path, item.existing.language));
+				} else if (item.action === "touch") store.db.query("UPDATE files SET size = ?, mtime_ms = ?, indexed_ms = ? WHERE id = ?").run(item.file.size, item.file.mtimeMs, now, item.existing.id);
 			}
+			if (touchesProgram) invalidatePrecise(store, worktree.id);
 		});
 		await finishBatch(chunk.length);
 	}
-	if (resolveAll || scan.diff.added.length > 0 || scan.diff.deleted.length > 0) await resolveOpenImports(environment, worktree, index);
+	await settleImports(environment, worktree, index, reads, unfinished);
 };
 
-// Worktrees whose folder is gone leave their file rows behind; the history stays (it belongs to the repository).
+// Worktrees whose folder is gone are removed with everything that belongs to them (rows, history membership, keyed state); the
+// commits themselves stay while any worktree has them (they belong to the repository).
 const pruneWorktrees = async (environment: Environment, own: WorktreeRef): Promise<void> => {
 	const { runtime, store } = environment;
-	const others = store.db.query("SELECT id, root FROM worktrees WHERE id != ?").all(own.id) as { id: number; root: string }[];
+	const others = store.db.query("SELECT id, key, root FROM worktrees WHERE id != ?").all(own.id) as { id: number; key: string; root: string }[];
 	for (const other of others) {
-		if (await runtime.fs.modifiedAt(other.root) === null) store.transaction(() => { store.db.query("DELETE FROM worktrees WHERE id = ?").run(other.id); });
+		if (await runtime.fs.modifiedAt(other.root) === null) store.deleteWorktree(other);
 	}
 };
 

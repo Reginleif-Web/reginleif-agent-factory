@@ -83,6 +83,7 @@ export const en = {
 		gitFailed: (detail: string): string => `git failed while building the code map: ${detail}`,
 		storeFailed: (detail: string): string => `The code map database failed: ${detail}`,
 		busy: (minutes: number): string => `Another process has been updating the code map for more than ${minutes} minutes; try again later.`,
+		changedWhileAnswering: (attempts: number): string => `The code map kept changing while the answer was computed (${attempts} attempts); try again.`,
 		usage: (): string => "Usage: raf map find <text...> | file <path> | symbol <name|path:name> | callers <name|path:name> | history <path|path:name> | related <path> | status; options: [--json] [--limit <N>]",
 		more: (count: number): string => `… ${count} more`,
 		unknownPath: (path: string): string => `${path} is not a file of this worktree's code map.`,
