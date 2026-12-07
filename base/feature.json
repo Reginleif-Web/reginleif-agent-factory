@@ -388,6 +388,10 @@
       "target": "shared"
     },
     {
+      "path": "rules/shared-references-and-visual-work.md",
+      "target": "shared"
+    },
+    {
       "path": "rules/shared-code-map.md",
       "target": "shared"
     }
