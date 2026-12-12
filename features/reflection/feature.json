@@ -38,7 +38,8 @@
   "plugins": [],
   "files": [
     "hooks/reflect.py",
-    "hooks/reflect_prompt.md"
+    "hooks/reflect_prompt.md",
+    "hooks/reflect_codex_prompt.md"
   ],
   "assets": [],
   "agents": [],

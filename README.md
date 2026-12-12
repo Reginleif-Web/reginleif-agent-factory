@@ -35,7 +35,7 @@ A feature is a set of rules, hooks, plugins and programs under one name. The fea
 | Feature | Default | Platforms | What it does |
 | --- | --- | --- | --- |
 | `base` | always on | Linux, Windows, macOS | Base rules and hooks. |
-| `reflection` | on | Linux, Windows, macOS | Reflection after Claude Code turns. |
+| `reflection` | on | Linux, Windows, macOS | Reflection after Claude Code turns. Projects listed in `~/.raf/reflection-projects.json` (`{"codex": ["<folder>"]}`; subfolders included) are reviewed by Codex through the Codex launcher instead of Haiku and Sonnet; when Codex cannot answer, the turn goes to the Haiku/Sonnet pair. |
 | `chief-assistant` | on | Linux, Windows, macOS | Wakes the session when it stops with agreed plan work left: no question, blocker, poll or running background task explains the stop, and a plan it read or edited has open items. Needs `reflection` and `subagent-tasks-guard`. |
 | `analysis-gate` | off | Linux, Windows, macOS | Requires a fresh `.tmp/analysis.md` (sections `## Unknowns` and `## Class`, valid 30 minutes) before agent launches and time estimates: Agent launches without it are blocked, and the reflection (if on) flags an estimate named without it. |
 | `subagent-tasks-guard` | on | Linux, Windows, macOS | Blocks a subagent from reporting or ending while a background task it started (Monitor, background Bash, background Agent) is still alive: the refusal names the tasks and asks to stop them with TaskStop. The main session is never guarded. |

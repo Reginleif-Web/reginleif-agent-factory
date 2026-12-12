@@ -60,6 +60,11 @@ class ProjectCase(unittest.TestCase):
         patcher = mock.patch.object(REFLECT, "RIG_STATE", self.rig_state)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Never the machine's own project list: a test that wants a Codex project writes this file.
+        self.projects_file = self.dir / "reflection-projects.json"
+        patcher = mock.patch.object(REFLECT, "PROJECTS_FILE", self.projects_file)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def set_feature(self, enabled):
         self.rig_state.write_text(json.dumps({"features": {"analysis-gate": enabled}}), encoding="utf-8")

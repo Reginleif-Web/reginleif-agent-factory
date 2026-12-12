@@ -7,6 +7,12 @@ answer has already gone out; a serious problem exits 2 with the reason on stderr
 assistant for a short follow-up. The woken turn is never reviewed (WAKE_MARKER in its start, and a
 one-shot stamp file for WAKE_GUARD_SECONDS).
 
+A project listed under "codex" in ~/.raf/reflection-projects.json ({"codex": ["<folder>", ...]}; the session's cwd
+inside a listed folder, nested folders included) is judged by Codex instead: one read-only terra/medium job through
+the Codex launcher (codex-run.py, which enforces the Codex budget) gets the same input and answers ok or problem
+in the same schema. A malformed answer, a budget refusal or limit, a timeout, a missing launcher or a malformed config
+file send that turn to the Haiku/Sonnet pair; the log line says judge=codex, or why Codex was not the judge (codex_error).
+
 Skipped: claude's own non-interactive runs (claude -p, SDK), the reviewer's own runs, and turns with
 no tool call and a short reply. A reviewer that fails after its retries lets the turn end.
 
@@ -51,6 +57,11 @@ _DATA_DIR = ".agent-rig" if not (Path.home() / ".raf").exists() and (Path.home()
 RIG_STATE = Path.home() / _DATA_DIR / "state.json"
 ANALYSIS_FEATURE = "analysis-gate"
 PROMPT_FILE = Path(__file__).with_name("reflect_prompt.md")
+# Per-project judge: {"codex": ["<folder>", ...]}; a session whose cwd is inside a listed folder is judged by Codex.
+PROJECTS_FILE = Path.home() / _DATA_DIR / "reflection-projects.json"
+PROJECTS_DISPLAY = "~/.raf/reflection-projects.json"
+CODEX_RUN = REPOSITORY_ROOT / "features" / "codex" / "tools" / "codex-run.py"
+CODEX_PROMPT_FILE = Path(__file__).with_name("reflect_codex_prompt.md")
 STATE_DIR = HOME_CLAUDE / "reflect"
 LOG_FILE = STATE_DIR / "log.jsonl"
 TURNS_DIR = STATE_DIR / "turns"
@@ -77,6 +88,18 @@ ATTEMPTS = 3
 RETRY_PAUSE = 5
 CALL_TIMEOUT = 120
 DEADLINE = 300
+CODEX_MODEL = "terra"
+CODEX_EFFORT = "medium"
+# Run limit of one Codex review job. Measured on this machine, terra/medium, five replays of real horror-game turns with the
+# 45 kB review input: the job took 21.0, 21.9, 22.6, 23.5 and 26.6 s (the whole hook 25-29 s). 90 s is about 3.4 times the
+# slowest. The ceiling is the deadline: the pair's first call needs CALL_TIMEOUT left, so at most DEADLINE - CALL_TIMEOUT = 180 s.
+CODEX_RUN_SECONDS = 90
+CODEX_MIN_SECONDS = 30  # Less than this left for Codex: not worth starting a job; the pair judges.
+CODEX_TAG = "reflection"
+CODEX_START_TIMEOUT = 60  # `start --json` returns as soon as the job exists; only a stuck launcher takes this long.
+CODEX_KILL_SLACK = 30  # The launcher stops the job at CODEX_RUN_SECONDS itself; this is the margin before we cancel it.
+CODEX_CALL_TIMEOUT = 60  # Seconds for each short launcher call (cancel, cleanup).
+CODEX_VERDICTS = ("ok", "problem")
 TURN_FILE_DAYS = 3
 TAIL_CHUNK = 4 * 1024 * 1024
 MAX_PROBLEMS = 3
@@ -461,6 +484,141 @@ def ask(model: str, verdicts: list[str], text: str, cwd: str, dirs: list[Path], 
     return None, cost, error
 
 
+def folder_key(path: str) -> str:
+    """A folder as a comparable string: symlinks resolved, separators and (on Windows) letter case unified."""
+    return os.path.normcase(os.path.normpath(os.path.realpath(path)))
+
+
+def inside(folder: str, root: str) -> bool:
+    """True when `folder` is `root` or lies below it; a sibling that only shares the name prefix is not inside."""
+    a, b = folder_key(folder), folder_key(root)
+    return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
+
+
+def codex_project(cwd: str) -> tuple[bool, str | None]:
+    """(is the session judged by Codex, why the config could not be used). A missing file is no project and no error;
+    a malformed one is no project and names the file, so the turn falls back to the pair and the log says why."""
+    if not PROJECTS_FILE.is_file():
+        return False, None
+    try:
+        data = json.loads(PROJECTS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return False, f"{PROJECTS_DISPLAY} is malformed ({e.__class__.__name__})"
+    listed = data.get("codex") if isinstance(data, dict) else None
+    if listed is None and isinstance(data, dict):
+        return False, None
+    if not (isinstance(listed, list) and all(isinstance(f, str) and f.strip() for f in listed)):
+        return False, f'{PROJECTS_DISPLAY} is malformed ("codex" must be a list of folders)'
+    return any(inside(cwd, folder) for folder in listed), None
+
+
+def codex_prompt(text: str) -> str:
+    """The Codex job's prompt: the run's contract, the reviewer's own instructions, then the review input."""
+    return f"{CODEX_PROMPT_FILE.read_text(encoding='utf-8')}\n---\n{PROMPT_FILE.read_text(encoding='utf-8')}\n---\nREVIEW INPUT\n\n{text}"
+
+
+VERDICT_LINE = re.compile(r"^[ \t]*(?:-[ \t]+)?VERDICT_JSON:[ \t]*(\{.*\})[ \t]*$", re.MULTILINE)
+
+
+def valid_answer(answer, verdicts) -> bool:
+    """The reviewer's answer schema (`schema`), checked strictly: nothing extra, no empty text, `ok` carries no problems and
+    `problem` carries at least one."""
+    if not isinstance(answer, dict) or set(answer) != {"verdict", "problems"} or answer["verdict"] not in verdicts:
+        return False
+    problems = answer["problems"]
+    if not isinstance(problems, list) or (answer["verdict"] == "ok") != (not problems):
+        return False
+    return all(
+        isinstance(p, dict) and set(p) == {"kind", "evidence", "what", "fix"}
+        and isinstance(p["kind"], int) and not isinstance(p["kind"], bool)
+        and all(isinstance(p[k], str) and p[k].strip() for k in ("evidence", "what", "fix"))
+        for p in problems)
+
+
+def parse_codex_answer(report: str) -> tuple[dict | None, str]:
+    """The verdict from a Codex job's final report: exactly one `VERDICT_JSON: {...}` line that is a valid answer."""
+    found = VERDICT_LINE.findall(report)
+    if len(found) != 1:
+        return None, f"malformed codex answer: {len(found)} verdict lines"
+    try:
+        answer = json.loads(found[0])
+    except ValueError:
+        return None, "malformed codex answer: the verdict line is not JSON"
+    if not valid_answer(answer, CODEX_VERDICTS):
+        return None, "malformed codex answer: the verdict does not fit the schema"
+    return answer, ""
+
+
+def codex_call(args: list[str], timeout: float) -> dict | None:
+    """One call of the Codex launcher with --json; its one JSON object, or None when it printed none (exit code 3 with a
+    budget refusal still prints one)."""
+    try:
+        proc = process_spawn.run([sys.executable, "-I", str(CODEX_RUN), *args], capture_output=True, text=True,
+                                 encoding="utf-8", stdin=subprocess.DEVNULL, timeout=timeout)
+        out = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
+        return None
+    return out if isinstance(out, dict) else None
+
+
+def error_text(out: dict | None) -> str:
+    error = (out or {}).get("error")
+    if not isinstance(error, dict):
+        return "no answer from the launcher"
+    reason = error.get("reason")
+    return f"{error.get('code')}{' (' + reason + ')' if reason else ''}: {str(error.get('message'))[:150]}"
+
+
+def codex_review(text: str, cwd: str, session: str, started: float) -> tuple[dict | None, str, dict]:
+    """The Codex judge: one read-only job. Returns (answer, why not, details); the answer is None whenever the pair must judge.
+    The job gets at most CODEX_RUN_SECONDS, and never so long that the first model of the pair can no longer start
+    inside DEADLINE (ask() needs CALL_TIMEOUT seconds before it). The launcher itself ends the job at that limit."""
+    info: dict = {"model": CODEX_MODEL, "effort": CODEX_EFFORT}
+    if not CODEX_RUN.is_file():
+        return None, f"codex-run.py not found at {CODEX_RUN}", info
+    run_seconds = int(min(CODEX_RUN_SECONDS, DEADLINE - CALL_TIMEOUT - (time.monotonic() - started)))
+    if run_seconds < CODEX_MIN_SECONDS:
+        return None, "no time left for codex", info
+    began = time.monotonic()
+    prompt_file = TURNS_DIR / f"codex-prompt-{session}-{os.getpid()}.md"  # the launcher deletes a file named like this once read
+    job = None
+    running = True  # until a wait reports the job over
+    try:
+        prompt_file.write_text(codex_prompt(text), encoding="utf-8")
+        started_job = codex_call(["start", "--json", "--factory", "--run-seconds", str(run_seconds), "--model", CODEX_MODEL,
+                                  "--effort", CODEX_EFFORT, "--read-only", "--tag", CODEX_TAG, "--cwd", cwd,
+                                  "--prompt-file", str(prompt_file)], CODEX_START_TIMEOUT)
+        if not started_job or started_job.get("ok") is not True or not isinstance(started_job.get("job"), str):
+            return None, f"codex start refused: {error_text(started_job)}", info
+        job = info["job"] = started_job["job"]
+        finished = codex_call(["wait", job, "--json", "--interval", str(run_seconds + CODEX_KILL_SLACK // 2)],
+                              run_seconds + CODEX_KILL_SLACK)
+        state = (finished or {}).get("state")
+        if not finished or finished.get("ok") is not True or not isinstance(state, dict) or finished.get("final") is not True:
+            running = True
+            return None, "codex timeout", info
+        running = False
+        status = state.get("status")
+        if status == "limit":
+            return None, f"codex limit (resets {state.get('limit_reset') or 'at an unknown time'})", info
+        if status == "orphaned":
+            return None, "codex timeout", info
+        if status != "done" or not state.get("last_path"):
+            return None, f"codex ended as {status}: {str(state.get('error') or state.get('report_error'))[:150]}", info
+        answer, error = parse_codex_answer(Path(state["last_path"]).read_text(encoding="utf-8", errors="replace"))
+        return answer, error, info
+    except (OSError, UnicodeError) as e:
+        return None, f"codex failed: {e.__class__.__name__}: {str(e)[:150]}", info
+    finally:
+        info["seconds"] = round(time.monotonic() - began, 1)
+        if job:
+            # A job still running (our wait gave up) is stopped, then its folder removed; both best effort.
+            if running:
+                codex_call(["cancel", job, "--json"], CODEX_CALL_TIMEOUT)
+            codex_call(["cleanup", job], CODEX_CALL_TIMEOUT)
+        prompt_file.unlink(missing_ok=True)
+
+
 def review(payload: dict) -> tuple[str, dict | None]:
     """Returns (what happened, the answer that blocks or None)."""
     started = time.monotonic()
@@ -499,6 +657,18 @@ def review(payload: dict) -> tuple[str, dict | None]:
     dirs =[TURNS_DIR] + ([memory] if memory.is_dir() else [])
     cwd = payload.get("cwd") or str(Path.cwd())
 
+    chosen, config_error = codex_project(cwd)
+    codex_error, codex_info = config_error, None
+    if chosen:
+        answer, codex_error, codex_info = codex_review(text, cwd, session, started)
+        if answer:
+            seconds = round(time.monotonic() - started, 1)
+            verdict = answer["verdict"]
+            log({"session": session, "cwd": cwd, "judge": "codex", "verdict": verdict, "first_verdict": None, "second_verdict": None, "first": None, "cost": 0.0, "seconds": seconds, "error": None, "codex": codex_info, "problems": answer["problems"]})
+            if verdict == "problem":
+                answer = {**answer, "problems": [p for p in answer["problems"] if p.get("kind") in SERIOUS_KINDS]}
+            return f"codex: {verdict}, {seconds}s, codex job {codex_info.get('job')} {codex_info['seconds']}s", answer if verdict == "problem" and answer["problems"] else None
+
     answer, cost, error = ask(FIRST_MODEL, ["ok", "problem", "unsure"], text, cwd, dirs, started)
     first_verdict = answer["verdict"] if answer else "failed"
     first = {"model": FIRST_MODEL, "verdict": first_verdict, "problems": answer["problems"] if answer else []}
@@ -514,11 +684,12 @@ def review(payload: dict) -> tuple[str, dict | None]:
         second_verdict = second["verdict"] if second else "failed"
     seconds = round(time.monotonic() - started, 1)
     verdict = answer["verdict"] if answer else "failed"
-    log({"session": session, "cwd": cwd, "judge": judge, "verdict": verdict, "first_verdict": first_verdict, "second_verdict": second_verdict, "first": first, "cost": round(cost, 4), "seconds": seconds, "error": error or None, "problems": answer["problems"] if answer else []})
+    log({"session": session, "cwd": cwd, "judge": judge, "verdict": verdict, "first_verdict": first_verdict, "second_verdict": second_verdict, "first": first, "cost": round(cost, 4), "seconds": seconds, "error": error or None, **({"codex_error": codex_error, "codex": codex_info} if codex_error else {}), "problems": answer["problems"] if answer else []})
     if verdict == "problem":
         answer = {**answer, "problems": [p for p in answer["problems"] if p.get("kind") in SERIOUS_KINDS]}
     first_summary = json.dumps(first, ensure_ascii=False)
-    return f"{judge}: {verdict}, ${cost:.4f}, {seconds}s; first={first_summary}{', ' + error if error else ''}", answer if verdict == "problem" and answer["problems"] else None
+    fell_back = f", codex fell back: {codex_error}" if codex_error else ""
+    return f"{judge}: {verdict}, ${cost:.4f}, {seconds}s; first={first_summary}{', ' + error if error else ''}{fell_back}", answer if verdict == "problem" and answer["problems"] else None
 
 
 def reason(answer: dict) -> str:

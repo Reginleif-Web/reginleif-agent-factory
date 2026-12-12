@@ -59,7 +59,7 @@ Facts about the shape of Rig:
 - Plugin installs and managed programs are not reverted by a rollback [I].
 
 ### 2.5 State on disk
-- Inside `~/.raf`: state.json, rig.lock, events.jsonl (trimmed at 1 MiB), hub-restarting.json, hub-ready.json, update.log, generated/CLAUDE.md, sessions/, exec/, launch-stderr, account-allowlist.json, volunteer-projects.json [V].
+- Inside `~/.raf`: state.json, rig.lock, events.jsonl (trimmed at 1 MiB), hub-restarting.json, hub-ready.json, update.log, generated/CLAUDE.md, sessions/, exec/, launch-stderr, account-allowlist.json, volunteer-projects.json, reflection-projects.json (the reflection hook's per-project Codex judge) [V].
 - state.json is flat; unknown top-level keys are dropped on rewrite (state.ts:76-86); records prefixed `setting:`, `asset:`, `plugin:` are rebuilt by apply [V].
 - Outside it: `~/.claude/settings.json`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.claude/agents`, `~/.claude/skills`, `~/.claude/projects`, `~/.claude/channels/telegram-hub`, `~/.local/bin`, crontab, systemd units, a Windows Scheduled Task, `/etc/claude-code/managed-settings.json`, temp dirs [V].
 - Locks: rig.lock is held by install, apply, feature, language and update. It is not held by status, check, info, session list or exec. A live owner is waited on with no deadline [V]. The session-ending lock is a separate mechanism (src/session-ending.ts) [V].

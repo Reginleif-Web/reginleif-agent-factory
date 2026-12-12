@@ -224,6 +224,33 @@ session's account and answers whether a category is allowed:
   error with a nonzero exit. The answer comes from the same `check` the launchers use, so no reader reimplements the rule.
   Importing the module runs no CLI.
 
+Reflection judge per project. The `reflection` hook reviews each turn with Haiku, and Sonnet decides when Haiku finds a
+problem or is unsure. A project can be judged by Codex instead. The local file `~/.raf/reflection-projects.json`
+(`{"codex": ["<folder>", ...]}`) lists the folders; a session whose working directory is a listed folder or lies below one
+is judged by Codex, every other session keeps the pair. To add a project, add its folder to the list (the next turn picks
+it up; no `raf apply`). A missing file or a missing `codex` key means no project; a malformed file means no project too, and
+the log line names it. Folders are compared after resolving links, with separators and, on Windows, letter case unified; a
+sibling that only shares a name prefix is not inside.
+- The review input is the pair's: rules, prior reflections, state, conversation, final message and the full-turn file, with
+  the reviewer instructions of `reflect_prompt.md` and a short wrapper (`reflect_codex_prompt.md`) that makes the run read-only
+  and asks for the verdict as one line `VERDICT_JSON: {...}` in the report. The answer has the pair's schema and kinds,
+  except that the verdict is `ok` or `problem` (Codex is the final judge; `unsure` does not exist for it), so the wake
+  text and the wake guard are shared.
+- Codex runs only through the launcher `codex-run.py` (`start --json --factory --run-seconds N`, model `terra`, effort
+  `medium`, read-only, cwd of the session; then `wait`, and `cleanup` of the job folder), so the launcher's account check and
+  Codex usage budget apply. The answer is parsed strictly: exactly one verdict line, valid JSON, only the schema's fields,
+  `ok` with no problems, `problem` with at least one, integer `kind`, non-empty texts.
+- Anything else sends that turn to the pair, and nothing is lost: a malformed answer, a budget refusal or usage limit, a job
+  that did not finish in its time, a missing launcher, a launcher call that failed, too little time left. The log line
+  (`~/.claude/reflect/log.jsonl`) has `judge: "codex"` with the job and its seconds when Codex decided; otherwise the pair's
+  usual `judge` and `codex_error` with the cause.
+- Time. The hook's `DEADLINE` is 300 s inside a 330 s hook timeout. A Codex job gets at most `CODEX_RUN_SECONDS` = 90 s
+  (the launcher itself ends the job at that limit; the hook cancels it if the wait does not return) and never more than
+  `DEADLINE - CALL_TIMEOUT` minus the time already spent, so the pair's first call can still start. Measured on this machine
+  (terra, medium, five replays of real turns): the job took 21 to 27 s, the whole hook 25 to 29 s.
+- Cost. A Codex review spends the shared Codex usage; the launcher refuses a start at the weekly or daily cap (the turn then
+  goes to the pair). Five replays moved the 1% reading of the weekly window by one point at most.
+
 The `codex` supervisor owns each Codex process tree through the shared process-job helper `base/tools/process-job.py`. It
 closes the job after every turn or stop, including normal completion; if cancellation times out, the client stops the
 supervisor by PID so the job is cleaned up with it.
