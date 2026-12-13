@@ -19,7 +19,7 @@ import { startControlChild, writeStackSettings, type ControlChild } from "./cont
 import { recordLoad, startCaseLoad } from "./case-load.ts";
 import { startLoad, type Load } from "./load.ts";
 import { localCases, type LocalCase } from "./local-cases.ts";
-import { SLEEPER, createMachineWorld, type MachineWorld } from "./machine-world.ts";
+import { SLEEPER, createMachineWorld, machineWorkDirOf, type MachineWorld } from "./machine-world.ts";
 import { machineCases, type MachineCase } from "./machine-cases.ts";
 import { PreflightRefused, collectFacts, judge } from "./preflight.ts";
 import { regimeFromFile, monotonicSeconds } from "./recorder.ts";
@@ -387,7 +387,7 @@ export const runProgram = async (options: ProgramOptions, ownPids: ReadonlySet<n
 			{ checkId: "short", command: process.execPath, args: [SLEEPER, String(SHORT_BEATS * 5 + 5)] },
 			{ checkId: "long", command: process.execPath, args: [SLEEPER, String(Math.max(SHORT_BEATS + 1, Math.round(LONG_BEATS * options.scale)) * 5 + 5)] },
 		];
-		context.world = await createMachineWorld(stack, { sampleFile: files.samples, regimeFile: files.regime, checks });
+		context.world = await createMachineWorld(stack, { baseDir: machineWorkDirOf(out), sampleFile: files.samples, regimeFile: files.regime, checks });
 		context.workers = undefined as never;
 		const phases = options.phases;
 		const run: Record<Phase, (c: Context) => Promise<void>> = { local: localPhase, machine: machinePhase, gaps: gapsPhase, restart: restartPhase, stop: stopPhase };

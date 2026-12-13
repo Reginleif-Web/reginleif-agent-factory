@@ -9,7 +9,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { machineQueue } from "../contracts/machine-queue.ts";
-import type { OwnedDir } from "../deploy/owned.ts";
+import { OwnedDir } from "../deploy/owned.ts";
 import { systemProcessControl } from "../runner/identity.ts";
 import { disposeScratch, makeScratch } from "../tests/scratch.ts";
 import { layoutOf, type WorkerSettingsInput } from "../worker/settings.ts";
@@ -54,10 +54,16 @@ export interface MachineWorld {
 	dispose(): Promise<void>;
 }
 
+/** The folder of the machine world beside the results (`<out>/work`), the same layout as the live driver: outside every system temp root. */
+export const machineWorkDirOf = (outDir: string): string => join(outDir, "work");
+
 const monotonic = (): number => performance.now() / 1000;
 
-export const createMachineWorld = async (stack: MeasureStack, options: { sampleFile: string; /** The one-word regime file the recorders read; the driver writes it. */ regimeFile?: string; checks?: readonly CheckSpec[]; model?: string }): Promise<MachineWorld> => {
-	const scratch = await makeScratch("af-measure-");
+export const createMachineWorld = async (stack: MeasureStack, options: { sampleFile: string; /** The folder the world's scratch directory is made in; never under a system temp root. */ baseDir?: string; /** The one-word regime file the recorders read; the driver writes it. */ regimeFile?: string; checks?: readonly CheckSpec[]; model?: string }): Promise<MachineWorld> => {
+	// The worktrees live under this folder and the worker refuses a worktrees root under a system temp root (worker/git/system-temp.ts),
+	// so the harness gives it a base outside every temp root (`<out>/work`); only a caller without one falls back to the temp folder.
+	if (options.baseDir !== undefined) mkdirSync(options.baseDir, { recursive: true });
+	const scratch = options.baseDir === undefined ? await makeScratch("af-measure-") : await OwnedDir.make(options.baseDir, "af-measure-");
 	const root = scratch.path;
 	const repoPath = join(root, "repo");
 	const originPath = join(root, "origin.git");
