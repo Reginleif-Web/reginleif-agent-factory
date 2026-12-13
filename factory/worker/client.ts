@@ -11,6 +11,8 @@ import { ActivityError, CONTRACT_VERSION } from "../contracts/machine-activities
 import { MACHINE_RUN_ROLES } from "../contracts/run-roles.ts";
 import { artifactUploadRequestSchema } from "../contracts/schemas/index.ts";
 import { runBriefSchema } from "../contracts/schemas/run-brief.ts";
+import { type CallDeadline, withDeadline } from "../lib/http-deadline.ts";
+import { DEFAULT_HEARTBEAT_MS } from "./settings.ts";
 
 /** What the server knows about a run and the worker needs to carry it out. The worker decides none of it. */
 export const RunBriefSchema = StartInputSchema.pick({ role: true, agentId: true, prompt: true, model: true, rights: true, maxSeconds: true, extraNetworkHosts: true }).extend({
@@ -95,10 +97,33 @@ export interface WorkerApi {
 	uploadArtifact(runId: string, upload: ArtifactUpload): Promise<string>;
 }
 
+/**
+ * How many heartbeat intervals one API call may last. The liveness schedule marks a machine silent after a few missed heartbeats
+ * (settings.ts `heartbeatMs`), and the heartbeat is the call this limit protects: a call that has not answered in two intervals has
+ * already cost the machine one beat, and waiting longer only adds more. A call that ends this way is a transport failure (`NetworkError`),
+ * which the activities retry.
+ */
+export const CALL_TIMEOUT_HEARTBEATS = 2;
+/** The time a call has at the default heartbeat; also the least any call has, whatever the heartbeat: a short one (a test, a measurement) must not shorten what a slow server needs. */
+export const DEFAULT_CALL_TIMEOUT_MS = CALL_TIMEOUT_HEARTBEATS * DEFAULT_HEARTBEAT_MS;
+/**
+ * The slowest uplink an artifact upload is expected to run at, bytes per second (1 Mbit/s: a poor home or mobile uplink). The bytes of an
+ * upload get the time their size needs at this speed on top of a call's own: no size limit is set by the worker (`artifacts.maxBytes` is
+ * the server's), so the time must follow the size, or a large file would be cut off while it is still going through.
+ */
+export const UPLOAD_FLOOR_BYTES_PER_SECOND = 128 * 1024;
+
+/** The time one API call has, from the heartbeat interval of the settings. */
+export const callTimeoutOf = (heartbeatMs: number): number => Math.max(CALL_TIMEOUT_HEARTBEATS * heartbeatMs, DEFAULT_CALL_TIMEOUT_MS);
+
 export interface WorkerApiDeps {
 	readonly baseUrl: string;
 	readonly token: () => Promise<string>;
 	readonly fetch?: typeof fetch;
+	/** The time one call has (`callTimeoutOf(heartbeatMs)`); the default is the one of the default heartbeat. */
+	readonly callTimeoutMs?: number;
+	/** Makes the signal that ends a call; a test passes one it ends itself. */
+	readonly deadline?: CallDeadline;
 }
 
 /** A refusal of the server that is not an outage (4xx): the request itself is wrong or not allowed. */
@@ -117,25 +142,29 @@ export function createWorkerApi(deps: WorkerApiDeps): WorkerApi {
 	const doFetch = deps.fetch ?? fetch;
 	const base = deps.baseUrl.replace(/\/+$/u, "");
 
+	const callTimeoutMs = deps.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
+
 	/** One call. A network failure is `NetworkError`, an outage or an overloaded server `ApiUnavailable` (both retried); a refusal is `WorkerApiRefused`. */
-	const call = async (method: string, path: string, options: { body?: string | Uint8Array; contentType?: string; idempotent?: boolean; headers?: Record<string, string> } = {}): Promise<unknown> => {
+	const call = async (method: string, path: string, options: { body?: string | Uint8Array; contentType?: string; idempotent?: boolean; headers?: Record<string, string>; timeoutMs?: number } = {}): Promise<unknown> => {
 		const token = await deps.token();
 		const headers: Record<string, string> = { Authorization: `Bearer ${token}`, "X-Factory-Contract": String(CONTRACT_VERSION), ...options.headers };
 		if (options.contentType !== undefined) headers["Content-Type"] = options.contentType;
 		if (options.idempotent === true) headers["Idempotency-Key"] ??= randomUUID();
-		let response: Response;
+		let status: number;
+		let text: string;
 		try {
-			response = await doFetch(`${base}${path}`, { method, headers, body: options.body });
+			// The whole exchange is under the deadline, the body of the answer included: a server that stops half way ends the call too.
+			({ status, text } = await withDeadline(deps.deadline, options.timeoutMs ?? callTimeoutMs, `${method} ${path}`, async (signal) => {
+				const response = await doFetch(`${base}${path}`, { method, headers, body: options.body, signal });
+				// The body of a refusal is read only to finish the exchange; its failure does not change the status.
+				const read = response.status >= 200 && response.status < 300 ? await response.text() : await response.text().catch(() => "");
+				return { status: response.status, text: read };
+			}));
 		} catch (error) {
 			// The text of a transport error names the address, never the token (it is a header).
 			throw new ActivityError("NetworkError", `${method} ${path}: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		if (response.status >= 200 && response.status < 300) {
-			const text = await response.text();
-			return text === "" ? null : (JSON.parse(text) as unknown);
-		}
-		const status = response.status;
-		await response.text().catch(() => "");
+		if (status >= 200 && status < 300) return text === "" ? null : (JSON.parse(text) as unknown);
 		if (NOT_AN_OUTAGE.has(status)) throw new WorkerApiRefused(status, `${method} ${path} was refused with ${status}`);
 		throw new ActivityError("ApiUnavailable", `${method} ${path} answered ${status}`);
 	};
@@ -200,6 +229,7 @@ export function createWorkerApi(deps: WorkerApiDeps): WorkerApi {
 				// Content-Length is the length of the body, which `fetch` sets itself.
 				headers: { "Idempotency-Key": `content:${upload.clientUploadId}` },
 				body: new Uint8Array(upload.bytes),
+				timeoutMs: callTimeoutMs + Math.ceil(upload.bytes.length / UPLOAD_FLOOR_BYTES_PER_SECOND) * 1000,
 			});
 			return row.id;
 		},

@@ -4,6 +4,7 @@
 // secret takes a `CredentialStore`, so a test hands it a memory store with canary values and then looks for them in every sink.
 import { execFileHidden as execFile } from "../process-hygiene/hidden-process.ts";
 
+import { errorTail } from "../lib/process-output.ts";
 import { secretValuesOfEnv } from "../lib/secret-scan.ts";
 
 export interface CredentialStore {
@@ -90,20 +91,20 @@ export function windowsCredentials(options: { readonly prefix: string; readonly 
 			const result = await options.run(["read", target(name)], null);
 			if (result.code === 3) return null;
 			// The error text of the store may name the target, never the secret; stdout is not echoed.
-			if (result.code !== 0) throw new Error(`the credential store cannot be read (exit ${result.code}): ${result.stderr.trim().slice(0, 300)}`);
+			if (result.code !== 0) throw new Error(`the credential store cannot be read (exit ${result.code}): ${errorTail(result.stderr)}`);
 			return Buffer.from(result.stdout.trim(), "base64").toString("utf8");
 		},
 		write: async (name, secret) => {
 			const bytes = Buffer.from(secret, "utf8");
 			if (bytes.length > MAX_SECRET_BYTES) throw new Error(`a credential holds at most ${MAX_SECRET_BYTES} bytes`);
 			const result = await options.run(["write", target(name)], bytes.toString("base64"));
-			if (result.code !== 0) throw new Error(`the credential store cannot be written (exit ${result.code}): ${result.stderr.trim().slice(0, 300)}`);
+			if (result.code !== 0) throw new Error(`the credential store cannot be written (exit ${result.code}): ${errorTail(result.stderr)}`);
 		},
 		// Exit 3 is "there is no such credential" (the same code `read` uses): another reader dropped it first.
 		discard: async (name) => {
 			const result = await options.run(["discard", target(name)], null);
 			if (result.code === 3) return false;
-			if (result.code !== 0) throw new Error(`the credential store cannot be changed (exit ${result.code}): ${result.stderr.trim().slice(0, 300)}`);
+			if (result.code !== 0) throw new Error(`the credential store cannot be changed (exit ${result.code}): ${errorTail(result.stderr)}`);
 			return true;
 		},
 	};

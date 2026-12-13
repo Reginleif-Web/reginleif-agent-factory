@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 import { writeFileAtomic } from "../deploy/owned-write.ts";
 import { questionEnv } from "../adapters/node-ports.ts";
+import { errorTail } from "../lib/process-output.ts";
 import type { ExecutionState, ExecutionStore, LaunchSpec, ProcessIdentity, ProcessKiller, RunnerLauncher, StreamName } from "../adapters/runner-boundary.ts";
 import { ExecutionFolder } from "../runner/execution-folder.ts";
 import { killIdentity, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
@@ -164,12 +165,12 @@ export function createRafLauncher(options: RafLauncherOptions): RunnerLauncher {
 		async launch(executionId) {
 			const started = await options.raf.run(["exec", "start", "bash", "--cwd", options.cwd], runnerScript(options, executionId));
 			const id = started.code === 0 ? runIdOf(started.stdout) : null;
-			if (id === null) throw new Error(`raf exec start failed (exit ${started.code}): ${started.stderr.trim().slice(0, 300)}`);
+			if (id === null) throw new Error(`raf exec start failed (exit ${started.code}): ${errorTail(started.stderr)}`);
 			return id;
 		},
 		async probe(executionId) {
 			const listed = await options.raf.run(["exec", "list"]);
-			if (listed.code !== 0) throw new Error(`raf exec list failed (exit ${listed.code}): ${listed.stderr.trim().slice(0, 300)}`);
+			if (listed.code !== 0) throw new Error(`raf exec list failed (exit ${listed.code}): ${errorTail(listed.stderr)}`);
 			let runs: unknown;
 			try {
 				runs = (JSON.parse(listed.stdout) as { runs?: unknown }).runs;
@@ -189,7 +190,7 @@ export function createRafLauncher(options: RafLauncherOptions): RunnerLauncher {
 		},
 		async stop(launchId) {
 			const stopped = await options.raf.run(["exec", "stop", launchId]);
-			if (stopped.code !== 0) throw new Error(`raf exec stop failed (exit ${stopped.code}): ${stopped.stderr.trim().slice(0, 300)}`);
+			if (stopped.code !== 0) throw new Error(`raf exec stop failed (exit ${stopped.code}): ${errorTail(stopped.stderr)}`);
 		},
 	};
 }

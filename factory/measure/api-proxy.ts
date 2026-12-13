@@ -10,6 +10,9 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 
+import { type CallDeadline, CallTimeout, withDeadline } from "../lib/http-deadline.ts";
+import { DEFAULT_CALL_TIMEOUT_MS } from "../worker/client.ts";
+
 export interface ApiProxy {
 	readonly baseUrl: string;
 	/** Arrival times of heartbeats in seconds on a monotonic clock, in order. */
@@ -27,13 +30,27 @@ const readBody = async (request: IncomingMessage): Promise<Buffer> => {
 };
 
 const send = (response: ServerResponse, status: number, body: unknown): void => {
+	// An answer whose head is already sent cannot change its status: it is cut off, so the caller sees a failed read and not a short answer.
+	if (response.headersSent) {
+		response.destroy();
+		return;
+	}
 	const text = JSON.stringify(body);
 	response.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
 	response.end(text);
 };
 
-export const startApiProxy = async (options: { target: string; artifactsDir: string; now?: () => number }): Promise<ApiProxy> => {
+export const startApiProxy = async (options: {
+	target: string;
+	artifactsDir: string;
+	now?: () => number;
+	/** The time the real API has to answer one request: the worker's own limit for a call at its default heartbeat (worker/client.ts), since the executor behind the proxy gives up then. */
+	upstreamTimeoutMs?: number;
+	/** Makes the signal that ends a hop to the API; a test passes one it ends itself. */
+	deadline?: CallDeadline;
+}): Promise<ApiProxy> => {
 	const now = options.now ?? (() => performance.now() / 1000);
+	const upstreamTimeoutMs = options.upstreamTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
 	const target = new URL(options.target);
 	await mkdir(options.artifactsDir, { recursive: true });
 	const heartbeatArrivals: number[] = [];
@@ -63,17 +80,27 @@ export const startApiProxy = async (options: { target: string; artifactsDir: str
 				uploads.push({ bytes: bytes.length, checksum });
 				return send(response, 200, { id: put[1], status: "confirmed" });
 			}
-			const upstream = httpRequest({ host: target.hostname, port: target.port, path: url, method, headers: request.headers }, (answer) => {
-				response.writeHead(answer.statusCode ?? 502, answer.headers);
-				if (/^\/workers\/[^/]+\/heartbeat$/u.test(url)) {
-					const parts: Buffer[] = [];
-					answer.on("data", (chunk: Buffer) => parts.push(chunk));
-					answer.on("end", () => { state.lastHeartbeatAnswer = `${answer.statusCode} ${Buffer.concat(parts).toString("utf8").slice(0, 400)}`; });
-				}
-				answer.pipe(response);
-			});
-			upstream.on("error", () => send(response, 502, { code: "proxy_failed" }));
-			request.pipe(upstream);
+			// The hop to the real API is under a deadline like every outbound call (lib/http-deadline.ts): an API that holds the request ends in a 504 of
+			// the proxy instead of holding the executor's call (which has its own, equal, limit) for ever. An answer that stops half way is cut off, not left open.
+			try {
+				await withDeadline(options.deadline, upstreamTimeoutMs, `${method} ${url}`, (signal) => new Promise<void>((resolve, reject) => {
+					const upstream = httpRequest({ host: target.hostname, port: target.port, path: url, method, headers: request.headers, signal }, (answer) => {
+						response.writeHead(answer.statusCode ?? 502, answer.headers);
+						if (/^\/workers\/[^/]+\/heartbeat$/u.test(url)) {
+							const parts: Buffer[] = [];
+							answer.on("data", (chunk: Buffer) => parts.push(chunk));
+							answer.on("end", () => { state.lastHeartbeatAnswer = `${answer.statusCode} ${Buffer.concat(parts).toString("utf8").slice(0, 400)}`; });
+						}
+						answer.on("error", reject);
+						answer.on("end", resolve);
+						answer.pipe(response);
+					});
+					upstream.on("error", reject);
+					request.pipe(upstream);
+				}));
+			} catch (error) {
+				send(response, error instanceof CallTimeout ? 504 : 502, { code: error instanceof CallTimeout ? "proxy_timeout" : "proxy_failed" });
+			}
 		})().catch(() => send(response, 500, { code: "proxy_failed" }));
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { spawnHidden as spawn } from "../../process-hygiene/hidden-process.ts";
 import { READY_LINE, STOP_MESSAGE } from "../../control/main.ts";
+import { type CallDeadline, withDeadline } from "../../lib/http-deadline.ts";
+import { DEFAULT_CALL_TIMEOUT_MS } from "../../worker/client.ts";
 import { seedBase, type CheckSpec, type SeededBase } from "../seed.ts";
 import type { MeasureStack } from "../stack.ts";
 
@@ -76,16 +78,20 @@ export const seedAcceptance = async (stack: MeasureStack, options: SeedOptions):
 };
 
 /** One call of the API the way a client makes it: the owner's token, a fresh Idempotency-Key (every mutation needs one). */
-export const apiCall = async (stack: MeasureStack, token: string, method: string, path: string, body?: unknown): Promise<{ status: number; json: any }> => {
-	const response = await fetch(`${stack.apiBase}${path}`, {
-		method,
-		headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": `accept-${randomUUID()}` },
-		...(body === undefined ? {} : { body: JSON.stringify(body) }),
+export const apiCall = async (stack: MeasureStack, token: string, method: string, path: string, body?: unknown, deadline?: CallDeadline): Promise<{ status: number; json: any }> => {
+	// The limit of a worker's call at its default heartbeat (worker/client.ts): the stack's API answers in the time the worker would wait for it, or the acceptance run fails.
+	const { status, text } = await withDeadline(deadline, DEFAULT_CALL_TIMEOUT_MS, `${method} ${path}`, async (signal) => {
+		const response = await fetch(`${stack.apiBase}${path}`, {
+			method,
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": `accept-${randomUUID()}` },
+			...(body === undefined ? {} : { body: JSON.stringify(body) }),
+			signal,
+		});
+		return { status: response.status, text: await response.text() };
 	});
-	const text = await response.text();
 	let json: unknown = null;
 	try { json = JSON.parse(text); } catch { json = text; }
-	return { status: response.status, json };
+	return { status, json };
 };
 
 /**
