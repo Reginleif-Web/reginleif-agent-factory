@@ -1,7 +1,7 @@
 // Tests of the live driver on a FAKE adapter and a virtual clock: no real claude or codex, no real wait.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { BUDGET_LIMIT, BudgetExhausted, openBudget } from "../measure/live/budget.ts";
@@ -125,8 +125,9 @@ describe("live driver", () => {
 		});
 
 		it("leaves no temporary file next to a result and removes the worktrees of finished runs", async () => {
-			await h.drive({ runs: runsById(["I1", "I2"]) });
-			assert.deepEqual(readdirSync(join(h.outDir, "runs")).sort(), ["I1.json", "I2.json"]);
+			const summary = await h.drive({ runs: runsById(["I1", "I2"]) });
+			// Besides the results, `runs` holds the evidence folder of this call (evidence.ts); nothing else.
+			assert.deepEqual(readdirSync(join(h.outDir, "runs")).sort(), ["I1.json", "I2.json", basename(summary.runFolder)].sort());
 			assert.deepEqual(readdirSync(h.outDir).filter((name) => name.endsWith(".tmp")), []);
 			assert.deepEqual(h.workspace.disposed, ["I1", "I2"]);
 		});
