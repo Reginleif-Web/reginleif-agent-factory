@@ -12,7 +12,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
-import { acceptanceTaskBody, apiCall, createTaskPlannedOnStandin, seedAcceptance, startControlWorker, type ControlProcess, type Seeded } from "../measure/accept/compose.ts";
+import { acceptanceTaskBody, apiCall, createTaskPlannedOnStandin, reportSettings, seedAcceptance, startControlWorker, type ControlProcess, type Seeded } from "../measure/accept/compose.ts";
+import { fakeAcceptanceSettings } from "./acceptance-settings-fixture.ts";
 import { createE2eAdapters, RESULT_FILE, type E2eLog } from "../measure/accept/e2e-adapters.ts";
 import { detachedLauncher } from "../measure/fake-adapter.ts";
 import { startMeasureStack, type MeasureStack } from "../measure/stack.ts";
@@ -52,6 +53,8 @@ before(async () => {
 	const scriptsDir = join(root, "scripts");
 	for (const dir of [repo, factoryRoot, scriptsDir, join(root, "worktrees"), join(root, "release"), join(factoryRoot, "executions")]) mkdirSync(dir, { recursive: true });
 	git(root, "init", "-q", "-b", "main", repo);
+	// This repository owns its module format: project-local temp must not inherit RAF's parent type:module.
+	writeFileSync(join(repo, "package.json"), JSON.stringify({ type: "commonjs" }));
 	writeFileSync(join(repo, "calc.js"), "exports.add = (a, b) => a + b;\n");
 	writeFileSync(join(repo, "calc.test.js"), "const test = require('node:test');\nconst assert = require('node:assert');\ntest('add', () => assert.equal(require('./calc.js').add(1, 2), 3));\n");
 	git(repo, "add", "-A");
@@ -61,7 +64,7 @@ before(async () => {
 
 	stack = await startMeasureStack("af-e2e");
 	const checks = [{ checkId: "unit", command: process.execPath.replaceAll("\\", "/"), args: ["--test"], timeoutSeconds: 120 }];
-	seeded = await seedAcceptance(stack, { releaseDir: RELEASE_DIR, repositoryUrl: REPO_URL, checks, model: ENGINEER_TEST_MODEL, artifactsRoot: join(root, "artifacts"), platform: "windows", rights: [], settingsSource: "e2e-lifecycle-test" });
+	seeded = await seedAcceptance(stack, { releaseDir: RELEASE_DIR, repositoryUrl: REPO_URL, checks, model: ENGINEER_TEST_MODEL, artifactsRoot: join(root, "artifacts"), platform: "windows", rights: [], settingsSource: "e2e-lifecycle-test", settingsOverrides: fakeAcceptanceSettings(reportSettings(RELEASE_DIR)) });
 	// The machine file the Control Worker's start check reads (the chief engineer's wiring); nothing of it is run.
 	await writeMachineFile(factoryRoot, root);
 	control = await startControlWorker(stack, { factoryRoot, releaseDir: RELEASE_DIR, logDir: root });
