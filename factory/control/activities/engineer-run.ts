@@ -7,7 +7,9 @@ import type { Repo } from "../../db/repo/index.ts";
 import { taskRuns } from "../../db/schema/runs.ts";
 import { adapterCannotRun, raiseEngineerAdapterNotice, resolveEngineerAdapterNotice } from "./engineer-notice.ts";
 import { RecordRun } from "./record-run.ts";
-import { CHIEF_ENGINEER_AGENT_KEY, engineerAvailable, rowId } from "./run-outcomes.ts";
+import { engineerAvailable, rowId } from "./run-outcomes.ts";
+import type { EngineerProvider } from "../engineer-selection.ts";
+import { resolveEngineerPrincipal } from "../engineer-principal.ts";
 
 // One bounded step of an engineer run, shared by the two things the chief engineer answers (D28): a right request (chief-engineer.ts)
 // and a block or an agent's question (answer-block.ts). A local activity is short, but an engineer run is not, so the step never waits
@@ -21,6 +23,8 @@ export type WaitReason = "engineer_unavailable" | "engineer_not_configured" | "r
 
 /** What the activities need from the worker side: the one adapter the engineer runs on, and where a run with no worktree works. */
 export interface AskChiefEngineerWiring {
+	readonly providerForExecution?: (executionId?: string, originalProvider?: EngineerProvider) => Promise<EngineerProvider>;
+	readonly pinProviderForExecution?: (executionId: string, provider: EngineerProvider) => Promise<void>;
 	/** Any model call goes through the AgentAdapter interface (adapters/api.ts); tests pass a fake that implements it. */
 	readonly adapter: AgentAdapter;
 	/** The model of the engineer's agent. */
@@ -62,10 +66,8 @@ const executionIdOf = (key: string, attempt: number): string => rowId(`${key}|${
 export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wiring: AskChiefEngineerWiring | undefined, spec: EngineerRunSpec, now: Date): Promise<EngineerRunResult> => {
 	// The engineer: unassigned, over its limit, suspended or not routable means the work waits and nobody is told.
 	if (!wiring) return { kind: "waiting", reason: "engineer_not_configured" };
-	if (!await engineerAvailable(repo)) return { kind: "waiting", reason: "engineer_unavailable" };
 	if (!spec.taskId) throw new Error(spec.missingTask);
 	const taskId = spec.taskId;
-	const agentId = (await repo.settings.snapshot([CHIEF_ENGINEER_AGENT_KEY]))[CHIEF_ENGINEER_AGENT_KEY] as string;
 
 	// The last attempt is continued while it lives; after a dead one the next call makes a new attempt.
 	let attempt = 1;
@@ -78,11 +80,19 @@ export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 	}
 	const executionId = last && LIVE.has(last.status ?? "") ? last.executionId! : executionIdOf(spec.key, attempt);
 	let run = last && last.executionId === executionId ? last : undefined;
+	const originalAgent = run?.agentId ? await repo.agents.get(run.agentId) : undefined;
+	const originalProvider = originalAgent?.adapterType === "claude" || originalAgent?.adapterType === "codex" ? originalAgent.adapterType : undefined;
+	const provider = await wiring.providerForExecution?.(executionId, originalProvider);
+	let agentId = await resolveEngineerPrincipal(repo, provider, run?.agentId);
+	if (!agentId || !await engineerAvailable(repo, agentId)) return { kind: "waiting", reason: "engineer_unavailable" };
 	if (!run) {
 		// The database refuses an engineer run on a task that no request names and that is not BLOCKED with this handler (migration 0007).
 		await db.insert(taskRuns).values({ id: randomUUID(), taskId, executionId, role: "chief_engineer", participant: "chief_engineer", agentId, status: "starting" }).onConflictDoNothing({ target: taskRuns.executionId });
 		run = (await db.select().from(taskRuns).where(eq(taskRuns.executionId, executionId)).limit(1))[0]!;
 	}
+	// An idempotent insert may have lost to another activity. Its stored principal, never today's setting, owns this execution.
+	agentId = await resolveEngineerPrincipal(repo, provider, run.agentId);
+	if (!agentId || !await engineerAvailable(repo, agentId)) return { kind: "waiting", reason: "engineer_unavailable" };
 	const runRow = run;
 	const record = (status: "running" | "finished" | "failed" | "died" | "unclear", extra: { errorCode?: string; limitWaitSeconds?: number } = {}) =>
 		RecordRun(db, { taskId: runRow.taskId, executionId, role: "chief_engineer", participant: "chief_engineer", agentId, attemptNumber: null, status, ...extra }, now);
@@ -90,6 +100,7 @@ export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 	const adapter = wiring.adapter;
 	let starting = true;
 	try {
+		if (provider !== undefined) await wiring.pinProviderForExecution?.(executionId, provider);
 		await adapter.start({ executionId, role: spec.role, agentId, worktreePath: wiring.scratchDir(executionId), prompt: await spec.prompt(), model: wiring.model, rights: [], maxSeconds: wiring.maxSeconds });
 		starting = false;
 		// The adapter ran: an outage notice of an earlier refusal is over.

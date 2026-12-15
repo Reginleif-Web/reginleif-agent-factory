@@ -135,8 +135,15 @@ once and exits with 2. No `raf` command writes settings; each is a row with a va
 | `artifacts.maxBytes` | The owner's decision (1 Dec): 256 MiB (268435456), the size limit of one artifact, recorded by the measurement harness with source `owner:2026-12-01`. Basis: 672 Claude agent transcripts on this machine, median 1.5 MB, p95 22 MB, max 82 MB. The route has no built-in default: while the setting is unset the upload routes store nothing (`503 unavailable`) and a machine's UploadResults blocks the run (temporal.md) |
 | `relay.*`, `history.maxEntryBytes`, and the bound of a local activity | Derived or defaulted in code from other numbers (the relay retry numbers, 8 attempts; a local activity's `S` must stay below the workflow task timeout, which a check enforces) |
 
-The chief engineer also needs `<factory root>/worker.json` with a `claude` block whose `allowedModels` lists
-`chiefEngineer.model`; without it the Control Worker does not start.
+The chief engineer needs the selected provider's machine configuration in `<factory root>/worker.json`.
+Claude uses a `claude` block whose `allowedModels` lists `chiefEngineer.model`. Codex uses a separate `chiefEngineerCodex` block
+with absolute `codexPath`, `rigPath`, `modelsCachePath`, and explicit `model` and `allowedModels` (see deployment.md).
+`raf engineer [claude|codex]` controls the shared owner selection; started executions retain their recorded provider and model.
+Set `chiefEngineer.claudeAgentId` and `chiefEngineer.codexAgentId` to the owner's explicit matching-adapter agent records.
+The old `chiefEngineer.agentId` is a fallback only for a matching adapter, never a request to find another eligible agent.
+Each principal still needs the ordinary enabled, quota, budget, rights suspension and matching online worker-adapter checks.
+Switching selects the corresponding principal for new runs and block handling; existing runs keep their original agent ID.
+Without a valid selected configuration the Control Worker does not start.
 
 ## Retention and cleanup
 

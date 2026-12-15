@@ -8,6 +8,12 @@ const dockerFix = (reason: string): string => reason === "startup-disabled"
 	: "в Docker Desktop включи Settings, General, «Start Docker Desktop when you sign in»";
 
 export const ru: Messages = {
+	engineer: {
+		ownerOnly: (): string => "Только владелец может менять выбор главного инженера; запуск Factory может прочитать его состояние.",
+		usage: (): string => "Использование: raf engineer [claude|codex] [--json]",
+		malformed: (path: string): string => `Некорректный выбор главного инженера в ${path}; ожидаются version 1 и provider claude или codex. Файл сохранён без изменений.`,
+		readFailed: (path: string, detail: string): string => `Не удалось прочитать выбор главного инженера ${path}: ${detail}`,
+	},
 	languageNames: { en: "английский", ru: "русский" },
 	language: {
 		line: (name: string): string => `Язык: ${name}.`,

@@ -43,6 +43,7 @@ const FIXTURES: Record<string, Fixture> = {
 	"status": { success: ["status"], failure: ["status"], failureSeeding: "none", usage: ["status", "--yaml"] },
 	"check": { success: ["check"], failure: ["check"], failureSeeding: "none", usage: ["check", "extra"] },
 	"language": { success: ["language"], failure: ["language", "en"], failureSeeding: "none", usage: ["language", "fr"] },
+	"engineer": { success: ["engineer"], failure: null, failureSeeding: "none", usage: ["engineer", "unknown"] },
 	"info": { success: ["info", "--session", SESSION_ID], failure: ["info", "--session", "missing-session"], failureSeeding: "installed", usage: ["info"] },
 	"session": { success: ["session", "list"], failure: null, failureSeeding: "none", usage: ["session", "unknown"] },
 	"exec": { success: ["exec", "list"], failure: ["exec", "stop", "../bad"], failureSeeding: "none", usage: ["exec", "unknown"] },

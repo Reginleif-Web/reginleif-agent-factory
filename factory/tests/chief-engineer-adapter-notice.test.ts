@@ -56,6 +56,7 @@ before(async () => {
 after(async () => { await controlClient?.end(); await admin?.end(); });
 
 describe("an adapter that cannot run is the owner's to know", () => {
+
 	it("a refused start raises one notice, however many rounds ask, and keeps one run row that is started again, not one row per round", async () => {
 		const task = await makeBlocked();
 		adapter.startError = environmentFailed();
@@ -92,5 +93,23 @@ describe("an adapter that cannot run is the owner's to know", () => {
 		const task = await makeBlocked();
 		assert.deepEqual(await answer(task, false), { outcome: "waiting", reason: "engineer_not_configured" });
 		assert.equal((await notices()).length, before);
+	});
+});
+
+
+describe("provider binding outage", () => {
+	it("a switched Codex provider missing machine configuration raises an outage notice before the model is called", async () => {
+		await admin`UPDATE notifications SET state='resolved', resolved_at=now() WHERE dedup_key=${ENGINEER_ADAPTER_NOTICE_KEY} AND state='open'`;
+		const codexAgent = randomUUID();
+		await admin`INSERT INTO agents(id,name,provider,adapter_type,capabilities,enabled,concurrency_limit,configuration) VALUES (${codexAgent},'explicit codex engineer','openai','codex','{}'::jsonb,true,1,'{}'::jsonb)`;
+		await admin`INSERT INTO settings(key,value) VALUES ('chiefEngineer.codexAgentId',${jsonb(codexAgent)}::text::jsonb) ON CONFLICT (key) DO UPDATE SET value=excluded.value`;
+		await admin`UPDATE workers SET capabilities=${jsonb({ adapters: ["claude", "codex"] })}::text::jsonb WHERE id=${worker!}`;
+		const task = await makeBlocked();
+		const native = new FakeEngineerAdapter();
+		const selected: AskChiefEngineerWiring = { ...wiring(), adapter: native, providerForExecution: async () => "codex", pinProviderForExecution: async () => { throw new AdapterError("EnvironmentFailed", "worker.json has no chiefEngineerCodex block"); } };
+		assert.deepEqual(await AnswerBlock(control, db, selected, { taskId: task }, new Date()), { outcome: "waiting", reason: "adapter_error" });
+		assert.equal(native.starts.length, 0);
+		assert.equal((await notices()).filter((row) => row.state === "open").length, 1);
+		assert.deepEqual(await runsOf(task), [{ status: "starting", error_code: null }]);
 	});
 });

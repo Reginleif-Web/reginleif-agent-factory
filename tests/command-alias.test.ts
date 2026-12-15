@@ -11,7 +11,7 @@ const SETTINGS_PATH = `${HOME}/.claude/settings.json`;
 // One argument vector per line of `raf help`, in the same order: a new command without a vector fails the length check.
 const VECTORS: string[][] = [
 	["install", "--dev", "--hub", "/hub"], ["install", "--check", "--dev"], ["install", "--rollback"], ["apply"], ["feature", "--json"], ["feature", "demo", "enable"], ["update", "--pending"], ["status", "--json"], ["check"],
-	["language", "en", "--json"], ["info", "--session", "s1"], ["session", "list"], ["session", "compact"], ["session", "compact", "s1", "--instructions", "x"], ["session", "renew", "--handoff", "handoff.md"],
+	["language", "en", "--json"], ["engineer", "--json"], ["info", "--session", "s1"], ["session", "list"], ["session", "compact"], ["session", "compact", "s1", "--instructions", "x"], ["session", "renew", "--handoff", "handoff.md"],
 	["session", "rename", "s1", "a", "b"], ["session", "autocompact", "s1", "auto"], ["session", "stop", "s1"], ["session", "cleanup", "s1"],
 	["session", "run", "s1", "--mode", "plan", "--account", "1"], ["session", "mode", "s1", "plan"],
 	["session", "restore", "--dry-run", "--force"], ["gap", "add", "text"], ["gap", "list"], ["gap", "close", "g1", "fixed"], ["map", "find", "session", "restore", "--limit", "5"], ["map", "file", "src/cli.ts", "--json"], ["map", "symbol", "src/cli.ts:runCli"], ["map", "callers", "runCli", "--json"], ["map", "history", "src/cli.ts"], ["map", "related", "src/cli.ts", "--limit", "3"], ["map", "status", "--json"], ["station", "lock-at-boot"], ["station", "install"], ["station", "uninstall"], ["station", "status"], ["station", "setup-autologon", "--undo"], ["station", "allow-channel", "--undo"],["station", "checklist", "ru"],
@@ -28,6 +28,14 @@ const usageLines = async (): Promise<string[]> => {
 };
 
 describe("the command is raf, and rig is the same program under the old name", () => {
+	test("engineer usage accepts status and both provider choices with the optional JSON flag", () => {
+		for (const provider of [null, "claude", "codex"] as const) {
+			const args = provider === null ? [] : [provider];
+			for (const vector of [["engineer", ...args], ["engineer", ...args, "--json"], ["engineer", "--json", ...args]]) {
+				expect(parseCommand(vector)).toEqual({ ok: true, command: { name: "engineer", provider } });
+			}
+		}
+	});
 	test("usage speaks only raf, and every usage line has a vector that parses", async () => {
 		const usage = await usageLines();
 		expect(usage.length).toBe(VECTORS.length);

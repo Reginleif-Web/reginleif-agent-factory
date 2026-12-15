@@ -59,6 +59,14 @@ export const WorkerSettingsSchema = z.object({
 	/** The settings of the two adapters; `executionsRoot` is the worker's own and cannot be overridden. */
 	claude: z.record(z.string(), z.unknown()).nullable().default(null),
 	codex: z.record(z.string(), z.unknown()).nullable().default(null),
+	/** Separate native decision role: no repository, tools, or coding-job supervisor. All model choices are explicit owner configuration. */
+	chiefEngineerCodex: z.object({
+		codexPath: absolute,
+		rigPath: absolute,
+		modelsCachePath: absolute,
+		allowedModels: z.array(z.string().min(1)).min(1),
+		model: z.string().min(1),
+	}).nullable().default(null),
 	/** How often MonitorExecution looks at a run. Estimate: a coding run lasts minutes, a 2 s look costs one folder read. */
 	monitorPollMs: z.number().int().positive().default(2000),
 	/** How often the executor looks for `executor.stop` (the stop contract allows 10 s; half of it leaves room to close). */

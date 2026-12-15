@@ -239,6 +239,34 @@ function unwrap(words: readonly string[]): string[] {
 	return rest;
 }
 
+/** Owner configuration is not a task right. Inspect parsed argv, including RAF's own detached-command bridge. */
+export function protectedOwnerCommandReason(words: readonly string[]): string | null {
+	let command = withoutAssignments(words);
+	while (WRAPPERS.has(stripName(command[0] ?? ""))) {
+		const wrapper = stripName(command[0] ?? "");
+		command = withoutAssignments(command.slice(1));
+		while (command[0]?.startsWith("-")) {
+			const option = command[0];
+			// These wrappers can turn one string or stdin into a command whose argv this hook never sees.
+			if (wrapper === "xargs" || (wrapper === "env" && (option === "-S" || option === "--split-string" || option.startsWith("--split-string=")))) return "a command wrapper hides the owner-command arguments";
+			const takesValue = wrapper === "env" ? ["-u", "--unset", "-C", "--chdir"].includes(option)
+				: wrapper === "sudo" && ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from"].includes(option);
+			command = command.slice(takesValue ? 2 : 1);
+		}
+		if (wrapper === "xargs") return "a command wrapper hides the owner-command arguments";
+		command = withoutAssignments(command);
+	}
+	while (["raf", "rig"].includes(stripName(command[0] ?? ""))) {
+		const args = command.slice(1);
+		if (args[0] === "engineer") return args.length === 1 || (args.length === 2 && args[1] === "--json")
+			? null : "only the owner may change the chief engineer selection";
+		if (args[0] !== "exec" || args[1] !== "start") return null;
+		if (!["raf", "rig"].includes(args[2] ?? "") || args[3] !== "--") return "a detached shell hides the owner-command arguments";
+		command = [args[2]!, ...args.slice(4)];
+	}
+	return null;
+}
+
 /** Programs whose path arguments are files they write, move, link or delete: each argument goes through the same protected-path rule as an Edit. */
 export const WRITE_PROGRAMS: ReadonlySet<string> = new Set([
 	"tee", "cp", "mv", "rm", "rmdir", "unlink", "shred", "touch", "mkdir", "mkfifo", "mknod", "ln", "install", "truncate", "dd", "chmod", "chown", "chgrp", "setfacl",
@@ -277,6 +305,8 @@ function writeArgumentsDecision(profile: ClaudeProfile, args: readonly string[],
 }
 
 function segmentDecision(profile: ClaudeProfile, segment: Segment, cwd: string): Decision | null {
+	const ownerReason = protectedOwnerCommandReason(segment.words);
+	if (ownerReason !== null) return deny(ownerReason);
 	const words = unwrap(segment.words);
 	for (const target of segment.redirects) {
 		if (/^(?:\/dev\/null|nul|&\d)$/iu.test(target)) continue;

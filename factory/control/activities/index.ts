@@ -62,7 +62,7 @@ export const createControlActivities = (repo: Repo, db: PostgresJsDatabase<any>,
 		// The typed run outcomes (temporal.md "Run outcomes"): the question gate, the block handler choice and the review record.
 		AskQuestionGate: (input: AskQuestionGateInput) => AskQuestionGate(repo, db, input),
 		// The block handler choice is pure over its input (temporal.md): the facts of the data it needs come from ReadBlockFacts, which the workflow calls first.
-		ReadBlockFacts: (input: Pick<ChooseBlockHandlerInput, "kind" | "cause">) => ReadBlockFacts(repo, input),
+		ReadBlockFacts: (input: Pick<ChooseBlockHandlerInput, "kind" | "cause">) => ReadBlockFacts(repo, input, chiefEngineer),
 		ChooseBlockHandler: async (input: ChooseBlockHandlerInput) => ChooseBlockHandler(input),
 		RecordReview: (input: RecordReviewInput) => RecordReview(db, input),
 		// The planner run's decomposition proposals (temporal.md "Planning"): children inside the limits, the rest left open.

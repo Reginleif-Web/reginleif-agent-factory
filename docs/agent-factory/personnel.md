@@ -32,7 +32,7 @@ configuration that ran it.
 
 ## Hierarchy
 
-Owner, chief engineer (Claude until the owner orders otherwise, G14), heads of divisions when needed, executors.
+Owner, chief engineer (Claude or Codex as selected by the owner through `raf engineer`, G14), heads of divisions when needed, executors.
 The chief engineer appoints, spreads duties, gives rights within the regulation, applies measures. The owner appoints and
 removes the chief engineer, personally or by a procedure the owner approved beforehand.
 

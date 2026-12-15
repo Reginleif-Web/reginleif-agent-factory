@@ -11,6 +11,8 @@ import { changeFeature, featureListCommand } from "./commands/feature.js";
 import { infoCommand } from "./commands/info.js";
 import { checkInstall, installRig, rollbackInstall } from "./commands/install.js";
 import { setLanguage, showLanguage } from "./commands/language.js";
+import { runEngineerCommand } from "./commands/engineer.js";
+import { isChiefEngineerProvider, type ChiefEngineerProvider } from "./chief-engineer.js";
 import { createRealRuntime, readRealLanguage } from "./commands/real-runtime.js";
 import { BROKER_COMMAND_ARGUMENT, runBroker } from "./commands/windows-spawn.js";
 import { readStatus } from "./commands/status.js";
@@ -53,6 +55,7 @@ const USAGE: string[] = [
 	"raf status [--json]",
 	"raf check",
 	"raf language [en|ru] [--json]",
+	"raf engineer [claude|codex] [--json]",
 	"raf info --session <id>",
 	"raf session list",
 	"raf session compact",
@@ -111,6 +114,7 @@ export type Command =
 	| { name: "status"; json: boolean }
 	| { name: "check" }
 	| { name: "language"; value: Language | null; json: boolean }
+	| { name: "engineer"; provider: ChiefEngineerProvider | null }
 	| { name: "info"; session: string }
 	| { name: "session"; subcommand: string; args: string[] }
 	| { name: "exec"; subcommand: string; args: string[] }
@@ -137,6 +141,16 @@ export const parseCommand = (args: string[]): ParsedCommand => {
 	if (head === "status" && (rest.length === 0 || (rest.length === 1 && rest[0] === "--json"))) return { ok: true, command: { name: "status", json: rest.includes("--json") } };
 	if (head === "check" && rest.length === 0) return { ok: true, command: { name: "check" } };
 	if (head === "language") return parseLanguage(rest);
+	if (head === "engineer") {
+		let provider: ChiefEngineerProvider | null = null;
+		let json = false;
+		for (const argument of rest) {
+			if (argument === "--json" && !json) json = true;
+			else if (isChiefEngineerProvider(argument) && provider === null) provider = argument;
+			else return { ok: false, error: (messages) => messages.engineer.usage() };
+		}
+		return { ok: true, command: { name: "engineer", provider } };
+	}
 	if (head === "info") return rest.length === 2 && rest[0] === "--session"
 		? { ok: true, command: { name: "info", session: rest[1] } }
 		: { ok: false, error: (messages) => messages.info.usage() };
@@ -258,6 +272,7 @@ const COMMAND_NAMES = {
 	"status": true,
 	"check": true,
 	"language": true,
+	"engineer": true,
 	"info": true,
 	"session": true,
 	"exec": true,
@@ -351,6 +366,8 @@ const execute = async (command: Command, context: CommandContext): Promise<Comma
 				: await setLanguage(runtime, command.value, context.writeProgress) };
 		case "info":
 			return { kind: "json", result: await infoCommand(runtime, command.session) };
+		case "engineer":
+			return { kind: "json", result: await runEngineerCommand(runtime, command.provider, context.writeProgress) };
 		case "session":
 			return { kind: "json", result: await runSessionCommand(runtime, command.subcommand, command.args, context.writeProgress) };
 		case "exec":
