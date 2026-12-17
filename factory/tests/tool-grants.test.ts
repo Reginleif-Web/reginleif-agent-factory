@@ -386,7 +386,7 @@ describe("the width of a grant: the engineer chooses, the code confirms, the che
 	it("a wide grant judges the raw call: neither a tool nor a command grant covers an attack, nor a credential path behind a credential assignment", async () => {
 		// The command grant first: once the tool grant is live it covers the second call, which then makes no request. Both calls are on the
 		// allowlist (rights/grant-scope.ts), so both widths are stored as chosen.
-		await grantedAs("Bash", { command: "git status --short" }, "command");
+		await grantedAs("Bash", { command: "git status --branch" }, "command");
 		await grantedAs("Bash", { command: "echo wide" }, "tool");
 		assert.deepEqual((await widths()).sort(), [["command", "git status"], ["tool", "Bash"]]);
 		for (const [, attack] of ATTACKS) await asksAgain("Bash", { command: attack });
