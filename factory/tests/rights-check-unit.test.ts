@@ -97,6 +97,64 @@ test('server policy and agent configuration refuse a denied tool before a role c
   assert.equal((await checkForSubject(tx as never, subject, { action: 'inspect', target: 'item', conditions: { tool: 'shell' } }, new Date(0))).source, 'refused');
 });
 
+// modules.md "Rights hook": the permission hook's call is {action 'tool', target the tool name, conditions {tool_input}}; governance.md "Rights":
+// an exact match, in the order role, record, live grant; a call that cannot be read completely does not match.
+const toolCall = (target = 'Bash', toolInput: unknown = { command: 'ls' }) => ({ action: 'tool', target, conditions: { tool_input: toolInput } });
+const toolStore = (grants: Array<Record<string, unknown>>, extra: { records?: unknown[]; roleRights?: unknown[]; consumed?: string[] } = {}) => ({
+  agents: { lock: async () => {}, get: async () => ({ configuration: {} }) }, policies: { effective: async () => undefined }, rightsSuspensions: { openForAgent: async () => undefined },
+  registry: { lock: async () => {}, records: { list: async () => extra.records ?? [], consumePermission: async (id: string) => { extra.consumed?.push(id); return { id }; } } },
+  roleAssignments: { listForTask: async () => extra.roleRights ? [{ participant: 'p', roleId: 'role' }] : [] },
+  roles: { get: async () => ({ status: 'active', rights: extra.roleRights ?? [], deny: [] }) },
+  rightGrants: { list: async () => grants },
+});
+const taskSubject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null };
+const liveGrant = (call: unknown, extra: Record<string, unknown> = {}) => ({ id: 'g', right: call, taskId: 'task', participant: 'p', endedAt: null, ...extra });
+
+test('a tool call that a live grant of the participant covers exactly is allowed by the grant', async () => {
+  const tx = toolStore([liveGrant(toolCall())]);
+  assert.deepEqual(await checkForSubject(tx as never, taskSubject, toolCall(), new Date(0)), { allowed: true, source: 'grant', ref: 'g' });
+  // key order inside the call is not a difference
+  assert.equal((await checkForSubject(tx as never, taskSubject, { conditions: { tool_input: { command: 'ls' } }, target: 'Bash', action: 'tool' }, new Date(0))).source, 'grant');
+});
+
+test('a tool call outside the grant (other input, other tool, other holder, ended grant, unreadable call) is not covered', async () => {
+  const grant = liveGrant(toolCall());
+  const calls = [toolCall('Bash', { command: 'pwd' }), toolCall('Bash', { command: 'ls', extra: 1 }), toolCall('Write'), toolCall('Bash', {}), { action: 'tool', target: 'Bash', conditions: {} },
+    { action: 'tool', target: 'Bash', conditions: { tool_input: { command: 'ls' }, path: '/x' } }, { action: 'tool', target: 'Bash', conditions: { tool_input: 'ls' } }, { action: 'tool', target: '', conditions: { tool_input: {} } }];
+  for (const call of calls) assert.deepEqual(await checkForSubject(toolStore([grant]) as never, taskSubject, call, new Date(0)), { allowed: false, source: 'none' }, JSON.stringify(call));
+  for (const other of [{ endedAt: new Date(0) }, { participant: 'other' }, { taskId: 'other' }]) {
+    assert.deepEqual(await checkForSubject(toolStore([liveGrant(toolCall(), other)]) as never, taskSubject, toolCall(), new Date(0)), { allowed: false, source: 'none' }, JSON.stringify(other));
+  }
+});
+
+test('a tool call in an ordinary session is covered only by a live grant of that session', async () => {
+  const session = { projectId: 'project', taskId: null, participant: null, agentId: null, sessionRef: 'session' };
+  const own = liveGrant(toolCall(), { taskId: null, participant: null, sessionRef: 'session' });
+  assert.equal((await checkForSubject(toolStore([own]) as never, session, toolCall(), new Date(0))).source, 'grant');
+  for (const other of [{ sessionRef: 'other' }, { endedAt: new Date(0) }, { taskId: 'task' }]) {
+    assert.equal((await checkForSubject(toolStore([{ ...own, ...other }]) as never, session, toolCall(), new Date(0))).source, 'none', JSON.stringify(other));
+  }
+});
+
+test('a tool call keeps the order: refusal, role, record, grant', async () => {
+  const consumed: string[] = [];
+  const record = { id: 'rec', number: 3n, right: toolCall(), kind: 'permission', status: 'active', reuse: 'once', consumedAt: null, scopeType: 'global', projectId: null, repository: null, machineId: null, action: null, target: null };
+  assert.deepEqual(await checkForSubject(toolStore([liveGrant(toolCall())], { records: [record], consumed }) as never, taskSubject, toolCall(), new Date(0)), { allowed: true, source: 'record', ref: '3' });
+  assert.deepEqual(consumed, ['rec']);
+  assert.equal((await checkForSubject(toolStore([liveGrant(toolCall())], { roleRights: [toolCall()] }) as never, taskSubject, toolCall(), new Date(0))).source, 'role');
+  const refused = toolStore([liveGrant(toolCall())]);
+  refused.agents.get = async () => ({ configuration: { denied_tools: ['Bash'] } });
+  assert.equal((await checkForSubject(refused as never, taskSubject, toolCall(), new Date(0))).source, 'refused');
+  refused.agents.get = async () => ({ configuration: {} });
+  refused.rightsSuspensions.openForAgent = async () => ({ id: 's' }) as never;
+  assert.equal((await checkForSubject(refused as never, taskSubject, toolCall(), new Date(0))).source, 'refused');
+});
+
+test('only a tool call is lifted: another action with a grant still asks before the worker guards exist', async () => {
+  const other = { action: 'read', target: 'file', conditions: { tool_input: {} } };
+  assert.deepEqual(await checkForSubject(toolStore([liveGrant(other)]) as never, taskSubject, other, new Date(0)), { allowed: false, source: 'none' });
+});
+
 test('a worker-guarded call without a server guard result asks before spending a permission', async () => {
   const call = { action: 'tool', target: 'shell', conditions: { path: '/workspace/file' } };
   const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null };

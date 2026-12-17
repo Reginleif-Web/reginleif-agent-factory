@@ -665,7 +665,7 @@ the writable columns and `If-Match`. Required fields are the table's `not null` 
   ChronicleEntry. The initiator and the author come from the token, never from the body. **HistoryErase**: `{table:
   E(history_events, chronicle_entries), id: uuid, reason: E(secret, personal_data)}`; answers 200 `{table, id, reason,
   erased_by, erased_at}` after the second press.
-- **RightCheck**: `{action, target, run_id?, session_id?, task_id?}` (one of `run_id`, `session_id`); answers 200 `{allowed:
+- **RightCheck**: `{action, target, run_id?, session_id?, task_id?}` (one of `run_id`, `session_id`; `target` is a string, or `{target, conditions}` for a call with conditions, the form of a tool call: modules.md, the permission hook); answers 200 `{allowed:
   bool, source: "role"|"record"|"grant"|"refused"|"none", ref?: string (record number or grant id), reason?: string}`.
   **RightRequestCreate**: `{run_id?, session_id?, action, target, reason, tried}`; answers 200 as RightCheck, or 202 `{id,
   state}`.
