@@ -20,10 +20,14 @@ Input: hook JSON on stdin. Output: exit 2 with the reason on stderr, or exit 0 w
 the reason asks the assistant to open its follow-up with the findings, since the user sees only the reply.
 Every review goes to ~/.claude/reflect/log.jsonl with its verdict, cost and time.
 
+Telegram Codex entry point: --codex-telegram receives a completed owner turn from the hub on stdin.
+It uses the same judge and wake reason with a durable turn claim and result. Exit 3 means the outcome is uncertain.
+
 Replay for tests, never blocks: python reflect.py --replay <transcript.jsonl> <line>
 reviews the turn that ends before that line of the transcript.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -104,6 +108,7 @@ TURN_FILE_DAYS = 3
 TAIL_CHUNK = 4 * 1024 * 1024
 MAX_PROBLEMS = 3
 WAKE_EXIT = 2
+CODEX_UNCERTAIN_EXIT = 3  # Hub contract for an interrupted review with unknown outcome or cost.
 WAKE_GUARD_SECONDS = 600
 WAKE_DIR = STATE_DIR / "wake"
 WAKE_MARKER = "[reflect-catchup]"
@@ -442,8 +447,11 @@ def analysis_section(payload: dict) -> str:
 def prune_turns() -> None:
     cutoff = time.time() - TURN_FILE_DAYS * 86_400
     for f in TURNS_DIR.glob("*.md"):
-        if f.stat().st_mtime < cutoff:
-            f.unlink(missing_ok=True)
+        try:
+            if f.stat().st_mtime < cutoff:
+                f.unlink(missing_ok=True)
+        except FileNotFoundError:  # Another review pruned this file.
+            continue
 
 
 def ask(model: str, verdicts: list[str], text: str, cwd: str, dirs: list[Path], started: float,
@@ -639,10 +647,17 @@ def review(payload: dict) -> tuple[str, dict | None]:
     shown_turn = current_turn(shown)
     earlier = shown[:-len(shown_turn)] if shown_turn else shown
     full_file.write_text("\n\n".join(line_of(e, FULL_CALL_LIMIT, FULL_RESULT_LIMIT, 10**9) for e in shown), encoding="utf-8")
+    memory = transcript.parent / "memory"
+    return judge_turn(payload, session, started, earlier, shown_turn, full_file,
+                      rules(payload, transcript), prior_reflections(transcript), memory if memory.is_dir() else None)
 
+
+def judge_turn(payload: dict, session: str, started: float, earlier: list[dict], shown_turn: list[dict],
+               full_file: Path, rule_text: str, prior: str, memory: Path | None = None) -> tuple[str, dict | None]:
+    final = payload.get("last_assistant_message") or ""
     text = (
-        f"RULES\n{rules(payload, transcript)}\n\n"
-        f"PRIOR REFLECTIONS\n{prior_reflections(transcript)}\n\n"
+        f"RULES\n{rule_text}\n\n"
+        f"PRIOR REFLECTIONS\n{prior}\n\n"
         f"STATE\n{session_state(payload.get('cwd') or str(Path.cwd()))}\n\n"
         f"CONVERSATION\nEARLIER (context only)\n{conversation(earlier)}\n\n"
         f"THIS TURN (review only this)\n{conversation(shown_turn)}\n\n"
@@ -653,8 +668,7 @@ def review(payload: dict) -> tuple[str, dict | None]:
     if os.environ.get("REFLECT_DRY"):
         (TURNS_DIR / f"{session}.input.txt").write_text(text, encoding="utf-8")
         return f"dry: input {len(text)} chars, read {round(time.monotonic() - started, 1)}s", None
-    memory = transcript.parent / "memory"
-    dirs =[TURNS_DIR] + ([memory] if memory.is_dir() else [])
+    dirs = [TURNS_DIR] + ([memory] if memory is not None else [])
     cwd = payload.get("cwd") or str(Path.cwd())
 
     chosen, config_error = codex_project(cwd)
@@ -690,6 +704,172 @@ def review(payload: dict) -> tuple[str, dict | None]:
     first_summary = json.dumps(first, ensure_ascii=False)
     fell_back = f", codex fell back: {codex_error}" if codex_error else ""
     return f"{judge}: {verdict}, ${cost:.4f}, {seconds}s; first={first_summary}{', ' + error if error else ''}{fell_back}", answer if verdict == "problem" and answer["problems"] else None
+
+
+def codex_rules(cwd: Path) -> str:
+    """Find the Codex global and project AGENTS instructions for the turn's working directory."""
+    project_dirs = []
+    for folder in (cwd, *cwd.parents):
+        project_dirs.append(folder)
+        if (folder / ".git").exists():
+            break
+    else:
+        project_dirs = [cwd]
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    parts = []
+    for folder in [home, *reversed(project_dirs)]:
+        for name in ("AGENTS.override.md", "AGENTS.md"):
+            path = folder / name
+            try:
+                with path.open(encoding="utf-8") as source:
+                    text = source.read(RULES_LIMIT + 1)
+            except (OSError, UnicodeError):
+                continue
+            if text.strip():
+                parts.append(f"--- {path}\n{clip(text, RULES_LIMIT)}")
+                break
+    return "\n\n".join(parts) or "(none)"
+
+
+def codex_history(history: list[dict]) -> tuple[list[dict], str]:
+    events, prior = [], []
+    reflected = False
+    for entry in history:
+        role, text = entry.get("role"), entry.get("text")
+        if not isinstance(text, str) or not text:
+            continue
+        if role == "reflection":
+            events.append({"kind": "event", "stamp": "", "text": text})
+            wake = text.split("\n\n", 1)[0]
+            prior.append(f"WAKE: {clip(wake, TEXT_LIMIT)}")
+            reflected = False
+        elif role in ("user", "assistant"):
+            events.append({"kind": role, "stamp": "", "text": text})
+            if prior and role == "assistant" and REFLECTION_REPLY.search(text):
+                prior.append(f"REPLY: {clip(text, TEXT_LIMIT)}")
+                reflected = True
+            elif role == "user" and reflected:
+                prior.append(f"USER: {clip(text, TEXT_LIMIT)}")
+    return events, "\n".join(prior)[-PRIOR_LIMIT:] or "(none)"
+
+
+CODEX_TOOLS = {
+    "commandExecution": (("command", "cwd"), "aggregatedOutput"),
+    "fileChange": (("changes",), "status"),
+    "mcpToolCall": (("arguments",), "result"),
+    "dynamicToolCall": (("arguments",), "contentItems"),
+    "collabAgentToolCall": (("tool", "receiverThreadIds", "prompt"), "agentsStates"),
+    "webSearch": (("query", "action"), "status"),
+    "imageView": (("path",), "status"),
+    "imageGeneration": (("revisedPrompt",), "result"),
+    "functionCallOutput": (("name", "namespace"), "output"),
+}
+
+
+def codex_item_stamp(milliseconds) -> str:
+    if isinstance(milliseconds, int):
+        try:
+            return datetime.fromtimestamp(milliseconds / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        except (OverflowError, OSError, ValueError):
+            pass
+    return ""
+
+
+def codex_turn_events(owner_text: str, final: str, items: list[dict]) -> list[dict]:
+    """Translate native app-server completed items explicitly. Owner text comes only from the hub."""
+    events = [{"kind": "user", "stamp": "", "text": owner_text}]
+    for item in items:
+        kind = item.get("type")
+        completed = codex_item_stamp(item.get("completedAtMs"))
+        if kind == "agentMessage" and item.get("phase") != "final_answer":
+            text = item.get("text")
+            if isinstance(text, str) and text and text != final:
+                events.append({"kind": "assistant", "stamp": completed, "text": text})
+        if not isinstance(kind, str) or kind not in CODEX_TOOLS:
+            continue
+        inputs, output = CODEX_TOOLS[kind]
+        name = kind
+        if kind == "mcpToolCall":
+            name = f"{item.get('server')}/{item.get('tool')}"
+        elif kind == "dynamicToolCall":
+            name = item.get("tool") or kind
+        args = {key: item[key] for key in inputs if key in item}
+        start = codex_item_stamp(item.get("startedAtMs"))
+        events.append({"kind": "tool_use", "stamp": start, "name": name, "args": json.dumps(args, ensure_ascii=False)})
+        status = item.get("status")
+        failed = status in ("failed", "declined", "interrupted") or item.get("exitCode") not in (0, None) or item.get("success") is False
+        result = item.get("error") or item.get(output)
+        duration = item.get("durationMs")
+        if result is not None or status is not None or failed:
+            result = result if result is not None else status
+            text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+            events.append({"kind": "tool_result", "stamp": completed, "text": text, "error": failed,
+                           "took": duration / 1000 if isinstance(duration, int) else seconds_between(start, completed)})
+    return events
+
+
+class CodexReviewUncertain(Exception):
+    pass
+
+
+def review_codex_telegram(payload: dict) -> str | None:
+    """Run the same after-answer review for owner turns received through the Codex app-server."""
+    if payload.get("origin") != "owner" or os.environ.get(CHILD_ENV) or not feature_enabled("reflection"):
+        return None
+    started = time.monotonic()
+    cwd, session_id, turn_id, owner_text, final = (
+        payload.get(key) for key in ("cwd", "session_id", "turn_id", "owner_text", "last_assistant_message")
+    )
+    if not all(isinstance(value, str) for value in (cwd, session_id, turn_id, owner_text, final)):
+        return None
+    if not session_id or not turn_id or not final or not Path(cwd).is_absolute():
+        return None
+    history, items = payload.get("history", []), payload.get("items", [])
+    if not all(isinstance(value, list) and all(isinstance(entry, dict) for entry in value) for value in (history, items)):
+        return None
+    turn = codex_turn_events(owner_text, final, items)
+    if len(final) < TRIVIAL_REPLY and not any(event["kind"] == "tool_use" for event in turn):
+        return None
+    past, prior = codex_history(history)
+    earlier = window([*past, turn[0]])[:-1]
+    key = hashlib.sha256(json.dumps([session_id, turn_id]).encode("utf-8")).hexdigest()
+    session = f"codex-telegram-{key}"
+    # Keep claims beyond the lifetime of the transcript evidence. A Hub stopped for days can still replay a turn.
+    results = TURNS_DIR / "telegram-results"
+    results.mkdir(parents=True, exist_ok=True)
+    result_file = results / f"{key}.json"
+    full_file = TURNS_DIR / f"{session}.md"
+    try:
+        # An empty claim records that a judge may have run, but its verdict was never committed.
+        with result_file.open("x", encoding="utf-8") as claim:
+            os.fsync(claim.fileno())
+    except FileExistsError:
+        data = result_file.read_text(encoding="utf-8")
+        if not data:
+            raise CodexReviewUncertain("Existing claim has no completed verdict")
+        wake = json.loads(data)
+        if wake is None or isinstance(wake, str) and wake.startswith(f"{WAKE_MARKER} "):
+            return wake
+        raise CodexReviewUncertain("Saved verdict is invalid")
+    if full_file.exists():
+        raise CodexReviewUncertain("Existing transcript claim predates the result cache")
+    prune_turns()
+    full_file.write_text("\n\n".join(line_of(e, FULL_CALL_LIMIT, FULL_RESULT_LIMIT, 10**9) for e in [*earlier, *turn]),
+                         encoding="utf-8")
+    _, problem = judge_turn(payload, session, started, earlier, turn, full_file, codex_rules(Path(cwd)), prior)
+    wake = reason(problem) if problem else None
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=results, delete=False) as output:
+            staged = Path(output.name)
+            json.dump(wake, output, ensure_ascii=False)
+            output.flush()
+            os.fsync(output.fileno())
+        staged.replace(result_file)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+    return wake
 
 
 def reason(answer: dict) -> str:
@@ -779,6 +959,19 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     if len(sys.argv) == 4 and sys.argv[1] == "--replay":
         replay(Path(sys.argv[2]), int(sys.argv[3]))
+        return
+    if sys.argv[1:] == ["--codex-telegram"]:
+        sys.stdin.reconfigure(encoding="utf-8")
+        try:
+            payload = json.load(sys.stdin)
+            wake = review_codex_telegram(payload)
+        except Exception as e:  # The Hub can report uncertainty without sending an unverified wake.
+            log({"judge_input": "codex-telegram", "verdict": "uncertain", "error": f"{type(e).__name__}: {str(e)[:300]}"})
+            sys.exit(CODEX_UNCERTAIN_EXIT)
+        if wake:
+            sys.stderr.reconfigure(encoding="utf-8")
+            sys.stderr.write(wake)
+            sys.exit(WAKE_EXIT)
         return
     payload = json.load(sys.stdin)
     if skipped(payload):
