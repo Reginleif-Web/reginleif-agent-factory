@@ -18,7 +18,8 @@ export type LockDependencies = {
 	messages: Messages;
 	process: {
 		pid: number;
-		startTime: number;
+		// This process's own start time, asked when the lock is taken and not before (it costs a process query on some systems).
+		startTime(): Promise<Result<number>>;
 		// ok(number): start time of the running process; ok(null): no such process; err: could not find out.
 		ownerStartTime(pid: number): Promise<Result<number | null>>;
 	};
@@ -148,7 +149,9 @@ const acquire = async (dependencies: LockDependencies, onWait: ((problem?: LockP
 	const lockPath = dependencies.lockPath ?? joinPath(dependencies.dataRoot, "rig.lock");
 	try {
 		await fs.ensureDirectory(dependencies.dataRoot);
-		const owner: LockRecord = { pid: dependencies.process.pid, startTime: dependencies.process.startTime, token: `new-${fs.uniqueSuffix()}` };
+		const ownStart = await dependencies.process.startTime();
+		if (!ownStart.ok) return err(ownStart.error);
+		const owner: LockRecord = { pid: dependencies.process.pid, startTime: ownStart.value, token: `new-${fs.uniqueSuffix()}` };
 		let announced = false;
 		let lastProblem = "";
 		let consecutiveProbeFailures = 0;

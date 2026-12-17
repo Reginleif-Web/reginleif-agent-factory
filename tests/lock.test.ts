@@ -71,7 +71,7 @@ const dependenciesFor = (
 ): LockDependencies => ({
 	fs,
 	dataRoot: `${HOME}/.raf`,
-	process: { pid, startTime, ownerStartTime },
+	process: { pid, startTime: async () => ok(startTime), ownerStartTime },
 	clock: { sleep, now },
 	messages: TEST_MESSAGES,
 	pollIntervalMs: POLL_INTERVAL_MS,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { runCli } from "../src/cli.js";
-import { createMemoryRuntime, type MemoryRuntimeHarness } from "./fakes/memory-runtime.js";
+import { createMemoryRuntime, FAKE_OWNER_START_TIME, type MemoryRuntimeHarness } from "./fakes/memory-runtime.js";
 
 const pathFor = (harness: MemoryRuntimeHarness): string => `${harness.runtime.dataRoot}/chief-engineer.json`;
 const run = async (harness: MemoryRuntimeHarness, args: string[] = []) => {
@@ -50,7 +50,7 @@ describe("raf engineer", () => {
 		const lock = harness.runtime.lock;
 		const lockPath = `${harness.runtime.dataRoot}/rig.lock`;
 		harness.fs.seed(pathFor(harness), '{"version":1,"provider":"claude"}');
-		harness.fs.seed(lockPath, JSON.stringify({ pid: lock.process.pid, startTime: lock.process.startTime }));
+		harness.fs.seed(lockPath, JSON.stringify({ pid: lock.process.pid, startTime: FAKE_OWNER_START_TIME }));
 		let waited = false;
 		lock.clock.sleep = async () => {
 			// Simulate the prior holder committing Codex before it releases the same lock.
