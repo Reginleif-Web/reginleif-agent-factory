@@ -307,4 +307,53 @@ describe("permission-by-record: a hook request is answered by the engineer inste
 		const read = await transport(`${BASE}rights/requests/${request}`);
 		assert.equal(((await read.json()) as { state: string }).state, "refused", "the engineer could not grant Edit with the clause of reading: a code refusal");
 	});
+
+	// The request path connects as af_api, which the trigger of right_answers (migration 0007, database.md "Rights tables") allows the `owner` step only: the
+	// `code` step (the owner's list, a repeat of a refusal) is af_control's, written by the loop's step before any model call. These ran with the request path
+	// writing the code step itself: the insert was refused for the role, the request failed and the hook said "unreachable".
+	const requestOf = async (target: string) => (await admin`SELECT id FROM right_requests WHERE action = 'tool' AND target = ${target} ORDER BY created_at DESC LIMIT 1`)[0]!.id as string;
+
+	it("a repeat of a refused call: the request path stays open under af_api and the loop's code step refuses it again, so the hook denies (not 'unreachable') and the model is not asked", async () => {
+		const first = loopOf();
+		const refused = await hookRun("NotebookEdit", async (tick) => { if (tick === 1) adapter.say({ answer: "refuse", reason: "no clause allows notebooks" }); await first.pressOnce(); });
+		assert.equal(refused.decision, "deny");
+		const starts = adapter.starts.length;
+		const repeat = loopOf();
+		const again = await hookRun("NotebookEdit", async () => { await repeat.pressOnce(); });
+		assert.equal(again.decision, "deny", again.reason);
+		assert.doesNotMatch(again.reason, /unreachable/);
+		assert.match(again.reason, /was refused/);
+		assert.equal(adapter.starts.length, starts, "a repeat of a refusal never reaches the model");
+		assert.deepEqual((await answersOf(await requestOf("NotebookEdit"))).map((row) => [row.step_kind, row.answer, row.reason]), [["code", "refuse", "no clause allows notebooks"]]);
+	});
+
+	it("the request path itself writes no answer, for a repeat of a refusal or for the owner's list: the request is created open under af_api", async () => {
+		const create = async (action: string, target: string) => {
+			const made = await transport(`${BASE}rights/requests`, { method: "POST", body: JSON.stringify({ run_id: requesterRun, action, target, reason: "need", tried: "nothing" }) });
+			assert.equal(made.status, 202, await made.clone().text());
+			return (await made.json()) as { id: string; state: string };
+		};
+		const listed = await create("merge", "main");
+		assert.equal(listed.state, "open");
+		assert.deepEqual(await answersOf(listed.id), []);
+		// A refused call, asked again in the same task: same action, target and conditions.
+		const old = await create("read", "docs/repeat.md");
+		await admin`INSERT INTO right_answers(id,request_id,step,step_kind,answer,reason,answered_by) VALUES (${randomUUID()},${old.id},1,'code','refuse','not needed','{"type":"code"}'::jsonb)`;
+		const repeated = await create("read", "docs/repeat.md");
+		assert.equal(repeated.state, "open");
+		assert.deepEqual(await answersOf(repeated.id), []);
+	});
+
+	it("a request on the owner's list is answered call_owner by the loop's code step with no model call, and the hook-side read shows it", async () => {
+		const made = await transport(`${BASE}rights/requests`, { method: "POST", body: JSON.stringify({ run_id: requesterRun, action: "publish", target: "release", reason: "ship it", tried: "nothing" }) });
+		assert.equal(made.status, 202);
+		const { id } = (await made.json()) as { id: string };
+		adapter.say({ answer: "grant", reason: "the model would grant it", clause_id: clauseRead });
+		const result = resultOf(await loopOf().pressOnce(), id);
+		assert.ok(result && result.outcome === "answered");
+		assert.deepEqual([result.state, result.stepKind, result.ownerCall, result.reason], ["call_owner", "code", true, "owner list"]);
+		assert.equal(adapter.starts.length, 0);
+		const read = await transport(`${BASE}rights/requests/${id}`);
+		assert.equal(((await read.json()) as { state: string }).state, "call_owner");
+	});
 });

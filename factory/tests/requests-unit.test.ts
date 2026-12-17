@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answerState, repeatRefusal, createRightRequest, answerOwnerRequest, isOwnerOnly, recordEngineerAnswer } from '../rights/requests.ts';
+import { answerState, repeatRefusal, createRightRequest, answerOwnerRequest, recordEngineerAnswer } from '../rights/requests.ts';
+import { isDangerousOperation } from '../rights/chief-engineer.ts';
 
 test('call_owner remains open until an owner answer closes it', () => {
   assert.equal(answerState([]), 'open');
@@ -28,18 +29,16 @@ test('a held right creates no request, while a missing right uses the standing t
   assert.equal((created as any).sessionRef, 'session');
 });
 
-test('code records an owner-list step and repeats a prior refusal', async () => {
-  let stored: any[] = [];
-  const tx = { rightRequests: { list: async () => [{ id: 'prior' }], create: async (row: unknown) => row }, rightAnswers: { listForRequest: async () => [{ answer: 'refuse', reason: 'same reason' }], create: async (row: any) => { stored.push(row); return row; } } } as any;
+// The request path runs as af_api, which may write the owner's step only (migration 0007): the code step of a repeat of a refusal and of the owner's list
+// is the Control Worker's (control/activities/chief-engineer.ts), so the request path leaves such a request open and writes no answer.
+test('the request path writes no code answer for the owner list or a repeat of a refusal', async () => {
+  const tx = { rightRequests: { list: async () => [{ id: 'prior' }], create: async (row: unknown) => row }, rightAnswers: { listForRequest: async () => [{ answer: 'refuse', reason: 'same reason' }], create: async () => assert.fail('the request path must not write an answer') } } as any;
   const input = { subject: { projectId: 'project', taskId: 'task', participant: 'worker', agentId: 'agent', sessionRef: null }, runId: 'run', right: { action: 'read', target: 'file', conditions: {} }, reason: 'need', tried: 'none' };
   const missing = async () => ({ allowed: false, source: 'none' as const });
   const refusal = await createRightRequest(tx, input, missing);
-  assert.equal(refusal.status === 202 && refusal.body.state, 'refused');
-  assert.equal(stored[0].reason, 'same reason');
-  stored = [];
+  assert.equal(refusal.status === 202 && refusal.body.state, 'open');
   const owner = await createRightRequest(tx, { ...input, right: { ...input.right, action: 'delete', target: 'unknown' } }, missing);
-  assert.equal(owner.status === 202 && owner.body.state, 'call_owner');
-  assert.equal(stored[0].answer, 'call_owner');
+  assert.equal(owner.status === 202 && owner.body.state, 'open');
 });
 
 test('owner answer follows a call_owner step and cannot replace a waiting or closed answer', async () => {
@@ -63,11 +62,11 @@ test('a grant requires the owner act to match the request and owner', async () =
 
 test('the owner list uses exact publication and deletion targets', () => {
   const right = (action: string, target: string) => ({ action, target, conditions: {} });
-  assert.equal(isOwnerOnly(right('push', 'working_branch')), false);
-  assert.equal(isOwnerOnly(right('push', 'rewrite_history')), true);
-  assert.equal(isOwnerOnly(right('delete', 'temporary_files')), false);
-  assert.equal(isOwnerOnly(right('delete', 'unknown')), true);
-  assert.equal(isOwnerOnly(right('read', 'file')), false);
+  assert.equal(isDangerousOperation(right('push', 'working_branch')), false);
+  assert.equal(isDangerousOperation(right('push', 'rewrite_history')), true);
+  assert.equal(isDangerousOperation(right('delete', 'temporary_files')), false);
+  assert.equal(isDangerousOperation(right('delete', 'unknown')), true);
+  assert.equal(isDangerousOperation(right('read', 'file')), false);
 });
 
 test('a matching confirmation yields a distinct owner grant answer', async () => {
