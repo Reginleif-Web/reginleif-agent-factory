@@ -143,7 +143,9 @@
     "codex@openai-codex"
   ],
   "files": [
-    "tools/codex-run.py"
+    "tools/codex-run.py",
+    "tools/chief-delegation.py",
+    "profile"
   ],
   "assets": [],
   "agents": [

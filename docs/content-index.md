@@ -1,5 +1,10 @@
 # Content index
 
+The Codex chief engineer in Telegram loads its delegation profile from
+`features/codex/profile` through `features/codex/tools/chief-delegation.py`.
+RAF's installed feature switches select the Codex and volunteer routes at launch.
+The profile is scoped to the conversational chief engineer.
+
 | Kind | Path or event | Part | Order | Target | Platform | Enabled-feature condition | Matcher | Command | Args | Timeout | statusMessage | asyncRewake |
 |---|---|---|---|---|---|---|---|---|---:|---|---|
 | Rule | `base/rules/claude-compact-instructions.md` | base | — | claude | all | always | — | — | — | — | — | — |
