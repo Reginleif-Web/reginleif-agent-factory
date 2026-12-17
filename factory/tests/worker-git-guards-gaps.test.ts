@@ -12,6 +12,19 @@ const refusal = async (call: () => Promise<unknown>): Promise<GitLayerError> => 
 	throw new assert.AssertionError({ message: "the call was not refused" });
 };
 
+describe("hardenedEnv fixes the settings that keep a Git child inert", () => {
+	test("every fixed setting has its value, whatever the base environment names", () => {
+		const hostile = { GIT_CONFIG_NOSYSTEM: "0", GIT_CONFIG_GLOBAL: "/evil", GIT_ATTR_NOSYSTEM: "0", GIT_TERMINAL_PROMPT: "1", GIT_PAGER: "evil", PAGER: "evil", GIT_EDITOR: "evil", GIT_OPTIONAL_LOCKS: "1", GIT_SSH_COMMAND: "evil", LC_ALL: "de_DE", GIT_DIR: "/evil", GIT_EXEC_PATH: "/evil", PATH: "/bin" };
+		const env = hardenedEnv(null, hostile);
+		assert.deepEqual(
+			{ nosystem: env.GIT_CONFIG_NOSYSTEM, global: env.GIT_CONFIG_GLOBAL, attr: env.GIT_ATTR_NOSYSTEM, prompt: env.GIT_TERMINAL_PROMPT, pager: env.GIT_PAGER, pager2: env.PAGER, editor: env.GIT_EDITOR, locks: env.GIT_OPTIONAL_LOCKS, ssh: env.GIT_SSH_COMMAND, locale: env.LC_ALL },
+			{ nosystem: "1", global: "/dev/null", attr: "1", prompt: "0", pager: "cat", pager2: "cat", editor: "true", locks: "0", ssh: "ssh -o BatchMode=yes", locale: "C" },
+		);
+		assert.equal(env.GIT_DIR, undefined, "names outside the allowlist are not copied");
+		assert.equal(env.GIT_EXEC_PATH, undefined);
+	});
+});
+
 describe("hardenedEnv gives no program a way to ask a person", () => {
 	test("GIT_ASKPASS and SSH_ASKPASS are empty whatever the base environment names", () => {
 		const env = hardenedEnv(null, { GIT_ASKPASS: "/evil/askpass", SSH_ASKPASS: "/evil/askpass", PATH: "/bin" });
