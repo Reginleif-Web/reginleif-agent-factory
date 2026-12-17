@@ -224,6 +224,10 @@ the gate (G9), so a known answer is found first.
 **Grant log.** Requests and answers are kept with the run, the clause and the reason. They are shown in the client and
 never found by the search (G16). A grant ends with the task, by the owner's revocation, or by a critical suspension
 (reason `critical`); in an ordinary session, with the session. When one kind of request repeats, the owner sees the count and may change the regulation; nothing changes by itself.
+The chief engineer answers a request at once, through the Control Worker's rights request loop (temporal.md "Loop steps"), and the owner sees each
+answer in this log (`GET /rights/requests`, `GET /rights/grants`) and may cancel a grant at once by revoking it (`POST /rights/grants/{id}/revoke`). Unlike a
+block, a right request has no notice per decision (`engineer_decision` is raised per `block_answers` row only); a notice for a request, and the client that shows the log, are phase 6 and
+not decided here.
 
 **Ordinary sessions.** In Claude a permission hook asks the check. An exact match or a grant answers "allow"; a refusal
 answers "deny" with the reason; with nothing found the hook sends the request to the chief engineer and waits for the
