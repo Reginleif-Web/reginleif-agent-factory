@@ -28,7 +28,12 @@ runs also get the permission hook (installed by the owner at the PC) that asks t
 no per-call hook, so its sandbox is a snapshot (the snapshot rule, governance.md, Rights): the profile holds only role
 rights and grants that are not single-use and not narrower than the sandbox can express; a `once` record and any
 narrower right never enter it, and such an action is done as a step of its own by the worker or the control component,
-checked and consumed at that moment, or needs a new attempt of the same participant, which keeps its grants. The adapter
+checked and consumed at that moment, or needs a new attempt of the same participant, which keeps its grants. A right is
+never expressed wider than what it says: a grant enters the profile as what its stored width covers (rights/run-profile.ts):
+an exact grant, a `command` width and a `tool` width of a shell tool stay the request's own call (`{ tool_input }`), and a
+`tool` width of a file tool is the tool. An adapter drops, with its reason, every right whose conditions it cannot express
+(a call's whole input, a command allowlist, any condition but a Claude `commands` prefix list); such a call is covered call
+by call by the server's check (governance.md "The width of a grant"), never by a rule for the whole tool. The adapter
 stores the rights the profile was built from on the run (`task_runs.profile_rights`). A right of a running Codex job
 cannot be taken back by a message: when a grant, record, regulation version, role assignment or the agent's standing ends
 a right that the profile holds, the control component kills that run by its identity (`stop_run`, database.md, Where a

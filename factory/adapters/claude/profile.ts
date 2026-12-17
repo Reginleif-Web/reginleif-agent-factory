@@ -80,9 +80,28 @@ const asObject = (value: unknown): Record<string, unknown> => (typeof value === 
 
 const strings = (value: unknown): string[] | null => (Array.isArray(value) && value.every((item): item is string => typeof item === "string") ? value : null);
 
-/** Splits one right into the Claude rules it stands for, a host it adds, or a reason it cannot be used. */
+// The conditions a Claude rule can carry, per kind of right: a `tool` right may name its command prefixes, nothing else may hold a condition.
+// A right with any other condition is narrower than every rule the profile could write for it, so it is dropped, never written as the
+// rule without its condition (that rule would be wider than the right). A grant of the chief engineer is the request's own call,
+// `{ tool_input }` (modules.md, the permission hook): one call, which no Claude rule names exactly (a rule reads a command prefix or a
+// path pattern, never the whole input), so an exact grant and a command width, whose allowlist no rule can carry either, stay with the
+// permission hook and the check of the server (rights/check.ts). A tool width of a file tool reaches the profile as the tool itself
+// (rights/run-profile.ts).
+const READABLE_CONDITIONS: Readonly<Record<string, readonly string[]>> = { tool: ["commands"] };
+
+function conditionProblem(action: string, conditions: unknown): string | undefined {
+	const keys = Object.keys(asObject(conditions));
+	if (keys.includes("tool_input")) return "one call: no Claude rule names exactly this call, so the permission hook judges it";
+	const readable = READABLE_CONDITIONS[action] ?? [];
+	const extra = keys.find((key) => !readable.includes(key));
+	return extra === undefined ? undefined : `the condition ${extra} is narrower than a Claude rule can express`;
+}
+
+/** Splits one right into the Claude rules it stands for, a host it adds, or a reason it cannot be used. Never a rule wider than the right. */
 function express(right: Right, ceiling: ReadonlySet<string>): { rules: string[]; host?: string } | { reason: string } {
 	const action = right.action.toLowerCase();
+	const narrower = conditionProblem(action, right.conditions);
+	if (narrower !== undefined) return { reason: narrower };
 	if (action === "network") {
 		const host = right.target.trim().toLowerCase();
 		return isValidHost(host) ? { rules: [], host } : { reason: "network target is not a host name" };
