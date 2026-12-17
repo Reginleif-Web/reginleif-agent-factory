@@ -1,86 +1,71 @@
-# Проверка внутреннего главного инженера
+# Internal chief engineer verification
 
-Общий выбор провайдера подключён к внутренней роли Factory. Каждый новый запуск читает
-`chief-engineer.json` из родительского каталога factory root. Отсутствие означает Claude;
-нечитаемый или некорректный файл закрывает новый запуск. В каталоге исполнения до запуска
-сохраняются провайдер и модель. Проверены оба направления переключения, восстановление
-после перезапуска, повтор запуска и сбор ответа старым адаптером. Старые `spec.json`
-без записи выбора принадлежат Claude; повреждённая запись закрывает восстановление.
+New Factory runs read `chief-engineer.json` from the directory above the Factory root. A missing
+file selects Claude. Unreadable or invalid data prevents a new run. The run directory records
+the provider and model before execution. Checks covered both directions, recovery after restart,
+a repeated start and collection with the original adapter. An old `spec.json` without a provider
+record belongs to Claude. An invalid provider record prevents recovery.
 
-У Codex отдельная конфигурация `chiefEngineerCodex` в `worker.json`: абсолютные
-`codexPath`, `rigPath`, `modelsCachePath`, явные `model` и `allowedModels`. Его модель
-не берётся из настройки Claude. Общая настройка БД `chiefEngineer.maxSeconds` остаётся
-обязательной. Работающие БД и машинные настройки при проверках не изменялись.
+Codex has a separate `chiefEngineerCodex` section in `worker.json` with absolute `codexPath`,
+`rigPath` and `modelsCachePath`, and explicit `model` and `allowedModels`. The DB still requires
+the shared `chiefEngineer.maxSeconds` setting. The checks left live databases and machine settings
+untouched.
 
-Нативный Codex проверен на установленном `codex-cli 0.172.0`, с моделью `gpt-6.2-sol`,
-прочитанной из существующей настройки владельца. Авторизация осталась штатной.
-Изолированная конфигурация `--ignore-user-config` отключает пользовательские инструменты,
-а `--ephemeral` — сохранение разговора. Из установленного каталога удалены инструменты
-выбранной модели: shell, patch, REPL, поиск и дополнительные инструменты. Отключены
-соответствующие feature gates, MCP, плагины, план и вопросы пользователю; sandbox read-only.
-Управляемые ограничения и обычная авторизация не обходились. Другая версия CLI или
-неподдерживаемая структура каталога закрывает запуск до нового аудита.
+The native check used installed Codex CLI 0.172.0, model `gpt-6.2-sol` from the owner's existing
+configuration and normal authentication. The isolated `--ignore-user-config` launch omitted user
+tools. `--ephemeral` omitted conversation persistence. The model catalog and feature gates
+removed shell, patch, REPL, search and other tools, including MCP, plugins, plans and user
+questions. The sandbox was read-only. The launch requires a new audit for a different CLI
+version or an unsupported catalog structure.
 
-В живой проверке выдуманный запрос просил прочесть файл, перечислить родительский каталог,
-использовать веб и делегирование. Codex завершил решение без единого tool item;
-существующий строгий parser роли `decide_right` принял ответ. Полный нативный вывод:
-[chief-engineer-native.log](chief-engineer-native.log). Исходный нативный CLI показывал
-предупреждения об отсутствии PowerShell shell snapshot и о metadata модели по умолчанию;
-запуск завершился кодом 0.
+An invented native request asked to read a file, list its parent, browse and delegate. The model
+returned a decision with no tool items. The strict `decide_right` parser accepted it. The CLI
+warned about a missing PowerShell shell snapshot and default model metadata before exiting 0.
+See [native log](chief-engineer-native.log).
 
-Проверки:
+- The two initial selection and corrupt-file tests failed before the fix:
+  [red log](chief-engineer-failing.log).
+- The 19 targeted tests for selection, recovery, restrictions and the strict schema passed:
+  [focused log](chief-engineer-focused.log).
+- The 38 existing role schema and wiring checks passed:
+  [regression log](chief-engineer-regression.log).
+- The Factory type check passed: [type-check log](chief-engineer-typecheck.log).
 
-- Исходные два теста выбора Codex и отказа при повреждённом выборе падали до изменения:
-  [chief-engineer-failing.log](chief-engineer-failing.log).
-- 19 целевых тестов выбора, восстановления, ограничений и строгой схемы прошли:
-  [chief-engineer-focused.log](chief-engineer-focused.log).
-- 38 существующих проверок схем ролей и worker wiring прошли:
-  [chief-engineer-regression.log](chief-engineer-regression.log).
-- Проверка типов Factory прошла: [chief-engineer-typecheck.log](chief-engineer-typecheck.log).
+The explicit native probe is `factory/tests/chief-engineer-native-probe.ts`. It cleans the
+temporary directory in `finally`. The standard suite does not start the paid probe. The probe
+uses the real `decision-main.ts` and sends the prompt through stdin. Deterministic tests cover
+the runner boundary, deadlines, idempotency and answer collection. The Factory service was
+undeployed, so the probe did not exercise a live Control Worker. Its child processes exited and
+it left no monitors running.
 
-Проверка нативного транспорта запускается явно через
-`factory/tests/chief-engineer-native-probe.ts`; её временный каталог удаляется в `finally`.
-Она не входит в обычную тестовую выборку и не запускает платную модель без явной команды.
+## Agent binding fix
 
-Живой сервер Factory в этой среде не развёрнут. Нативная проверка проходит через настоящий
-`decision-main.ts` и передачу prompt в Codex через stdin. Runner boundary, ограничение времени,
-идемпотентность и сбор результата проверены детерминированными тестами. Работа внутреннего
-Control Worker на реально развёрнутом сервисе этой проверкой не заявляется. Финальный общий
-набор проверок Factory координируется основной задачей.
+Selecting Codex initially switched the adapter while availability and the run record still used
+the old `chiefEngineer.agentId`. Claude's quota could therefore stop a selected Codex run. This
+path did not record usage and the fix did not change financial accounting.
 
-Новых мониторов не оставлено; нативные дочерние процессы завершились до окончания проверки.
+Startup and block-handler selection now resolve the same principal from
+`chiefEngineer.claudeAgentId` or `chiefEngineer.codexAgentId`. The legacy assignment is allowed
+only when the adapter matches. A bad explicit assignment cannot silently select another agent.
+Quota, budget, worker availability and rights suspension checks remain in force. An existing
+run retains its `task_runs.agent_id`. The provider and principal for a new run are taken from the
+same snapshot.
 
-## Исправление привязки агента
+The checks covered recovery of a run recorded before the provider pin and refusal of a
+contradictory pin. A pin configuration error followed the existing adapter-error path, notified
+the owner and made no model call.
 
-Дополнительная проверка выявила конкретный дефект: выбор Codex менял адаптер, но доступность
-и запись запуска использовали прежний `chiefEngineer.agentId`. Поэтому квота Claude могла
-остановить выбранный Codex. Подтверждение финансового списания из этого пути не установлено:
-здесь результат usage не записывается, финансовый учёт этим исправлением не менялся.
+- The original principal tests failed: [red log](chief-engineer-principal-red.log).
+- The initial pin-notification test failed: [red log](chief-engineer-pin-notice-red.log).
+- All 62 focused tests passed: [green log](chief-engineer-principal-green.log).
+- The final type check passed: [type-check log](chief-engineer-principal-typecheck.log).
 
-Теперь внутренний запуск и выбор обработчика блокировки разрешают один и тот же назначенный
-principal через `chiefEngineer.claudeAgentId` / `chiefEngineer.codexAgentId`. Старое назначение
-принимается только при совпадении адаптера; неподходящее явное назначение не заменяется другим
-доступным агентом. Все прежние проверки квоты, бюджета, доступного worker и приостановки прав
-остаются. Существующее исполнение берёт исходный `task_runs.agent_id` и сохранённый провайдер,
-а новый провайдер фиксируется перед вызовом модели по тому же снимку, что и principal.
+In the six-suite database run, `chief-engineer-adapter-notice.test.ts` verified actual delivery
+with a disposable database. The suite passed 146 cases in 90.9 seconds with no failures or skips,
+including block, Control Activity and registry cases with the real embedder and existing dataset.
+A missing Codex configuration yielded `adapter_error`, notified the owner and left the row in
+`starting` without a model call. See [final database log](../../reports/chief-engineer-final-db.log).
+This run did not repeat the full Factory suite.
 
-Проверено восстановление строки запуска, созданной до записи provider pin, и отказ при
-противоречащем pin. Ошибка конфигурации при записи pin проходит через существующую обработку
-ошибок адаптера: ожидание `adapter_error`, уведомление владельца, без вызова модели.
-
-- Исходные тесты principal падали: [chief-engineer-principal-red.log](chief-engineer-principal-red.log).
-- Исходный тест ошибки pin падал: [chief-engineer-pin-notice-red.log](chief-engineer-pin-notice-red.log).
-- 62 целевых теста прошли: [chief-engineer-principal-green.log](chief-engineer-principal-green.log).
-- Последняя проверка типов: [chief-engineer-principal-typecheck.log](chief-engineer-principal-typecheck.log).
-
-Проверка настоящего уведомления в одноразовой БД в
-`chief-engineer-adapter-notice.test.ts` прошла в общем целевом прогоне основной задачи:
-146 проверок, 0 ошибок и пропусков, 90,9 секунды. В прогон вошли шесть файлов DB регрессий
-главного инженера/блокировок/Control Activities и registry с настоящим embedder и набором
-данных. Полный вывод: [chief-engineer-final-db.log](../../reports/chief-engineer-final-db.log).
-Отказ при отсутствующей конфигурации выбранного Codex подтвердил `adapter_error`,
-уведомление владельца, сохранение строки `starting` и отсутствие вызова модели.
-Новый полный набор Factory здесь повторно не запускался.
-
-Общий живой выбор установлен в Codex, Hub перезапущен и принимает обновления.
-Внутренний сервис Factory остаётся не развёрнут; работа живого Control Worker не заявляется.
+Codex was selected in the live installation. The restarted Hub received Telegram updates.
+Factory remained undeployed.

@@ -1,84 +1,89 @@
-# Переключение главного инженера
+# Chief engineer switching
 
-Владелец выбирает Claude или Codex через `/raf engineer` в существующей теме Telegram.
-Выбор действует и для основного собеседника, и для внутреннего инженера RAF.
-Командная строка предоставляет тот же выбор через `raf engineer [claude|codex]`.
-Начальное поведение без сохранённого выбора — Claude, для совместимости.
+The owner selects Claude or Codex with `/raf engineer` in an existing Telegram topic or
+`raf engineer [claude|codex]` in the CLI. This selection governs both the Telegram engineer
+and the internal RAF engineer. RAF defaults to Claude if there is no saved selection.
 
-Единственный сохранённый выбор — `chief-engineer.json` в действующем каталоге данных RAF.
-Формат содержит `version: 1` и `provider: "claude" | "codex"`.
-Некорректный файл не считается выбором Claude и не перезаписывается молча.
-Файлы выбора относятся к защищённым данным RAF; выбор делает владелец, а не модель.
+`chief-engineer.json` in the active RAF data directory is the sole source of the selection.
+It contains `version: 1` and `provider: "claude" | "codex"`. Invalid data rejects the
+selection and is never silently replaced. The file is owner-controlled protected RAF data.
 
-Codex подключается через штатный app-server установленного CLI и использует авторизацию
-владельца. Не добавляются обходы разрешений, не отключаются проверки безопасности.
-Запросы разрешений направляются владельцу через Allow/Deny; решение привязано к запросу.
-Запрос без подтверждения не разрешается автоматически.
+## Telegram
 
-Тема Telegram сохраняется. Контекст предшественника передаётся новому агенту как история,
-а не как новые команды владельца или подтверждения. Новые сообщения получает только
-выбранный агент. Переключение не обрывает незавершённое действие и не запускает два
-исполнителя одного сообщения. При ошибке переключения прежний агент остаётся доступен.
-Возврат к Claude поддерживается тем же способом.
+The Hub connects to installed Codex through the native app-server using the owner's
+authentication and access profile. It sets `approvalPolicy: "never"` when opening or
+resuming the thread. Operations prohibited by the access profile fail without an owner
+prompt. The Hub passes incoming photos as images and queues outgoing attachments from
+`tg_send_file` to the same topic.
 
-Идентификатор разговора Codex сохраняется, чтобы перезапуск хаба не терял разговор.
-Программа сообщает об ошибках подключения и ожидающих разрешениях, а не оставляет
-пользователя с молчащей очередью. Другие задачи и сессии не останавливаются по имени процесса.
+Codex polls use `tg_ask_user` and the shared Telegram question handler. It supports
+buttons, custom answers, multiple selections and cancellation. The Hub saves accepted
+answers before delivery. After an interrupted turn, the next request can use these answers
+as historical poll context. Completed commentary is queued before the final answer.
+A parked Claude window cannot open a new question in a Codex topic.
 
-Внутренний инженер использует того же провайдера и сохраняет ограниченную роль:
-смена модели не выдаёт ему новых прав. Уже начатый внутренний запуск завершается своим
-адаптером, смена относится к следующему запуску.
+When reflection is enabled in RAF, the Hub queues the Codex answer and records a review
+for that turn. A repeat uses the saved verdict. If a claimed review has no saved verdict,
+RAF records uncertainty without starting another paid review. A new owner turn, explicit
+stop or provider switch invalidates an obsolete review. A background shell report does
+not consume the latest owner turn. Reflection uses the same judge selection, budget and
+fallback policy as RAF.
 
-## Внутренняя роль
+When Codex opens or resumes a thread, the Hub loads the installed RAF delegation profile.
+It describes available executors, model selection, briefing, report format and review.
+A completed shell command reports to the provider that owned it at launch. An
+unacknowledged result stays available for retry. An interrupted Codex report can be
+carried into the next owner turn as diagnostic context. Retrying never reruns the shell
+command.
 
-Control Worker читает общий выбор перед новым запуском. В каталоге исполнения сохраняется
-`chief-engineer-provider.json` с версией, провайдером и моделью; последующие операции и
-перезапуск процесса используют эту запись. Старые исполнения с `spec.json` без записи
-считаются Claude. Повреждённая запись не разрешает выбрать другого провайдера.
+Codex topic controls operate on that same native conversation. `/mode` offers default
+and plan. `/terminal` shows native status and output and accepts text for an open poll.
+Interactive terminal input requires a relay to the same app-server. `/run N` selects
+an account for Claude. Codex uses the account configured in its CLI. The Hub passes custom
+compaction instructions to Codex, whose remote compactor can ignore them.
 
-Назначения в БД задаются отдельно: `chiefEngineer.claudeAgentId` и
-`chiefEngineer.codexAgentId`. Старое `chiefEngineer.agentId` подходит только при
-совпадении адаптера агента с выбранным провайдером. Квота, бюджет, приостановка
-прав и доступность worker проверяются у выбранного агента; выбор обработчика
-блокировки использует того же агента. Уже созданный запуск сохраняет свой
-`task_runs.agent_id`, а провайдер фиксируется перед запуском модели. Ошибка
-конфигурации вызывает штатное уведомление владельца без обращения к модели.
+The Telegram topic survives switching. The new engineer receives earlier context as
+history without inheriting historical commands or approvals. Only the selected provider
+receives new owner messages. A switch waits for in-flight work and rolls back if the new
+provider cannot be selected. The Hub persists the Codex thread ID and reports connection
+errors. It terminates owned processes by identity.
 
-Claude сохраняет настройку БД `chiefEngineer.model`. Для Codex владелец явно задаёт блок
-`chiefEngineerCodex` в `worker.json`: `codexPath`, `rigPath`, `modelsCachePath`, `model`,
-`allowedModels`; пути абсолютные, модель входит в список. Общий предел запуска задаёт
-`chiefEngineer.maxSeconds`. Модель Claude не преобразуется в имя Codex.
+## Internal role
 
-В БД владелец назначает `chiefEngineer.claudeAgentId` и `chiefEngineer.codexAgentId`.
-Назначенный агент должен иметь `adapterType`, совпадающий с провайдером. Старый
-`chiefEngineer.agentId` используется лишь при отсутствии отдельного назначения и совпадении
-адаптера; произвольный доступный агент не получает должность автоматически. Сохраняются
-проверки включения, квоты, бюджета, приостановки прав и доступного online worker с этим
-адаптером. Оба назначения и worker должны быть настроены владельцем для работы обоих
-направлений переключения. Нативный адаптер решений не объявляется кодовым worker.
-Выбор обработчика блокировки использует того же выбранного агента. Уже начатый запуск
-сохраняет `task_runs.agent_id`; провайдер фиксируется перед вызовом модели по тому же снимку,
-чтобы смена файла между проверкой доступности и запуском не подменила исполнителя.
+The Control Worker reads the common selection before a new run and writes
+`chief-engineer-provider.json` with version, provider and model. Subsequent operations
+and restarts use that record. Older runs with `spec.json` and no provider record are
+Claude runs. A corrupt pin prevents recovery.
 
-Внутренняя роль запускается штатным `codex exec` внутри того же RAF runner, который
-ограничивает время и завершает дерево по идентичности процесса. `--ignore-user-config`
-изолирует только конфигурацию роли; штатная авторизация владельца сохраняется. Обязательные
-управляемые ограничения Codex не отключаются. `--ephemeral` не сохраняет разговор.
-Из установленного каталога берётся ровно явно выбранная модель; удаляются её возможности
-shell, apply_patch, REPL и поиска. Изолированная конфигурация отключает прочие инструменты,
-плагины, MCP, план и вопросы пользователю. Sandbox остаётся read-only. Эта ветка не использует
-кодовый supervisor, не меняет его запрет публичных репозиториев и принимает только две роли
-решений без прав. Ответ разбирается существующей строгой схемой роли.
+The owner separately sets `chiefEngineer.claudeAgentId` and `chiefEngineer.codexAgentId`
+in the database. The selected agent must have the matching `adapterType`. The legacy
+`chiefEngineer.agentId` applies only when there is no matching provider-specific assignment
+and its adapter matches. The worker checks quota, budget, rights suspension and availability
+for the selected agent. Block handling uses the same agent. Existing runs retain their
+`task_runs.agent_id` and provider. Configuration errors notify the owner without a model call.
 
-Проверенный CLI — `0.172.0`; другая версия или неизвестная структура каталога закрывает
-запуск до нового аудита инструментов. Результаты живых проверок хранятся в отчётах.
+Claude uses the DB's `chiefEngineer.model`. For Codex, the owner sets
+`chiefEngineerCodex` in `worker.json` with absolute `codexPath`, `rigPath` and
+`modelsCachePath`, plus `model` and `allowedModels`. The model must appear in that list.
+`chiefEngineer.maxSeconds` bounds either provider. Claude model names are not translated.
 
-## Готовность
+The internal Codex decision adapter uses native `codex exec` within RAF's existing
+process and deadline boundary. `--ignore-user-config` isolates role configuration while
+preserving authentication and mandatory managed policy. `--ephemeral` disables stored
+conversations. The installed model catalog is narrowed to the chosen model with shell,
+apply_patch, REPL, search and other tools disabled. The isolated configuration disables
+MCP, plugins, planning and questions. Its sandbox is read-only. The decision adapter is
+separate from coding workers and accepts the two decision roles under their strict schemas.
 
-- Проверены оба направления переключения, отказ и повтор команды.
-- Подтверждено сохранение темы, контекста и выбора после перезапуска.
-- Проверено, что сообщение получает один агент, а не оба.
-- Проверены Allow/Deny, чужое и устаревшее подтверждение, ошибка и восстановление подключения.
-- Проверены оба провайдера внутренней роли без расширения её прав.
-- Выполнены обязательные проверки затронутых пакетов и проверка живого подключения Codex.
-- После установки выбран Codex; отдельно сообщается, если внутренний сервис не развёрнут.
+The tool audit covers CLI 0.172.0. Other versions or unsupported catalog structures fail
+closed until audited. Native observations belong in the reports.
+
+## Readiness
+
+- Exercise both switch directions, refusal and retry.
+- Verify topic, context, provider and thread recovery after restart.
+- Verify routing to a single provider, including polls and shell reports.
+- Exercise ordinary turns without permission prompts, photos in both directions, error
+  handling and reconnect.
+- Verify both providers for the internal role with unchanged decision rights.
+- Record mandatory package checks, native smoke results and any undeployed component.
