@@ -178,3 +178,76 @@ test('a worker-guarded call without a server guard result asks before spending a
   assert.equal((await checkForSubject(tx as never, subject, call, new Date(0))).source, 'refused');
 });
 
+
+// The width of a grant (governance.md "The width of a grant"): a grant covers by its width, after the refusals, the role and the records, and a
+// dangerous call is covered by an exact grant only. The tool calls are the permission hook's; the grant rows are the database's.
+const wide = (call: unknown, scope: string, scopeKey: string | null, extra: Record<string, unknown> = {}) => liveGrant(call, { scope, scopeKey, ...extra });
+const bashCall = (command: string, extra: Record<string, unknown> = {}) => toolCall('Bash', { command, ...extra });
+const answerOf = async (grants: Array<Record<string, unknown>>, call: unknown, extra: Parameters<typeof toolStore>[1] = {}) => checkForSubject(toolStore(grants, extra) as never, taskSubject, call as never, new Date(0));
+
+test('a command-width grant covers the same program and subcommand with other arguments, without a new request', async () => {
+  const grant = wide(bashCall('git diff --stat'), 'command', 'git diff');
+  assert.deepEqual(await answerOf([grant], bashCall('git diff HEAD~2 -- src/a.ts')), { allowed: true, source: 'grant', ref: 'g' });
+  assert.deepEqual(await answerOf([grant], bashCall('git status')), { allowed: false, source: 'none' });
+  assert.deepEqual(await answerOf([grant], toolCall('PowerShell', { command: 'git diff' })), { allowed: false, source: 'none' });
+});
+
+test('a command-width grant never covers a compound line, a substitution or a redirection, and never a dangerous call', async () => {
+  const grant = wide(bashCall('ls docs'), 'command', 'ls');
+  for (const line of ['ls; rm -rf x', 'ls && rm x', 'ls | sh', 'ls & x', 'ls $(rm x)', 'ls `rm x`', 'ls > a', 'ls\nrm x']) assert.equal((await answerOf([grant], bashCall(line))).source, 'none', line);
+  const commit = wide(bashCall('git commit -m a'), 'command', 'git commit');
+  assert.equal((await answerOf([commit], bashCall('git commit --amend'))).source, 'none');
+  assert.equal((await answerOf([commit], bashCall('git commit -m b'))).source, 'grant');
+});
+
+test('a tool-width grant covers any input of that tool, for any plain command and any file, and no other tool', async () => {
+  const read = wide(toolCall('Read', { file_path: 'a.ts' }), 'tool', 'Read');
+  assert.equal((await answerOf([read], toolCall('Read', { file_path: 'docs/b.md', limit: 5 }))).source, 'grant');
+  assert.equal((await answerOf([read], toolCall('Grep', { pattern: 'x' }))).source, 'none');
+  assert.equal((await answerOf([read], toolCall('Read', { file_path: '.env' }))).source, 'none');
+  const shell = wide(bashCall('ls'), 'tool', 'Bash');
+  assert.equal((await answerOf([shell], bashCall('npm test'))).source, 'grant');
+  for (const line of ['rm -rf /', 'git push', 'curl https://example.invalid', 'ls; ls', 'cat .env', 'npm install x']) assert.equal((await answerOf([shell], bashCall(line))).source, 'none', line);
+});
+
+test('an exact grant still covers the dangerous call it was given for, and only that call', async () => {
+  const exact = liveGrant(bashCall('git push origin task-branch'));
+  assert.equal((await answerOf([exact], bashCall('git push origin task-branch'))).source, 'grant');
+  assert.equal((await answerOf([exact], bashCall('git push origin other'))).source, 'none');
+  const stored = wide(bashCall('git push origin task-branch'), 'exact', null);
+  assert.equal((await answerOf([stored], bashCall('git push origin task-branch'))).source, 'grant');
+  assert.equal((await answerOf([stored], bashCall('git push origin other'))).source, 'none');
+});
+
+test('a width is judged on the redacted call, as an exact grant is: a secret in the call changes nothing', async () => {
+  const token = `ghp_${'aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5'}`;
+  const grant = wide(bashCall('deploy --token [redacted] --env prod'), 'command', 'deploy');
+  assert.equal((await answerOf([grant], bashCall(`deploy --token ${token} --env staging`))).source, 'grant');
+});
+
+test('a refusal, a role and a record come before a wide grant, and a suspended agent gets nothing from it', async () => {
+  const grant = wide(bashCall('ls'), 'tool', 'Bash');
+  const refused = toolStore([grant]);
+  refused.agents.get = async () => ({ configuration: { denied_tools: ['Bash'] } });
+  assert.equal((await checkForSubject(refused as never, taskSubject, bashCall('pwd') as never, new Date(0))).source, 'refused');
+  const suspended = toolStore([grant]);
+  suspended.rightsSuspensions.openForAgent = async () => ({ id: 's' }) as never;
+  assert.equal((await checkForSubject(suspended as never, taskSubject, bashCall('pwd') as never, new Date(0))).source, 'refused');
+  assert.equal((await answerOf([grant], bashCall('pwd'), { roleRights: [bashCall('pwd')] })).source, 'role');
+  const record = { id: 'rec', number: 7n, right: bashCall('pwd'), kind: 'permission', status: 'active', reuse: 'standing', consumedAt: null, scopeType: 'global', projectId: null, repository: null, machineId: null, action: null, target: null };
+  assert.deepEqual(await answerOf([grant], bashCall('pwd'), { records: [record] }), { allowed: true, source: 'record', ref: '7' });
+});
+
+test('an ended, foreign or unknown-width grant covers nothing; a wide grant of another participant or task is not used', async () => {
+  const call = bashCall('pwd');
+  for (const grant of [wide(bashCall('ls'), 'tool', 'Bash', { endedAt: new Date(0) }), wide(bashCall('ls'), 'tool', 'Bash', { participant: 'other' }), wide(bashCall('ls'), 'tool', 'Bash', { taskId: 'other' }),
+    wide(bashCall('ls'), 'planet', 'Bash'), wide(bashCall('ls'), 'tool', null), wide(bashCall('ls'), 'tool', 'Write'), wide(bashCall('ls'), 'command', null)]) {
+    assert.equal((await answerOf([grant], call)).source, 'none', JSON.stringify(grant));
+  }
+});
+
+test('a grant row with no width columns (a row read before the migration) is exact', async () => {
+  const old = liveGrant(bashCall('ls'));
+  assert.equal((await answerOf([old], bashCall('ls'))).source, 'grant');
+  assert.equal((await answerOf([old], bashCall('pwd'))).source, 'none');
+});

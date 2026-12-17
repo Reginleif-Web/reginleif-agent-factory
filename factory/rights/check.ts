@@ -1,11 +1,12 @@
 import { canonicalJson } from '../api/second-press.ts';
 import { routes } from '../contracts/routes.ts';
 import type { Repo } from '../db/repo/index.ts';
+import { grantCovers, toolCallOf } from './grant-scope.ts';
 import { redactRight } from './redact.ts';
 
 export type Right = { action: string; target: string; conditions: unknown };
 type RecordRight = { id: string; number: string; right: unknown; once: boolean };
-type GrantRight = { id: string; right: unknown };
+type GrantRight = { id: string; right: unknown; scope?: string | null; scopeKey?: string | null };
 export type CheckInput = {
   call: unknown; suspended: boolean; guard: boolean; deny: readonly unknown[]; roles: readonly unknown[];
   records: readonly RecordRight[]; grants: readonly GrantRight[]; consume: (id: string) => Promise<boolean>;
@@ -24,9 +25,13 @@ function matches(value: unknown, redactedCall: unknown): boolean {
 }
 // modules.md, the permission hook: `action` `tool`, `target` the tool name, `conditions` exactly `{ tool_input }`, the tool's whole input.
 export function isToolCall(call: Right): boolean {
-  const conditions = call.conditions;
-  return call.action === 'tool' && call.target.length > 0 && typeof conditions === 'object' && conditions !== null && !Array.isArray(conditions) &&
-    Object.keys(conditions).length === 1 && typeof Reflect.get(conditions, 'tool_input') === 'object' && Reflect.get(conditions, 'tool_input') !== null && !Array.isArray(Reflect.get(conditions, 'tool_input'));
+  return toolCallOf(call) !== undefined;
+}
+// A grant covers a call by its width (rights/grant-scope.ts): `exact` is the whole-structure match of every other source; `command` and `tool`
+// are decided by the grant's key, the tool, and the danger rule applied to the call itself, so a dangerous call needs an exact grant.
+function grantMatches(grant: GrantRight, redactedCall: unknown): boolean {
+  if (!grant.scope || grant.scope === 'exact') return matches(grant.right, redactedCall);
+  return readable(grant.right) && readable(redactedCall) && grantCovers({ right: redactRight(grant.right), scope: grant.scope, scopeKey: grant.scopeKey }, redactedCall);
 }
 export async function checkRights(input: CheckInput): Promise<CheckAnswer> {
   if (input.suspended) return { allowed: false, source: 'refused', reason: 'suspended' };
@@ -36,7 +41,7 @@ export async function checkRights(input: CheckInput): Promise<CheckAnswer> {
   for (const record of input.records) {
     if (matches(record.right, call) && (!record.once || await input.consume(record.id))) return { allowed: true, source: 'record', ref: record.number };
   }
-  const grant = input.grants.find(item => matches(item.right, call));
+  const grant = input.grants.find(item => grantMatches(item, call));
   return grant ? { allowed: true, source: 'grant', ref: grant.id } : { allowed: false, source: 'none' };
 }
 
@@ -96,6 +101,6 @@ export async function checkForSubject(tx: Store, subject: RightSubject, rawCall:
   if (recordAnswer.source !== 'none') return recordAnswer;
   const grantRows = subject.taskId && subject.participant ? await tx.rightGrants.list({ taskId: subject.taskId, participant: subject.participant, state: 'live' }) :
     subject.sessionRef ? await tx.rightGrants.list({ sessionRef: subject.sessionRef, state: 'live' }) : [];
-  const grants = grantRows.filter(row => row.endedAt === null && (subject.taskId ? row.taskId === subject.taskId && row.participant === subject.participant : row.taskId === null && row.sessionRef === subject.sessionRef)).map(row => ({ id: row.id, right: row.right }));
+  const grants = grantRows.filter(row => row.endedAt === null && (subject.taskId ? row.taskId === subject.taskId && row.participant === subject.participant : row.taskId === null && row.sessionRef === subject.sessionRef)).map(row => ({ id: row.id, right: row.right, scope: row.scope, scopeKey: row.scopeKey }));
   return checkRights({ call, suspended: false, guard: false, deny: [], roles: [], records: [], grants, consume: async () => false });
 }

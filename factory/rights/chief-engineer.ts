@@ -7,7 +7,9 @@ import { routes } from '../contracts/routes.ts';
 import type { Repo } from '../db/repo/index.ts';
 import { maskSecretsIn } from '../lib/secret-scan.ts';
 import { regulationClauseIds } from '../registry/regulation.ts';
+import type { GrantScope } from '../contracts/grant-scopes.ts';
 import type { Right } from './check.ts';
+import { resolveScope } from './grant-scope.ts';
 
 export type Operation = { action: string; target: string };
 
@@ -90,7 +92,7 @@ export const isDangerousOperation = (operation: Operation): boolean => dangerous
 // The engineer's answer and the code check of it.
 
 export type EngineerAnswer =
-  | { answer: 'grant'; clauseId: string; reason: string; right?: Right }
+  | { answer: 'grant'; clauseId: string; reason: string; right?: Right; scope?: GrantScope }
   | { answer: 'refuse'; reason: string }
   | { answer: 'call_owner'; reason: string };
 
@@ -110,7 +112,7 @@ export function engineerAnswerOf(value: unknown): EngineerAnswer | undefined {
   if (!parsed.success) return undefined;
   const data = parsed.data;
   if (data.answer !== 'grant') return data;
-  return { answer: 'grant', clauseId: data.clause_id.trim().toLowerCase(), reason: data.reason, ...(data.right ? { right: { action: data.right.action, target: data.right.target, conditions: data.right.conditions ?? null } } : {}) };
+  return { answer: 'grant', clauseId: data.clause_id.trim().toLowerCase(), reason: data.reason, ...(data.right ? { right: { action: data.right.action, target: data.right.target, conditions: data.right.conditions ?? null } } : {}), ...(data.scope ? { scope: data.scope } : {}) };
 }
 
 export type GrantClause = { id: string; kind: string | null; status: string | null; scopeType: string | null; projectId: string | null; action: string | null; target: string | null; reuse: string | null };
@@ -126,12 +128,15 @@ export type GrantCheckInput = {
   requesterRunId: string | null;
   engineerRunId: string;
 };
-export type GrantCheck = { ok: true } | { ok: false; outcome: 'refuse' | 'call_owner'; reason: string };
+// `scope` and `scopeKey` are what the grant row stores (rights/grant-scope.ts): the width the engineer chose, narrowed to `exact` by the code
+// when the call is dangerous or the width does not fit it; `narrowedBecause` says why (the writer adds it to the reason of the answer).
+export type GrantCheck = { ok: true; scope: GrantScope; scopeKey: string | null; narrowedBecause?: string } | { ok: false; outcome: 'refuse' | 'call_owner'; reason: string };
 
 /**
- * governance.md: "a grant needs an active clause that covers the action, stays off the owner's list, is no wider than the request,
- * and is not for the chief engineer's own run". A failed check is a `code` `refuse`, except the owner's list, which the code
- * answers `call_owner`: the owner decides it, never the engineer, whatever the model said.
+ * governance.md: "a grant needs an active clause that covers the action, stays off the owner's list, is no wider than the scope the
+ * engineer chose, and is not for the chief engineer's own run; a dangerous call is granted exactly or not at all". A failed check is a
+ * `code` `refuse`, except the owner's list, which the code answers `call_owner`: the owner decides it, never the engineer, whatever the
+ * model said.
  */
 export function checkGrantAnswer(input: GrantCheckInput): GrantCheck {
   if (isDangerousOperation(input.request)) return { ok: false, outcome: 'call_owner', reason: 'owner list' };
@@ -140,10 +145,12 @@ export function checkGrantAnswer(input: GrantCheckInput): GrantCheck {
   if (!clause || !input.clauseInRegulation || clause.kind !== 'rule' || clause.status !== 'active' || clause.reuse !== 'standing') return { ok: false, outcome: 'refuse', reason: 'grant check failed: no active clause' };
   if (!(clause.scopeType === 'global' || (clause.scopeType === 'project' && clause.projectId !== null && clause.projectId === input.projectId))) return { ok: false, outcome: 'refuse', reason: 'grant check failed: clause out of scope' };
   if (clause.action === null || clause.action !== input.request.action || (clause.target !== null && clause.target !== input.request.target)) return { ok: false, outcome: 'refuse', reason: 'grant check failed: clause does not cover the action' };
-  // The grant row is made from the request itself, so a grant can only be as wide as the request; an answer that names another
-  // right is wider or narrower than what would be written, and is refused.
+  // The grant row is made from the request itself, so a grant is for the request's call, widened only by the scope below; an answer that
+  // names another right is wider or narrower than what would be written, and is refused.
   if (input.answer.right && canonicalJson(input.answer.right) !== canonicalJson(input.request)) return { ok: false, outcome: 'refuse', reason: 'grant check failed: wider than the request' };
-  return { ok: true };
+  // The width: what the engineer chose, never wider, and exact for a dangerous call whatever the model said.
+  const { scope, key, narrowedBecause } = resolveScope(input.request, input.answer.scope);
+  return { ok: true, scope, scopeKey: key, ...(narrowedBecause === undefined ? {} : { narrowedBecause }) };
 }
 
 type GrantStore = Pick<Repo, 'registry' | 'tasks' | 'taskReads'>;
@@ -179,6 +186,21 @@ export type PromptInput = {
   clauses: readonly { id: string; action: string | null; target: string | null; text: string }[];
 };
 
+// The width of a grant is yours to choose, so the agent does not ask again for the same kind of call (every request is a paid run).
+// The examples are invented; the danger rule is also enforced by code, so a wrong choice is narrowed, never widened.
+export const SCOPE_RULES: readonly string[] = [
+  'A grant also has a width, your choice: the field scope of a grant answer, exact, command or tool; with none named it is exact.',
+  'Width exact: only this call again, the tool and its whole input as requested. Example: the shell command "ls docs" with exactly that input.',
+  'Width command: for a shell tool (Bash, PowerShell) the same program, and subcommand where the program has one, with any arguments.',
+  'Example: after a request for "git diff --stat", the width command covers every "git diff ..." line and no other git subcommand.',
+  'Width tool: the whole tool, with any input, for the rest of the task. Example: the tool Read for any file. For a shell tool it covers any plain, harmless command line.',
+  'Choose the narrowest width that still spares the agent a repeated request for the same kind of call: a plain, repeatable, harmless call (reading, listing, searching, running the tests,',
+  'editing the files of the task) deserves command or tool; a one-off call deserves exact.',
+  'Danger rule: a call that deletes or overwrites, pushes or publishes, rewrites history, touches credentials or secrets, reaches the network, installs packages, changes rights or',
+  'stops processes, a compound command line (with ;, &&, |, a substitution or a redirection), and any call you cannot read completely are granted exact or not at all.',
+  'Code applies the same rule to your answer and to every later call: it replaces a wider width by exact for such a call, and a wide grant never covers one.',
+];
+
 export function buildEngineerPrompt(input: PromptInput): string {
   // Whatever the caller read, the model gets the redacted form (security.md T12): a row an earlier version stored with a secret in it
   // is masked here too, so no caller has to remember it.
@@ -190,6 +212,7 @@ export function buildEngineerPrompt(input: PromptInput): string {
     // The shape of the answer is not stated here: it is the one of the run's role (`decide_right`), which the task file says under "How to finish".
     'Answer with the one JSON object described under "How to finish": grant, refuse or call_owner.',
     'A grant needs a clause from the regulation in DATA that covers exactly this action. With no such clause, refuse.',
+    ...SCOPE_RULES,
     'Code checks every grant afterwards; a grant it cannot confirm is recorded as a refusal.',
     '<DATA>', data, '</DATA>',
   ].join('\n');
