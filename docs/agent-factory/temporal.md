@@ -392,6 +392,18 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
   since the first was started end the engineer's run as failed, the way an engineer's failure ends it (the run row `failed` with the
   error code `step_timeout`, the adapter told to stop, the work stays open, nobody is told, G13); the next call makes a new attempt
   with a new execution id. A call that returns, or fails by itself, ends the count. The count lives in the process: a restart begins it again.
+  At most one call per key (the task, the request) is in flight: a call that was cut off at its `S` is told to stop (the step gets an
+  `AbortSignal`, aborted at the deadline; the engineer run checks it between its start, status read and collection), and when it cannot
+  stop it stays the key's only call. A later pass at that key starts no second call (so a hang never piles up concurrent calls that could
+  each start or launch the same execution) and returns `waiting` with `step_timeout`; such a pass counts toward `C` like a timeout. When
+  `C` has passed the hung call is let go, the run is ended as above and the next pass starts a fresh call.
+- The engineer's run leaves its provider files (the adapter's `cleanup`) when the caller has used the decision, never when the decision is
+  collected: an answer whose write fails (the database is away) is written from the same report by the next call, never from a new run.
+  An answer that a database guard refuses (the task ended, the requester was suspended after the engineer was asked) is not retried: the
+  request ends as a `code` refusal with the database's reason. Before the model is asked, a request whose task has ended or whose requester
+  is suspended gets that refusal at once, and the rights request loop does not list the requests of an ended task. A block answer refused by its
+  guard (the block moved on, another call took the step, the engineer was suspended meanwhile) leaves the block to its current state: the
+  next call reads that state and, if the block is still the engineer's, uses the finished report again; it never launches a new run.
 - The same rule holds for every other call a Control Worker loop waits for that has no Temporal timeout: each Temporal call of the
   outbox relay (start, Update, Signal) ends after one lease (`relay.leaseSeconds`) and its row is released with the retry delay, without
   counting toward `relay.maxAttempts` (the outcome is unknown, "Retry limit"); an order to a machine (`control/machine-orders.ts`) ends after its `C`, or, for a row without one, after `Q` and
@@ -416,7 +428,7 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
 | `AskQuestionGate` | local | task + inquiry id | S C | infra | registry search unavailable: the gate fails open | none; the result picks BLOCKED `agent_question` or a return to the agent |
 | `ReadBlockFacts` | local, read only | block kind + cause | S | infra | none | none; reads the data the decision needs (below), decides nothing |
 | `ChooseBlockHandler` | local, pure | block kind + cause + the facts | S | infra | none | none; decides the owner notice |
-| `AskChiefEngineer` | loop (no Temporal activity) | right request id | S C | infra | engineer unavailable, run lost or unusable answer: the request waits and nobody is told (G13, G14) | none; one bounded step per call, repeated by its caller with the same request id: the `right_answers` row (the code's or the engineer's) is one immutable write |
+| `AskChiefEngineer` | loop (no Temporal activity) | right request id | S C | infra | engineer unavailable, run lost or unusable answer: the request waits and nobody is told (G13, G14); a request whose task ended or whose requester is suspended, or an answer a database guard refuses: a `code` refusal, no model call | none; one bounded step per call, repeated by its caller with the same request id: the `right_answers` row (the code's or the engineer's) is one immutable write |
 | `AnswerBlock` | loop (no Temporal activity) | task id | S C | infra | engineer unavailable, run lost or unusable answer: the block waits and nobody is told (G13) | none; one bounded step per call, repeated by a Control Worker loop over the BLOCKED tasks of the chief engineer: the `block_answers` row, the engineer's `resolve_block` decision and the notice `engineer_decision` are one transaction |
 | `PrepareWorkspace` | `machine-<id>` | execution id | S Q C | workerLost | repo missing, dirty base | BLOCKED `execution` |
 | `InspectWorkspace` | machine | read only | S Q | workerLost | none | BLOCKED `execution` |
@@ -610,6 +622,20 @@ Only a definite answer of the receiver counts: a verdict of the relay, a failed 
 that is not configured. A retried decision after an unknown outcome is applied once: the Update id is the decision id (Temporal
 dedupes it and the workflow's `handled` set returns the stored outcome). The looks of the sent sweep below are not deliveries and
 keep their own count.
+
+**A transient streak is never silent.** Never counting has a cost: a failure that is deterministic but reads as "no answer" (a
+server error code such as unknown or internal, which is in the list above on purpose) or a machine that is gone for good would be
+retried for ever and nobody would know. So the relay keeps the unbroken streak of transient failures of each row (in its memory, like the
+backoff) and, when it reaches `3 x relay.maxAttempts` (three times the tries a counted failure gets: 24 with the defaults, about
+3.7 hours of backoff; chosen, derived from the setting so a changed limit moves it), raises one notification `retry_limit_exceeded`
+for the row (dedup key `outbox-transient:<outbox id>`, the row's `task_id`, one per row however long it goes on). The row stays
+`pending` and the retries continue: an owner decision is still never failed by transport trouble. For an order to a machine
+(`stop_run`, `cleanup`) whose machine is gone, that is, every worker that holds the run or the worktrees of the task is `offline`
+(the liveness schedule's mark after `liveness.silenceSeconds`) or `disabled`, the row ends at the same limit the way the spec
+leaves an unreachable machine ("Orders of the outbox" below, D21): it becomes `sent`, open. A stop is carried out by that machine's
+heartbeat when it is back, a cleanup stays for the owner, and the sent sweep tells the owner once when its own limit is reached.
+A machine that cannot be read, or an order with none on record, is never taken for gone. A restart of the Control Worker begins the
+streak again (the notice then comes later, never earlier).
 
 **The relay loop is never silent.** The relay does not start on an invalid `relay.*` setting (not a positive integer):
 `run` reads the settings first and throws `Outbox relay does not start: ...`, the same rule as the Control Worker start check.
