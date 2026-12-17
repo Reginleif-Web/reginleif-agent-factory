@@ -8,7 +8,8 @@ import { cliPath } from "./factory-autostart.js";
 import { rigCommand } from "./self-command.js";
 import { isAlive, processesOf, readIdentity, removeFile, START_ORDER, startProcess, startProcesses, withProcessLock } from "./factory-executor.js";
 import type { StartOutcome } from "./factory-executor.js";
-import { completePendingSetup, readPendingSetup } from "./factory-provision.js";
+import { completePendingSetup, readPendingSetup, setSupervisorNotice } from "./factory-provision.js";
+import type { SupervisorNoticeKind } from "./factory-provision.js";
 import { readPointer, layoutOf } from "./factory-release.js";
 import type { FactoryLayout, HostProcessName } from "./factory-release.js";
 import { readServerConfig } from "./factory-server.js";
@@ -166,6 +167,35 @@ export const superviseFactory = async (runtime: RuntimePorts): Promise<number> =
 		else { setup.state = "failed"; setup.error = attempt.reason; }
 	};
 
+	// The owner's notice (server only: only the server reaches the database). What it should say is a function of the trackers: some process
+	// given up on = "gave-up", none = "recovered", which also closes the notice an earlier supervisor left open (a new supervisor starts with every
+	// count at zero, so a new `raf factory start` is the recovery). It is said once per change: `said` is what the database was last told, and a
+	// database that does not answer (or a script that fails) is asked again after the doubling pause, for at most DEPENDENCY_LIMIT_MS.
+	const notice = { said: null as SupervisorNoticeKind | null, wanted: null as SupervisorNoticeKind | null, since: now(), nextAt: 0, pause: DEPENDENCY_FIRST_MS, abandoned: false };
+	const noticeWanted = (): SupervisorNoticeKind => (Object.values(trackers).some((tracker) => tracker.gaveUp) ? "gave-up" : "recovered");
+	// True when nothing more is to be said (told, abandoned or not a server).
+	const stepNotice = async (server: ServerConfigState): Promise<boolean> => {
+		if (server.kind !== "ok") return true;
+		const wanted = noticeWanted();
+		if (notice.said === wanted) return true;
+		if (notice.wanted !== wanted) Object.assign(notice, { wanted, since: now(), nextAt: 0, pause: DEPENDENCY_FIRST_MS, abandoned: false });
+		if (notice.abandoned) return true;
+		if (now() < notice.nextAt) return false;
+		const attempt = await setSupervisorNotice(runtime, layout, wanted);
+		if (attempt.kind === "done") { notice.said = wanted; return true; }
+		if (now() - notice.since >= DEPENDENCY_LIMIT_MS) { notice.abandoned = true; return true; }
+		notice.nextAt = now() + notice.pause;
+		notice.pause = Math.min(notice.pause * 2, DEPENDENCY_MAX_MS);
+		return false;
+	};
+	// Before the supervisor ends because everything is given up on: the notice is the only way the owner learns of it.
+	const settleNotice = async (server: ServerConfigState): Promise<void> => {
+		while (!(await stepNotice(server))) {
+			if (await stopRequested()) return;
+			await runtime.clock.sleep(Math.max(1, Math.min(notice.nextAt - now(), DEPENDENCY_MAX_MS)));
+		}
+	};
+
 	await publish("starting");
 	for (;;) {
 		if (await stopRequested()) { await publish("stopped"); return 0; }
@@ -220,7 +250,8 @@ export const superviseFactory = async (runtime: RuntimePorts): Promise<number> =
 			}
 			await stepSetup(server);
 			const everyGaveUp = processesOf(server).every((name) => trackers[name].gaveUp);
-			if (everyGaveUp) { await publish("gave-up"); return 1; }
+			if (everyGaveUp) { await publish("gave-up"); await settleNotice(server); return 1; }
+			await stepNotice(server);
 			await publish("running");
 		}
 		await runtime.clock.sleep(SUPERVISOR_POLL_MS);

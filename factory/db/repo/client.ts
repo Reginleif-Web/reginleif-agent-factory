@@ -82,6 +82,13 @@ export const notificationRepo = (db: PostgresJsDatabase<any>) => ({
 		const query = db.select().from(notifications).where(and(...streamWhere(notifications.commitXid, notifications.seq, after, below))).orderBy(asc(notifications.commitXid), asc(notifications.seq));
 		return limit === undefined ? query : query.limit(limit);
 	},
+	/** Whether a notice with this key is open. */
+	hasOpen: async (dedupKey: string): Promise<boolean> =>
+		(await db.select({ id: notifications.id }).from(notifications).where(and(eq(notifications.dedupKey, dedupKey), eq(notifications.state, 'open'))).limit(1)).length > 0,
+	/** Resolves the open notice with this key; false when none was open. */
+	resolveOpen: async (dedupKey: string): Promise<boolean> =>
+		(await db.update(notifications).set({ state: 'resolved', resolvedAt: sql`now()`, updatedAt: sql`now()`, rowVersion: sql`${notifications.rowVersion} + 1` })
+			.where(and(eq(notifications.dedupKey, dedupKey), eq(notifications.state, 'open'))).returning({ id: notifications.id })).length > 0,
 	markDelivered: async (id: string, now = new Date()): Promise<Notification | null> =>
 		(await db.update(notifications).set({ deliveredAt: sql`now()`, updatedAt: sql`now()`, rowVersion: sql`${notifications.rowVersion} + 1` }).where(and(eq(notifications.id, id), isNull(notifications.deliveredAt))).returning())[0] ?? null,
 });
