@@ -99,10 +99,11 @@ const waitForRequest = async (
 
 const decide = async (config: HookConfig, dependencies: PermissionHookDependencies, payload: Record<string, unknown>, subject: Subject): Promise<Decision> => {
 	const tool = payload.tool_name as string;
+	// The contract has no top-level `conditions` (RightCheck and RightRequestCreate are strict): a call with conditions carries them
+	// in `target` as {target, conditions}, the form the rights handler reads. The check and the request send the same call.
 	const right = {
 		action: "tool",
-		target: tool,
-		conditions: { tool_input: isRecord(payload.tool_input) ? payload.tool_input : {} },
+		target: { target: tool, conditions: { tool_input: isRecord(payload.tool_input) ? payload.tool_input : {} } },
 	};
 	const checked = await request(config, dependencies, "POST", "rights/check", { ...subject, ...right });
 	const direct = fromCheck(readCheck(checked.status, checked.body));

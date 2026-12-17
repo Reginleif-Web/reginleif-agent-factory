@@ -19,6 +19,12 @@ function readable(value: unknown): value is Right {
 function matches(value: unknown, call: unknown): boolean {
   return readable(value) && readable(call) && canonicalJson(value) === canonicalJson(call);
 }
+// modules.md, the permission hook: `action` `tool`, `target` the tool name, `conditions` exactly `{ tool_input }`, the tool's whole input.
+export function isToolCall(call: Right): boolean {
+  const conditions = call.conditions;
+  return call.action === 'tool' && call.target.length > 0 && typeof conditions === 'object' && conditions !== null && !Array.isArray(conditions) &&
+    Object.keys(conditions).length === 1 && typeof Reflect.get(conditions, 'tool_input') === 'object' && Reflect.get(conditions, 'tool_input') !== null && !Array.isArray(Reflect.get(conditions, 'tool_input'));
+}
 export async function checkRights(input: CheckInput): Promise<CheckAnswer> {
   if (input.suspended) return { allowed: false, source: 'refused', reason: 'suspended' };
   if (input.guard || input.deny.some(right => matches(right, input.call))) return { allowed: false, source: 'refused', reason: 'denied' };
@@ -65,8 +71,12 @@ export async function checkForSubject(tx: Store, subject: RightSubject, call: Ri
   if (roleAnswer.source !== 'none') return roleAnswer;
   // security.md:53,62 and modules.md:167-176: repository, directory and Git guards run on the phase 4 worker.
   // Until a trusted worker result exists, calls needing those guards cannot be allowed here.
+  // A tool call of an agent's permission hook is the one call that is complete without a worker guard result: governance.md "Rights"
+  // compares the actual call exactly, and the call is the tool name and its whole input (modules.md, the permission hook). A call that
+  // does not have that shape cannot be read completely and does not match.
   const serverOperation = routes.some(route => route.secondPress && `${route.method} ${route.path}` === call.action);
-  if (!serverOperation || tool || /[/\\]/u.test(call.target) || /^[a-z]:/i.test(call.target) || ['tool', 'path', 'real_path', 'repository', 'program', 'arguments', 'args', 'command'].some(key => Object.hasOwn(fields, key))) return { allowed: false, source: 'none' };
+  const guarded = !serverOperation || tool || /[/\\]/u.test(call.target) || /^[a-z]:/i.test(call.target) || ['tool', 'path', 'real_path', 'repository', 'program', 'arguments', 'args', 'command'].some(key => Object.hasOwn(fields, key));
+  if (call.action === 'tool' ? !isToolCall(call) : guarded) return { allowed: false, source: 'none' };
   if (roles.some(right => matches(right, call))) return { allowed: true, source: 'role' };
   const rows = await tx.registry.records.list({ kind: 'permission', status: 'active' });
   const conditions = call.conditions && typeof call.conditions === 'object' && !Array.isArray(call.conditions) ? call.conditions as Record<string, unknown> : {};

@@ -47,7 +47,18 @@ describe("Factory permission hook", () => {
 		expect(stderr).toEqual([]);
 		expect(calls).toHaveLength(1);
 		expect(calls[0]).toMatchObject({ method: "POST", path: "rights/check", authorization: "Bearer registry-secret" });
-		expect(calls[0]?.body).toEqual({ session_id: "session-1", action: "tool", target: "Bash", conditions: { tool_input: { command: "ls" } } });
+		// The contract (RightCheck, strict) has no top-level `conditions`: the call's conditions travel in `target`, as the handler reads them.
+		expect(calls[0]?.body).toEqual({ session_id: "session-1", action: "tool", target: { target: "Bash", conditions: { tool_input: { command: "ls" } } } });
+	});
+
+	test("the request carries the same call as the check", async () => {
+		const { dependencies, calls } = setup((call) => (call.path === "rights/check" ? json({ allowed: false, source: "none" }) : json({ id: "req-1", state: "open" }, 202)));
+		await runPermissionHook(payload, dependencies);
+		const [check, created] = calls;
+		expect(created?.path).toBe("rights/requests");
+		expect(created?.body).toMatchObject({ session_id: "session-1", action: "tool", target: { target: "Bash", conditions: { tool_input: { command: "ls" } } } });
+		expect(created?.body).not.toHaveProperty("conditions");
+		expect((created?.body as Record<string, unknown>).target).toEqual((check?.body as Record<string, unknown>).target);
 	});
 
 	test("refused denies with the reason", async () => {

@@ -100,7 +100,7 @@ Environment of the Rig `factory` hooks (the feature is always on; the hooks are 
 | `AF_REGISTRY_TOKEN` | `permission.ts` | The `registry` token bound to the session (or run). |
 | `AF_TASK_RUN_ID` | `permission.ts` | Set only for a Factory run (`claude -p`): the check is made for this run, and with no usable answer the hook denies, because such a run has no prompt. |
 
-The permission hook asks `POST /rights/check` for each tool call (`action` `tool`, `target` the tool name, `conditions.tool_input`); with `none` it sends `POST /rights/requests` and polls `GET /rights/requests/{id}` until the answer. It fails safe: Factory not configured, unreachable, registry off (503) or a malformed answer never allows. An ordinary session gets `ask` and one line on stderr; a Factory run gets `deny`.
+The permission hook asks `POST /rights/check` for each tool call (`action` `tool`, `target` `{target: the tool name, conditions: {tool_input}}`: the contract has no top-level `conditions`). The check allows the call by a role, a record or a live grant only on an exact match of the whole structure, `tool_input` included, so a grant covers that call and no other; a call whose structure is not exactly that does not match. With `none` it sends `POST /rights/requests` and polls `GET /rights/requests/{id}` until the answer. It fails safe: Factory not configured, unreachable, registry off (503) or a malformed answer never allows. An ordinary session gets `ask` and one line on stderr; a Factory run gets `deny`.
 
 Boundary interfaces (names and purpose): `RouteTable` (contracts to api, client, openapi); `Repo` (api and control to
 database); `DecisionService` (record, confirm, enqueue, one transaction); `TransitionGuard` (state table in code and
