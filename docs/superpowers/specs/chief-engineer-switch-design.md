@@ -37,10 +37,25 @@ carried into the next owner turn as diagnostic context. Retrying never reruns th
 command.
 
 Codex topic controls operate on that same native conversation. `/mode` offers default
-and plan. `/terminal` shows native status and output and accepts text for an open poll.
+and plan as buttons; the choice is stored in the session record and applied again each time
+the thread is reopened, and the RAF delegation profile stays in force in plan mode.
+`/terminal` shows native status and output and accepts text for an open poll.
 Interactive terminal input requires a relay to the same app-server. `/run N` selects
-an account for Claude. Codex uses the account configured in its CLI. The Hub passes custom
-compaction instructions to Codex, whose remote compactor can ignore them.
+an account for Claude. Codex uses the account configured in its CLI.
+
+`/rename` sets the name of the Codex thread and of the topic, and stores the title; if
+Telegram refuses the topic change, the name stays saved and the owner is told. `/info` shows
+the thread's model, the account limits named like Claude's (5 hours, Week), and the context
+against the autocompact threshold; a released thread shows its last known figures with their age,
+and limits the app-server cannot give say why. `/compact` reports the context size before
+and after as the app-server reports it, never just that the call succeeded: an unchanged or
+unreported size is shown as such. Custom instructions are applied only when Codex compacts
+locally; on OpenAI's servers they are ignored and the owner is told. `/compact N` stores a
+threshold applied at every reopening (Codex caps it at 90% of the context window, and the
+owner is told the limit in force); `/compact auto` removes it. `/cleanup` copies the thread file
+into `codex-backups/<session>/` of the RAF directory (newest three kept), compacts, and
+releases the process only when the context really shrank; otherwise, or when compaction fails,
+the thread stays connected and unchanged and the message names the backup.
 
 The Telegram topic survives switching. The new engineer receives earlier context as
 history without inheriting historical commands or approvals. Only the selected provider
