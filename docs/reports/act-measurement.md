@@ -6,7 +6,7 @@ Owner decision of 2 Dec (source `owner:2026-12-02`): registry.gateTimeoutMs 5000
 
 Machine: 24 logical CPUs (13th Gen Intel(R) Core(TM) i7-13700KF), 64 GiB, win32. Node v24.16.0. PostgreSQL 16, the real Temporal server on wall-clock time (namespace `af-measure`), the real API, the real executor as its own process with real Git over a disposable repository of 2,000 files and a local bare remote, the stand-in agent under the real runner.
 
-Status counts: measured 29, derived 36, pending 9, owner 12.
+Status counts: measured 32, derived 38, violation 2, pending 2, owner 12.
 
 Regimes: `idle` is the run without added load; `busy` adds two processes that spin on one CPU core each and a third that writes to the stack's PostgreSQL as fast as it can. The rules use the busy figures; idle ones are recorded below. Both regimes ran under the machine's normal working load (section Machine load during the run): the figures, and every value derived from them, include it.
 
@@ -45,27 +45,27 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `act.ChooseBlockHandler.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.00003; clamp(ceil(5 x 0.00003 = 0.000149), 2, 9) = 2 |
 | `act.CaptureRegulationVersion.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.003788; clamp(ceil(5 x 0.003788 = 0.018938), 2, 9) = 2 |
 | `act.CaptureRegulationVersion.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.AskChiefEngineer.S` | - | pending | R-S-live | 0 | n/a | n/a | pending: live samples of AskChiefEngineer are missing BLOCKED: live samples of AskChiefEngineer are missing |
-| `act.AskChiefEngineer.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AskChiefEngineer.S is pending: live samples of AskChiefEngineer are missing BLOCKED: act.AskChiefEngineer.S is pending: live samples of AskChiefEngineer are missing |
-| `act.AnswerBlock.S` | - | pending | R-S-live | 0 | n/a | n/a | pending: live samples of AnswerBlock are missing BLOCKED: live samples of AnswerBlock are missing |
-| `act.AnswerBlock.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AnswerBlock.S is pending: live samples of AnswerBlock are missing BLOCKED: act.AnswerBlock.S is pending: live samples of AnswerBlock are missing |
+| `act.AskChiefEngineer.S` | - | violation | R-S-live | 14 | 3 x max of 14 | n/a | max(2, ceil(3 x max 3.712 = 11.136)) = 12 BLOCKED: local S 12 is not below the workflow task timeout 10: the activity is too slow for local |
+| `act.AskChiefEngineer.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AskChiefEngineer.S is violation: local S 12 is not below the workflow task timeout 10: the activity is too slow for local BLOCKED: act.AskChiefEngineer.S is violation: local S 12 is not below the workflow task timeout 10: the activity is too slow for local |
+| `act.AnswerBlock.S` | - | violation | R-S-live | 16 | 3 x max of 16 | n/a | max(2, ceil(3 x max 6.508 = 19.524)) = 20 BLOCKED: local S 20 is not below the workflow task timeout 10: the activity is too slow for local |
+| `act.AnswerBlock.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AnswerBlock.S is violation: local S 20 is not below the workflow task timeout 10: the activity is too slow for local BLOCKED: act.AnswerBlock.S is violation: local S 20 is not below the workflow task timeout 10: the activity is too slow for local |
 | `act.PrepareWorkspace.S` | `17` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 3.210102; max(10, ceil(5 x 3.210102 = 16.050512)) = 17 |
 | `act.PrepareWorkspace.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
 | `act.PrepareWorkspace.C` | `371` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 17 = 371 |
 | `act.InspectWorkspace.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.765522; max(10, ceil(5 x 0.765522 = 3.827611)) = 10 |
 | `act.InspectWorkspace.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
-| `act.StartAgentExecution.S` | - | pending | R-S-live | 0 | n/a | n/a | pending: live samples of StartAgentExecution are missing BLOCKED: live samples of StartAgentExecution are missing |
+| `act.StartAgentExecution.S` | `18` | measured | R-S-live | 8 | 3 x max of 8 | n/a | max(10, ceil(3 x max 5.972 = 17.916)) = 18 |
 | `act.StartAgentExecution.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
-| `act.StartAgentExecution.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.StartAgentExecution.S is pending: live samples of StartAgentExecution are missing BLOCKED: act.StartAgentExecution.S is pending: live samples of StartAgentExecution are missing |
+| `act.StartAgentExecution.C` | `374` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 18 = 374 |
 | `act.MonitorExecution.S` | `7200` | derived | R-derived-by-setting | 0 | n/a | n/a | longest run the policy allows (max_run_seconds ceiling 7200); no margin: S >= the ceiling |
 | `act.MonitorExecution.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
 | `act.MonitorExecution.H` | `18` | measured | R-H | 208 | p99 of 208 | busy | beat gap p99 of 208 = 3.435641; max(15, ceil(5 x 3.435641 = 17.178207)) = 18; SDK throttle point: H - min(0.8 x H, 60) = 3.6 >= gap 3.435641 |
 | `act.StopExecution.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 1.213102; max(10, ceil(5 x 1.213102 = 6.065508)) = 10 |
 | `act.StopExecution.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
 | `act.StopExecution.C` | `350` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 10 = 350 |
-| `act.CollectResults.S` | - | pending | R-S-live | 0 | n/a | n/a | pending: live samples of CollectResults are missing BLOCKED: live samples of CollectResults are missing |
+| `act.CollectResults.S` | `10` | measured | R-S-live | 8 | 3 x max of 8 | n/a | max(10, ceil(3 x max 0.102 = 0.306)) = 10 |
 | `act.CollectResults.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
-| `act.CollectResults.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.CollectResults.S is pending: live samples of CollectResults are missing BLOCKED: act.CollectResults.S is pending: live samples of CollectResults are missing |
+| `act.CollectResults.C` | `350` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 10 = 350 |
 | `act.UploadResults.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.640691; max(10, ceil(5 x 0.640691 = 3.203453)) = 10 |
 | `act.UploadResults.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
 | `act.UploadResults.C` | `350` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 10 = 350 |
@@ -88,7 +88,7 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `liveness.intervalSeconds` | `54` | derived | R-liveness | 0 | n/a | n/a | ceil(liveness.silenceSeconds 160 / 3) = 54 |
 | `stop.orderSeconds` | `267` | measured | R-stop | 80 | max of 40 (activity), max of 40 (heartbeat) | busy | p99 activity path 5.065877, heartbeat path 88.857982; ceil(3 x 88.857982) = 267; floor heartbeatMs 15000 / 1000 + p99 kill-and-verify 1.213102 -> 17; max = 267 |
 | `chiefEngineer.model` | `claude-opus-5-5` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): claude-opus-5-5 |
-| `chiefEngineer.maxSeconds` | - | pending | R-chief | 0 | n/a | n/a | pending: live samples of the chief engineer run (wall seconds) are missing BLOCKED: live samples of the chief engineer run (wall seconds) are missing |
+| `chiefEngineer.maxSeconds` | `148` | measured | R-chief | 4 | 5 x max of 4 | n/a | max(120, ceil(5 x max 29.469 = 147.345)) = 148 |
 | `attempt.max` | `5` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 5 |
 | `rework.maxRounds` | `5` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 5 |
 | `autoFix.max` | `2` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 2 |
@@ -105,15 +105,10 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 
 The Control Worker refuses to start while any of these is unset, and says which. They are not written.
 
-- `act.AskChiefEngineer.S` (pending): live samples of AskChiefEngineer are missing
-- `act.AskChiefEngineer.C` (pending): act.AskChiefEngineer.S is pending: live samples of AskChiefEngineer are missing
-- `act.AnswerBlock.S` (pending): live samples of AnswerBlock are missing
-- `act.AnswerBlock.C` (pending): act.AnswerBlock.S is pending: live samples of AnswerBlock are missing
-- `act.StartAgentExecution.S` (pending): live samples of StartAgentExecution are missing
-- `act.StartAgentExecution.C` (pending): act.StartAgentExecution.S is pending: live samples of StartAgentExecution are missing
-- `act.CollectResults.S` (pending): live samples of CollectResults are missing
-- `act.CollectResults.C` (pending): act.CollectResults.S is pending: live samples of CollectResults are missing
-- `chiefEngineer.maxSeconds` (pending): live samples of the chief engineer run (wall seconds) are missing
+- `act.AskChiefEngineer.S` (violation): local S 12 is not below the workflow task timeout 10: the activity is too slow for local
+- `act.AskChiefEngineer.C` (pending): act.AskChiefEngineer.S is violation: local S 12 is not below the workflow task timeout 10: the activity is too slow for local
+- `act.AnswerBlock.S` (violation): local S 20 is not below the workflow task timeout 10: the activity is too slow for local
+- `act.AnswerBlock.C` (pending): act.AnswerBlock.S is violation: local S 20 is not below the workflow task timeout 10: the activity is too slow for local
 
 ## Samples, idle against busy
 
@@ -271,6 +266,55 @@ Cases with a large spread (slowest sample more than 3 times the median):
 - PublishArtifacts S, busy: max 52.221 s against median 2.214 s (23.6 times). Load of the case: CPU mean 31%, max 45%; busiest outside the run: blender.exe 8.5%, vmmemWSL 4.1%, MsMpEng.exe 2.9%, com.docker.backend.exe 0.7%, System 0.5%.
 - CleanupWorkspace S, busy: max 16.606 s against median 2.919 s (5.7 times). Load of the case: CPU mean 33%, max 53%; busiest outside the run: vmmemWSL 3.8%, blender.exe 3.5%, MsMpEng.exe 3.3%, com.docker.backend.exe 0.8%, System 0.7%.
 - ReconcileMachine S, idle: max 0.036 s against median 0.010 s (3.6 times). Load of the case: CPU mean 23%, max 23%; busiest outside the run: com.docker.backend.exe 4.2%, python.exe 3.9%, blender.exe 3.9%, vmmemWSL 2.9%, MsMpEng.exe 1.0%.
+
+## Live runs
+
+Real Claude runs through the real adapter, the real `raf exec` runner and the real `claude` program, on an invented tiny repository; the chief engineer runs go through the real Control Worker steps over a disposable database. A step is a sample of its activity only when it succeeded and its run finished. Tokens are what the adapter reports; a figure it did not report is not counted as zero.
+
+| Run | Role | Model | Status | Wall s | Tokens in | Tokens out | Outcome |
+|---|---|---|---|---|---|---|---|
+| I1 | implement | haiku | finished | 50.880 | 504675 | 2932 | collected |
+| I2 | implement | haiku | finished | 48.572 | 507437 | 3494 | collected |
+| I3 | implement | haiku | finished | 39.222 | 456008 | 3037 | collected |
+| I4 | implement | haiku | finished | 26.346 | 247678 | 44 | died |
+| R1 | review | haiku | finished | 30.039 | 294739 | 1592 | review |
+| R2 | review | haiku | finished | 35.703 | 295158 | 1751 | review |
+| S1 | settle | haiku | finished | 36.749 | 294183 | 1605 | schemaFinding |
+| P1 | plan | haiku | finished | 26.844 | 97051 | 1497 | collected |
+| C1 | chief_engineer | claude-opus-5-5 | finished | 18.796 | 97950 | 385 | answered |
+| C2 | chief_engineer | claude-opus-5-5 | finished | 18.914 | 97929 | 291 | answered |
+| C3 | chief_engineer | claude-opus-5-5 | finished | 29.469 | 98491 | 599 | answered |
+| C4 | chief_engineer | claude-opus-5-5 | finished | 24.308 | 98491 | 526 | answered |
+
+Tokens per role (sum of the figures the adapter gave; the count says how many runs gave one):
+
+- implement: 4 runs, input 1715798, output 9507 tokens (given by 4 and 4 of the runs).
+- review: 2 runs, input 589897, output 3343 tokens (given by 2 and 2 of the runs).
+- settle: 1 runs, input 294183, output 1605 tokens (given by 1 and 1 of the runs).
+- plan: 1 runs, input 97051, output 1497 tokens (given by 1 and 1 of the runs).
+- chief_engineer: 4 runs, input 392861, output 1801 tokens (given by 4 and 4 of the runs).
+
+Samples of the live activities, seconds:
+
+| Sample | n | Median | p95 | Max |
+|---|---|---|---|---|
+| StartAgentExecution | 8 | 3.507 | 5.972 | 5.972 |
+| CollectResults | 8 | 0.004 | 0.102 | 0.102 |
+| AskChiefEngineer | 14 | 0.575 | 3.712 | 3.712 |
+| AnswerBlock | 16 | 0.616 | 6.508 | 6.508 |
+| chiefEngineerRunS | 4 | 18.914 | 29.469 | 29.469 |
+
+Live samples with a large spread (slowest more than 3 times the median):
+
+- CollectResults: max 0.102 s against median 0.004 s (25.5 times); the slowest sample is from run I1.
+- AskChiefEngineer: max 3.712 s against median 0.575 s (6.5 times); the slowest sample is from run C1.
+- AnswerBlock: max 6.508 s against median 0.616 s (10.6 times); the slowest sample is from run C4.
+
+Background load at the start of the live runs (2026-12-17T11:10:48.938Z): 24 logical CPUs, CPU mean 14.6%, peak 29%. Programs open that load a machine: blender.exe (pid 40808). Busiest processes: python#25 (pid 29500) 271 percent CPU: "C:\Users\Mikhail\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe"  -P -m cad._intern...; MsMpEng (pid 5460) 199 percent CPU; claude#4 (pid 19800) 56 percent CPU: C:\Users\Mikhail\.local\bin\claude.exe -p "Read the file E:/Github/reginleif-agent-factory/.tmp/act-live/fa...; vmmemWSL (pid 29620) 35 percent CPU; uv (pid 36272) 25 percent CPU: "C:\Users\Mikhail\.local\bin\uv.exe" tool run --from git+https://projects.blender.org/lab/blender_mcp.git@2...; codex#2 (pid 23620) 15 percent CPU: C:\Users\Mikhail\AppData\Local\nvm\v24.16.0\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64...; WmiPrvSE#4 (pid 42664) 10 percent CPU; conhost#50 (pid 36100) 10 percent CPU; raf (pid 42044) 5 percent CPU: E:\Github\reginleif-agent-factory\.tmp\act-live\raf.exe exec-runner 648746d7-70d8-471a-9a09-c8aecc6351b6; conhost#48 (pid 21684) 5 percent CPU: \??\C:\WINDOWS\system32\conhost.exe 0x4; lsass (pid 1756) 5 percent CPU; explorer (pid 16000) 5 percent CPU: C:\WINDOWS\Explorer.EXE.
+
+Background load at the start of the live runs (2026-12-17T11:15:05.392Z): 24 logical CPUs, CPU mean 9.2%, peak 17%. Programs open that load a machine: blender.exe (pid 40808). Busiest processes: python#9 (pid 39368) 92 percent CPU: "C:\Users\Mikhail\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe"  -X faulthandler -...; WmiPrvSE#3 (pid 15712) 10 percent CPU; bun#5 (pid 12384) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts; blender (pid 40808) 5 percent CPU: "E:\Blender\blender.exe" --python-expr "import bpy; p=bpy.context.preferences; p.use_preferences_save=False....
+
+Machine CPU use over the live runs (the runs' own processes included): 32 readings, mean 20.0%, highest 40%; most console windows seen at once: 1.
 
 ## Stand-ins and limits of this run
 
