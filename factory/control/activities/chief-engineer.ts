@@ -84,7 +84,7 @@ const stored = (answers: readonly { id: string; step: number | null; stepKind: s
 	return { outcome: "answered", state: state === "open" ? "refused" : state, step: last.step ?? answers.length, stepKind: last.stepKind ?? "", answerId: last.id, clauseId: last.clauseId, reason: last.reason, ownerCall: state === "call_owner", written };
 };
 
-export const AskChiefEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wiring: AskChiefEngineerWiring | undefined, input: AskChiefEngineerInput, now: Date): Promise<AskChiefEngineerResult> => {
+export const AskChiefEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wiring: AskChiefEngineerWiring | undefined, input: AskChiefEngineerInput, now: Date, signal?: AbortSignal): Promise<AskChiefEngineerResult> => {
 	const request = await repo.rightRequests.get(input.requestId);
 	if (!request) throw new RangeError(`no right request ${input.requestId}`);
 	const existing = await repo.rightAnswers.listForRequest(request.id);
@@ -118,7 +118,7 @@ export const AskChiefEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, 
 	// 4. The engineer's run (engineer-run.ts): unassigned, over its limit, suspended or not routable means the request waits.
 	const run = await runEngineer(repo, db, wiring, {
 		role: "decide_right", key: askChiefEngineerRunKey(request.id), taskId: request.handlingTaskId, missingTask: "a right request names its handling task",
-		prompt: () => promptFor(repo, request),
+		prompt: () => promptFor(repo, request), ...(signal === undefined ? {} : { signal }),
 	}, now);
 	if (run.kind === "waiting") return { outcome: "waiting", reason: run.reason };
 	if (run.kind === "pending") return { outcome: "pending", executionId: run.executionId };

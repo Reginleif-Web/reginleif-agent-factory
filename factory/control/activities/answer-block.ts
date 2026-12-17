@@ -64,7 +64,7 @@ export const abandonAnswerBlockRun = async (repo: Repo, db: PostgresJsDatabase<a
 	await endEngineerRun(db, wiring, answerBlockRunKey(input.taskId, step), "step_timeout", now);
 };
 
-export const AnswerBlock = async (repo: Repo, db: PostgresJsDatabase<any>, wiring: AskChiefEngineerWiring | undefined, input: AnswerBlockInput, now: Date): Promise<AnswerBlockResult> => {
+export const AnswerBlock = async (repo: Repo, db: PostgresJsDatabase<any>, wiring: AskChiefEngineerWiring | undefined, input: AnswerBlockInput, now: Date, signal?: AbortSignal): Promise<AnswerBlockResult> => {
 	const task = await repo.tasks.get(input.taskId);
 	if (!task) throw new RangeError(`no task ${input.taskId}`);
 	if (task.status !== "BLOCKED" || task.blockKind === null) return { outcome: "none", reason: "not_blocked" };
@@ -83,7 +83,7 @@ export const AnswerBlock = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 	const step = ledger.length + 1;
 
 	const run = await runEngineer(repo, db, wiring, {
-		role: "decide_block", key: answerBlockRunKey(task.id, step), taskId: task.id, missingTask: "a block answer names its task", prompt: () => promptFor(repo, task, kind),
+		role: "decide_block", key: answerBlockRunKey(task.id, step), taskId: task.id, missingTask: "a block answer names its task", prompt: () => promptFor(repo, task, kind), ...(signal === undefined ? {} : { signal }),
 	}, now);
 	if (run.kind === "waiting") return { outcome: "waiting", reason: run.reason };
 	if (run.kind === "pending") return { outcome: "pending", executionId: run.executionId };

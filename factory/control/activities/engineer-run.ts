@@ -45,6 +45,8 @@ export interface EngineerRunSpec {
 	readonly taskId: string | null;
 	readonly missingTask: string;
 	readonly prompt: () => Promise<string>;
+	/** Aborted when the caller's deadline let this call go (control/step-deadline.ts): the call stops at its next checkpoint instead of going on to start or collect a run nobody waits for. */
+	readonly signal?: AbortSignal;
 }
 
 export type EngineerRunResult =
@@ -121,8 +123,10 @@ export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 	let starting = true;
 	try {
 		if (provider !== undefined) await wiring.pinProviderForExecution?.(executionId, provider);
+			spec.signal?.throwIfAborted();
 		await adapter.start({ executionId, role: spec.role, agentId, worktreePath: wiring.scratchDir(executionId), prompt: await spec.prompt(), model: wiring.model, rights: [], maxSeconds: wiring.maxSeconds });
 		starting = false;
+			spec.signal?.throwIfAborted();
 		// The adapter ran: an outage notice of an earlier refusal is over.
 		await resolveEngineerAdapterNotice(db, now);
 		const status = await adapter.getStatus(executionId);
@@ -134,7 +138,8 @@ export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 			await record("died", { errorCode: "run_lost" });
 			return { kind: "waiting", reason: "run_lost" };
 		}
-		const outcome = (await adapter.collectResult(executionId)).outcome;
+		spec.signal?.throwIfAborted();
+			const outcome = (await adapter.collectResult(executionId)).outcome;
 		// The run has ended. The provider's leftovers go (never a worktree; a repeat is harmless) except for a decision: its leftovers are what a
 			// repeated call collects the same report from, so they stay until the caller has used the answer (`finish` below). Removed earlier, a failed
 			// write of the answer would make the next call launch a new, paid run for a request the first run had already decided.

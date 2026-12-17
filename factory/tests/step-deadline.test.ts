@@ -18,7 +18,9 @@ const fakeTimer = () => {
 	return { timer, asked, pendingCount: () => pending.size, fireAll: () => { for (const entry of [...pending]) entry.fire(); } };
 };
 const never = <T>(): Promise<T> => new Promise<T>(() => undefined);
-const settle = async (): Promise<void> => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+/** A call that honours its signal: it ends (rejects) when the signal aborts, like a request or a spawn that can be cancelled. */
+const cancellable = <T>(signal: AbortSignal): Promise<T> => new Promise<T>((_, reject) => { signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }); });
+const settle = async (): Promise<void> => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 
 describe("withDeadline", () => {
 	it("passes the value of a call that returns in time and takes its timer down", async () => {
@@ -75,7 +77,8 @@ describe("the series of timeouts", () => {
 });
 
 describe("boundStep", () => {
-	const harness = (options: { step: (input: string) => Promise<{ outcome: string; reason?: string }>; abandon?: (input: string) => Promise<void>; windowSeconds?: number }) => {
+	type Result = { outcome: string; reason?: string };
+	const harness = (options: { step: (input: string, signal: AbortSignal) => Promise<Result>; abandon?: (input: string) => Promise<void>; windowSeconds?: number }) => {
 		const clock = fakeTimer();
 		let nowMs = 1_000_000;
 		const abandoned: string[] = [];
@@ -89,12 +92,21 @@ describe("boundStep", () => {
 		return { step, clock, abandoned, logged, advance: (seconds: number) => { nowMs += seconds * 1000; } };
 	};
 	// One call that hangs: it is let run, the deadline fires, the clock moves by what the call lasted.
-	const hang = async (h: ReturnType<typeof harness>, input: string): Promise<{ outcome: string; reason?: string }> => {
+	const hang = async (h: ReturnType<typeof harness>, input: string): Promise<Result> => {
 		const call = h.step(input);
 		await settle();
 		h.advance(12);
 		h.clock.fireAll();
-		return call;
+		const result = await call;
+		await settle();
+		return result;
+	};
+	// The loop's next pass at a key whose earlier call is still running: no timer of its own, the clock has moved by the pass.
+	const again = async (h: ReturnType<typeof harness>, input: string, seconds = 12): Promise<Result> => {
+		h.advance(seconds);
+		const result = await h.step(input);
+		await settle();
+		return result;
 	};
 
 	it("returns what the step returns when it returns in time", async () => {
@@ -103,30 +115,71 @@ describe("boundStep", () => {
 		assert.equal(h.clock.pendingCount(), 0);
 	});
 
-	it("a call that hangs returns waiting step_timeout at its S, and the next call asks again", async () => {
+	it("a call that hangs returns waiting step_timeout at its S, and the next call asks again once that call has stopped", async () => {
 		let calls = 0;
-		const h = harness({ step: (_input) => (++calls === 1 ? never() : Promise.resolve({ outcome: "answered" })) });
+		const h = harness({ step: (_input, signal) => (++calls === 1 ? cancellable(signal) : Promise.resolve({ outcome: "answered" })) });
 		assert.deepEqual(await hang(h, "t1"), { outcome: "waiting", reason: "step_timeout" });
 		assert.equal(h.abandoned.length, 0, "one timeout is no reason to end the run");
 		assert.deepEqual(await h.step("t1"), { outcome: "answered" });
 		assert.equal(calls, 2, "the same input was called again");
 	});
 
-	it("calls that keep timing out for C end the work once, and the next pass starts it afresh", async () => {
-		const h = harness({ step: () => never() });
+	it("a key whose earlier call is still running gets no second call: the pass returns waiting step_timeout and the other keys are called as usual", async () => {
+		let calls = 0;
+		const started: string[] = [];
+		const h = harness({ step: (input) => { calls += 1; started.push(input); return never(); } });
+		assert.deepEqual(await hang(h, "t1"), { outcome: "waiting", reason: "step_timeout" });
+		for (let pass = 0; pass < 2; pass++) assert.deepEqual(await again(h, "t1", 1), { outcome: "waiting", reason: "step_timeout" });
+		assert.equal(calls, 1, "the hung call is the only one of the key: no second launch of the same work");
+		assert.deepEqual(await hang(h, "t2"), { outcome: "waiting", reason: "step_timeout" });
+		assert.deepEqual(started, ["t1", "t2"]);
+		assert.equal(h.clock.pendingCount(), 0, "a pass that starts no call keeps no timer");
+	});
+
+	it("a call that is still within its S is not doubled either (two callers of one key)", async () => {
+		let calls = 0;
+		const h = harness({ step: () => { calls += 1; return never(); } });
+		const first = h.step("t1");
+		await settle();
+		assert.deepEqual(await h.step("t1"), { outcome: "waiting", reason: "step_timeout" });
+		assert.equal(calls, 1);
+		h.advance(12);
+		h.clock.fireAll();
+		assert.deepEqual(await first, { outcome: "waiting", reason: "step_timeout" });
+	});
+
+	it("the step gets a signal that is aborted when its call times out, so a call that can stop does; a late result of the stopped call is dropped", async () => {
+		const signals: AbortSignal[] = [];
+		const h = harness({ step: (_input, signal) => { signals.push(signal); return cancellable(signal); } });
+		const call = h.step("t1");
+		await settle();
+		assert.equal(signals[0]!.aborted, false, "not aborted while the call is within its S");
+		h.advance(12);
+		h.clock.fireAll();
+		assert.deepEqual(await call, { outcome: "waiting", reason: "step_timeout" });
+		assert.equal(signals[0]!.aborted, true);
+		assert.equal(h.logged.some((line) => /cancelled/.test(line)), false, "the stop of the abandoned call is no failure of the loop");
+	});
+
+	it("calls that keep timing out for C end the work once, then release the key: the next pass starts a fresh call and a new series", async () => {
+		const signals: AbortSignal[] = [];
+		const h = harness({ step: (_input, signal) => { signals.push(signal); return never(); } });
 		await hang(h, "t1");
+		await again(h, "t1");
+		assert.equal(h.abandoned.length, 0, "24 s since the first call do not span C 36 s");
+		await again(h, "t1");
+		assert.deepEqual(h.abandoned, ["t1"], "the pass that spans C ends the series: the run is ended as failed");
+		assert.equal(signals.length, 1, "no second call was started on the way");
+		assert.equal(signals[0]!.aborted, true, "the hung call is told to stop when it is let go");
 		await hang(h, "t1");
-		assert.equal(h.abandoned.length, 0, "two calls of S 12 s do not span C 36 s");
-		await hang(h, "t1");
-		assert.deepEqual(h.abandoned, ["t1"], "the third call ends the series: the run is ended as failed");
-		await hang(h, "t1");
+		assert.equal(signals.length, 2, "the key is free again: a fresh call");
 		assert.equal(h.abandoned.length, 1, "a new series starts after the work was ended");
 		assert.ok(h.logged.some((line) => /kept timing out for 36 s/.test(line)));
 	});
 
 	it("a call that returns in between ends the series, so only unbroken timeouts end the work", async () => {
 		let mode: "hang" | "ok" = "hang";
-		const h = harness({ step: () => (mode === "hang" ? never() : Promise.resolve({ outcome: "waiting", reason: "run_failed" })) });
+		const h = harness({ step: (_input, signal) => (mode === "hang" ? cancellable(signal) : Promise.resolve({ outcome: "waiting", reason: "run_failed" })) });
 		await hang(h, "t1");
 		await hang(h, "t1");
 		mode = "ok";
@@ -139,7 +192,7 @@ describe("boundStep", () => {
 
 	it("keeps the series of each task apart", async () => {
 		// Calls of the loop come one after another, so the clock moves 12 s with each; C is 60 s here.
-		const h = harness({ step: () => never(), windowSeconds: 60 });
+		const h = harness({ step: (_input, signal) => cancellable(signal), windowSeconds: 60 });
 		await hang(h, "t1");
 		await hang(h, "t2");
 		await hang(h, "t1");
@@ -151,7 +204,7 @@ describe("boundStep", () => {
 
 	it("a failure of the step that is not a timeout passes through and ends the series", async () => {
 		let mode: "hang" | "fail" = "hang";
-		const h = harness({ step: () => (mode === "hang" ? never() : Promise.reject(new RangeError("no task"))) });
+		const h = harness({ step: (_input, signal) => (mode === "hang" ? cancellable(signal) : Promise.reject(new RangeError("no task"))) });
 		await hang(h, "t1");
 		await hang(h, "t1");
 		mode = "fail";
@@ -162,13 +215,13 @@ describe("boundStep", () => {
 	});
 
 	it("an abandon that hangs or fails is logged and never stops the loop", async () => {
-		const failing = harness({ step: () => never(), abandon: async () => { throw new Error("database away"); } });
+		const failing = harness({ step: (_input, signal) => cancellable(signal), abandon: async () => { throw new Error("database away"); } });
 		await hang(failing, "t1");
 		await hang(failing, "t1");
 		assert.deepEqual(await hang(failing, "t1"), { outcome: "waiting", reason: "step_timeout" });
 		assert.ok(failing.logged.some((line) => /could not be ended: database away/.test(line)));
 
-		const hung = harness({ step: () => never(), abandon: () => never() });
+		const hung = harness({ step: (_input, signal) => cancellable(signal), abandon: () => never() });
 		await hang(hung, "t1");
 		await hang(hung, "t1");
 		const last = hung.step("t1");
