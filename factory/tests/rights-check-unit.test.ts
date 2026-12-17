@@ -30,7 +30,7 @@ test('checks project scope and suspensions before reading any permission', async
     roleAssignments: { listForTask: async () => [] }, roles: { get: async () => undefined },
     rightGrants: { list: async () => [] },
   };
-  const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null };
+  const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null, worktree: null };
   assert.deepEqual(await checkForSubject(tx as never, subject, right, new Date(0), { key: TEST_CALL_KEY }), { allowed: false, source: 'none' });
   assert.equal(consumed, 0);
   tx.rightsSuspensions.openForAgent = async () => ({ id: 's' }) as never;
@@ -59,7 +59,7 @@ test('subject check filters record scope, status, kind and reuse before choosing
     roleAssignments: { listForTask: async () => [] }, roles: { get: async () => undefined },
     rightGrants: { list: async () => [{ id: 'g', right, taskId: 'task', participant: 'p', endedAt: null, callDigest: TEST_CALL_KEY.digest(right) }] },
   };
-  const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null };
+  const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null, worktree: null };
   assert.equal((await checkForSubject(tx as never, subject, right, new Date(0), { key: TEST_CALL_KEY })).source, 'record');
   for (const changed of [{ kind: 'decision' }, { status: 'draft' }, { projectId: 'other' }, { repository: 'other' }, { machineId: 'other' }, { action: 'write' }, { target: 'other' }, { reuse: 'once', consumedAt: new Date(0) }]) {
     rows = [{ ...template, ...changed }];
@@ -75,12 +75,12 @@ test('a role decision does not consult later sources', async () => {
     roles: { get: async () => ({ status: 'active', rights: [right], deny: [] }) },
     rightGrants: { list: async () => { throw new Error('unexpected grant lookup'); } },
   };
-  assert.equal((await checkForSubject(tx as never, { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null }, right, new Date(0), { key: TEST_CALL_KEY })).source, 'role');
+  assert.equal((await checkForSubject(tx as never, { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null, worktree: null }, right, new Date(0), { key: TEST_CALL_KEY })).source, 'role');
 });
 
 test('server policy and agent configuration refuse a denied tool before a role can allow it', async () => {
   const call = { action: 'tool', target: 'shell', conditions: {} };
-  const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null };
+  const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null, worktree: null };
   const tx = {
     agents: { lock: async () => {}, get: async () => ({ configuration: { denied_tools: ['shell'] } }) },
     policies: { effective: async () => ({ allowedTools: ['shell'] }) },
@@ -108,7 +108,7 @@ const toolStore = (grants: Array<Record<string, unknown>>, extra: { records?: un
   roles: { get: async () => ({ status: 'active', rights: extra.roleRights ?? [], deny: [] }) },
   rightGrants: { list: async () => grants },
 });
-const taskSubject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null };
+const taskSubject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null, worktree: null };
 // An exact grant row holds the keyed digest of the call it was given for (rights/call-key.ts); the check matches by it.
 const liveGrant = (call: unknown, extra: Record<string, unknown> = {}) => ({ id: 'g', right: call, taskId: 'task', participant: 'p', endedAt: null, callDigest: TEST_CALL_KEY.digest(call as never), ...extra });
 
@@ -130,7 +130,7 @@ test('a tool call outside the grant (other input, other tool, other holder, ende
 });
 
 test('a tool call in an ordinary session is covered only by a live grant of that session', async () => {
-  const session = { projectId: 'project', taskId: null, participant: null, agentId: null, sessionRef: 'session' };
+  const session = { projectId: 'project', taskId: null, participant: null, agentId: null, sessionRef: 'session', worktree: null };
   const own = liveGrant(toolCall(), { taskId: null, participant: null, sessionRef: 'session' });
   assert.equal((await checkForSubject(toolStore([own]) as never, session, toolCall(), new Date(0), { key: TEST_CALL_KEY })).source, 'grant');
   for (const other of [{ sessionRef: 'other' }, { endedAt: new Date(0) }, { taskId: 'task' }]) {
@@ -159,7 +159,7 @@ test('only a tool call is lifted: another action with a grant still asks before 
 
 test('a worker-guarded call without a server guard result asks before spending a permission', async () => {
   const call = { action: 'tool', target: 'shell', conditions: { path: '/workspace/file' } };
-  const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null };
+  const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null, worktree: null };
   const tx = {
     agents: { lock: async () => {}, get: async () => ({ configuration: {} }) },
     policies: { effective: async () => ({ allowedTools: ['shell'] }) },
@@ -224,10 +224,29 @@ test('an exact grant still covers the dangerous call it was given for, and only 
   assert.equal((await answerOf([stored], bashCall('git push origin other'))).source, 'none');
 });
 
-test('a width is judged on the redacted call, as an exact grant is: a secret in the call changes nothing', async () => {
+test('a width is judged on the raw call: a secret in a value the allowlist reads as a word changes nothing', async () => {
   const token = `ghp_${'aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5'}`;
   const grant = wide(bashCall('git log --author=[redacted] --since=1.week'), 'command', 'git log');
   assert.equal((await answerOf([grant], bashCall(`git log --author=${token} --since=2.weeks`))).source, 'grant');
+});
+
+// The path bound: the check passes the worktree of the calling run (RightSubject.worktree) to grantCovers, so an absolute path inside it is covered
+// by a tool width and one outside it is not; a subject without a worktree (a session, a run with none yet) keeps every absolute path exact.
+test('a tool-width grant covers an absolute path inside the calling run\'s worktree only; without a worktree an absolute path is exact', async () => {
+  const worktree = 'C:\\work\\wt-task';
+  const read = wide(toolCall('Read', { file_path: 'a.ts' }), 'tool', 'Read');
+  const check = (subject: typeof taskSubject | { [key: string]: unknown }, filePath: string) => checkForSubject(toolStore([read]) as never, subject as never, toolCall('Read', { file_path: filePath }) as never, new Date(0), { key: TEST_CALL_KEY });
+  const bound = { ...taskSubject, worktree };
+  assert.equal((await check(bound, 'C:\\work\\wt-task\\src\\b.ts')).source, 'grant');
+  assert.equal((await check(bound, 'C:/work/wt-task/docs/c.md')).source, 'grant');
+  for (const outside of ['C:\\work\\other\\b.ts', 'C:\\work\\wt-task-sibling\\b.ts', 'C:\\work\\wt-task\\..\\other\\b.ts', 'C:\\work\\wt-task\\.env', 'D:\\work\\wt-task\\b.ts']) {
+    assert.equal((await check(bound, outside)).source, 'none', outside);
+  }
+  assert.equal((await check(taskSubject, 'C:\\work\\wt-task\\src\\b.ts')).source, 'none', 'a run without a worktree');
+  const session = { projectId: 'project', taskId: null, participant: null, agentId: null, sessionRef: 'session', worktree: null };
+  const own = wide(toolCall('Read', { file_path: 'a.ts' }), 'tool', 'Read', { taskId: null, participant: null, sessionRef: 'session' });
+  assert.equal((await checkForSubject(toolStore([own]) as never, session, toolCall('Read', { file_path: 'C:\\work\\wt-task\\src\\b.ts' }), new Date(0), { key: TEST_CALL_KEY })).source, 'none', 'a session has no worktree');
+  assert.equal((await checkForSubject(toolStore([own]) as never, session, toolCall('Read', { file_path: 'src/b.ts' }), new Date(0), { key: TEST_CALL_KEY })).source, 'grant');
 });
 
 test('a refusal, a role and a record come before a wide grant, and a suspended agent gets nothing from it', async () => {

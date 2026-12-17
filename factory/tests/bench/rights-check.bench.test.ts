@@ -16,7 +16,7 @@ let sql: ReturnType<typeof connectBench>, repo: Repo;
 const project = randomUUID(), otherProject = randomUUID(), agent = randomUUID(), task = randomUUID(), record = randomUUID();
 const now = new Date('2030-01-01T00:00:00.000Z');
 const right = { action: 'POST /devices', target: 'bench-file', conditions: { variant: ['one'] } };
-const subject = { projectId: project, taskId: task, participant: 'builder', agentId: agent, sessionRef: null };
+const subject = { projectId: project, taskId: task, participant: 'builder', agentId: agent, sessionRef: null, worktree: null };
 
 before(async () => {
   const db = await bench;
@@ -42,7 +42,7 @@ test('permission-by-record: exact project and call, and one concurrent use', asy
 });
 
 test('permission-by-record: standing permission applies to a session; decisions do not', async () => {
-  const session = { projectId: project, taskId: null, participant: null, agentId: null, sessionRef: 'bench-session' };
+  const session = { projectId: project, taskId: null, participant: null, agentId: null, sessionRef: 'bench-session', worktree: null };
   const standing = randomUUID(), decision = randomUUID();
   const alternate = { ...right, target: 'another-file' };
   await sql`INSERT INTO registry_records(id,kind,authority,source,status,scope_type,project_id,reuse,"right") VALUES (${standing},'permission','owner','owner_button','draft','project',${project},'standing',${jsonb(alternate)}::text::jsonb)`;

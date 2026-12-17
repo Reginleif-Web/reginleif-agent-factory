@@ -281,8 +281,12 @@ the reason the owner reads; the decision is the allowlist.
   stays below its folder and never aims at a dotfile. The worktree root is the run's (`task_runs.workspace_id` -> `workspaces.worktree_path`) and
   is passed to the check as `PathBound`; where the worktree is on the machine that checks, links and junctions are resolved, so a link inside
   it that points out of it (or at a secret in it) is not wide. Where it is not (the registry and the worker are different machines), the
-  text is all the check has, and the permission hook on the worker resolves the real path again before the tool runs. While a caller passes
-  no worktree, a relative path counts as inside it (the agent's working folder is its worktree) and an absolute path is exact-only.
+  text is all the check has, and the permission hook on the worker resolves the real path again before the tool runs. The API reads the
+  root from the row of the calling run, never from the call, and passes the same bound to both sides: the check of a call (`grantCovers`)
+  and the reading of a request (`readCall`, the widths a grant of it may have). A grant lives for the task's participant, the bound is the
+  worktree of the run that calls, so a grant given in one attempt covers paths of the next attempt's own worktree. A session, a run whose
+  workspace is not recorded yet, and a run whose workspace is cleaned have no worktree: a relative path counts as inside it (the agent's
+  working folder is its worktree) and an absolute path is exact-only.
 - *What stays outside the rule.* A wide grant cannot change what these programs read: Git starts a program from its configuration (an
   external diff, a textconv filter, fsmonitor) only from configuration a wide grant never writes (`.git` and everything outside the worktree
   are exact-only; `.gitattributes` is a configuration path); `rg` and the Grep tool search the worktree's content, which holds what the

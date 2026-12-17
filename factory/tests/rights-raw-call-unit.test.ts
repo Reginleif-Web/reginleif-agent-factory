@@ -103,7 +103,7 @@ test('a role, a record and a denial are compared with the raw call, never its ma
 	assert.deepEqual(await checkRights({ ...base, call: granted, key: TEST_CALL_KEY, deny: [granted], roles: [granted] }), { allowed: false, source: 'refused', reason: 'denied' });
 });
 
-const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null };
+const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null, worktree: null };
 const store = (grants: unknown[]) => ({
 	agents: { lock: async () => {}, get: async () => ({ configuration: {} }) }, policies: { effective: async () => undefined }, rightsSuspensions: { openForAgent: async () => undefined },
 	registry: { lock: async () => {}, records: { list: async () => [], consumePermission: async () => null } },
@@ -165,6 +165,16 @@ test('the width is resolved on the raw call that the request read: a credential 
 		await recordEngineerAnswer(tx as never, { requestId: 'request', engineerRunId: 'engineer', answer: 'grant', clauseId: C1, reason: 'covered', scope: 'tool' });
 		assert.deepEqual([rows[0].answer, rows[0].scope, rows[0].scopeKey], ['grant', ...expected], JSON.stringify(row.conditions));
 	}
+});
+
+test('the reading of a request takes the worktree of the asking run: an absolute path inside it may be wide, without a worktree it is exact', async () => {
+	const { tx, created } = requestStore();
+	const read = (filePath: string): Right => ({ action: 'tool', target: 'Read', conditions: { tool_input: { file_path: filePath } } });
+	const ask = (call: Right, worktree: string | null) => createRightRequest(tx as never, { subject: { ...subject, worktree }, runId: 'run', right: call, reason: 'need', tried: 'nothing', key: TEST_CALL_KEY }, async () => ({ allowed: false, source: 'none' }));
+	await ask(read('C:\\work\\wt-task\\docs\\a.md'), 'C:\\work\\wt-task');
+	await ask(read('C:\\work\\wt-task\\docs\\a.md'), null);
+	await ask(read('C:\\work\\elsewhere\\a.md'), 'C:\\work\\wt-task');
+	assert.deepEqual(created.map(row => row.callReading.widths.tool.scope), ['tool', 'exact', 'exact']);
 });
 
 test('the owner list is read from the raw call the request read, even when the stored row looks harmless', async () => {

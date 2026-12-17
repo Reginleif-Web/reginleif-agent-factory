@@ -25,6 +25,13 @@ let admin: ReturnType<typeof connectBench>;
 let controlClient: ReturnType<typeof postgres>, apiClient: ReturnType<typeof postgres>;
 let control: Repo, api: Repo, db: ReturnType<typeof drizzle>;
 const [project, task, requesterAgent, engineerAgent, worker, requesterRun, clauseTool, registryToken, clauseAnyTool, owner] = Array.from({ length: 10 }, () => randomUUID());
+// A second run of the same participant that has a worktree (task_runs.workspace_id -> workspaces.worktree_path), with its own registry token. The
+// path is invented and never made: the bound is read from the text, and links are resolved only where the folder exists.
+const [worktreeRun, worktreeToken, workspace] = Array.from({ length: 3 }, () => randomUUID());
+const WORKTREE = process.platform === "win32" ? `C:\\af-probe-worktrees\\${task}` : `/af-probe-worktrees/${task}`;
+const inWorktree = (...parts: string[]) => [WORKTREE, ...parts].join(process.platform === "win32" ? "\\" : "/");
+/** The run the hook calls for, and the registry token bound to it. */
+let caller = { run: requesterRun!, token: registryToken! };
 let benchHandle: Awaited<typeof bench>;
 let adapter = new FakeEngineerAdapter();
 const wiring = (): AskChiefEngineerWiring => ({ adapter, model: "fake-model", maxSeconds: 60, scratchDir: (id) => `scratch/${id}` });
@@ -69,6 +76,10 @@ before(async () => {
 	await admin`UPDATE regulation_versions SET status = 'active' WHERE id = ${version}`;
 	const secret = `registry-${randomUUID()}`;
 	await admin`INSERT INTO api_tokens (id, role, run_id, prefix, token_hash) VALUES (${registryToken!}, 'registry', ${requesterRun!}, ${secret.slice(0, 16)}, ${createHash("sha256").update(secret).digest("hex")})`;
+	await admin`INSERT INTO workspaces(id,task_id,worker_id,worktree_path,state) VALUES (${workspace!},${task!},${worker!},${WORKTREE},'in_use')`;
+	await admin`INSERT INTO task_runs(id,task_id,role,agent_id,participant,status,execution_id,attempt_number,workspace_id) VALUES (${worktreeRun!},${task!},'implementer',${requesterAgent!},'builder','running',${randomUUID()},2,${workspace!})`;
+	const worktreeSecret = `registry-${randomUUID()}`;
+	await admin`INSERT INTO api_tokens (id, role, run_id, prefix, token_hash) VALUES (${worktreeToken!}, 'registry', ${worktreeRun!}, ${worktreeSecret.slice(0, 16)}, ${createHash("sha256").update(worktreeSecret).digest("hex")})`;
 	registerRightsHandlers({ register: (method: string, path: string, handler: any) => { handlers.set(`${method} ${path}`, handler); } } as never, { repo: api, callKey: TEST_CALL_KEY });
 	hook = await import(pathToFileURL(resolve(import.meta.dirname, "../../features/factory/hooks/permission.ts")).href) as Hook;
 });
@@ -88,7 +99,7 @@ const transport: HookDependencies["transport"] = async (url, init) => {
 	const [, id] = /^rights\/requests\/([^/]+)$/.exec(path) ?? [];
 	const handler = handlers.get(id === undefined ? `${method} /${path}` : `${method} /rights/requests/{id}`);
 	if (!handler) throw new Error(`no handler for ${method} ${path}`);
-	const result = await handler({ identity: { id: registryToken, role: "registry" }, params: { id }, body: init?.body ? JSON.parse(String(init.body)) : undefined, request: { url: `/${path}` }, now: new Date() });
+	const result = await handler({ identity: { id: caller.token, role: "registry" }, params: { id }, body: init?.body ? JSON.parse(String(init.body)) : undefined, request: { url: `/${path}` }, now: new Date() });
 	wire.push(JSON.stringify(result.body ?? null));
 	return Response.json(result.body ?? null, { status: result.status });
 };
@@ -100,7 +111,7 @@ const hookRun = async (tool: string, input: Record<string, unknown>, turn: (tick
 	let now = 0, tick = 0;
 	const out: string[] = [], err: string[] = [];
 	await hook.runPermissionHook({ tool_name: tool, tool_input: input }, {
-		environment: () => ({ AF_API_URL: BASE, AF_REGISTRY_TOKEN: "registry-secret", AF_TASK_RUN_ID: requesterRun! }),
+		environment: () => ({ AF_API_URL: BASE, AF_REGISTRY_TOKEN: "registry-secret", AF_TASK_RUN_ID: caller.run }),
 		transport, clock: { now: () => now },
 		sleep: async (ms) => { now += ms; tick += 1; await turn(tick); },
 		writeStdout: (line) => out.push(line), writeStderr: (line) => err.push(line),
@@ -323,6 +334,47 @@ describe("the width of a grant: the engineer chooses, the code confirms, the che
 			await asksAgain("Bash", { command: `echo probe-${scope}-${command.length}` });
 			await asksAgain("Bash", { command: `${command} --again` });
 		}
+	});
+
+	// The path bound (governance.md "The path bound"): the check and the reading of a request both take the worktree of the calling run, so Claude's
+	// usual absolute file_path inside it is covered by a tool width and a path outside it is not. A run without a worktree keeps absolute paths exact.
+	describe("the worktree of the calling run bounds a wide grant", () => {
+		beforeEach(() => { caller = { run: worktreeRun!, token: worktreeToken! }; });
+		afterEach(() => { caller = { run: requesterRun!, token: registryToken! }; });
+
+		it("Read and Edit with an absolute path inside the worktree are covered by a tool width; outside it, or at a secret in it, they ask", async () => {
+			await grantedAs("Read", { file_path: inWorktree("docs", "bound-a.md") }, "tool", clauseAnyTool);
+			await grantedAs("Edit", { file_path: inWorktree("src", "bound-a.ts"), old_string: "a", new_string: "b" }, "tool", clauseAnyTool);
+			assert.deepEqual(await widths(), [["tool", "Read"], ["tool", "Edit"]], "the reading of each request knew the worktree");
+			await coveredAtOnce("Read", { file_path: inWorktree("src", "deep", "bound-b.ts"), offset: 1, limit: 20 });
+			await coveredAtOnce("Edit", { file_path: inWorktree("src", "bound-c.ts"), old_string: "x", new_string: "y" });
+			const outside = process.platform === "win32" ? "C:\\af-probe-elsewhere\\bound-d.ts" : "/af-probe-elsewhere/bound-d.ts";
+			await asksAgain("Read", { file_path: outside });
+			await asksAgain("Edit", { file_path: outside, old_string: "x", new_string: "probe-outside" });
+			await asksAgain("Read", { file_path: `${WORKTREE}-sibling${process.platform === "win32" ? "\\" : "/"}bound-e.ts` });
+			await asksAgain("Edit", { file_path: inWorktree(".env"), old_string: "x", new_string: "probe-secret" });
+		});
+
+		it("the same grant does not cover the absolute path for a run without a worktree, nor once the worktree is cleaned", async () => {
+			await grantedAs("Read", { file_path: inWorktree("docs", "bound-f.md") }, "tool", clauseAnyTool);
+			caller = { run: requesterRun!, token: registryToken! };
+			await asksAgain("Read", { file_path: inWorktree("docs", "bound-g.md") });
+			await coveredAtOnce("Read", { file_path: "docs/bound-h.md" });
+			caller = { run: worktreeRun!, token: worktreeToken! };
+			await coveredAtOnce("Read", { file_path: inWorktree("docs", "bound-i.md") });
+			await admin`UPDATE workspaces SET state = 'cleaned' WHERE id = ${workspace!}`;
+			try {
+				await asksAgain("Read", { file_path: inWorktree("docs", "bound-j.md") });
+			} finally {
+				await admin`UPDATE workspaces SET state = 'in_use' WHERE id = ${workspace!}`;
+			}
+		});
+
+		it("a request without a worktree is read without one: an absolute path is stored exact even when a tool width is chosen", async () => {
+			caller = { run: requesterRun!, token: registryToken! };
+			await grantedAs("Read", { file_path: inWorktree("docs", "bound-k.md") }, "tool", clauseAnyTool);
+			assert.deepEqual(await widths(), [["exact", null]]);
+		});
 	});
 
 	it("no width named is exact, as before", async () => {

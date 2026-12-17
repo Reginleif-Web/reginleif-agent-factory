@@ -31,12 +31,13 @@ const withoutCallFacts = <T extends Record<string, any>>(row: T): T => { const {
 const redactedRequest = <T extends Record<string, any>>(row: T): T => withoutCallFacts({ ...row, action: maskTokensIn(row.action), target: maskTokensIn(row.target), conditions: maskTokensIn(row.conditions), reason: maskSecretsIn(row.reason), tried: maskSecretsIn(row.tried) });
 const redactedGrant = <T extends Record<string, any>>(row: T): T => withoutCallFacts({ ...row, right: maskTokensIn(row.right), reason: maskSecretsIn(row.reason) });
 
-type Subject = { projectId: string | null; taskId: string | null; participant: string | null; agentId: string | null; sessionRef: string | null; runId: string | null };
+type Subject = { projectId: string | null; taskId: string | null; participant: string | null; agentId: string | null; sessionRef: string | null; worktree: string | null; runId: string | null };
 type Resolved = { subject: Subject } | { status: 403 | 404 };
 type SubjectInput = { run_id?: string; session_id?: string; task_id?: string };
 
 // The subject of a check or a request: the run of a task, or an unbound registry session. The registry token must be bound to
-// the same run or session; a worker token must own the run.
+// the same run or session; a worker token must own the run. The worktree is the run's own, read from its row, never from the call: it is
+// the path bound of a wide grant (rights/grant-scope.ts), at the check and in the reading of a request. A session has none.
 async function resolveSubject(tx: Tx, context: HandlerContext, input: SubjectInput): Promise<Resolved> {
   const identity = context.identity;
   if (!identity) return { status: 403 };
@@ -50,14 +51,14 @@ async function resolveSubject(tx: Tx, context: HandlerContext, input: SubjectInp
     if (input.task_id && input.task_id !== run.taskId) return { status: 403 };
     const task = await tx.tasks.get(run.taskId);
     if (!task) return { status: 404 };
-    return { subject: { projectId: task.projectId, taskId: run.taskId, participant: run.participant, agentId: run.agentId, sessionRef: null, runId: run.id } };
+    return { subject: { projectId: task.projectId, taskId: run.taskId, participant: run.participant, agentId: run.agentId, sessionRef: null, worktree: await tx.taskReads.worktreeOfRun(run.id), runId: run.id } };
   }
   if (identity.role !== 'registry' || !input.session_id || input.task_id) return { status: 403 };
   const conversation = await tx.conversations.bySessionRef(input.session_id);
   const runs = await tx.taskReads.runsForSession(input.session_id);
   const agents = [...new Set(runs.map(run => run.agentId).filter((id): id is string => id !== null))];
   if (agents.length > 1) return { status: 403 };
-  return { subject: { projectId: conversation?.projectId ?? null, taskId: null, participant: null, agentId: agents[0] ?? null, sessionRef: input.session_id, runId: null } };
+  return { subject: { projectId: conversation?.projectId ?? null, taskId: null, participant: null, agentId: agents[0] ?? null, sessionRef: input.session_id, worktree: null, runId: null } };
 }
 
 const failure = (status: 403 | 404) => response(status, { code: status === 403 ? 'forbidden' : 'not_found' });

@@ -34,7 +34,7 @@ export async function createRightRequest(tx: RequestStore, given: { subject: Rig
   // from it, the audit rows the database writes for both and the engineer's prompt are free of what the agent typed.
   const raw = given.right;
   const callDigest = given.key.digest(raw);
-  const callReading = readCall(raw);
+  const callReading = readCall(raw, { worktree: given.subject.worktree });
   const right = redactRight(raw);
   const reason = redactText(given.reason), tried = redactText(given.tried);
   const result = await (check ?? (() => checkForSubject(tx, given.subject, raw, given.now ?? new Date(), { key: given.key })))();

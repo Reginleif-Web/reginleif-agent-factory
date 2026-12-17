@@ -100,7 +100,7 @@ const subjectTx = (grant: Record<string, unknown>) => ({
 	roleAssignments: { listForTask: async () => [] }, roles: { get: async () => undefined },
 	rightGrants: { list: async () => [{ taskId: 'task', participant: 'p', endedAt: null, ...grant }] },
 });
-const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null };
+const subject = { projectId: 'project', taskId: 'task', participant: 'p', agentId: 'agent', sessionRef: null, worktree: null };
 
 test('the subject check finds the grant of a call with a secret by its digest, and not the call with another secret', async () => {
 	const tx = subjectTx(grantOf(withSecret(GITHUB)));

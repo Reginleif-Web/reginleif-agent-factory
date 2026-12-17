@@ -1,7 +1,7 @@
 import { GRANT_SCOPES, type GrantScope } from '../contracts/grant-scopes.ts';
 import type { Right } from './check.ts';
 import { isDangerousOperation } from './chief-engineer.ts';
-import { resolveScope, type ResolvedScope } from './grant-scope.ts';
+import { resolveScope, type PathBound, type ResolvedScope } from './grant-scope.ts';
 import { maskTokens, redactRight } from './redact.ts';
 
 // What the code reads from the raw call of a request, at the moment the API receives it (governance.md "A secret in a call"). The raw call is
@@ -26,11 +26,14 @@ const stored = (resolved: ResolvedScope): WidthReading => {
   return { scope: resolved.scope, key: resolved.key, ...(resolved.narrowedBecause === undefined ? {} : { narrowedBecause: maskTokens(resolved.narrowedBecause) }) };
 };
 
-/** The reading of the raw call. Call it on the call as received, never on a stored or masked one. */
-export function readCall(raw: Right): CallReading {
+/**
+ * The reading of the raw call. Call it on the call as received, never on a stored or masked one. `bound` is the worktree of the run that asks
+ * (`task_runs.workspace_id` -> `workspaces.worktree_path`), the same bound the check passes to `grantCovers`; `{}` for a session with none.
+ */
+export function readCall(raw: Right, bound: PathBound): CallReading {
   const masked = redactRight(raw);
   const widths: Partial<Record<GrantScope, WidthReading>> = {};
-  for (const scope of GRANT_SCOPES) if (scope !== 'exact') widths[scope] = stored(resolveScope(raw, scope));
+  for (const scope of GRANT_SCOPES) if (scope !== 'exact') widths[scope] = stored(resolveScope(raw, scope, bound));
   return { ownerList: isDangerousOperation(raw), plainName: masked.action === raw.action && masked.target === raw.target, widths };
 }
 

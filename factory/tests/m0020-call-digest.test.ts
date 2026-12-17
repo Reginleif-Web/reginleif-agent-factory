@@ -32,7 +32,7 @@ async function fixture(sql: Sql, call: Call, digest: string | null, reading: unk
 	return { answer, request };
 }
 const bash = (command: string): Call => ({ action: "tool", target: "Bash", conditions: { tool_input: { command } } });
-const asReceived = (call: Call) => [call, TEST_CALL_KEY.digest(call), readCall(call)] as const;
+const asReceived = (call: Call) => [call, TEST_CALL_KEY.digest(call), readCall(call, {})] as const;
 
 it("the grant copies the digest of its request, and neither row changes it afterwards", async () => {
 	const db = await bench;

@@ -299,7 +299,7 @@ describe("chief-engineer: no answer, a limit or a lost run leave the request wai
 });
 
 describe("right-steps and permission-by-record at the request path", () => {
-	const subject = { projectId: project!, taskId: task!, participant: "builder", agentId: requesterAgent!, sessionRef: null };
+	const subject = { projectId: project!, taskId: task!, participant: "builder", agentId: requesterAgent!, sessionRef: null, worktree: null };
 	it("a right the record gives makes no request and no run; near misses become requests the engineer decides", async () => {
 		// At this phase a record gives only a right to a server operation (check.ts: the worker guards for paths and programs come later).
 		const right = { action: "POST /registry/drafts/{id}/confirm", target: "record-target", conditions: { variant: ["one"] } };
@@ -325,7 +325,7 @@ describe("right-steps and permission-by-record at the request path", () => {
 		await admin`INSERT INTO tasks(id,project_id,status,origin_type,depth,workflow_id) VALUES (${standing},${project!},'RUNNING','standing',0,${"standing-" + standing})`.catch(async () => {
 			await createRepo(drizzle(admin)).tasks.createStanding({ id: standing, projectId: project!, createdBy: owner!, revisionId: randomUUID() });
 		});
-		const made = await api.transaction((tx) => createRightRequest(tx, { subject: { projectId: project!, taskId: null, participant: null, agentId: null, sessionRef: "ordinary-session" }, runId: null, right: { action: "read", target: "docs/session.md", conditions: null }, reason: "need", tried: "none", key: TEST_CALL_KEY }));
+		const made = await api.transaction((tx) => createRightRequest(tx, { subject: { projectId: project!, taskId: null, participant: null, agentId: null, sessionRef: "ordinary-session", worktree: null }, runId: null, right: { action: "read", target: "docs/session.md", conditions: null }, reason: "need", tried: "none", key: TEST_CALL_KEY }));
 		const requestId = (made.body as any).id as string;
 		assert.equal((await control.rightRequests.get(requestId))!.handlingTaskId, standing);
 		await ask(requestId);
