@@ -12,7 +12,7 @@ const INITIAL_SUFFIX_COUNT = 0;
 const INITIAL_EVENT_ID = 0;
 const FAKE_OWNER_PID = 10;
 export const FAKE_OWNER_CREATED = "fake-rig-creation";
-const FAKE_OWNER_START_TIME = 20;
+export const FAKE_OWNER_START_TIME = 20;
 const FAKE_LOCK_POLL_INTERVAL_MS = 1;
 const FAKE_TEMP_DIRECTORY = "/virtual-temp/rig-check";
 const FAKE_TIME = "2026-10-30T00:00:00.000Z";
@@ -407,7 +407,7 @@ export const createMemoryRuntime = (platform: RuntimePorts["platform"] = "linux"
 		lock: {
 			fs,
 			dataRoot: "/home/test/.raf",
-			process: { pid: FAKE_OWNER_PID, startTime: FAKE_OWNER_START_TIME, ownerStartTime: async () => ok(FAKE_OWNER_START_TIME) },
+			process: { pid: FAKE_OWNER_PID, startTime: async () => ok(FAKE_OWNER_START_TIME), ownerStartTime: async () => ok(FAKE_OWNER_START_TIME) },
 			clock: { sleep: async () => undefined, now: () => Date.now() },
 			pollIntervalMs: FAKE_LOCK_POLL_INTERVAL_MS,
 			messages: messagesFor("en"),

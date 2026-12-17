@@ -147,9 +147,11 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		return version.code === 0 ? { name: CHECK_EXECUTABLE, status: "pass", detail: version.stdout.trim().slice(0, 80) } : { name: CHECK_EXECUTABLE, status: "fail", detail: `claude --version exited with ${version.code}` };
 	};
 
-	const checkRigExec = async (): Promise<EnvironmentCheck> => {
+	/** `recordsAnswered`: the launcher's probe (a `raf exec list` that must give the runs list, or it throws) has just answered, so the program is not asked again. */
+	const checkRigExec = async (recordsAnswered: boolean): Promise<EnvironmentCheck> => {
 		const info = await fs.stat(settings.rigPath).catch(() => null);
 		if (info === null || !info.isFile()) return { name: CHECK_RIG_EXEC, status: "fail", detail: "raf is not at the path of the machine settings" };
+		if (recordsAnswered) return { name: CHECK_RIG_EXEC, status: "pass", detail: "the launcher read the raf records just now" };
 		const listed = await deps.commands.run(settings.rigPath, ["exec", "list"], { timeoutMs: 20_000 });
 		if (listed.code !== 0) return { name: CHECK_RIG_EXEC, status: "fail", detail: `raf exec list exited with ${listed.code}` };
 		try {
@@ -193,15 +195,16 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		}
 	};
 
-	const validateEnvironment: AgentAdapter["validateEnvironment"] = async (request = {}) => {
-		const checks: EnvironmentCheck[] = [
-			await attempt(CHECK_EXECUTABLE, checkExecutable),
-			await attempt(CHECK_RIG_EXEC, checkRigExec),
-			await attempt(CHECK_ACCOUNT, checkAccount),
-			checkModel(request.model),
-		];
-		checks.push(
-			...(await commonChecks({
+	/**
+	 * The questions are independent, so they are asked together: each is a program start (tens to hundreds of milliseconds on the
+	 * owner's machine), and a start of a run waits for all of them. The answers keep their fixed order.
+	 */
+	const checkEnvironment = async (request: Parameters<AgentAdapter["validateEnvironment"]>[0] = {}, recordsAnswered = false): Promise<EnvironmentCheck[]> => {
+		const [executable, rigExec, account, common] = await Promise.all([
+			attempt(CHECK_EXECUTABLE, checkExecutable),
+			attempt(CHECK_RIG_EXEC, () => checkRigExec(recordsAnswered)),
+			attempt(CHECK_ACCOUNT, checkAccount),
+			(async () => commonChecks({
 				commands: deps.commands,
 				gitPath: settings.gitPath,
 				minGitVersion: settings.minGitVersion,
@@ -212,10 +215,12 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 				serverTime: deps.serverTime,
 				maxClockSkewSeconds: settings.maxClockSkewSeconds,
 				repositoryPath: request.repositoryPath,
-			})),
-		);
-		return checks;
+			}))(),
+		]);
+		return [executable, rigExec, account, checkModel(request.model), ...common];
 	};
+
+	const validateEnvironment: AgentAdapter["validateEnvironment"] = (request = {}) => checkEnvironment(request);
 
 	const getCapabilities: AgentAdapter["getCapabilities"] = async (): Promise<AdapterCapabilities> => {
 		const checks = await validateEnvironment();
@@ -288,7 +293,9 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 			return { launchId: existing.launchId, profileRights: record?.profileRights ?? [], droppedRights: record?.droppedRights ?? [] };
 		}
 
-		const checks = await validateEnvironment({ model: input.model });
+		// `lookup` found no run, and a lookup that finds none has just read the raf records through the launcher's probe: that is the
+		// `raf exec list` check, so it is not run a second time (one program start fewer in every start).
+		const checks = await checkEnvironment({ model: input.model }, true);
 		const bad = checks.filter((check) => check.status === "fail" || (check.status !== "pass" && [CHECK_EXECUTABLE, CHECK_RIG_EXEC, CHECK_ACCOUNT, CHECK_MODEL].includes(check.name)));
 		if (bad.length > 0) throw new AdapterError("EnvironmentFailed", `environment checks not passed: ${bad.map((check) => `${check.name} (${check.status}${check.detail ? `: ${check.detail}` : ""})`).join("; ")}`);
 
