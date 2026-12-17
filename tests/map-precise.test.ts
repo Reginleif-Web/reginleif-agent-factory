@@ -7,7 +7,9 @@ import type { MapWorld } from "./helpers/map-world.js";
 
 import { ensureFresh } from "../src/map/fresh.js";
 import { createPreciseResolver, loadTypeScript } from "../src/map/precise.js";
-import { createMapWorld } from "./helpers/map-world.js";
+import { createMapWorld, useMapTestTimeout } from "./helpers/map-world.js";
+
+useMapTestTimeout();
 
 // A parser for these tests: `[export ]function name(` opens a symbol that ends at the next line starting with `}`, and every
 // `name(` that is not a declaration is a by-name call edge from the symbol it sits in. The compiler decides the rest.

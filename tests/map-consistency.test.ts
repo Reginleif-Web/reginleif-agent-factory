@@ -9,7 +9,9 @@ import type { MapWorld } from "./helpers/map-world.js";
 import { MAP_UNKNOWN_SYMBOL, runMapCommand } from "../src/commands/map.js";
 import { ensureFresh } from "../src/map/fresh.js";
 import { createPreciseResolver, loadTypeScript } from "../src/map/precise.js";
-import { createCountingParser, createMapWorld } from "./helpers/map-world.js";
+import { createCountingParser, createMapWorld, useMapTestTimeout } from "./helpers/map-world.js";
+
+useMapTestTimeout();
 
 // One principle: every stored derived fact is invalidated by every input it depends on, and an answer is computed from one consistent
 // state of the map. Each test names a stored fact (or an answer) and changes one of its inputs.
