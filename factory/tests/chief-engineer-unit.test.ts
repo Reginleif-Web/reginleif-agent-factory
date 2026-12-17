@@ -205,7 +205,11 @@ describe("chief-engineer: the width of a grant is the engineer's choice and the 
 	it("the prompt explains the three widths with examples and the danger rule, in prose, before the data", () => {
 		const prompt = buildEngineerPrompt({ request: { action: "tool", target: "Bash", conditions: { tool_input: { command: "ls" } }, reason: "r", tried: "t" }, task: { title: "t" }, role: null, clauses: [] });
 		const rules = prompt.slice(0, prompt.indexOf("<DATA>"));
-		for (const word of ["exact", "command", "tool", "git diff", "Read", "Danger rule", "deletes", "pushes", "history", "credentials", "network", "installs", "compound"]) assert.ok(rules.includes(word), word);
+		for (const word of ["exact", "command", "tool", "git diff", "Read", "Danger rule", "deletes", "pushes", "history", "credentials", "network", "installs", "compound", "allowlist", "worktree"]) assert.ok(rules.includes(word), word);
+		// The allowlist rule (rights/grant-scope.ts): running the tests or a build is never offered a wide width; the prompt says it is stored exact.
+		const advice = rules.slice(rules.indexOf("Choose the narrowest width"), rules.indexOf("Danger rule"));
+		assert.equal(/test|build/iu.test(advice), false, advice);
+		assert.match(rules, /Running the tests, a build, a\s+script or an installer[^.]*stored exact/u);
 		assert.equal(/^\s*[{[]/mu.test(rules), false);
 	});
 	it("the writer stores the width the code confirmed, not the model's word", async () => {

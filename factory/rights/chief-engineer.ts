@@ -196,17 +196,23 @@ export type PromptInput = {
 };
 
 // The width of a grant is yours to choose, so the agent does not ask again for the same kind of call (every request is a paid run).
-// The examples are invented; the danger rule is also enforced by code, so a wrong choice is narrowed, never widened.
+// The examples are invented. The text states the rule of rights/grant-scope.ts: a call is wide only when the code's allowlist knows it is
+// read-only and local, and every other call (tests, builds, scripts) is stored exact, so a wrong choice is narrowed, never widened.
 export const SCOPE_RULES: readonly string[] = [
   'A grant also has a width, your choice: the field scope of a grant answer, exact, command or tool; with none named it is exact.',
   'Width exact: only this call again, the tool and its whole input as requested. Example: the shell command "ls docs" with exactly that input.',
-  'Width command: for a shell tool (Bash, PowerShell) the same program, and subcommand where the program has one, with any arguments.',
-  'Example: after a request for "git diff --stat", the width command covers every "git diff ..." line and no other git subcommand.',
-  'Width tool: the whole tool, with any input, for the rest of the task. Example: the tool Read for any file. For a shell tool it covers any plain, harmless command line.',
-  'Choose the narrowest width that still spares the agent a repeated request for the same kind of call: a plain, repeatable, harmless call (reading, listing, searching, running the tests,',
-  'editing the files of the task) deserves command or tool; a one-off call deserves exact.',
-  'Danger rule: a call that deletes or overwrites, pushes or publishes, rewrites history, touches credentials or secrets, reaches the network, installs packages, changes rights or',
-  'stops processes, a compound command line (with ;, &&, |, a substitution or a redirection), and any call you cannot read completely are granted exact or not at all.',
+  'Width command: for a shell tool (Bash, PowerShell) the same program, and subcommand where the program has one, with other arguments the code knows only read.',
+  'Example: after a request for "git diff --stat", the width command covers "git diff main -- src" and no other git subcommand.',
+  'Width tool: the tool for the rest of the task. Example: the tool Read for any file inside the task worktree that is not a secret.',
+  'For a shell tool it covers a command line made only of read-only programs the code knows.',
+  'The code keeps a fixed allowlist of read-only, local calls: reading, listing and searching files inside the task worktree, and git subcommands that only read',
+  '(status, diff, log, show and the like). Only such a call, or a file tool call inside the worktree, can be wider than exact. Running the tests, a build, a',
+  'script or an installer runs code the repository controls and fetches packages: it is stored exact whatever you choose, and its exact grant covers the same call again.',
+  'Choose the narrowest width that still spares the agent a repeated request for the same kind of call: a repeatable read-only call (reading, listing, searching)',
+  'or editing the files of the task deserves command or tool; a one-off call deserves exact.',
+  'Danger rule: a call that deletes or overwrites, pushes or publishes, rewrites history, touches credentials or secrets, reaches the network, installs packages, runs code,',
+  'changes rights or stops processes, a compound command line (with ;, &&, |, a substitution or a redirection), a path outside the task worktree, and any call you',
+  'cannot read completely are granted exact or not at all.',
   'Code applies the same rule to your answer and to every later call: it replaces a wider width by exact for such a call, and a wide grant never covers one.',
 ];
 
