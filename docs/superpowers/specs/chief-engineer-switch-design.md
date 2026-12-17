@@ -118,8 +118,8 @@ model is told that the stopped request may have run in part.
 
 ### Messages
 
-Claude groups messages sent in one quiet window into one inbound notification; Codex takes each
-message as its own turn, in order. A turn that is still working is shown as typing. A `!` message
+Both engineers take the messages sent in one quiet window as one request, in the order they were sent:
+Claude as one inbound notification, Codex as one turn. A turn that is still working is shown as typing. A `!` message
 interrupts a Claude turn and cancels an open Codex poll, and reaches the engineer as an ordinary
 message.
 
@@ -138,9 +138,9 @@ described under Telegram. Topic shell commands (`/bash`, `/pwsh`, `/cmd`) work t
 An incoming photo reaches Claude as the downloaded image path in the notification and Codex as an image
 input of the turn; the caption is the text. An outgoing file is attached with the plugin's `tg_send_file`
 (Claude, copied to the Hub's files directory first) or the Hub's `tg_send_file` tool (Codex); both land in
-the topic of the session with the caption. Codex may attach only files of the project and the inbox and
-never `.git`, `.codex`, `.claude`, `.env*` or the Hub's state; the Claude plugin refuses the Hub's state
-files and nothing else.
+the topic of the session with the caption. One rule holds for both: any readable file may be attached
+(symlinks resolved first) except the Hub's state files (the inbox is allowed) and secret-like files
+(`.env*`, `.git`, `.codex`, `.claude`, `.aws`, `.ssh`).
 
 ### Polls
 
@@ -171,39 +171,42 @@ budget and fallback for both). On Claude the RAF Stop hook runs inside the sessi
 remark. On Codex the Hub runs the hook after the answer is queued and sends the remark as one automatic
 correction turn, quoted as data, with no authority and no review of its own. A new owner message, `/stop`
 or a switch cancels an obsolete review. A saved verdict is used again after a restart; a review that was
-claimed and has no verdict is never paid twice. A correction turn that started and died (a lost
+claimed and has no verdict is never paid twice. On Codex, a review whose judge died with no verdict tells
+the owner once that the review produced nothing (not on `/stop`, a switch or a stale review). A correction turn that started and died (a lost
 connection, a restart) is never run again, because its actions may have happened, and the owner is told
 in the topic that the automatic correction was interrupted and not delivered.
 
 ### Restart and connection loss
 
-- A message the engineer answered is not delivered again. A message it never took (a Claude window that
-  died before reporting `seen`, a Codex connection that was not ready) stays in the inbox and is delivered
-  once after the restart, only to the engineer it was handed to.
+- A message the engineer answered is not delivered again. One rule for both engineers decides a retry:
+  a message the engine certainly did not read (Claude's transcript does not name it, no Codex checkpoint
+  names it) stays in the inbox and is given again to the same engineer when its connection is back (a
+  new Claude window, a Codex retry with growing pauses) or after a restart; one the engine may have read
+  is never run again and the owner is told. It never goes to the other engineer.
+- Messages still waiting in their quiet window when the Hub stops stay in the inbox for the next Hub.
 - A turn the engineer took and did not finish is never run a second time. Codex keeps a checkpoint per
   message and tells the model the outcome is uncertain; Claude's window is its own process and finishes
   or loses its turn by itself.
 - A message sent while the connection is down is delivered once when it is back: Claude restarts its
   session (`🚀 Starting the session…`), Codex reconnects to the same thread without a word.
-- A Codex turn that fails shows `Chief engineer: <reason>`; the answered state, the checkpoints and the
-  thread id are stored and survive.
+- A Codex turn that fails shows `Chief engineer: <reason>`; a Claude window that closes in the middle of
+  a turn shows the same notice (`the window was lost`). A stop, a cleanup or a mode change closes a window
+  on purpose and says nothing. The answered state, the checkpoints and the thread id are stored and
+  survive.
 
 ### Known differences and open defects
 
 These are the places where code and contract disagree or the engineers differ, listed so that none is
-silent. None is fixed yet unless marked.
+silent.
 
-1. A message handed to an engineer whose connection dies before it read the message is kept for the same
-   engineer but is delivered only after the next restart, not when the connection returns. Codex tells the
-   owner (`Chief engineer: …`); Claude says nothing. A fix needs one rule for both engineers (when a retry
-   is safe) and the transcript check Claude's startup already does.
-2. When a Claude window dies in the middle of a turn the topic says nothing, where a failed Codex turn
-   says so. Claude's turn is owned by its own process, so the Hub learns of it only as a closed window.
-3. File attachments: the Claude plugin lets the agent send any file on the machine except the Hub's
-   state, Codex only project and inbox files. Whether to narrow Claude or widen Codex is the owner's call.
-4. Several messages in one quiet window are one Claude request and several Codex turns.
-5. A review whose judge died with no verdict closes silently on Codex (the owner is told only of an
-   interrupted correction turn, not of a review that produced nothing); Claude's hook owns that case.
+1. Claude's review is owned by the RAF Stop hook inside the session (`reflect.py`), whose own `main()`
+   swallows a crash of the judge. When it dies with no verdict the hook ends uncertain and the Hub is not
+   told, so the owner gets no notice on Claude where Codex now gives one. Fixing it belongs to the RAF hook,
+   not to the Hub.
+
+Fixed in the Hub and covered by the engineer matrix on both engineers: the retry rule after a lost
+connection, the notice for a Claude window lost in a turn, the shared attachment rule, one request for
+a quiet window on Codex, and the notice for a Codex review with no verdict.
 
 ## Internal role
 
