@@ -66,6 +66,7 @@ const USAGE: string[] = [
 	"raf session stop <id>",
 	"raf session cleanup <id>",
 	"raf session run <id> [--mode <mode>] [--account <n>]",
+	"raf session start <id> --cwd <absolute directory> [--account <n>] [--mode <mode>]",
 	"raf session mode <id> <mode>",
 	"raf session restore [--dry-run] [--force]",
 	"raf gap add <text>",

@@ -35,6 +35,8 @@ export const LAUNCH_ACCOUNT_LOOKUP = "launch-account-lookup";
 export const LAUNCH_FAILED = "launch-failed";
 export const LAUNCH_TIMEOUT = "launch-timeout";
 export const SESSION_RUNNING = "session-running";
+// `raf session start` found a transcript or a transcript-bearing record for the id: a new session under it would collide with that conversation.
+export const SESSION_EXISTS = "session-exists";
 export const EXEC_BAD_ID = "exec-bad-id";
 export const EXEC_UNKNOWN = "exec-unknown";
 export const EXEC_INVALID = "exec-invalid";
