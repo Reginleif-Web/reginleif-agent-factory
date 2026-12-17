@@ -73,6 +73,8 @@ afterEach(async () => {
 		SELECT gen_random_uuid(), r.id, 1, 'code', 'refuse', 'test cleanup', '{"type":"code"}'::jsonb FROM right_requests r WHERE NOT EXISTS (SELECT 1 FROM right_answers a WHERE a.request_id = r.id)`;
 });
 
+/** Every answer body the API gave the hook: one of the sinks of the secret-canary test. */
+const wire: string[] = [];
 const transport: HookDependencies["transport"] = async (url, init) => {
 	const path = url.slice(BASE.length);
 	const method = init?.method ?? "GET";
@@ -80,9 +82,12 @@ const transport: HookDependencies["transport"] = async (url, init) => {
 	const handler = handlers.get(id === undefined ? `${method} /${path}` : `${method} /rights/requests/{id}`);
 	if (!handler) throw new Error(`no handler for ${method} ${path}`);
 	const result = await handler({ identity: { id: registryToken, role: "registry" }, params: { id }, body: init?.body ? JSON.parse(String(init.body)) : undefined, request: { url: `/${path}` }, now: new Date() });
+	wire.push(JSON.stringify(result.body ?? null));
 	return Response.json(result.body ?? null, { status: result.status });
 };
 
+/** What the hook wrote to its stdout and stderr: a sink of the secret-canary test. */
+const hookText: string[] = [];
 /** One call of a tool through the hook; `turn` is what the Control Worker does each time the hook sleeps between two polls. */
 const hookRun = async (tool: string, input: Record<string, unknown>, turn: (tick: number) => Promise<void> = async () => undefined) => {
 	let now = 0, tick = 0;
@@ -93,6 +98,7 @@ const hookRun = async (tool: string, input: Record<string, unknown>, turn: (tick
 		sleep: async (ms) => { now += ms; tick += 1; await turn(tick); },
 		writeStdout: (line) => out.push(line), writeStderr: (line) => err.push(line),
 	});
+	hookText.push(...out, ...err);
 	assert.equal(out.length, 1, err.join("\n"));
 	const output = JSON.parse(out[0]!).hookSpecificOutput as { permissionDecision: string; permissionDecisionReason: string };
 	return { decision: output.permissionDecision, reason: output.permissionDecisionReason, ticks: tick };
@@ -151,5 +157,66 @@ describe("a tool call that a live grant covers is allowed without a new request"
 		const run = await hookRun("Bash", { command: "echo fourth" });
 		assert.match(run.reason, /still waiting/);
 		assert.equal(await requestCount() - before, 1);
+	});
+});
+
+// security.md T12, secret-canary over the rights request path: a secret typed into a tool call (a command line) is stored and sent nowhere, and the
+// call it came in is still matched by its grant. The canaries are built here, so no credential shape is in the source.
+const GITHUB = `ghp_${"aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5"}`;
+const OTHER_GITHUB = `ghp_${"zY9xW7vU5tS3rQ1pO9nM7lK5jI3hG1fE9dC7"}`;
+const PASSWORD = `Zq9x${"Zq9xZq9x"}`;
+const CANARIES = [GITHUB, OTHER_GITHUB, PASSWORD];
+const commandWith = (token: string, env = "prod") => `deploy --token ${token} --password=${PASSWORD} --env ${env}`;
+
+describe("a secret in a tool call is stored and sent nowhere, and its grant still matches", () => {
+	const sinks = async () => JSON.stringify({
+		requests: await admin`SELECT * FROM right_requests`, answers: await admin`SELECT * FROM right_answers`, grants: await admin`SELECT * FROM right_grants`,
+		audit: await admin`SELECT * FROM audit_log`, runs: await admin`SELECT profile_rights FROM task_runs`, events: await admin`SELECT * FROM task_events`,
+		prompts: adapter.starts.map(start => start.prompt), starts: adapter.starts.map(start => start.rights), wire, hook: hookText,
+	});
+	const leaked = (text: string) => CANARIES.filter(canary => text.includes(canary));
+
+	it("the request, the grant, the audit rows, the answers of the API, the hook's output and the engineer's prompt hold no secret; the same call is allowed by the grant", async () => {
+		wire.length = 0; hookText.length = 0;
+		await granted("Bash", { command: commandWith(GITHUB) });
+		const [request] = await admin`SELECT conditions, reason, tried FROM right_requests WHERE action = 'tool' ORDER BY created_at DESC LIMIT 1`;
+		assert.match(JSON.stringify(request!.conditions), /deploy --token \[redacted\]/, "the call is stored in its redacted form");
+		assert.ok(adapter.starts.length > 0 && adapter.starts.every(start => start.prompt.includes("<DATA>")), "an engineer was asked");
+		assert.deepEqual(leaked(await sinks()), [], "nothing stored or sent holds a canary");
+		const requests = await requestCount(), starts = adapter.starts.length;
+		const again = await hookRun("Bash", { command: commandWith(GITHUB) }, async () => { throw new Error("the hook waited: it made a request"); });
+		assert.equal(again.decision, "allow");
+		assert.match(again.reason, /\(grant\)/);
+		assert.equal(await requestCount(), requests, "the repeat made no request");
+		assert.equal(adapter.starts.length, starts, "and asked no engineer");
+		assert.deepEqual(leaked(await sinks()), [], "the repeat left no canary either");
+	});
+
+	it("a call that differs only in the secret is the same call and is covered; any other change asks again", async () => {
+		await granted("Bash", { command: commandWith(GITHUB, "staging") });
+		const other = await hookRun("Bash", { command: commandWith(OTHER_GITHUB, "staging") }, async () => { throw new Error("the hook waited: it made a request"); });
+		assert.equal(other.decision, "allow");
+		assert.match(other.reason, /\(grant\)/);
+		const before = await requestCount();
+		const changed = await hookRun("Bash", { command: `${commandWith(GITHUB, "staging")} --force` });
+		assert.match(changed.reason, /still waiting/);
+		assert.equal(await requestCount() - before, 1);
+	});
+
+	it("a request that an earlier version stored with a secret is masked in the API answer and in the engineer's prompt", async () => {
+		const id = randomUUID();
+		await admin`INSERT INTO right_requests(id,task_id,run_id,participant,action,target,conditions,reason,tried,request_hash,handling_task_id)
+			VALUES (${id},${task!},${requesterRun!},'builder','tool','Bash',${jsonb({ tool_input: { command: commandWith(GITHUB) } })}::text::jsonb,${`runs it with ${GITHUB}`},${`password = ${PASSWORD}`},${randomUUID()},${task!})`;
+		const answer = handlers.get("GET /rights/requests/{id}")!;
+		const read = await answer({ identity: { id: registryToken, role: "registry" }, params: { id }, request: { url: `/rights/requests/${id}` }, now: new Date() });
+		assert.equal(read.status, 200);
+		assert.deepEqual(leaked(JSON.stringify(read.body)), []);
+		assert.match(JSON.stringify(read.body), /deploy --token \[redacted\]/);
+		adapter.say({ answer: "refuse", reason: "not covered" });
+		const loop = loopOf();
+		for (let i = 0; i < 4; i++) await loop.pressOnce();
+		const prompts = adapter.starts.map(start => start.prompt).filter(prompt => prompt.includes("deploy --token"));
+		assert.ok(prompts.length > 0, "the engineer was asked about the request");
+		assert.deepEqual(leaked(prompts.join("\n")), []);
 	});
 });

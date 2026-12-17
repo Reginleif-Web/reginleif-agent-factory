@@ -1,6 +1,7 @@
 import { canonicalJson } from '../api/second-press.ts';
 import { routes } from '../contracts/routes.ts';
 import type { Repo } from '../db/repo/index.ts';
+import { redactRight } from './redact.ts';
 
 export type Right = { action: string; target: string; conditions: unknown };
 type RecordRight = { id: string; number: string; right: unknown; once: boolean };
@@ -16,8 +17,10 @@ function readable(value: unknown): value is Right {
     typeof Reflect.get(value, 'action') === 'string' && typeof Reflect.get(value, 'target') === 'string' &&
     Object.hasOwn(value, 'conditions');
 }
-function matches(value: unknown, call: unknown): boolean {
-  return readable(value) && readable(call) && canonicalJson(value) === canonicalJson(call);
+// Both sides are compared in the redacted form (rights/redact.ts, security.md T12): a call with a secret in it is the stored call with the
+// secret masked, and a right an earlier version stored with the secret still matches without the check ever returning it.
+function matches(value: unknown, redactedCall: unknown): boolean {
+  return readable(value) && readable(redactedCall) && canonicalJson(redactRight(value)) === canonicalJson(redactedCall);
 }
 // modules.md, the permission hook: `action` `tool`, `target` the tool name, `conditions` exactly `{ tool_input }`, the tool's whole input.
 export function isToolCall(call: Right): boolean {
@@ -27,12 +30,13 @@ export function isToolCall(call: Right): boolean {
 }
 export async function checkRights(input: CheckInput): Promise<CheckAnswer> {
   if (input.suspended) return { allowed: false, source: 'refused', reason: 'suspended' };
-  if (input.guard || input.deny.some(right => matches(right, input.call))) return { allowed: false, source: 'refused', reason: 'denied' };
-  if (input.roles.some(right => matches(right, input.call))) return { allowed: true, source: 'role' };
+  const call = redactRight(input.call as Right);
+  if (input.guard || input.deny.some(right => matches(right, call))) return { allowed: false, source: 'refused', reason: 'denied' };
+  if (input.roles.some(right => matches(right, call))) return { allowed: true, source: 'role' };
   for (const record of input.records) {
-    if (matches(record.right, input.call) && (!record.once || await input.consume(record.id))) return { allowed: true, source: 'record', ref: record.number };
+    if (matches(record.right, call) && (!record.once || await input.consume(record.id))) return { allowed: true, source: 'record', ref: record.number };
   }
-  const grant = input.grants.find(item => matches(item.right, input.call));
+  const grant = input.grants.find(item => matches(item.right, call));
   return grant ? { allowed: true, source: 'grant', ref: grant.id } : { allowed: false, source: 'none' };
 }
 
@@ -40,7 +44,9 @@ type Store = Pick<Repo, 'agents' | 'policies' | 'registry' | 'rightsSuspensions'
 export type RightSubject = { projectId: string | null; taskId: string | null; participant: string | null; agentId: string | null; sessionRef: string | null };
 
 // The caller supplies the subject from trusted run/session state, never from the requested right.
-export async function checkForSubject(tx: Store, subject: RightSubject, call: Right | undefined, now: Date, guard = false): Promise<CheckAnswer> {
+export async function checkForSubject(tx: Store, subject: RightSubject, rawCall: Right | undefined, now: Date, guard = false): Promise<CheckAnswer> {
+  // The call is redacted once, before anything reads it: the record filters below read its conditions too.
+  const call = rawCall ? redactRight(rawCall) : undefined;
   let configuration: unknown;
   if (subject.agentId) {
     await tx.agents.lock(subject.agentId);

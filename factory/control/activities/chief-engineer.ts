@@ -5,6 +5,7 @@ import { RightAnswerRefusedError } from "../../db/repo/rights.ts";
 import type { SettingsReader } from "../../db/repo/settings.ts";
 import { regulationClauseIds } from "../../registry/regulation.ts";
 import { buildEngineerPrompt, engineerAnswerOf, isDangerousOperation, regulationHasClauses, type EngineerAnswer } from "../../rights/chief-engineer.ts";
+import { redactText } from "../../rights/redact.ts";
 import { answerState, recordEngineerAnswer, repeatRefusal } from "../../rights/requests.ts";
 import { endEngineerRun, runEngineer, type AskChiefEngineerWiring, type WaitReason } from "./engineer-run.ts";
 
@@ -141,7 +142,7 @@ const promptFor = async (repo: Repo, request: NonNullable<Awaited<ReturnType<Rep
 		if (row && row.status === "active") clauses.push({ id, action: row.action, target: row.target, text: clip(row.decision ?? row.problem, 1500) });
 	}
 	return buildEngineerPrompt({
-		request: { action: request.action ?? "", target: request.target ?? "", conditions: request.conditions, reason: clip(request.reason, 4000), tried: clip(request.tried, 4000) },
+		request: { action: request.action ?? "", target: request.target ?? "", conditions: request.conditions, reason: clip(redactText(request.reason ?? ""), 4000), tried: clip(redactText(request.tried ?? ""), 4000) },
 		task: { title: task?.title ?? null }, role: role ? { name: role.name, rights: role.rights } : null, clauses,
 	});
 };
