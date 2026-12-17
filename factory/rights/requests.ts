@@ -8,12 +8,6 @@ import type { GrantScope } from '../contracts/grant-scopes.ts';
 import { checkGrantAnswer, isDangerousOperation, loadGrantCheckInput } from './chief-engineer.ts';
 import { redactRight, redactText } from './redact.ts';
 
-// The owner's list: the dangerous operations of security.md and the owner's part of publications and deletions (G15), one list in
-// rights/chief-engineer.ts that the request path, the engineer activity and the answer writer all read.
-export function isOwnerOnly(right: Right): boolean {
-  return isDangerousOperation(right);
-}
-
 type Answer = { answer: string | null; reason?: string | null };
 export function answerState(answers: readonly Answer[]): 'open' | 'call_owner' | 'granted' | 'refused' {
   const last = answers.at(-1)?.answer;
@@ -38,15 +32,12 @@ export async function createRightRequest(tx: RequestStore, given: { subject: Rig
   const result = await (check ?? (() => checkForSubject(tx, input.subject, input.right, input.now ?? new Date())))();
   if (result.allowed || result.source === 'refused') return { status: 200 as const, body: result };
   const hash = requestHash(canonicalJson({ ...input.right, answer: 'grant' }));
-  const refusal = await repeatRefusal(tx, input.subject.taskId, hash);
   const handlingTaskId = input.subject.taskId ?? await standingTaskFor(tx.tasks, input.subject.projectId);
   const row = await tx.rightRequests.create({ id: randomUUID(), taskId: input.subject.taskId, sessionRef: input.subject.taskId ? null : input.subject.sessionRef, runId: input.runId, participant: input.subject.participant, action: input.right.action, target: input.right.target, conditions: input.right.conditions, reason: input.reason, tried: input.tried, requestHash: hash, handlingTaskId });
-  let state: 'open' | 'call_owner' | 'refused' = 'open';
-  if (isOwnerOnly(input.right) || refusal !== undefined) {
-    state = isOwnerOnly(input.right) ? 'call_owner' : 'refused';
-    await tx.rightAnswers.create({ id: randomUUID(), requestId: row.id, step: 1, stepKind: 'code', answer: state === 'refused' ? 'refuse' : 'call_owner', reason: state === 'refused' ? refusal : 'owner list', answeredBy: { type: 'code' } });
-  }
-  return { status: 202 as const, body: { id: row.id, state } };
+  // The request path writes no answer. It runs as af_api, and the database lets af_api write the owner's step only (database.md "Rights tables",
+  // the trigger of right_answers, migration 0007): the `code` step, which closes a repeat of a refusal and hands the owner's list to the owner, is
+  // af_control's, written by the Control Worker's rights request loop (control/activities/chief-engineer.ts, before any model call).
+  return { status: 202 as const, body: { id: row.id, state: 'open' as const } };
 }
 
 export async function answerOwnerRequest(tx: Pick<Repo, 'rightRequests' | 'rightAnswers' | 'confirmations' | 'rightGrants'>, input: { requestId: string; ownerId: string; answer: 'refuse'; reason?: string } | { requestId: string; ownerId: string; answer: 'grant'; ownerActRef: string; channel: string; deviceSessionId: string | null; now: Date; reason?: string }) {

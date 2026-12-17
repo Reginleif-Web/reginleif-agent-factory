@@ -703,7 +703,10 @@ Rights tables: `af_api` has `select` and `insert` on all six; `update` only on t
 the status of their regulation version, never alone), on `superseded_at` of `role_assignments`, on the ending columns of
 `right_grants` (`ended_at`, `ended_by`, `revoked_by`, `suspension_id`; once) and on the restore columns of
 `rights_suspensions` (once); `right_requests` and `right_answers` have no `update` at all (an answer is a new row); no
-`delete`. `af_api` inserts requests, answers of the owner (step kind `owner`), grants and restores; `af_control` inserts
+`delete`. `af_api` inserts requests, answers of the owner (step kind `owner`), grants and restores; the trigger of
+`right_answers` refuses any other step kind from `af_api` (`answer not permitted for role`), so the API never writes the
+`code` step of the owner's list or of a repeat of a refusal: the Control Worker's rights loop does, before any model
+call. `af_control` inserts
 requests, answers of the chief engineer and the code, grants, and the suspension row, and sets the ending columns of
 grants and `api_tokens.revoked_at` for the critical reaction in the one transaction described above (the only place it
 does so). A grant row can be inserted only for a `right_answers` row whose answer is `grant` (a trigger), so no insert
