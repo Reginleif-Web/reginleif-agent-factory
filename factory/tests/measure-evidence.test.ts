@@ -2,7 +2,7 @@
 // the record of a child that ends unasked, and the visible, faster teardown of the scratch folder. No real wait, no real process.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
@@ -214,7 +214,7 @@ describe("teardown of the scratch folder", () => {
 	it("leaves a path alone that no longer names the folder this run made", async () => {
 		const scratch = await OwnedDir.make(base.path, "scratch-");
 		// The folder is replaced by another one under the same name.
-		rmdirSync(scratch.path);
+		assert.deepEqual(await scratch.remove(), []);
 		mkdirSync(scratch.path);
 		writeFileSync(join(scratch.path, "theirs.txt"), "not ours");
 		const lines: string[] = [];

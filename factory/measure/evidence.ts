@@ -5,7 +5,7 @@
 // still written for the readers that know them. Time and liveness are injected, so a test needs no real wait and no real process.
 import type { ChildProcess } from "node:child_process";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { readdir, rm } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { OwnedDir } from "../deploy/owned.ts";
 
@@ -217,7 +217,7 @@ export async function removeScratchFast(dir: OwnedDir, say: (line: string) => vo
 	const files = await countFiles(dir.path);
 	say(`teardown: removing ${dir.path} (about ${files} files)`);
 	const started = clock();
-	await rm(dir.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+	await mine.removeTree();
 	const seconds = (clock() - started) / 1000;
 	say(`teardown: removed ${dir.path} in ${seconds.toFixed(1)} s`);
 	return { removed: true, files, seconds };

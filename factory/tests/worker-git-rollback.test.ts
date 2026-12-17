@@ -86,7 +86,7 @@ const lockConfigAfterWorktreeAdd = (afterAdd?: (worktreePath: string) => void): 
 	queueSeams.onGranted = (_key, mode, label) => {
 		// The rollback's first call that writes shared state: the lock a crashed or racing Git held is gone by now.
 		if (locked && mode === "exclusive" && label?.[0] !== "config") {
-			fs.unlinkSync(lock);
+			fs.renameSync(lock, `${lock}.gone`); // the scratch folder's own cleanup removes it
 			locked = false;
 		}
 	};
