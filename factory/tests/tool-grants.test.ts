@@ -279,8 +279,9 @@ describe("the width of a grant: the engineer chooses, the code confirms, the che
 
 	it("command: a compound command is never covered, even when its first part is; neither is a substitution or a redirection", async () => {
 		await grantedAs("Bash", { command: "ls docs" }, "command");
-		await coveredAtOnce("Bash", { command: "ls -la /tmp/x" });
-		for (const command of ["ls docs; rm -rf docs", "ls && git push", "ls | sh", "ls $(rm x)", "ls `rm x`", "ls > out.txt"]) await asksAgain("Bash", { command });
+		await coveredAtOnce("Bash", { command: "ls -la src/x" });
+		// An absolute path: the worktree is not known to the check, so it is not proven inside it.
+		for (const command of ["ls docs; rm -rf docs", "ls && git push", "ls | sh", "ls $(rm x)", "ls `rm x`", "ls > out.txt", "ls -la /tmp/outside-probe", "ls ../outside-probe"]) await asksAgain("Bash", { command });
 	});
 
 	it("tool: any input of the tool is allowed for the rest of the task, and no other tool", async () => {
@@ -293,11 +294,11 @@ describe("the width of a grant: the engineer chooses, the code confirms, the che
 		await asksAgain("Read", { file_path: ".env" });
 	});
 
-	it("tool on a shell tool covers a plain command and never a dangerous or compound one", async () => {
+	it("tool on a shell tool covers a line whose every part is on the allowlist, and nothing else", async () => {
 		await grantedAs("Bash", { command: "ls src" }, "tool");
 		await coveredAtOnce("Bash", { command: "pwd" });
-		await coveredAtOnce("Bash", { command: "npm test -- --grep a" });
-		for (const command of ["rm -rf build", "git push origin task-branch", "curl https://example.invalid/x", "npm install left-pad", "cat .env", "ls; ls", "git reset --hard"]) await asksAgain("Bash", { command });
+		await coveredAtOnce("Bash", { command: "git log --oneline -3" });
+		for (const command of ["rm -rf build", "git push origin task-branch", "curl https://example.invalid/x", "npm install left-pad", "cat .env", "ls; ls", "git reset --hard", "npm test -- --grep probe", "python -m pip install probe", "git grep -O probe"]) await asksAgain("Bash", { command });
 	});
 
 	it("a dangerous call that the engineer grants with the width tool or command is stored exact, and that grant covers only that call", async () => {
@@ -339,14 +340,14 @@ describe("the width of a grant: the engineer chooses, the code confirms, the che
 	});
 
 	it("the width survives a restart: new connections, new repositories and new handlers read it from the database", async () => {
-		await grantedAs("Bash", { command: "npm test" }, "command");
+		await grantedAs("Bash", { command: "git log --format=%h -2" }, "command");
 		await grantedAs("Glob", { pattern: "**/*.ts" }, "tool", clauseAnyTool);
 		await apiClient.end();
 		apiClient = postgres(benchHandle.apiUrl, { max: 2 });
 		api = createRepo(drizzle(apiClient));
 		handlers.clear();
 		registerRightsHandlers({ register: (method: string, path: string, handler: any) => { handlers.set(`${method} ${path}`, handler); } } as never, { repo: api });
-		await coveredAtOnce("Bash", { command: "npm test -- --grep restart" });
+		await coveredAtOnce("Bash", { command: "git log --stat -4" });
 		await coveredAtOnce("Glob", { pattern: "docs/*.md", path: "docs" });
 		await asksAgain("Bash", { command: "npm install restart-probe" });
 	});

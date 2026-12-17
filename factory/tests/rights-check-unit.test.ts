@@ -195,9 +195,12 @@ test('a command-width grant covers the same program and subcommand with other ar
 test('a command-width grant never covers a compound line, a substitution or a redirection, and never a dangerous call', async () => {
   const grant = wide(bashCall('ls docs'), 'command', 'ls');
   for (const line of ['ls; rm -rf x', 'ls && rm x', 'ls | sh', 'ls & x', 'ls $(rm x)', 'ls `rm x`', 'ls > a', 'ls\nrm x']) assert.equal((await answerOf([grant], bashCall(line))).source, 'none', line);
+  const log = wide(bashCall('git log --oneline'), 'command', 'git log');
+  assert.equal((await answerOf([log], bashCall('git log --output=x'))).source, 'none');
+  assert.equal((await answerOf([log], bashCall('git log -3'))).source, 'grant');
+  // A program off the allowlist is never covered wide, even with a grant stored under its key (a row from before the allowlist).
   const commit = wide(bashCall('git commit -m a'), 'command', 'git commit');
-  assert.equal((await answerOf([commit], bashCall('git commit --amend'))).source, 'none');
-  assert.equal((await answerOf([commit], bashCall('git commit -m b'))).source, 'grant');
+  assert.equal((await answerOf([commit], bashCall('git commit -m b'))).source, 'none');
 });
 
 test('a tool-width grant covers any input of that tool, for any plain command and any file, and no other tool', async () => {
@@ -206,8 +209,8 @@ test('a tool-width grant covers any input of that tool, for any plain command an
   assert.equal((await answerOf([read], toolCall('Grep', { pattern: 'x' }))).source, 'none');
   assert.equal((await answerOf([read], toolCall('Read', { file_path: '.env' }))).source, 'none');
   const shell = wide(bashCall('ls'), 'tool', 'Bash');
-  assert.equal((await answerOf([shell], bashCall('npm test'))).source, 'grant');
-  for (const line of ['rm -rf /', 'git push', 'curl https://example.invalid', 'ls; ls', 'cat .env', 'npm install x']) assert.equal((await answerOf([shell], bashCall(line))).source, 'none', line);
+  assert.equal((await answerOf([shell], bashCall('git status'))).source, 'grant');
+  for (const line of ['rm -rf /', 'git push', 'curl https://example.invalid', 'ls; ls', 'cat .env', 'npm install x', 'npm test', 'cat /etc/passwd']) assert.equal((await answerOf([shell], bashCall(line))).source, 'none', line);
 });
 
 test('an exact grant still covers the dangerous call it was given for, and only that call', async () => {
@@ -221,8 +224,8 @@ test('an exact grant still covers the dangerous call it was given for, and only 
 
 test('a width is judged on the redacted call, as an exact grant is: a secret in the call changes nothing', async () => {
   const token = `ghp_${'aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5'}`;
-  const grant = wide(bashCall('deploy --token [redacted] --env prod'), 'command', 'deploy');
-  assert.equal((await answerOf([grant], bashCall(`deploy --token ${token} --env staging`))).source, 'grant');
+  const grant = wide(bashCall('git log --author=[redacted] --since=1.week'), 'command', 'git log');
+  assert.equal((await answerOf([grant], bashCall(`git log --author=${token} --since=2.weeks`))).source, 'grant');
 });
 
 test('a refusal, a role and a record come before a wide grant, and a suspended agent gets nothing from it', async () => {

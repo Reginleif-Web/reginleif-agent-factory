@@ -244,27 +244,57 @@ word is data.
 
 | Width | Covers | `scope_key` |
 |---|---|---|
-| `exact` | the one call: the tool and its whole input, as a role right and a record are matched. The only width of a dangerous call | none |
-| `command` | for a shell tool (`Bash`, `PowerShell`): the same program, and the same subcommand for the programs that have one (`git`, `npm`, `pnpm`, `yarn`, `bun`, `cargo`, `go`, `dotnet`), with any arguments: `git diff` covers every `git diff ...` line and no other git subcommand. For any other tool it has no meaning and is stored `exact` | the normalized program and subcommand: `git diff`, `ls`, `npm test` (lower case, one space, no `.exe`) |
-| `tool` | the tool, with any input, for the rest of the task (the grant ends as every grant does): `Read` of any file; for a shell tool, any plain command line. Only for the shell tools and the file tools (`Read`, `Glob`, `Grep`, `LS`, `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `NotebookRead`, `TodoWrite`); a call of any other tool (the web, an agent, an MCP tool) is judged call by call | the tool name |
+| `exact` | the one call: the tool and its whole input, as a role right and a record are matched. The only width of a call the code does not know is safe | none |
+| `command` | for a shell tool (`Bash`, `PowerShell`): the same program, and the same subcommand for `git`, with other arguments that are on the allowlist: `git diff` covers `git diff --stat main` and no other git subcommand and no `git diff --output=x`. For any other tool it has no meaning and is stored `exact` | the normalized program and subcommand: `git diff`, `ls`, `get-childitem` (lower case, one space, no `.exe`; a PowerShell alias is its cmdlet: `gci`, `ls`, `dir` are `get-childitem`) |
+| `tool` | the tool for the rest of the task (the grant ends as every grant does): for a shell tool, any line whose every part is on the allowlist; for a file tool (`Read`, `Glob`, `Grep`, `LS`, `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `NotebookRead`, `TodoWrite`), any call whose every path is inside the task's worktree and is not a secret (nor, for a write, configuration). A call of any other tool (the web, an agent, an MCP tool) is judged call by call | the tool name |
 
-A command line is read conservatively (`F/rights/grant-scope.ts`): a program name and its arguments. A line with `;`, `&`, `|`, a backtick, `$`, a
-parenthesis, `<`, `>` or a line break anywhere (inside quotes too) is a compound command, a substitution or a redirection: it is never covered by
-`command` or `tool`, only by an exact grant, and so is a line whose program is not a plain name (a path, `NAME=value`), whose subcommand cannot be
-read (`git -C x status`), or whose input holds a field the code does not read (`dangerouslyDisableSandbox`). A call is **dangerous** when it
-deletes or overwrites (`rm`, `mv`, `cp`, `dd`, `Remove-Item`, `tee`, `sed -i`, `find -delete`), publishes or rewrites history (`git push`, `reset`,
-`rebase`, `clean`, `commit --amend`, any git subcommand that is not a read, `add` or `commit`; `gh`), touches credentials or secrets (a path of
-`.env`, `.ssh`, `.aws`, a key or a certificate file; `gpg`, `ssh-keygen`), reaches the network (`curl`, `wget`, `ssh`, `git fetch`), installs
-(`npm install`, `pip`, `npx`, `winget`), changes rights or stops processes (`chmod`, `sudo`, `kill`), runs another program the line does not name
-(`bash -c`, `env`, `xargs`, `node -e`), or, with a write tool, writes a file that runs code or sets rights (`.git`, `.github`, `.claude`); and so
-is every call the code cannot read completely. The list is code with a test of its cases, conservative on purpose: a program missing from it is
-covered by a wide grant, so it names families and errs towards exact. **A dangerous call is granted exactly or not at all**: if the engineer
-chooses a wider width for one, the code stores `exact`, and the grant is still given for that call. The same rule runs again at every check: a
-`command` or `tool` grant never covers a dangerous call or a line the code cannot read, whatever it was granted for, so a wide grant does not let
-such a call pass without a request of its own. The check order is unchanged: refusals, roles and records come first, redaction applies as before
-(the width is judged on the redacted call), and the grants of a participant are found as before. The owner reads the width in
-`GET /rights/grants` and ends a grant with `POST /rights/grants/{id}/revoke`, which ends every call it covered. A grant row from before the width
-existed is `exact`, and so is the owner's own grant after a `call_owner`: it stands on the owner's act for that request.
+**Wide only what is known safe.** The owner's decision is that a dangerous call is granted exactly; the code implements it strictly, as an
+**allowlist** (`F/rights/grant-scope.ts`, `SHELL_ALLOWLIST` and the file tools' fields): a call may be covered by `command` or `tool` only when
+the code positively knows it reads, locally, inside the worktree, with no network, no code execution and no write outside the worktree.
+Everything else is stored and covered `exact`, whatever the engineer chose, because a list of dangerous programs over an open set of
+programs, flags and aliases cannot be complete (`git grep -O<cmd>`, `python -m pip`, `node --import=data:`, a PowerShell script block, the
+aliases `sc`, `ni`, `saps` all passed such a list). The danger families (deletes, network, installs, runs code...) remain only as the words of
+the reason the owner reads; the decision is the allowlist.
+
+- *The shell allowlist.* Bash: `git` with the subcommands `status`, `diff`, `log`, `show`, `diff-tree`, `shortlog`, `rev-list`, `rev-parse`,
+  `ls-files`, `ls-tree`, `blame`, `merge-base`, `grep`, `describe`, `cat-file`, `show-ref`; `rg`, `grep` (no `-r`: it would read every dotfile
+  below a folder; `rg` skips hidden and ignored files), `find` (name, type and depth tests only), `ls`, `cat`, `head`, `tail` (no `-f`), `wc`,
+  `diff` (no `-r`), `echo`, `pwd`. PowerShell: `Get-ChildItem`, `Get-Content`, `Select-String`, `Get-Location`, `Test-Path`, `Write-Output`
+  with their aliases, and `git` and `rg` as above. Each program and git subcommand lists its flags and the kind of each value (a number, a word,
+  a pattern, a path); a flag not on the list (`--output`, `--ext-diff`, `--textconv`, `--no-index`, `-O`, `--pre`, `--hidden`, `-u`, `-L`,
+  `-Stream`), a PowerShell parameter written in any form but its full name, or a value of the wrong kind makes the call exact. No program that
+  writes, builds, installs, runs code or reaches the network is on the list (`npm test`, `cargo build`, `go test` and `dotnet build` fetch
+  dependencies and run build scripts): such a call is granted exact, and its exact grant still covers the same call repeated.
+- *Reading the line.* A command line is a program and its arguments. A line with `;`, `&`, `|`, a backtick, `$`, a parenthesis, a brace, `<`,
+  `>`, `@`, `#`, a line break, a typographic quote or dash or a non-breaking space anywhere (inside quotes too) is never wide, nor is a line
+  whose program is not a plain name (a path, `NAME=value`, a `.cmd` or `.ps1`), whose git subcommand cannot be read (`git -C x status`), or whose
+  input holds a field the code does not read (`dangerouslyDisableSandbox`). Quotes group a word. In Bash a backslash outside quotes is an escape
+  (a Windows path must be quoted), and an unquoted glob or a `~` the shell would expand makes the word unknown; in PowerShell a quote must
+  enclose a whole word, a quoted `-Name` is not a parameter, and a wildcard or a comma in a path is expanded by PowerShell, so it is never wide.
+- *The path bound.* Every path a file tool names, and every path argument of an allowed program, must be inside the task's worktree: relative
+  with no `..`, or absolute under the worktree root with the same drive and the same case. Never wide: a UNC or device path (`\\server`,
+  `\\?\`), a drive-relative path (`C:x`), a path from the root of the current drive, a home path (`~`), a stream (`a.txt:s`), a short 8.3 name
+  (`PROGRA~1`), a name Windows trims (a trailing dot or space). Inside the worktree a secret is never wide (Git internals `.git`, `.env*`,
+  `.envrc`, credentials, `secrets*`, `auth.json`, keys and certificates, `.npmrc`, `.netrc`, a state file), in any case; nor, for a write,
+  configuration that runs code or steers a later run (the protected paths of `F/lib/protected-paths.ts`, and `.github`, `.husky`, `.vscode`,
+  `.idea`, `.devcontainer`, `.gitattributes`, `.gitmodules`, the pre-commit and lefthook files). A glob (Glob's `pattern`, Grep's `glob`)
+  stays below its folder and never aims at a dotfile. The worktree root is the run's (`task_runs.workspace_id` -> `workspaces.worktree_path`) and
+  is passed to the check as `PathBound`; where the worktree is on the machine that checks, links and junctions are resolved, so a link inside
+  it that points out of it (or at a secret in it) is not wide. Where it is not (the registry and the worker are different machines), the
+  text is all the check has, and the permission hook on the worker resolves the real path again before the tool runs. While a caller passes
+  no worktree, a relative path counts as inside it (the agent's working folder is its worktree) and an absolute path is exact-only.
+- *What stays outside the rule.* A wide grant cannot change what these programs read: Git starts a program from its configuration (an
+  external diff, a textconv filter, fsmonitor) only from configuration a wide grant never writes (`.git` and everything outside the worktree
+  are exact-only; `.gitattributes` is a configuration path); `rg` and the Grep tool search the worktree's content, which holds what the
+  repository and the agent's own calls put there.
+
+The width the engineer chose is never widened: if the call is not on the allowlist the code stores `exact` and the grant is still given for
+that call. The same rule runs again at every check (`grantCovers`): a `command` or `tool` grant never covers a call that is not on the
+allowlist or not inside the bound, whatever it was granted for, so a wide grant stored before a rule change, or for a call the rule no longer
+allows, covers nothing it would not grant today. The check order is unchanged: refusals, roles and records come first, and the grants of a
+participant are found as before. The owner reads the width in `GET /rights/grants` and ends a grant with `POST /rights/grants/{id}/revoke`,
+which ends every call it covered. A grant row from before the width existed is `exact`, and so is the owner's own grant after a `call_owner`:
+it stands on the owner's act for that request.
 
 **A secret in a call.** A tool call can hold a secret the agent typed (a token in a command line). The factory keeps and shows only the
 redacted call (the pattern list of security.md T12, one function in `F/rights/redact.ts`): the request, the grant, the audit rows, the
