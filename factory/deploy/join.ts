@@ -18,6 +18,8 @@ import { CONTRACT_VERSION } from "../contracts/contract-version.ts";
 import { WorkerJoined } from "../contracts/schemas/requests.ts";
 import { workerCertificateId } from "../worker/certificate-id.ts";
 import { CREDENTIAL_API_TOKEN, CREDENTIAL_CERTIFICATE, powershellRunner, windowsCredentials, type WritableCredentialStore } from "../worker/credentials.ts";
+import { callTimeoutOf } from "../worker/client.ts";
+import { type CallDeadline, withDeadline } from "../lib/http-deadline.ts";
 import { parseWorkerSettings, type WorkerSettings } from "../worker/settings.ts";
 import { parseCliArgs, reportCliFailure, UsageError } from "./cli-args.ts";
 
@@ -32,6 +34,8 @@ export interface JoinDeps {
 	readonly readCode: () => Promise<string>;
 	readonly credentials: (settings: WorkerSettings) => WritableCredentialStore;
 	readonly fetch: typeof fetch;
+	/** Makes the signal that ends the call to the server; a test passes one it ends itself. */
+	readonly deadline?: CallDeadline;
 	readonly version: string;
 	readonly out: (line: string) => void;
 	readonly err: (text: string) => void;
@@ -65,21 +69,25 @@ export const runJoin = async (argv: readonly string[], deps: JoinDeps): Promise<
 		const code = (await deps.readCode()).trim();
 		if (code === "") throw new UsageError("the join code is empty: give it on standard input");
 
-		let answer: Response;
+		let answer: { status: number; body: string };
 		try {
-			answer = await deps.fetch(`${settings.api.baseUrl.replace(/\/+$/u, "")}/workers/join`, {
-				method: "POST", headers: { "content-type": "application/json" },
-				body: JSON.stringify({
-					code, machine_id: settings.machineId, name: settings.name, platform: settings.platform, capabilities: {}, version: deps.version,
-					contract_version: CONTRACT_VERSION, ...(certificateId === undefined ? {} : { certificate_id: certificateId }),
-				}),
+			// The whole exchange, the answer's body included, is under the deadline of an API call at this machine's heartbeat (worker/client.ts).
+			answer = await withDeadline(deps.deadline, callTimeoutOf(settings.heartbeatMs), "POST /workers/join", async (signal) => {
+				const response = await deps.fetch(`${settings.api.baseUrl.replace(/\/+$/u, "")}/workers/join`, {
+					method: "POST", headers: { "content-type": "application/json" }, signal,
+					body: JSON.stringify({
+						code, machine_id: settings.machineId, name: settings.name, platform: settings.platform, capabilities: {}, version: deps.version,
+						contract_version: CONTRACT_VERSION, ...(certificateId === undefined ? {} : { certificate_id: certificateId }),
+					}),
+				});
+				return { status: response.status, body: await response.text() };
 			});
 		} catch (error) {
 			// A transport error names the address, never the code (it is in the body).
 			deps.err(`the server could not be reached: ${error instanceof Error ? error.message : String(error)}\n`);
 			return EXIT_SERVER;
 		}
-		const body = await answer.text();
+		const body = answer.body;
 		if (answer.status === 401) { deps.err("the server refused the join code: it is wrong, already used or expired; ask for a new one with `raf factory machine add` on the server\n"); return EXIT_CODE_REFUSED; }
 		if (answer.status === 409) {
 			let reason = "refused";

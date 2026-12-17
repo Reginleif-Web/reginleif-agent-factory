@@ -10,6 +10,7 @@ import { mkdir } from "node:fs/promises";
 
 import { githubRepository } from "../adapters/codex/repository.ts";
 import { ActivityError } from "../contracts/machine-activities.ts";
+import { errorTail } from "../lib/process-output.ts";
 import { readGitCredential, type CredentialStore } from "./credentials.ts";
 import type { RepositorySetting } from "./settings.ts";
 
@@ -77,7 +78,8 @@ export const spawnGh: GhRunner = (run) =>
 			if (stdout.length < MAX_CAPTURE) stdout += chunk.toString("utf8");
 		});
 		child.stderr.on("data", (chunk: Buffer) => {
-			if (stderr.length < MAX_CAPTURE) stderr += chunk.toString("utf8");
+			// The end of stderr is what says why `gh` failed (lib/process-output.ts), so a stream over the cap loses its front, never its end.
+			stderr = (stderr + chunk.toString("utf8")).slice(-MAX_CAPTURE);
 		});
 		child.on("error", (error) => {
 			stderr += error.message;
@@ -114,7 +116,7 @@ export function createGitHubPullRequests(deps: {
 			for (const key of PASSTHROUGH_ENV) if (process.env[key] !== undefined) env[key] = process.env[key];
 			if (credential !== null) env.GH_TOKEN = credential.secret;
 			const gh = async (args: readonly string[]): Promise<GhResult> => run({ file: deps.ghPath as string, args, env, cwd: deps.configDir, timeoutMs: 60_000 });
-			const failed = (what: string, result: GhResult): ActivityError => new ActivityError("PublishFailed", `gh ${what} failed (${result.code}): ${result.stderr.trim().slice(0, 300)}`);
+			const failed = (what: string, result: GhResult): ActivityError => new ActivityError("PublishFailed", `gh ${what} failed (${result.code}): ${errorTail(result.stderr)}`);
 
 			const find = async (): Promise<string | null> => {
 				const listed = await gh(["pr", "list", "--repo", name, "--head", request.branch, "--base", request.base, "--state", "all", "--json", "url", "--limit", "1"]);

@@ -237,6 +237,16 @@ answers with `allow_agent` or fixes the cause; a review with no other provider w
   excluded from "changes of the agent" and from commits; a project `.gitignore` is never edited by the factory; nothing
   valuable is kept in `.tmp/`; results are copied into the execution folder, not left in `.tmp/`; the baseline records
   whether the two paths existed before the run.
+- `PrepareWorkspace` is all or nothing. It makes the directory, the identity record, Git's registration of the worktree, the
+  branch and the recorded base in steps, and when a step fails (an antivirus scanner holding a file during checkout, a locked
+  config) it takes back everything that attempt made: the worktree is removed with force, the registration dropped, the branch
+  deleted, the records restored to what they held. Otherwise the retry finds the half-made worktree without its recorded base and
+  is refused as a different one (`WorktreeMismatch`, never retried), and a transient failure becomes permanent. This is the one
+  exception to the rule below, and it is bound to what the same call made: only a worktree inside the worktrees root, and a
+  branch only at the commit the call created it at and only while no worktree has it checked out (`runRollbackGit`); a branch
+  that existed before the call, or has moved, is never touched.
+- A failed subprocess's message carries the end of its output, never the beginning (`lib/process-output.ts`): Git prints its
+  progress ("Updating files: 43%") first and the error last.
 - Never `reset --hard`, never delete a branch, never force-push. `CleanupWorkspace` refuses if the worktree has unpublished
   commits or uncommitted changes and says which; such a worktree is never removed, by no command (owner decision, 1 Dec).
 - Push and pull request creation run on the machine by the owner's decision, after the remote branch and request are

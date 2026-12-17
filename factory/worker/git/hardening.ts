@@ -38,6 +38,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import { attributesPin, inertGitArgs, type ObjectFormat } from "../../lib/git-inert.ts";
+import { errorTail } from "../../lib/process-output.ts";
 import { type LockMode, withRepository } from "./repo-lock.ts";
 
 /**
@@ -231,6 +232,35 @@ const MAX_OUTPUT = 64 * 1024 * 1024;
 /** Runs Git with hardening: `git <flags> <args>`, no shell. Throws GitLayerError(GitFailed) on a not-ok exit code. */
 export async function runGit(args: readonly string[], opts: RunGitOptions, seams: GitSeams = {}): Promise<GitResult> {
 	assertAllowedGit(args);
+	return execGit(args, opts, seams);
+}
+
+/**
+ * What a worker call that failed half way takes back of what it made itself in this same call: the worktree it had `worktree add` make
+ * and the branch it had `-b` create. These are the only two ways the worker ever force-removes or deletes, and neither is `runGit`'s to
+ * run (`assertAllowedGit` refuses `worktree remove --force` and branch deletion outright). Each is bound to what the caller made:
+ *   - `remove-worktree`: only a path inside `within` (the worktrees root), never the repository itself;
+ *   - `delete-branch`: only while the branch still is at `expected`, the commit the call created it at (`update-ref -d` with the old
+ *     value checks it atomically), so a branch that moved on, or one the call did not create, is never deleted.
+ */
+export type Rollback =
+	| { readonly kind: "remove-worktree"; readonly path: string; readonly within: string }
+	| { readonly kind: "delete-branch"; readonly branch: string; readonly expected: string };
+
+/** One rollback step under the same hardening, config guard and repository lock as every other Git call of the worker. */
+export async function runRollbackGit(step: Rollback, opts: RunGitOptions): Promise<GitResult> {
+	if (step.kind === "remove-worktree") {
+		const target = path.resolve(step.path);
+		const rel = path.relative(path.resolve(step.within), target);
+		if (rel === "" || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new GitLayerError("PathEscape", "a rollback removes only a worktree inside the worktrees root");
+		return execGit(["worktree", "remove", "--force", "--", target], opts, {});
+	}
+	// An all-zero id is no commit: `update-ref -d` takes it as "no check of the old value" and deletes the branch wherever it is.
+	if (!FULL_HASH.test(step.expected) || /^0+$/u.test(step.expected)) throw new GitLayerError("BadInput", "a branch is rolled back at a full commit id");
+	return execGit(["update-ref", "-d", `refs/heads/${validateBranch(step.branch)}`, step.expected], opts, {});
+}
+
+async function execGit(args: readonly string[], opts: RunGitOptions, seams: GitSeams): Promise<GitResult> {
 	for (const a of args) if (a.includes("\0")) throw new GitLayerError("BadInput", "NUL in a Git argument");
 	const sub = subcommandOf(args);
 	if (sub !== undefined && NETWORK_SUBCOMMANDS.has(sub)) {
@@ -245,7 +275,7 @@ export async function runGit(args: readonly string[], opts: RunGitOptions, seams
 		await seams.afterCheck?.();
 		const result = await spawnGit(args, cwd, safe, { env: { ...opts.env, ...attributesPin(format) }, timeoutMs: opts.timeoutMs });
 		if (result.code !== 0 && !(opts.okCodes ?? []).includes(result.code)) {
-			throw new GitLayerError("GitFailed", `git ${args.slice(0, 2).join(" ")} failed (${result.code}): ${result.stderr.trim().slice(0, 500)}`, { code: result.code });
+			throw new GitLayerError("GitFailed", `git ${args.slice(0, 2).join(" ")} failed (${result.code}): ${errorTail(result.stderr)}`, { code: result.code });
 		}
 		return result;
 	}, args);
@@ -325,7 +355,7 @@ async function assertConfigSafe(cwd: string, policy: GitPolicy, safe: readonly s
 		throw new GitLayerError("UnsafeGitConfig", `git directory ${fwd(inUse)} is not the registered repository's (.git redirected)`, { key: ".git", origin: cwd });
 	}
 	const list = await spawnGit(["config", "--list", "--show-origin", "--no-includes", "-z"], cwd, safe, { timeoutMs: 30_000 });
-	if (list.code !== 0) throw new GitLayerError("GitFailed", `git config failed (${list.code}): ${list.stderr.trim().slice(0, 500)}`, { code: list.code });
+	if (list.code !== 0) throw new GitLayerError("GitFailed", `git config failed (${list.code}): ${errorTail(list.stderr)}`, { code: list.code });
 	let format: ObjectFormat = "sha1";
 	for (const { origin, key, value } of parseConfigList(list.stdout)) {
 		if (!origin.startsWith("file:")) continue; // command line: the worker's own -c and GIT_CONFIG_* entries
@@ -424,7 +454,7 @@ export async function runRemoteGit(args: readonly string[], opts: RemoteGitOptio
 	const env = { GIT_DIR: shell, GIT_NO_REPLACE_OBJECTS: "1", GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(await fs.realpath(dotGit), "objects") };
 	const result = await spawnGit(args, shell, [shell], { env, credential: opts.credential ?? null, timeoutMs: opts.timeoutMs });
 	if (result.code !== 0 && !(opts.okCodes ?? []).includes(result.code)) {
-		throw new GitLayerError("GitFailed", `git ${args.slice(0, 2).join(" ")} failed (${result.code}): ${result.stderr.trim().slice(0, 500)}`, { code: result.code });
+		throw new GitLayerError("GitFailed", `git ${args.slice(0, 2).join(" ")} failed (${result.code}): ${errorTail(result.stderr)}`, { code: result.code });
 	}
 	return result;
 }
