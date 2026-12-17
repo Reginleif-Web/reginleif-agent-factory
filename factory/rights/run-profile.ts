@@ -1,5 +1,6 @@
 import { canonicalJson } from '../api/second-press.ts';
 import type { Repo } from '../db/repo/index.ts';
+import { maskSecretsIn } from '../lib/secret-scan.ts';
 import { roleForParticipant, profileRights } from './roles.ts';
 import type { Right } from './check.ts';
 
@@ -63,7 +64,8 @@ export async function runProfile(tx: Store, subject: RunRightsSubject): Promise<
 
   const grantRows = subject.participant ? await tx.rightGrants.list({ taskId: subject.taskId, participant: subject.participant, state: 'live' }) : [];
   const grants = grantRows.filter(row => row.endedAt === null && row.taskId === subject.taskId && row.participant === subject.participant)
-    .flatMap(row => { const right = briefRight(row.right); return right ? [{ id: row.id, right: asRight(right) }] : []; });
+    // A grant is stored redacted; one an earlier version stored with a secret in it is masked before it reaches `task_runs.profile_rights` and the profile file.
+    .flatMap(row => { const right = briefRight(maskSecretsIn(row.right)); return right ? [{ id: row.id, right: asRight(right) }] : []; });
 
   // `profileRights` is the one rule that drops a single-use right of a role or a grant; the adapter judges what its sandbox can
   // express, so every right is expressible here.

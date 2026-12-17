@@ -5,18 +5,26 @@ import type { HandlerDeps, HandlerRegistrar } from './shared.ts';
 import { apiRow, apiRows, query, response } from './shared.ts';
 import { confirmationHeader, confirmationId, secondPress } from '../second-press.ts';
 import { principalOf } from '../../db/repo/audit.ts';
+import { maskSecretsIn } from '../../lib/secret-scan.ts';
 import { checkForSubject, type Right } from '../../rights/check.ts';
+import { redactRight } from '../../rights/redact.ts';
 import { answerOwnerRequest, answerState, createRightRequest } from '../../rights/requests.ts';
 
 type Tx = Parameters<Parameters<Repo['transaction']>[0]>[0];
 
+// The call of a check or a request enters the factory here, and leaves this function redacted (rights/redact.ts, security.md T12): the
+// check, the request, the grant and everything the engineer reads work on the redacted form, never on what the agent typed.
 function parseCall(action: string, target: unknown): Right | undefined {
-  if (typeof target === 'string') return { action, target, conditions: {} };
+  if (typeof target === 'string') return redactRight({ action, target, conditions: {} });
   if (!target || typeof target !== 'object' || Array.isArray(target)) return undefined;
   const value = target as Record<string, unknown>;
   if (typeof value.target !== 'string' || !Object.hasOwn(value, 'conditions') || Object.keys(value).some(key => key !== 'target' && key !== 'conditions')) return undefined;
-  return { action, target: value.target, conditions: value.conditions };
+  return redactRight({ action, target: value.target, conditions: value.conditions });
 }
+
+// Rows an earlier version stored with a secret in them are masked on the way out too: the owner's client and the agent's hook read these.
+const redactedRequest = <T extends Record<string, any>>(row: T): T => ({ ...row, target: maskSecretsIn(row.target), conditions: maskSecretsIn(row.conditions), reason: maskSecretsIn(row.reason), tried: maskSecretsIn(row.tried) });
+const redactedGrant = <T extends Record<string, any>>(row: T): T => ({ ...row, right: maskSecretsIn(row.right), reason: maskSecretsIn(row.reason) });
 
 type Subject = { projectId: string | null; taskId: string | null; participant: string | null; agentId: string | null; sessionRef: string | null; runId: string | null };
 type Resolved = { subject: Subject } | { status: 403 | 404 };
@@ -57,7 +65,7 @@ function answerRow(answer: Record<string, any>) {
 
 async function requestRow(tx: Tx, request: Record<string, any>) {
   const answers = await tx.rightAnswers.listForRequest(request.id);
-  return { ...apiRow(request), state: answerState(answers), answers: answers.map(answerRow) };
+  return { ...apiRow(redactedRequest(request)), state: answerState(answers), answers: answers.map(answerRow) };
 }
 
 // A registry token reads only the requests of its own run or session.
@@ -176,7 +184,7 @@ export function registerRightsHandlers(api: HandlerRegistrar, { repo, now = () =
           return response(409, { code: result.error });
         }
         await tx.audit.append({ id: randomUUID(), actorId: ownerId, principal: principalOf(context.identity), requestId: context.requestId, action: `rights.${input.answer}`, targetType: 'right_request', targetId: request.id, outcome: 'ok', requestHash: sha([context.request.method, context.request.url, input]), details: { route: context.route.path, answer_id: result.answer.id } });
-        const grant = 'grant' in result && result.grant ? { grant: apiRow(result.grant) } : {};
+        const grant = 'grant' in result && result.grant ? { grant: apiRow(redactedGrant(result.grant)) } : {};
         return response(201, { ...answerRow(result.answer), ...grant });
       });
     } catch (error) {
@@ -197,7 +205,7 @@ export function registerRightsHandlers(api: HandlerRegistrar, { repo, now = () =
       ...(params.get('participant') ? { participant: params.get('participant')! } : {}),
       ...(state ? { state: state as 'live' } : {}),
     });
-    return response(200, { items: apiRows(rows), next_cursor: null });
+    return response(200, { items: apiRows(rows.map(redactedGrant)), next_cursor: null });
   });
 
   api.register('POST', '/rights/grants/{id}/revoke', async context => {
@@ -208,7 +216,7 @@ export function registerRightsHandlers(api: HandlerRegistrar, { repo, now = () =
       if (!grant) return failure(404);
       const ended = await tx.rightGrants.end(grant.id, { endedBy: 'revocation', revokedBy: ownerId });
       // A grant that already ended stays as it is: revoking twice is not an error.
-      if (!ended) return response(200, apiRow(grant));
+      if (!ended) return response(200, apiRow(redactedGrant(grant)));
       const right = grant.right as { action?: string; target?: string } | null;
       const live = grant.taskId
         ? (await tx.taskReads.runs(grant.taskId)).filter(run => !run.finishedAt && run.participant === grant.participant)
@@ -220,7 +228,7 @@ export function registerRightsHandlers(api: HandlerRegistrar, { repo, now = () =
         await tx.outbox.create({ id: randomUUID(), kind: 'stop_run', taskId: run.taskId, decisionId: null, payload: { run_id: run.id, reason: 'right_revoked', grant_id: grant.id }, state: 'pending', attempts: 0, nextAttemptAt: at });
       }
       await tx.audit.append({ id: randomUUID(), actorId: ownerId, principal: principalOf(context.identity), requestId: context.requestId, action: 'rights.revoke', targetType: 'right_grant', targetId: grant.id, outcome: 'ok', requestHash: sha([context.request.method, context.request.url]), details: { route: context.route.path } });
-      return response(200, apiRow(ended));
+      return response(200, apiRow(redactedGrant(ended)));
     });
   });
 

@@ -5,6 +5,7 @@ import { standingTaskFor } from './standing-task.ts';
 import { findSecret } from '../lib/secret-scan.ts';
 import { checkForSubject, type CheckAnswer, type Right, type RightSubject } from './check.ts';
 import { checkGrantAnswer, isDangerousOperation, loadGrantCheckInput } from './chief-engineer.ts';
+import { redactRight, redactText } from './redact.ts';
 
 // The owner's list: the dangerous operations of security.md and the owner's part of publications and deletions (G15), one list in
 // rights/chief-engineer.ts that the request path, the engineer activity and the answer writer all read.
@@ -29,8 +30,11 @@ export async function repeatRefusal(tx: Pick<Repo, 'rightRequests' | 'rightAnswe
 }
 
 type RequestStore = Pick<Repo, 'tasks' | 'rightRequests' | 'rightAnswers' | 'agents' | 'policies' | 'registry' | 'rightsSuspensions' | 'roleAssignments' | 'roles' | 'rightGrants'>;
-export async function createRightRequest(tx: RequestStore, input: { subject: RightSubject; runId: string | null; right: Right; reason: string; tried: string; now?: Date }, check: () => Promise<CheckAnswer> = () => checkForSubject(tx, input.subject, input.right, input.now ?? new Date())) {
-  const result = await check();
+export async function createRightRequest(tx: RequestStore, given: { subject: RightSubject; runId: string | null; right: Right; reason: string; tried: string; now?: Date }, check?: () => Promise<CheckAnswer>) {
+  // The call and the free text are redacted before anything is stored, hashed or checked (rights/redact.ts, security.md T12): the row, the
+  // grant copied from it, the audit rows the database writes for both and the engineer's prompt are then free of what the agent typed.
+  const input = { ...given, right: redactRight(given.right), reason: redactText(given.reason), tried: redactText(given.tried) };
+  const result = await (check ?? (() => checkForSubject(tx, input.subject, input.right, input.now ?? new Date())))();
   if (result.allowed || result.source === 'refused') return { status: 200 as const, body: result };
   const hash = requestHash(canonicalJson({ ...input.right, answer: 'grant' }));
   const refusal = await repeatRefusal(tx, input.subject.taskId, hash);

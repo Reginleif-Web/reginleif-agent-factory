@@ -115,6 +115,30 @@ export const findSecretIn = (value: unknown): string | null => {
 	return null;
 };
 
+// The same masking over a value of a text or json column: every string in it and every object key (a key is free text too) goes
+// through `maskSecrets`; the shape of the value, its numbers, booleans and nulls stay. A new value is returned; the input is not
+// changed. Idempotent as `maskSecrets` is, so the masked form of a masked form is itself: that is what lets a stored value and an
+// incoming one be compared after the same call. Keys that become equal after masking are kept apart (`[redacted]`, `[redacted]#2`, ...)
+// in the order of their original names, so no value is lost and the result does not depend on the order the keys came in.
+export const maskSecretsIn = <T>(value: T): T => maskDeep(value) as T;
+
+const maskDeep = (value: unknown): unknown => {
+	if (typeof value === "string") return maskSecrets(value).text;
+	if (Array.isArray(value)) return value.map(maskDeep);
+	if (typeof value === "object" && value !== null && !(value instanceof Date)) {
+		// A Map and Object.fromEntries: a key named `__proto__` stays an own property, as in the parsed JSON.
+		const out = new Map<string, unknown>();
+		for (const key of Object.keys(value).sort()) {
+			const masked = maskSecrets(key).text;
+			let name = masked;
+			for (let n = 2; out.has(name); n++) name = `${masked}#${n}`;
+			out.set(name, maskDeep((value as Record<string, unknown>)[key]));
+		}
+		return Object.fromEntries(out);
+	}
+	return value;
+};
+
 // history.md rule (b): "The same scan and the same list of patterns serve the registry and the audit." The write layer of those
 // two (db/repo/registry.ts, db/repo/audit.ts) calls this before it writes: a hit refuses the write whole, and the error names
 // the pattern, never the text. The API answers it with 422 `secret_detected`, as it does for the history.

@@ -236,6 +236,14 @@ and the agent asks for the answer by the number of the request; a second request
 only on `call_owner`, or when the registry itself is off or unreachable (G1). It never fails to "allow". It is installed and switched on by the
 owner at the PC, never from a chat message.
 
+**A secret in a call.** A tool call can hold a secret the agent typed (a token in a command line). The factory keeps and shows only the
+redacted call (the pattern list of security.md T12, one function in `F/rights/redact.ts`): the request, the grant, the audit rows, the
+answers of the API and the chief engineer's prompt. The check redacts the incoming call and the stored right the same way before the
+exact match, so a grant still covers the call it was given for. Two calls that differ only in the secret are therefore one call: the
+chief engineer judged the call without the secret, so a grant is for the call with a secret at that place; telling secrets apart would
+need a stored derivative of each (a hash of a weak password leaks it). Any other difference in the call is a different call. A secret
+that matches no pattern is stored as typed (T12).
+
 *One statement, to which other documents point.* The prompt when the registry is unreachable is the fail-open of an
 ordinary session and is kept on purpose (G1). A Factory run (`claude -p`) has no prompt to fall back to: with the registry
 unreachable its hook answers "deny", and the run's request waits or ends BLOCKED. The owner's press on a native prompt of
