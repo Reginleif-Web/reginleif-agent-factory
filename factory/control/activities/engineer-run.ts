@@ -12,7 +12,7 @@ import type { EngineerProvider } from "../engineer-selection.ts";
 import { resolveEngineerPrincipal } from "../engineer-principal.ts";
 
 // One bounded step of an engineer run, shared by the two things the chief engineer answers (D28): a right request (chief-engineer.ts)
-// and a block or an agent's question (answer-block.ts). A local activity is short, but an engineer run is not, so the step never waits
+// and a block or an agent's question (answer-block.ts). A loop step is short (the engineer's run is not), so the step never waits
 // for the model: each call does one bounded piece and is repeated by its caller with the same key until the run has an answer. Every
 // step is idempotent by the key: the run has an execution id derived from the key and the attempt, so a repeat never starts a second
 // run; an engineer that cannot answer (unassigned, over its limit, suspended, run lost, unusable output) leaves the work open and

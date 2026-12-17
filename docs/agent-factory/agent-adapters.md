@@ -104,8 +104,8 @@ Now:
 | `plan` | a worker | the same report fields and `proposals`, at least one child task | `collected` |
 | `review` | a worker | `verdict` and `findings` | `review` |
 | `settle` | a worker | one `outcomes` entry per disputed finding | `settled` |
-| `decide_right` | the Control Worker (`AskChiefEngineer`) | one decision object: `grant` with `clause_id`, `refuse`, or `call_owner`, with a `reason` | `decision` |
-| `decide_block` | the Control Worker (`AnswerBlock`) | one object: a `choice` of the block's kind or an `answer` text, a `reason`, `clause_ids`, an `operation` when the answer would do a dangerous one | `decision` |
+| `decide_right` | the Control Worker (loop step `AskChiefEngineer`) | one decision object: `grant` with `clause_id`, `refuse`, or `call_owner`, with a `reason` | `decision` |
+| `decide_block` | the Control Worker (loop step `AnswerBlock`) | one object: a `choice` of the block's kind or an `answer` text, a `reason`, `clause_ids`, an `operation` when the answer would do a dangerous one | `decision` |
 
 - **One schema per role.** The task file the agent reads ("How to finish", the same text in the Claude and the Codex adapter)
   is generated from that schema (`answerInstructions`: the shape with each field's type, limits, description and whether it

@@ -7,8 +7,17 @@ import type { SettingsReader } from "../db/repo/settings.ts";
 
 /** S start-to-close, Q schedule-to-start, H heartbeat, C schedule-to-close (temporal.md). */
 export type TimeoutKind = "S" | "Q" | "H" | "C";
-/** `local`: proxyLocalActivities in the Control Worker (D28). `machine`: queue `machine-<id>`. `gpu`: `machine-<id>-gpu` (`<id>` is the worker row's id, contracts/machine-queue.ts). */
-export type ActivityPlace = "local" | "machine" | "gpu";
+/**
+ * `local`: proxyLocalActivities in the Control Worker (D28); it runs inside a workflow task, so its S stays below the workflow task timeout.
+ * `loop`: a bounded step the Control Worker's own loop calls as a plain function (the block loop, the permission hook's poll). It is no
+ * Temporal activity at all: no workflow schedules it, no workflow task bounds it, no queue carries it, and the Temporal worker does not register
+ * it, so nothing can schedule it as a local activity by mistake. Its S is the bound of one call of the loop, free of the workflow task timeout.
+ * `machine`: queue `machine-<id>`. `gpu`: `machine-<id>-gpu` (`<id>` is the worker row's id, contracts/machine-queue.ts).
+ */
+export type ActivityPlace = "local" | "loop" | "machine" | "gpu";
+
+/** True for the places a task queue carries; `local` and `loop` have no queue, so no queue wait Q exists for them. */
+export const placeHasQueue = (place: ActivityPlace): boolean => place === "machine" || place === "gpu";
 
 /** An activity's definition with its place as a literal type, so code switching on `place` is checked by the compiler. */
 export interface PlaceDef<P extends ActivityPlace> {
@@ -20,6 +29,7 @@ export interface PlaceDef<P extends ActivityPlace> {
 export type ActivityDef = PlaceDef<ActivityPlace>;
 
 const local = (kinds: readonly TimeoutKind[] = ["S", "C"]): PlaceDef<"local"> => ({ place: "local", kinds });
+const loop = (kinds: readonly TimeoutKind[] = ["S", "C"]): PlaceDef<"loop"> => ({ place: "loop", kinds });
 const machine = (kinds: readonly TimeoutKind[]): PlaceDef<"machine"> => ({ place: "machine", kinds });
 
 /** The table of temporal.md "Activities", phase 3 and 4 rows. Later phases (personnel, robotics) add their rows. */
@@ -43,10 +53,11 @@ export const ACTIVITIES = {
 	ReadBlockFacts: local(["S"]),
 	ChooseBlockHandler: local(["S"]),
 	CaptureRegulationVersion: local(),
-	// Package 7 (phase 4): one bounded step of the chief engineer's answer to a right request (governance.md "The chief engineer").
-	AskChiefEngineer: local(),
+	// Package 7 (phase 4): one bounded step of the chief engineer's answer to a right request (governance.md "The chief engineer"). A loop step:
+	// a call spawns programs (raf, claude), so its time follows the machine's load and no workflow task can bound it.
+	AskChiefEngineer: loop(),
 	// The chief engineer's answer to a BLOCKED task or an agent's question, one bounded step per call (governance.md "Blocks and questions").
-	AnswerBlock: local(),
+	AnswerBlock: loop(),
 	PrepareWorkspace: machine(["S", "Q", "C"]),
 	InspectWorkspace: machine(["S", "Q"]),
 	StartAgentExecution: machine(["S", "Q", "C"]),
@@ -82,7 +93,7 @@ export const invalidTimeoutKeys = (snapshot: Readonly<Record<string, unknown>>):
 
 export interface ActivityCatalog {
 	readonly def: (name: ActivityName) => ActivityDef;
-	/** Task queue for a machine activity, by the id of the machine's `workers` row (contracts/machine-queue.ts); `local` activities have none (no activity task exists). */
+	/** Task queue for a machine activity, by the id of the machine's `workers` row (contracts/machine-queue.ts); `local` and `loop` rows have none (no activity task exists). */
 	readonly queue: (name: ActivityName, workerId: string) => string | undefined;
 	/** Timeouts in seconds, one entry per kind of the activity's row. */
 	readonly timeouts: (name: ActivityName) => Partial<Record<TimeoutKind, number>>;
@@ -106,7 +117,7 @@ export const createActivityCatalog = (snapshot: Readonly<Record<string, unknown>
 		def: (name) => ACTIVITIES[name],
 		queue: (name, workerId) => {
 			const { place } = ACTIVITIES[name];
-			return place === "local" ? undefined : place === "gpu" ? machineGpuQueue(workerId) : machineQueue(workerId);
+			return !placeHasQueue(place) ? undefined : place === "gpu" ? machineGpuQueue(workerId) : machineQueue(workerId);
 		},
 		timeouts,
 		localNames: () => (Object.keys(ACTIVITIES) as ActivityName[]).filter((name) => ACTIVITIES[name].place === "local"),
@@ -119,7 +130,7 @@ export const createActivityCatalog = (snapshot: Readonly<Record<string, unknown>
  */
 export const WORKFLOW_TASK_TIMEOUT_SECONDS = 10;
 
-/** The local activities whose `S` is not below the workflow task timeout (the bound check of the Control Worker and the tests). */
+/** The local activities whose `S` is not below the workflow task timeout (the bound check of the Control Worker and the tests). A `loop` step runs in no workflow task and is not checked. */
 export const localTimeoutViolations = (catalog: ActivityCatalog, bound: number = WORKFLOW_TASK_TIMEOUT_SECONDS): string[] =>
 	catalog.localNames().filter((name) => {
 		const s = catalog.timeouts(name).S;

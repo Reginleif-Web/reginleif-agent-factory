@@ -1,5 +1,6 @@
 // The Control Worker's activities against the catalog and the payload converter, with no database: every local activity of the
-// catalog is registered by createControlActivities (a workflow calling an unregistered one fails in production), and every
+// catalog is registered by createControlActivities (a workflow calling an unregistered one fails in production; the chief engineer's `loop`
+// steps are no Temporal activities and are checked in chief-engineer-step-form.test.ts), and every
 // activity's result and input survives the Temporal JSON payload converter. The converter cannot carry a bigint; the one mapping at
 // the boundary (control/activities/json-plain.ts) turns a bigint and a Date into strings.
 import assert from "node:assert/strict";
@@ -42,8 +43,6 @@ const RAW_RESULTS: Record<LocalName, unknown> = {
 	ReadBlockFacts: { engineerAvailable: true, noEnabledAgentCanRun: false },
 	ChooseBlockHandler: { handler: "chief_engineer", notifyOwner: false, waiting: false, viaGate: false },
 	CaptureRegulationVersion: { captured: true, regulationVersionId: "r", alreadySet: false },
-	AskChiefEngineer: { outcome: "answered", state: "granted", step: 2, stepKind: "chief_engineer", answerId: "a", clauseId: null, reason: null },
-	AnswerBlock: { outcome: "answered", answerId: "a", step: 1, stepKind: "code", choice: null, ownerCalled: false },
 	MachineLiveness: { wentOffline: ["w"], wentOnline: [], skipped: [] },
 };
 

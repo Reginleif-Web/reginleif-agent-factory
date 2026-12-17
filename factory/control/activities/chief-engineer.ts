@@ -13,11 +13,12 @@ export type { AskChiefEngineerWiring, WaitReason } from "./engineer-run.ts";
 // Phase 2 reads of the engineer's settings stay as they were; callers supply the keys they need.
 export const readChiefEngineerSettings = (settings: SettingsReader, keys: readonly string[]) => settings.snapshot(keys);
 
-// AskChiefEngineer (D28: a local activity of the Control Worker; governance.md "The chief engineer"; modules.md Phase 4).
+// AskChiefEngineer (catalog place `loop`: a step the Control Worker's callers run as a plain function, no Temporal activity;
+// governance.md "The chief engineer"; modules.md Phase 4).
 //
-// A local activity is short (temporal.md: `act.<Name>.S` stays below the workflow task timeout), but an engineer run is not. So
-// the activity never waits for the model: each call does one bounded step and is repeated by its caller (a workflow timer, the
-// permission hook's poll) with the same request id until it answers `answered`. Every step is idempotent by the request:
+// A step is short (its S is 3 x the slowest call under the machine's load, temporal.md "Activities"), but an engineer run is not. So
+// the step never waits for the model: each call does one bounded step and is repeated by its caller (a loop of the Control Worker,
+// the permission hook's poll; never a workflow) with the same request id until it answers `answered`. Every step is idempotent by the request:
 //  - the answer is one immutable `right_answers` row, so a second call returns the stored row and asks nothing;
 //  - the run of the engineer has an execution id derived from the request and the attempt, so a repeat never starts a second run
 //    (the shared step is engineer-run.ts);

@@ -317,7 +317,7 @@ the owner as its handler from the start and the engineer has no choice on it.
 
 **A right request (G7, G13-G17, D31, governance.md "Rights").** A run that needs a right it does not have asks the check
 and waits for the answer without holding a machine; the task stays RUNNING or VERIFYING, and the right request adds no BLOCKED kind.
-The wait for the chief engineer is a run of role `chief_engineer`, and its server steps are local activities (D28). Each
+The wait for the chief engineer is a run of role `chief_engineer`, and its server steps are loop steps of the Control Worker (below). Each
 step of the answer is its own immutable `right_answers` row (the chief engineer's, the code's, the owner's), so
 `call_owner` is not the final word: the owner's answer is recorded as a further row and the grant points at the row that
 gave it. Only the answer `call_owner` (and a request on the owner's list, G15) goes through the gate above and reuses
@@ -333,7 +333,7 @@ written by the Control Worker as local activities at the end of a run, a check o
 by the event key). The assessment cycle and the end of a limit's term are a loop in the Control Worker process, like the
 outbox relay: it computes assessments, files incidents and lifts a limit whose term ran out, each as a local activity
 with its own key, so a repeat after a crash returns the stored result. A run of the chief engineer or of the
-independent evaluator is a run of its own role, and its server steps are local activities (D28). The critical reaction
+independent evaluator is a run of its own role; the evaluator's server steps are local activities (D28), the chief engineer's are loop steps. The critical reaction
 (stop the run, close the rights, notify the owner), from phase 4, is no workflow step: it is one transaction of the
 control component (`af_control`): the suspension, the grants ended `critical`, the tokens revoked, the audit row
 `rights.suspend`, the outbox order `stop_run` (the run killed by its identity, whole tree) and the notice to the owner,
@@ -366,6 +366,23 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
   certificate can answer it. It exists from phase 3; the registry itself (phase 2) works without it.
 - A machine activity's result is data about a run. No machine result is read as a decision of the owner.
 
+**Loop steps: the chief engineer's two steps.** `AskChiefEngineer` and `AnswerBlock` are not Temporal activities. No workflow
+schedules them: a loop of the Control Worker process (the block loop for `AnswerBlock`; the poll that answers a right
+request for `AskChiefEngineer`) calls each as a plain function, so no workflow task contains the call. The catalog gives them the place `loop`:
+- No workflow task bounds them, so their `S` is not held below the workflow task timeout. The start check of the Control
+  Worker and the invariants apply that bound to `local` rows only. A call of a step spawns programs (`raf`, `claude`: the
+  records probe, the environment checks, the launch), so its time follows the load of the machine; a bound set for an
+  idle machine would be wrong the moment Blender, Unity or a virus scan runs, so `S` is measured under that load.
+- No queue carries them and no activity task exists, so there is no `Q`. `C` follows the rule of a row without a queue:
+  3 x `S`.
+- The Temporal worker never registers them (`createEngineerSteps` makes them, `createControlActivities` makes the local
+  activities and nothing else), so no workflow can schedule one as a local activity and break the bound by mistake.
+- Each call does one bounded piece of an engineer run and is repeated by its caller with the same key; a repeat never
+  starts a second run. A spawn that is slow is a slow call, never a lost answer, so nothing waits on a signal.
+- The interval one sample covers is one whole call of the step: the reads, the database writes and the spawns of that
+  call (the first call of a run holds the start of the engineer, a middle call one status read, the last the collection and the
+  answer's transaction). Samples are taken by the live runs of the measurement harness (`measure/live`) under the working load of the machine.
+
 | Activity | Queue / where | Key | Timeouts | Class | Non-retryable | Escalation |
 |---|---|---|---|---|---|---|
 | `PrepareTask` | local | task id + revision | S C | infra | unknown task | BLOCKED `execution` |
@@ -382,7 +399,8 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
 | `AskQuestionGate` | local | task + inquiry id | S C | infra | registry search unavailable: the gate fails open | none; the result picks BLOCKED `agent_question` or a return to the agent |
 | `ReadBlockFacts` | local, read only | block kind + cause | S | infra | none | none; reads the data the decision needs (below), decides nothing |
 | `ChooseBlockHandler` | local, pure | block kind + cause + the facts | S | infra | none | none; decides the owner notice |
-| `AnswerBlock` | local | task id | S C | infra | engineer unavailable, run lost or unusable answer: the block waits and nobody is told (G13) | none; one bounded step per call, repeated by a Control Worker loop over the BLOCKED tasks of the chief engineer: the `block_answers` row, the engineer's `resolve_block` decision and the notice `engineer_decision` are one transaction |
+| `AskChiefEngineer` | loop (no Temporal activity) | right request id | S C | infra | engineer unavailable, run lost or unusable answer: the request waits and nobody is told (G13, G14) | none; one bounded step per call, repeated by its caller with the same request id: the `right_answers` row (the code's or the engineer's) is one immutable write |
+| `AnswerBlock` | loop (no Temporal activity) | task id | S C | infra | engineer unavailable, run lost or unusable answer: the block waits and nobody is told (G13) | none; one bounded step per call, repeated by a Control Worker loop over the BLOCKED tasks of the chief engineer: the `block_answers` row, the engineer's `resolve_block` decision and the notice `engineer_decision` are one transaction |
 | `PrepareWorkspace` | `machine-<id>` | execution id | S Q C | workerLost | repo missing, dirty base | BLOCKED `execution` |
 | `InspectWorkspace` | machine | read only | S Q | workerLost | none | BLOCKED `execution` |
 | `StartAgentExecution` | machine | execution id (intent file first), `role` and `agentId` in the input | S Q C | workerLost | `invalid` | BLOCKED `execution` |
