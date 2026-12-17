@@ -113,6 +113,15 @@ WAKE_GUARD_SECONDS = 600
 WAKE_DIR = STATE_DIR / "wake"
 WAKE_MARKER = "[reflect-catchup]"
 SERIOUS_KINDS = frozenset({1, 2, 3, 4, 5, 6})
+# Same meaning as the Telegram hub's `reflectionNoVerdict` notice (plugin/src/shared/i18n). It arrives as a wake, so it
+# carries the marker (the turn that delivers it is not reviewed) and asks for one plain relay in the user's language.
+NO_VERDICT_NOTICE = (
+    f"{WAKE_MARKER} The automatic review of your previous answer ended without a verdict: the judge stopped. "
+    "Reply with one short message that tells the user exactly this, in the user's language, in your own words: "
+    "\"The automatic review of the last answer ended without a verdict: the judge stopped. "
+    "It is not run again, so that it is not paid for twice.\" "
+    "Nothing else: no tool calls, no reflection, no other content."
+)
 
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 # The wake text of a sibling Stop hook (chief-assistant) arrives as a user-role message; it is an event, not the user's.
@@ -627,8 +636,8 @@ def codex_review(text: str, cwd: str, session: str, started: float) -> tuple[dic
         prompt_file.unlink(missing_ok=True)
 
 
-def review(payload: dict) -> tuple[str, dict | None]:
-    """Returns (what happened, the answer that blocks or None)."""
+def review(payload: dict, outcome: dict | None = None) -> tuple[str, dict | None]:
+    """Returns (what happened, the answer that blocks or None). `outcome` gets no_verdict=True when every judge path died."""
     started = time.monotonic()
     transcript = resolve_transcript(payload.get("transcript_path"), payload.get("session_id"))
     if not transcript.is_file():
@@ -649,11 +658,12 @@ def review(payload: dict) -> tuple[str, dict | None]:
     full_file.write_text("\n\n".join(line_of(e, FULL_CALL_LIMIT, FULL_RESULT_LIMIT, 10**9) for e in shown), encoding="utf-8")
     memory = transcript.parent / "memory"
     return judge_turn(payload, session, started, earlier, shown_turn, full_file,
-                      rules(payload, transcript), prior_reflections(transcript), memory if memory.is_dir() else None)
+                      rules(payload, transcript), prior_reflections(transcript), memory if memory.is_dir() else None, outcome)
 
 
 def judge_turn(payload: dict, session: str, started: float, earlier: list[dict], shown_turn: list[dict],
-               full_file: Path, rule_text: str, prior: str, memory: Path | None = None) -> tuple[str, dict | None]:
+               full_file: Path, rule_text: str, prior: str, memory: Path | None = None,
+               outcome: dict | None = None) -> tuple[str, dict | None]:
     final = payload.get("last_assistant_message") or ""
     text = (
         f"RULES\n{rule_text}\n\n"
@@ -698,6 +708,8 @@ def judge_turn(payload: dict, session: str, started: float, earlier: list[dict],
         second_verdict = second["verdict"] if second else "failed"
     seconds = round(time.monotonic() - started, 1)
     verdict = answer["verdict"] if answer else "failed"
+    if not answer and outcome is not None:
+        outcome["no_verdict"] = True
     log({"session": session, "cwd": cwd, "judge": judge, "verdict": verdict, "first_verdict": first_verdict, "second_verdict": second_verdict, "first": first, "cost": round(cost, 4), "seconds": seconds, "error": error or None, **({"codex_error": codex_error, "codex": codex_info} if codex_error else {}), "problems": answer["problems"] if answer else []})
     if verdict == "problem":
         answer = {**answer, "problems": [p for p in answer["problems"] if p.get("kind") in SERIOUS_KINDS]}
@@ -921,6 +933,20 @@ def started_by_wake(transcript: Path) -> bool:
     return any(WAKE_MARKER in line and not re.search(r'"type"\s*:\s*"assistant"', line) for line in lines[last_user + 1:])
 
 
+def notice_due(payload: dict) -> bool:
+    """True once per turn: the digest of the turn last told about is kept per session."""
+    turn = hashlib.sha256(json.dumps([payload.get("transcript_path"), payload.get("last_assistant_message")]).encode("utf-8")).hexdigest()
+    stamp = wake_file(payload).with_suffix(".noverdict")
+    try:
+        if stamp.read_text(encoding="utf-8") == turn:
+            return False
+    except OSError:
+        pass
+    WAKE_DIR.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(turn, encoding="utf-8")
+    return True
+
+
 def skipped(payload: dict) -> bool:
     entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
     if bool(os.environ.get(CHILD_ENV)) or entry.startswith("sdk") or os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0" or bool(payload.get("stop_hook_active")):
@@ -976,11 +1002,18 @@ def main() -> None:
     payload = json.load(sys.stdin)
     if skipped(payload):
         return
+    outcome: dict = {}
     try:
-        _, answer = review(payload)
+        _, answer = review(payload, outcome)
     except Exception as e:  # a broken reviewer must never hold the turn
         log({"session": payload.get("session_id"), "verdict": "crashed", "error": f"{type(e).__name__}: {str(e)[:300]}"})
-        return
+        outcome["no_verdict"] = True
+        answer = None
+    if outcome.get("no_verdict") and notice_due(payload):
+        arm_wake_guard(payload)
+        sys.stderr.reconfigure(encoding="utf-8")
+        sys.stderr.write(NO_VERDICT_NOTICE)
+        sys.exit(WAKE_EXIT)
     if answer:
         arm_wake_guard(payload)
         sys.stderr.reconfigure(encoding="utf-8")
