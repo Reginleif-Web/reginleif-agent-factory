@@ -31,7 +31,7 @@ const GOLDEN_FIELDS: Readonly<Record<RunRole, readonly string[]>> = {
 	plan: [...REPORT_FIELDS, "proposals"],
 	review: ["verdict", "findings"],
 	settle: ["outcomes"],
-	decide_right: ["answer", "clause_id", "reason", "right?"],
+	decide_right: ["answer", "clause_id", "reason", "right?", "scope?"],
 	decide_block: ["choice?", "answer?", "reason", "clause_ids?", "operation?"],
 };
 
@@ -143,6 +143,11 @@ test("the chief engineer's decision: the role's schema, the adapter and the code
 	assert.deepEqual(right, { status: "decision", decision: grant });
 	assert.deepEqual(engineerAnswerOf((right as { decision: unknown }).decision), { answer: "grant", clauseId: "abc", reason: "covered" });
 	assert.deepEqual(engineerAnswerOf({ answer: "call_owner", reason: "needs a person" }), { answer: "call_owner", reason: "needs a person" });
+	// The width of a grant (governance.md "The width of a grant"): one of three, optional, and only on a grant.
+	const wide = { answer: "grant", clause_id: "abc", reason: "covered", scope: "command" };
+	assert.deepEqual(fromFinalMessage("decide_right", fenced(wide), null), { status: "decision", decision: wide });
+	assert.deepEqual(engineerAnswerOf(wide), { answer: "grant", clauseId: "abc", reason: "covered", scope: "command" });
+	for (const bad of [{ ...wide, scope: "all" }, { ...wide, scope: 1 }, { answer: "refuse", reason: "no", scope: "tool" }]) assert.equal(fromFinalMessage("decide_right", fenced(bad), null).status, "schemaFinding", JSON.stringify(bad));
 	for (const bad of [{ answer: "grant", reason: "no clause" }, { answer: "maybe", reason: "x" }, { answer: "refuse" }, { answer: "refuse", reason: "x", extra: 1 }, { choice: "retry", reason: "r" }]) {
 		assert.equal(RightDecision.safeParse(bad).success, false, JSON.stringify(bad));
 		assert.equal(fromFinalMessage("decide_right", fenced(bad), null).status, "schemaFinding", JSON.stringify(bad));

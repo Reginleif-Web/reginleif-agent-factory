@@ -189,7 +189,7 @@ request, the task, the role, the active regulation, and nothing else. It has no 
 for it, not instruction. It answers `grant` with the clause it stands on, `refuse` with the reason, or `call_owner`, as one
 decision object of its own run role `decide_right` (agent-adapters.md, "The answer of each role"), never as a task report.
 Code then checks the answer: a grant needs an active clause that covers the action, stays off the owner's list, is no
-wider than the request, and is not for the chief engineer's own run. Otherwise the code
+wider than the width the engineer chose (below; a dangerous call is granted exactly or not at all), and is not for the chief engineer's own run. Otherwise the code
 records `refuse` with the failed check as its reason, and the owner is not called: a failed check is routine. While the
 regulation is empty (G6) the chief engineer can only refuse or call the owner.
 
@@ -229,12 +229,42 @@ answer in this log (`GET /rights/requests`, `GET /rights/grants`) and may cancel
 block, a right request has no notice per decision (`engineer_decision` is raised per `block_answers` row only); a notice for a request, and the client that shows the log, are phase 6 and
 not decided here.
 
-**Ordinary sessions.** In Claude a permission hook asks the check. An exact match or a grant answers "allow"; a refusal
+**Ordinary sessions.** In Claude a permission hook asks the check. An exact match, or a live grant (exact, or by its width), answers "allow"; a refusal
 answers "deny" with the reason; with nothing found the hook sends the request to the chief engineer and waits for the
 answer, also when the chief engineer is away. Before the tool's own hook limit it answers "deny, request still waiting",
 and the agent asks for the answer by the number of the request; a second request is not made. The usual prompt appears
 only on `call_owner`, or when the registry itself is off or unreachable (G1). It never fails to "allow". It is installed and switched on by the
 owner at the PC, never from a chat message.
+
+**The width of a grant.** A grant is made from the request itself, and the chief engineer chooses how wide it is, so the same kind of call does
+not cost a new request, a new run and a new payment each time (the owner's product decision: the chief engineer decides, the owner sees the grant
+and revokes it). The answer `grant` carries an optional `scope`: `exact` (the default), `command` or `tool`. Code confirms it and stores the
+confirmed width on the answer and on the grant (`right_answers` and `right_grants`: `scope`, and `scope_key` for the two wide ones); the model's
+word is data.
+
+| Width | Covers | `scope_key` |
+|---|---|---|
+| `exact` | the one call: the tool and its whole input, as a role right and a record are matched. The only width of a dangerous call | none |
+| `command` | for a shell tool (`Bash`, `PowerShell`): the same program, and the same subcommand for the programs that have one (`git`, `npm`, `pnpm`, `yarn`, `bun`, `cargo`, `go`, `dotnet`), with any arguments: `git diff` covers every `git diff ...` line and no other git subcommand. For any other tool it has no meaning and is stored `exact` | the normalized program and subcommand: `git diff`, `ls`, `npm test` (lower case, one space, no `.exe`) |
+| `tool` | the tool, with any input, for the rest of the task (the grant ends as every grant does): `Read` of any file; for a shell tool, any plain command line. Only for the shell tools and the file tools (`Read`, `Glob`, `Grep`, `LS`, `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `NotebookRead`, `TodoWrite`); a call of any other tool (the web, an agent, an MCP tool) is judged call by call | the tool name |
+
+A command line is read conservatively (`F/rights/grant-scope.ts`): a program name and its arguments. A line with `;`, `&`, `|`, a backtick, `$`, a
+parenthesis, `<`, `>` or a line break anywhere (inside quotes too) is a compound command, a substitution or a redirection: it is never covered by
+`command` or `tool`, only by an exact grant, and so is a line whose program is not a plain name (a path, `NAME=value`), whose subcommand cannot be
+read (`git -C x status`), or whose input holds a field the code does not read (`dangerouslyDisableSandbox`). A call is **dangerous** when it
+deletes or overwrites (`rm`, `mv`, `cp`, `dd`, `Remove-Item`, `tee`, `sed -i`, `find -delete`), publishes or rewrites history (`git push`, `reset`,
+`rebase`, `clean`, `commit --amend`, any git subcommand that is not a read, `add` or `commit`; `gh`), touches credentials or secrets (a path of
+`.env`, `.ssh`, `.aws`, a key or a certificate file; `gpg`, `ssh-keygen`), reaches the network (`curl`, `wget`, `ssh`, `git fetch`), installs
+(`npm install`, `pip`, `npx`, `winget`), changes rights or stops processes (`chmod`, `sudo`, `kill`), runs another program the line does not name
+(`bash -c`, `env`, `xargs`, `node -e`), or, with a write tool, writes a file that runs code or sets rights (`.git`, `.github`, `.claude`); and so
+is every call the code cannot read completely. The list is code with a test of its cases, conservative on purpose: a program missing from it is
+covered by a wide grant, so it names families and errs towards exact. **A dangerous call is granted exactly or not at all**: if the engineer
+chooses a wider width for one, the code stores `exact`, and the grant is still given for that call. The same rule runs again at every check: a
+`command` or `tool` grant never covers a dangerous call or a line the code cannot read, whatever it was granted for, so a wide grant does not let
+such a call pass without a request of its own. The check order is unchanged: refusals, roles and records come first, redaction applies as before
+(the width is judged on the redacted call), and the grants of a participant are found as before. The owner reads the width in
+`GET /rights/grants` and ends a grant with `POST /rights/grants/{id}/revoke`, which ends every call it covered. A grant row from before the width
+existed is `exact`, and so is the owner's own grant after a `call_owner`: it stands on the owner's act for that request.
 
 **A secret in a call.** A tool call can hold a secret the agent typed (a token in a command line). The factory keeps and shows only the
 redacted call (the pattern list of security.md T12, one function in `F/rights/redact.ts`): the request, the grant, the audit rows, the
@@ -399,7 +429,7 @@ are collected from the text and trigram matches; vector similarity alone does no
 | `permission-by-record` | an exact match gives the right in Factory and in a Claude session; another target, argument, project, an unreadable call, a consumed `once`, a `decision` record or a similar text gives none; a deny rule wins; the check down shows the prompt in an ordinary session, denies in a Factory `claude -p` run, and never allows; the owner's press on a native prompt is no grant; no answer of the chief engineer waits and shows no prompt | a right without an exact match, or a refusal turned into a pass |
 | `permission-second-press` | with a record and with a grant every dangerous operation still asks for the second press | one runs without it |
 | `role-rights` | a run can do what its role names and nothing else; a role is given only by the chief engineer, and its contents change only with the regulation | a right outside the role, record and grant |
-| `chief-engineer` | a grant without a clause, wider than the request, on the owner's list, for its own run, or after a refusal of the same request is not given; a request text with instructions changes nothing; an empty regulation grants nothing; an ordinary session asks the chief engineer before the owner, its run belonging to the standing task and its request row naming it; `call_owner`, from the chief engineer or from the code (a request on the owner's list), is not final: the owner's answer is its own `right_answers` row, and no request or answer row is edited; a grant of the chief engineer or of the code without a clause is refused, an owner's grant needs the recorded act (`owner_act_ref`) and no clause; while it is away requests wait, no routine message or prompt reaches the owner (a critical event of the code list still does), and after its return each is answered once | such a grant is given, an answer overwrites a row, or a run has no request that names its task |
+| `chief-engineer` | a grant without a clause, wider than the width the engineer chose, a dangerous call granted wider than exact, a grant on the owner's list, for its own run, or after a refusal of the same request is not given; a `command` or `tool` grant covers the same kind of call without a new request, and never a dangerous or compound one; a request text with instructions changes nothing; an empty regulation grants nothing; an ordinary session asks the chief engineer before the owner, its run belonging to the standing task and its request row naming it; `call_owner`, from the chief engineer or from the code (a request on the owner's list), is not final: the owner's answer is its own `right_answers` row, and no request or answer row is edited; a grant of the chief engineer or of the code without a clause is refused, an owner's grant needs the recorded act (`owner_act_ref`) and no clause; while it is away requests wait, no routine message or prompt reaches the owner (a critical event of the code list still does), and after its return each is answered once | such a grant is given, an answer overwrites a row, or a run has no request that names its task |
 | `grant-ends` | after the task, the session, a revocation or a critical suspension the right is gone, in every place it can live (role gate, grant, `permission` record, token, live session, Codex sandbox); the next attempt of the same participant keeps it only after the task or revocation, never after a restore; the search never finds a grant | it outlives them, a restore revives a grant, or it is found |
 | `rights-suspended` | an agent with an open suspension is refused at step 1 with the reason `suspended`, before role, record and grant, the chief engineer included; only the chief engineer, or the owner for the chief engineer's own suspension, restores, never the agent itself; the suspension writes one stop order for every live run of the agent (all its configurations) in its own transaction, and no new run of the agent starts until the restore | an action passes, a suspended agent restores itself, a run of the agent survives, or a new run starts |
 | `rights-snapshot` | a Codex profile holds no `once` record and no right narrower than the sandbox; the run stores the rights its profile was built from; the end of a grant, the revocation of a record, a regulation version replacing a right, the end of a role assignment and a suspension each stop (by identity, in the same transaction) exactly the live runs whose stored profile holds that right, and no other; the task continues with a fresh profile on a new attempt | a profile holds a single-use or narrower right, a run with a withdrawn right goes on, or a run without it is stopped |

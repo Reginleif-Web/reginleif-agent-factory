@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { afterEach, after, before, describe, it } from "node:test";
+import { afterEach, after, before, beforeEach, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -22,7 +22,8 @@ const bench = databaseBench(import.meta.url);
 let admin: ReturnType<typeof connectBench>;
 let controlClient: ReturnType<typeof postgres>, apiClient: ReturnType<typeof postgres>;
 let control: Repo, api: Repo, db: ReturnType<typeof drizzle>;
-const [project, task, requesterAgent, engineerAgent, worker, requesterRun, clauseTool, registryToken] = Array.from({ length: 8 }, () => randomUUID());
+const [project, task, requesterAgent, engineerAgent, worker, requesterRun, clauseTool, registryToken, clauseAnyTool, owner] = Array.from({ length: 10 }, () => randomUUID());
+let benchHandle: Awaited<typeof bench>;
 let adapter = new FakeEngineerAdapter();
 const wiring = (): AskChiefEngineerWiring => ({ adapter, model: "fake-model", maxSeconds: 60, scratchDir: (id) => `scratch/${id}` });
 const BOUND = { seconds: 30, windowSeconds: 90 };
@@ -38,7 +39,7 @@ const BASE = "https://factory.invalid/api/";
 let hook: Hook;
 
 before(async () => {
-	const handle = await bench;
+	const handle = benchHandle = await bench;
 	await migrate({ url: handle.migratorUrl });
 	admin = connectBench(handle.migratorUrl);
 	controlClient = postgres(handle.controlUrl, { max: 4 });
@@ -57,8 +58,12 @@ before(async () => {
 	// The regulation has one clause: a call of the tool Bash (clauses cover the action and the target, never the conditions).
 	await admin`INSERT INTO registry_records(id,kind,status,scope_type,action,target,reuse,problem,decision) VALUES
 		(${clauseTool!},'rule','draft','global','tool','Bash','standing','running shell commands','Calling Bash is allowed.')`;
+	// A second clause covers a call of any tool (action `tool`, no target): the width tests grant Read, Write and the like by it.
+	await admin`INSERT INTO registry_records(id,kind,status,scope_type,action,target,reuse,problem,decision) VALUES
+		(${clauseAnyTool!},'rule','draft','global','tool',NULL,'standing','calling a tool','Calling a tool of the session is allowed.')`;
+	await admin`INSERT INTO owners(id) VALUES (${owner!})`;
 	const version = randomUUID();
-	await admin`INSERT INTO regulation_versions(id,status,clauses,clauses_bytes) VALUES (${version},'draft',${jsonb([clauseTool])}::text::jsonb,100)`;
+	await admin`INSERT INTO regulation_versions(id,status,clauses,clauses_bytes) VALUES (${version},'draft',${jsonb([clauseTool, clauseAnyTool])}::text::jsonb,200)`;
 	await admin`UPDATE regulation_versions SET status = 'active' WHERE id = ${version}`;
 	const secret = `registry-${randomUUID()}`;
 	await admin`INSERT INTO api_tokens (id, role, run_id, prefix, token_hash) VALUES (${registryToken!}, 'registry', ${requesterRun!}, ${secret.slice(0, 16)}, ${createHash("sha256").update(secret).digest("hex")})`;
@@ -218,5 +223,131 @@ describe("a secret in a tool call is stored and sent nowhere, and its grant stil
 		const prompts = adapter.starts.map(start => start.prompt).filter(prompt => prompt.includes("deploy --token"));
 		assert.ok(prompts.length > 0, "the engineer was asked about the request");
 		assert.deepEqual(leaked(prompts.join("\n")), []);
+	});
+});
+
+
+// The width of a grant (governance.md "The width of a grant"): the chief engineer chooses how wide its grant is, and the next calls of the same kind are
+// allowed by it without a new request or a new engineer run. The same real hook, rights loop, API handlers and database as above; the engineer's words
+// are scripted, the code that confirms them is not. Every call a test asks about is its own (a refused call asked again is a repeat, which has its own
+// answer), and a test leaves no live grant and no waiting request behind.
+describe("the width of a grant: the engineer chooses, the code confirms, the check applies it", () => {
+	const endGrants = () => admin`UPDATE right_grants SET ended_at = now(), ended_by = 'task_end' WHERE ended_at IS NULL`;
+	const closeWaiting = () => admin`INSERT INTO right_answers(id,request_id,step,step_kind,answer,reason,answered_by)
+		SELECT gen_random_uuid(), r.id, 1, 'code', 'refuse', 'test cleanup', '{"type":"code"}'::jsonb FROM right_requests r WHERE NOT EXISTS (SELECT 1 FROM right_answers a WHERE a.request_id = r.id)`;
+	beforeEach(async () => { await endGrants(); await closeWaiting(); });
+	afterEach(async () => { await endGrants(); });
+	const grantedAs = async (tool: string, input: Record<string, unknown>, scope: string | undefined, clause = clauseTool) => {
+		adapter = new FakeEngineerAdapter(); // what the engineer said for the last request is not what it says for this one
+		const loop = loopOf();
+		const run = await hookRun(tool, input, async (tick) => {
+			if (tick === 2) adapter.say({ answer: "grant", reason: "an ordinary call, covered by the regulation", clause_id: clause, ...(scope ? { scope } : {}) });
+			await loop.pressOnce();
+		});
+		assert.equal(run.decision, "allow", `${run.reason} ${hookText.slice(-3).join(" ")}`);
+	};
+	const liveGrants = async () => (await admin`SELECT id, scope, scope_key, "right" FROM right_grants WHERE ended_at IS NULL ORDER BY created_at`) as unknown as Array<{ id: string; scope: string; scope_key: string | null; right: any }>;
+	const widths = async () => (await liveGrants()).map(row => [row.scope, row.scope_key]);
+	/** The call is answered by a live grant at once: no request, no engineer run, and the hook's reason names a grant. */
+	const coveredAtOnce = async (tool: string, input: Record<string, unknown>) => {
+		const requests = await requestCount(), starts = adapter.starts.length;
+		const again = await hookRun(tool, input, async () => { throw new Error(`the hook waited: ${tool} ${JSON.stringify(input)} made a request`); });
+		assert.equal(again.decision, "allow");
+		assert.match(again.reason, /\(grant\)/);
+		assert.equal(await requestCount(), requests, "no new request");
+		assert.equal(adapter.starts.length, starts, "no new engineer run");
+	};
+	/** The call is not covered: the hook makes one new request and waits for it. */
+	const asksAgain = async (tool: string, input: Record<string, unknown>) => {
+		const before = await requestCount();
+		const run = await hookRun(tool, input);
+		assert.match(run.reason, /still waiting/, `${tool} ${JSON.stringify(input)}`);
+		assert.equal(await requestCount() - before, 1, `${tool} ${JSON.stringify(input)}`);
+		await closeWaiting();
+	};
+
+	it("command: the same program and subcommand with other arguments is allowed without a new request; another subcommand, program or tool asks", async () => {
+		await grantedAs("Bash", { command: "git diff --stat" }, "command");
+		assert.deepEqual(await widths(), [["command", "git diff"]]);
+		assert.deepEqual((await liveGrants())[0]!.right, { action: "tool", target: "Bash", conditions: { tool_input: { command: "git diff --stat" } } }, "the right is the request's own call");
+		await coveredAtOnce("Bash", { command: "git diff HEAD~2 -- src/a.ts" });
+		await coveredAtOnce("Bash", { command: "git diff" });
+		await asksAgain("Bash", { command: "git status --short" });
+		await asksAgain("Bash", { command: "ls -la /var/probe1" });
+		await asksAgain("PowerShell", { command: "git diff --probe2" });
+	});
+
+	it("command: a compound command is never covered, even when its first part is; neither is a substitution or a redirection", async () => {
+		await grantedAs("Bash", { command: "ls docs" }, "command");
+		await coveredAtOnce("Bash", { command: "ls -la /tmp/x" });
+		for (const command of ["ls docs; rm -rf docs", "ls && git push", "ls | sh", "ls $(rm x)", "ls `rm x`", "ls > out.txt"]) await asksAgain("Bash", { command });
+	});
+
+	it("tool: any input of the tool is allowed for the rest of the task, and no other tool", async () => {
+		await grantedAs("Read", { file_path: "docs/a.md" }, "tool", clauseAnyTool);
+		assert.deepEqual(await widths(), [["tool", "Read"]]);
+		await coveredAtOnce("Read", { file_path: "src/b.ts", offset: 3, limit: 10 });
+		await coveredAtOnce("Read", { file_path: "other/c.txt" });
+		await asksAgain("Grep", { pattern: "todo-probe3" });
+		await asksAgain("Edit", { file_path: "docs/a.md", old_string: "a", new_string: "probe4" });
+		await asksAgain("Read", { file_path: ".env" });
+	});
+
+	it("tool on a shell tool covers a plain command and never a dangerous or compound one", async () => {
+		await grantedAs("Bash", { command: "ls src" }, "tool");
+		await coveredAtOnce("Bash", { command: "pwd" });
+		await coveredAtOnce("Bash", { command: "npm test -- --grep a" });
+		for (const command of ["rm -rf build", "git push origin task-branch", "curl https://example.invalid/x", "npm install left-pad", "cat .env", "ls; ls", "git reset --hard"]) await asksAgain("Bash", { command });
+	});
+
+	it("a dangerous call that the engineer grants with the width tool or command is stored exact, and that grant covers only that call", async () => {
+		const cases: Array<[string, string]> = [["git push origin width-branch", "tool"], ["rm -rf build-width", "command"], ["ls docs; ls src", "command"], ["curl https://example.invalid/width", "tool"]];
+		for (const [command, scope] of cases) {
+			await endGrants();
+			await grantedAs("Bash", { command }, scope);
+			assert.deepEqual(await widths(), [["exact", null]], `${scope} ${command}`);
+			await coveredAtOnce("Bash", { command });
+			await asksAgain("Bash", { command: `echo probe-${scope}-${command.length}` });
+			await asksAgain("Bash", { command: `${command} --again` });
+		}
+	});
+
+	it("no width named is exact, as before", async () => {
+		await grantedAs("Bash", { command: "git log --oneline" }, undefined);
+		assert.deepEqual(await widths(), [["exact", null]]);
+		await coveredAtOnce("Bash", { command: "git log --oneline" });
+		await asksAgain("Bash", { command: "git log -3" });
+	});
+
+	it("the owner sees the width in the grant list and revokes the grant: every call it covered asks again", async () => {
+		await grantedAs("Bash", { command: "git show HEAD" }, "command");
+		await grantedAs("Read", { file_path: "revoke-a.ts" }, "tool", clauseAnyTool);
+		await coveredAtOnce("Bash", { command: "git show HEAD~1 --stat" });
+		await coveredAtOnce("Read", { file_path: "revoke-zzz.ts" });
+		const identity = { id: registryToken, role: "owner", ownerId: owner };
+		const list = await handlers.get("GET /rights/grants")!({ identity, params: {}, request: { url: "/rights/grants?state=live" }, now: new Date() });
+		const items = (list.body as { items: Array<{ id: string; scope: string; scope_key: string | null }> }).items;
+		assert.deepEqual(items.map(item => [item.scope, item.scope_key]).sort(), [["command", "git show"], ["tool", "Read"]]);
+		for (const item of items) {
+			const revoked = await handlers.get("POST /rights/grants/{id}/revoke")!({ identity, params: { id: item.id }, request: { method: "POST", url: `/rights/grants/${item.id}/revoke` }, requestId: randomUUID(), route: { path: "/rights/grants/{id}/revoke" }, now: new Date() });
+			assert.equal(revoked.status, 200);
+			assert.equal((revoked.body as { ended_by: string }).ended_by, "revocation");
+		}
+		assert.equal((await liveGrants()).length, 0);
+		await asksAgain("Bash", { command: "git show HEAD~2 --name-only" });
+		await asksAgain("Read", { file_path: "revoke-after.ts" });
+	});
+
+	it("the width survives a restart: new connections, new repositories and new handlers read it from the database", async () => {
+		await grantedAs("Bash", { command: "npm test" }, "command");
+		await grantedAs("Glob", { pattern: "**/*.ts" }, "tool", clauseAnyTool);
+		await apiClient.end();
+		apiClient = postgres(benchHandle.apiUrl, { max: 2 });
+		api = createRepo(drizzle(apiClient));
+		handlers.clear();
+		registerRightsHandlers({ register: (method: string, path: string, handler: any) => { handlers.set(`${method} ${path}`, handler); } } as never, { repo: api });
+		await coveredAtOnce("Bash", { command: "npm test -- --grep restart" });
+		await coveredAtOnce("Glob", { pattern: "docs/*.md", path: "docs" });
+		await asksAgain("Bash", { command: "npm install restart-probe" });
 	});
 });

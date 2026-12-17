@@ -566,10 +566,13 @@ Hidden columns are named in each entry; `commit_xid` is hidden on every stream r
   derived from the last answer and `answers: RightAnswer[]` in order. Hidden: `request_hash`.
 - **RightAnswer** (`right_answers`): `id, request_id, step: int, step_kind: E(code|chief_engineer|owner), answer:
   E(grant|refuse|call_owner), clause_id|null, owner_act_ref|null, reason|null, answered_by, answer_run_id|null,
-  inquiry_id|null, created_at`.
+  inquiry_id|null, created_at, scope: E(exact|command|tool), scope_key|null` (the width of a grant the code confirmed; `exact` on every other row).
 - **RightGrant** (`right_grants`): `id, request_id, answer_id, task_id, session_ref|null, participant, role_assignment_id|null,
   right: json, clause_id|null, reason, granted_by_run_id|null, created_at, ended_at|null, ended_by|null, revoked_by|null,
-  suspension_id|null`.
+  suspension_id|null, scope: E(exact|command|tool), scope_key|null`. `right` is the call the request named; `scope` says how wide the grant is
+  (`exact`: that call only; `command`: a shell tool's same program and subcommand, `scope_key` the normalized `git diff`, `ls`, `npm test`;
+  `tool`: the tool with any input, `scope_key` the tool name), chosen by the chief engineer and confirmed by the code, never wider for a dangerous
+  call (governance.md "The width of a grant"). `POST /rights/grants/{id}/revoke` ends it, and every call it covered asks again.
 - **RightsSuspension** (`rights_suspensions`): `id, agent_id, run_id|null, task_id|null, session_ref|null, event_key, reason,
   audit_id, created_at, ended_at|null, restored_by|null, restore_reason|null, restore_audit_id|null`, plus
   `state: E(open|restored)`.
@@ -757,7 +760,7 @@ Every error is `application/problem+json` with `type`, `title`, `status`, `code`
 | `guard_conflict` | 409 | A draft record, regulation version or `permission` record conflicts with the list of guards in "Order of authority" ([governance.md](governance.md)); refused also for the owner. |
 | `secret_detected`, `history_too_large` | 422 | A write to the history or the chronicle whose text holds a secret by the shared scan (the body names no text), or is above `history.maxEntryBytes`; nothing is written or cut. `secret_detected` is also the answer to a registry or regulation write (and any write that audits free text) whose text holds a secret: the registry and audit repositories take the same scan (history.md rule (b)). It is also the answer to `POST /runs/{run_id}/artifacts` whose `metadata` holds a secret; the content of a text artifact is masked, not refused (`PUT /artifacts/{id}/content`). |
 | `right_invalid` | 422 | A right (in a role or a `permission` record) that is not a valid structure: action, target and conditions against the schema, or free text. |
-| `grant_refused` | 409 | A grant answer the code check refuses (no covering clause, on the owner's list, wider than the request, for the chief engineer's own run); the code records `refuse` with the failed check, and the owner is not called (only a request on the owner's list is `call_owner` by the code). The owner's own grant is not checked for a clause. |
+| `grant_refused` | 409 | A grant answer the code check refuses (no covering clause, on the owner's list, an answer whose `right` is not the request, for the chief engineer's own run); the code records `refuse` with the failed check, and the owner is not called (only a request on the owner's list is `call_owner` by the code). A width the call does not allow is not refused: the code stores `exact` and the grant is given (governance.md "The width of a grant"). The owner's own grant is not checked for a clause. |
 | `request_closed` | 409 | An answer to a request already answered, a restore of a suspension already restored, a result for a poll answer request already decided differently, or a request for a task or session that has ended. |
 | `request_not_owner` | 409 | An owner's answer to a right request that no `call_owner` row (of the chief engineer or of the code) handed to the owner. |
 | `block_handled` | 409 | A resolution of a block already resolved or already handed to the owner (an engineer's resolution after `call_owner`, or a second one). |

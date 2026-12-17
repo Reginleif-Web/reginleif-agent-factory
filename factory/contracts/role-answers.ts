@@ -14,6 +14,7 @@
 import { z } from "zod";
 
 import { NOTATION, renderShape } from "./answer-shape.ts";
+import { GRANT_SCOPES } from "./grant-scopes.ts";
 import { AgentReport, CollectOutcome, ReviewFinding, RunUsage } from "./machine-activities.ts";
 import type { RunRole } from "./run-roles.ts";
 
@@ -62,6 +63,7 @@ export const RightDecision = z.discriminatedUnion("answer", [
 		clause_id: z.string().min(1).max(200).describe("the id of the one regulation clause (in DATA) that covers exactly this action"),
 		reason: reason("why the clause covers the request"),
 		right: z.strictObject({ action: z.string(), target: z.string(), conditions: z.unknown() }).optional().describe("leave it out: the grant is made from the request itself; if you give it, it must be the request exactly, or the grant is refused"),
+		scope: z.enum(GRANT_SCOPES).optional().describe("how wide the grant is, as the prompt explains; leave it out for exact. Code makes it exact for any call it judges dangerous or cannot read, whatever you say"),
 	}),
 	z.strictObject({ answer: z.literal("refuse"), reason: reason("why the request is refused; with no covering clause, refuse") }),
 	z.strictObject({ answer: z.literal("call_owner"), reason: reason("why the owner must decide") }),

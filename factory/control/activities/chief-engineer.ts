@@ -119,7 +119,7 @@ const write = async (repo: Repo, requestId: string, runId: string, answer: Engin
 	try {
 		const row = await repo.transaction((tx) => recordEngineerAnswer(tx, {
 			requestId, engineerRunId: runId, answer: answer.answer, reason: answer.reason,
-			...(answer.answer === "grant" ? { clauseId: answer.clauseId, ...(answer.right ? { right: answer.right } : {}) } : {}),
+			...(answer.answer === "grant" ? { clauseId: answer.clauseId, ...(answer.right ? { right: answer.right } : {}), ...(answer.scope ? { scope: answer.scope } : {}) } : {}),
 		}));
 		return stored([row], true);
 	} catch (error) {

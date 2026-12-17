@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { GRANT_SCOPES } from '../grant-scopes.ts';
 import { blockKindSchema, decisionChannelSchema, decisionKindSchema, deliveryStateSchema, taskDecisionResponseSchema, taskStateSchema } from './index.ts';
 
 const u = z.string().uuid(), s = z.string(), i = z.number().int(), t = z.iso.datetime(), j = z.json(), b = z.boolean();
@@ -44,10 +45,10 @@ export const RegulationVersionSummary = RegulationVersion.omit({clauses:true});
 export const RegulationDiff = row({from_id:nu, to_id:u, changes:z.array(row({clause_id:u, change:z.enum(['added','removed','changed']), before:j.nullable(), after:j.nullable()}))});
 export const Role = row({id:u, name:s, version:i, status:s, rights:j, deny:j, regulation_version_id:u, created_at:t, status_changed_at:t});
 export const Participant = row({id:u, task_id:u, participant:s, role_id:u, assigned_by:u, created_at:t, superseded_at:nt});
-export const RightAnswer = row({id:u, request_id:u, step:i, step_kind:z.enum(['code','chief_engineer','owner']), answer:z.enum(['grant','refuse','call_owner']), clause_id:nu, owner_act_ref:nu, reason:ns, answered_by:u, answer_run_id:nu, inquiry_id:nu, created_at:t});
+export const RightAnswer = row({id:u, request_id:u, step:i, step_kind:z.enum(['code','chief_engineer','owner']), answer:z.enum(['grant','refuse','call_owner']), clause_id:nu, owner_act_ref:nu, reason:ns, answered_by:u, answer_run_id:nu, inquiry_id:nu, created_at:t, scope:z.enum(GRANT_SCOPES), scope_key:ns});
 export const BlockAnswer = row({id:u, task_id:u, step:i, block_kind:z.enum(['scope','dependency','execution','usage_limit','agent_question','check_environment','rework_limit','safe_stop','physical_unknown','maintenance','quarantine']), step_kind:z.enum(['code','chief_engineer','owner']), choice:ns, answer:ns, reason:s, basis:j, answered_by:nu, run_id:nu, supersedes_id:nu, superseded_by_id:nu, created_at:t});
 export const RightRequest = row({id:u, task_id:nu, session_ref:ns, run_id:nu, participant:ns, action:s, target:j, conditions:j.nullable(), reason:s, tried:s, handling_task_id:u, created_at:t, state:z.enum(['open','call_owner','granted','refused']), answers:z.array(RightAnswer)});
-export const RightGrant = row({id:u, request_id:u, answer_id:u, task_id:nu, session_ref:ns, participant:s, role_assignment_id:nu, right:j, clause_id:nu, reason:s, granted_by_run_id:nu, created_at:t, ended_at:nt, ended_by:ns, revoked_by:nu, suspension_id:nu});
+export const RightGrant = row({id:u, request_id:u, answer_id:u, task_id:nu, session_ref:ns, participant:s, role_assignment_id:nu, right:j, clause_id:nu, reason:s, granted_by_run_id:nu, created_at:t, ended_at:nt, ended_by:ns, revoked_by:nu, suspension_id:nu, scope:z.enum(GRANT_SCOPES), scope_key:ns});
 export const RightsSuspension = row({id:u, agent_id:u, run_id:nu, task_id:nu, session_ref:ns, event_key:s, reason:s, audit_id:u, created_at:t, ended_at:nt, restored_by:nu, restore_reason:ns, restore_audit_id:nu, state:z.enum(['open','restored'])});
 export const PositionAssignment = row({id:u, position_id:u, agent_id:u, agent_version_id:u, started_at:t, ended_at:nt, end_reason:ns, measure_id:nu, decided_by:s});
 export const Position = row({id:u, name:s, kind:s, parent_position_id:nu, role_id:u, created_at:t, retired_at:nt, assignment:PositionAssignment.nullable(), history:z.array(PositionAssignment)});

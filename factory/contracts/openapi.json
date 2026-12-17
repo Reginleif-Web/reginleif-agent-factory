@@ -39130,6 +39130,20 @@
                                   "type": "string",
                                   "format": "date-time",
                                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                                },
+                                "scope": {
+                                  "type": "string",
+                                  "enum": [
+                                    "exact",
+                                    "command",
+                                    "tool"
+                                  ]
+                                },
+                                "scope_key": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 }
                               },
                               "required": [
@@ -39144,7 +39158,9 @@
                                 "answered_by",
                                 "answer_run_id",
                                 "inquiry_id",
-                                "created_at"
+                                "created_at",
+                                "scope",
+                                "scope_key"
                               ],
                               "additionalProperties": false
                             }
@@ -39516,6 +39532,20 @@
                             "type": "string",
                             "format": "date-time",
                             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                          },
+                          "scope": {
+                            "type": "string",
+                            "enum": [
+                              "exact",
+                              "command",
+                              "tool"
+                            ]
+                          },
+                          "scope_key": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           }
                         },
                         "required": [
@@ -39530,7 +39560,9 @@
                           "answered_by",
                           "answer_run_id",
                           "inquiry_id",
-                          "created_at"
+                          "created_at",
+                          "scope",
+                          "scope_key"
                         ],
                         "additionalProperties": false
                       }
@@ -39885,6 +39917,20 @@
                           "type": "string",
                           "format": "date-time",
                           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "scope": {
+                          "type": "string",
+                          "enum": [
+                            "exact",
+                            "command",
+                            "tool"
+                          ]
+                        },
+                        "scope_key": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         }
                       },
                       "required": [
@@ -39899,7 +39945,9 @@
                         "answered_by",
                         "answer_run_id",
                         "inquiry_id",
-                        "created_at"
+                        "created_at",
+                        "scope",
+                        "scope_key"
                       ],
                       "additionalProperties": false
                     },
@@ -39996,6 +40044,20 @@
                           "type": "string",
                           "format": "date-time",
                           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "scope": {
+                          "type": "string",
+                          "enum": [
+                            "exact",
+                            "command",
+                            "tool"
+                          ]
+                        },
+                        "scope_key": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "grant": {
                           "type": "object",
@@ -40124,6 +40186,20 @@
                                   "type": "null"
                                 }
                               ]
+                            },
+                            "scope": {
+                              "type": "string",
+                              "enum": [
+                                "exact",
+                                "command",
+                                "tool"
+                              ]
+                            },
+                            "scope_key": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
                             }
                           },
                           "required": [
@@ -40142,7 +40218,9 @@
                             "ended_at",
                             "ended_by",
                             "revoked_by",
-                            "suspension_id"
+                            "suspension_id",
+                            "scope",
+                            "scope_key"
                           ],
                           "additionalProperties": false
                         }
@@ -40160,6 +40238,8 @@
                         "answer_run_id",
                         "inquiry_id",
                         "created_at",
+                        "scope",
+                        "scope_key",
                         "grant"
                       ],
                       "additionalProperties": false
@@ -40519,6 +40599,20 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "scope": {
+                            "type": "string",
+                            "enum": [
+                              "exact",
+                              "command",
+                              "tool"
+                            ]
+                          },
+                          "scope_key": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           }
                         },
                         "required": [
@@ -40537,7 +40631,9 @@
                           "ended_at",
                           "ended_by",
                           "revoked_by",
-                          "suspension_id"
+                          "suspension_id",
+                          "scope",
+                          "scope_key"
                         ],
                         "additionalProperties": false
                       }
@@ -40841,6 +40937,20 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "scope": {
+                      "type": "string",
+                      "enum": [
+                        "exact",
+                        "command",
+                        "tool"
+                      ]
+                    },
+                    "scope_key": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -40859,7 +40969,9 @@
                     "ended_at",
                     "ended_by",
                     "revoked_by",
-                    "suspension_id"
+                    "suspension_id",
+                    "scope",
+                    "scope_key"
                   ],
                   "additionalProperties": false,
                   "$defs": {

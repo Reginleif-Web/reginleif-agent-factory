@@ -4,6 +4,7 @@ import { canonicalJson, requestHash } from '../api/second-press.ts';
 import { standingTaskFor } from './standing-task.ts';
 import { findSecret } from '../lib/secret-scan.ts';
 import { checkForSubject, type CheckAnswer, type Right, type RightSubject } from './check.ts';
+import type { GrantScope } from '../contracts/grant-scopes.ts';
 import { checkGrantAnswer, isDangerousOperation, loadGrantCheckInput } from './chief-engineer.ts';
 import { redactRight, redactText } from './redact.ts';
 
@@ -76,7 +77,7 @@ export async function answerOwnerRequest(tx: Pick<Repo, 'rightRequests' | 'right
 const withheld = 'reason withheld: a secret was detected';
 const cleanReason = (text: string): string => findSecret(text) === null ? text : withheld;
 type EngineerStore = Pick<Repo, 'rightRequests' | 'rightAnswers' | 'taskReads' | 'agents' | 'rightsSuspensions' | 'registry' | 'tasks'>;
-export async function recordEngineerAnswer(tx: EngineerStore, input: { requestId: string; engineerRunId: string; answer: 'refuse' | 'call_owner' | 'grant'; reason: string; clauseId?: string; right?: Right }) {
+export async function recordEngineerAnswer(tx: EngineerStore, input: { requestId: string; engineerRunId: string; answer: 'refuse' | 'call_owner' | 'grant'; reason: string; clauseId?: string; right?: Right; scope?: GrantScope }) {
   const request = await tx.rightRequests.get(input.requestId);
   const run = await tx.taskReads.getRun(input.engineerRunId);
   if (!request || !run || run.id === request.runId || run.role !== 'chief_engineer' || run.taskId !== request.handlingTaskId || !run.agentId) throw new Error('invalid chief engineer');
@@ -88,9 +89,12 @@ export async function recordEngineerAnswer(tx: EngineerStore, input: { requestId
   const reason = cleanReason(input.reason);
   if (input.answer === 'grant') {
     if (!input.clauseId) return code('refuse', 'grant check failed: no active clause');
-    const check = checkGrantAnswer(await loadGrantCheckInput(tx, request, { answer: 'grant', clauseId: input.clauseId.trim().toLowerCase(), reason, ...(input.right ? { right: input.right } : {}) }, run.id));
+    const check = checkGrantAnswer(await loadGrantCheckInput(tx, request, { answer: 'grant', clauseId: input.clauseId.trim().toLowerCase(), reason, ...(input.right ? { right: input.right } : {}), ...(input.scope ? { scope: input.scope } : {}) }, run.id));
     if (!check.ok) return code(check.outcome, check.reason);
-    return tx.rightAnswers.create({ id: randomUUID(), requestId: request.id, step: 1, stepKind: 'chief_engineer', answer: 'grant', clauseId: input.clauseId.trim().toLowerCase(), reason, answeredBy: { type: 'run', id: run.id }, answerRunId: run.id });
+    // The width the code confirmed, not the one the model said: the database copies it to the grant (migration 0019). When the engineer asked for
+    // more than the call allows, the reason the owner reads says so.
+    const stored = input.scope && input.scope !== check.scope && check.narrowedBecause ? `${reason} [width ${input.scope} stored as exact: ${check.narrowedBecause}]` : reason;
+    return tx.rightAnswers.create({ id: randomUUID(), requestId: request.id, step: 1, stepKind: 'chief_engineer', answer: 'grant', clauseId: input.clauseId.trim().toLowerCase(), reason: stored, scope: check.scope, scopeKey: check.scopeKey, answeredBy: { type: 'run', id: run.id }, answerRunId: run.id });
   }
   return tx.rightAnswers.create({ id: randomUUID(), requestId: request.id, step: 1, stepKind: 'chief_engineer', answer: input.answer, reason, answeredBy: { type: 'run', id: run.id }, answerRunId: run.id });
 }
