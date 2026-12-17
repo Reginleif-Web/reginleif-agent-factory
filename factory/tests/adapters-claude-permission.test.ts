@@ -224,6 +224,38 @@ test("buildProfile: rights become tool rules; what cannot be expressed or is abo
 	});
 });
 
+// A right is never expressed wider than what it says (governance.md "The width of a grant"): a grant of the chief engineer is the request's own
+// call, `{ tool_input }`, and an exact or command grant reaches the profile in that form. A Claude rule cannot name exactly one call (the whole
+// input), nor the allowlist of a command width, so such a right is dropped with its reason and stays with the permission hook; it never becomes
+// a rule for the whole tool. The same holds for any condition the profile does not read.
+test("buildProfile: a call, or a right with a condition no Claude rule carries, is dropped, never widened into the whole tool", async () => {
+	await withPlace(async (place) => {
+		const calls: Right[] = [
+			tool("Bash", { tool_input: { command: "git status" } }),
+			tool("Bash", { tool_input: { command: "npm test -- --grep probe" } }),
+			tool("Edit", { tool_input: { file_path: "src/a.ts", old_string: "a", new_string: "b" } }),
+			tool("WebFetch", { tool_input: { url: "https://github.com/org/repo" } }),
+			tool("Edit", { path: "docs" }),
+			tool("Bash", { commands: ["git status"], cwd: "/" }),
+			{ action: "bash", target: "npm test", conditions: { tool_input: { command: "npm test" } } },
+			{ action: "network", target: "github.com", conditions: { port: 22 } },
+		];
+		const built = buildProfile({ role: "implement", rights: calls, worktreePath: place.worktree, taskDir: place.taskDir, protectedText: [] });
+		assert.deepEqual([...built.profile.allowedTools], ["Read", "Glob", "Grep"], "no rule for any of them");
+		assert.deepEqual(built.profile.rights, []);
+		assert.deepEqual(built.dropped.map((entry) => entry.right), calls);
+		assert.ok(built.dropped.slice(0, 4).every((entry) => /one call/u.test(entry.reason)), built.dropped.map((entry) => entry.reason).join("; "));
+		const baseline = buildProfile({ role: "implement", rights: [], worktreePath: place.worktree, taskDir: place.taskDir, protectedText: [] }).profile;
+		assert.deepEqual(built.profile.networkHosts, baseline.networkHosts, "a host right with a condition adds no host");
+		const profile = built.profile;
+		for (const command of ["git status", "rm -rf build", "git status --short"]) assert.equal(verdict(profile, bash(place, command)), "deny", command);
+		assert.equal(verdict(profile, call(place, "Edit", { file_path: "src/a.ts", old_string: "a", new_string: "b" })), "deny");
+		// The plain rights beside them are expressed as before.
+		const mixed = buildProfile({ role: "implement", rights: [...calls, tool("Edit"), tool("Bash", { commands: ["git status"] })], worktreePath: place.worktree, taskDir: place.taskDir, protectedText: [] });
+		assert.deepEqual([...mixed.profile.allowedTools], ["Read", "Glob", "Grep", "Edit", "Bash(git status:*)"]);
+	});
+});
+
 test("the hook program: an unreadable profile, an unreadable call or a crash is a denial; an allowed call exits zero", async () => {
 	await withPlace(async (place) => {
 		const profile = implementer(place);

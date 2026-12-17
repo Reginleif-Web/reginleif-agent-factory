@@ -516,7 +516,7 @@ describe("role-rights: the workflow gives runs no role; only the chief engineer'
 		// A chief engineer run needs a request it handles (or a block it handles): the DB trigger `af_0007_run_guard`.
 		await migratorClient`INSERT INTO right_requests(id,task_id,handling_task_id,action,target) VALUES (${randomUUID()}, ${h.taskId}, ${h.taskId}, 'read', 'work')`;
 		const chief = await chiefRun(h.taskId);
-		const subject = { projectId: project, taskId: h.taskId, participant: "builder", agentId: agent, sessionRef: null };
+		const subject = { projectId: project, taskId: h.taskId, participant: "builder", agentId: agent, sessionRef: null, worktree: null };
 		const check = (call: typeof right, participant = "builder") => repo.transaction((tx) => checkForSubject(tx, { ...subject, participant }, call, new Date(0)));
 		assert.equal((await check(right)).allowed, false, "no assignment, no role right");
 

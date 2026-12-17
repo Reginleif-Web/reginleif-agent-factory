@@ -8,6 +8,7 @@ import { migrate } from '../db/migrate.ts';
 import { createRepo, type Repo } from '../db/repo/index.ts';
 import { SecretRefusedError } from '../lib/secret-scan.ts';
 import { connectBench, databaseBench } from './database-bench.ts';
+import { TEST_CALL_KEY } from './test-call-key.ts';
 
 // history.md rule (b): "The same scan and the same list of patterns serve the registry and the audit." The scan is at the write
 // layer of those two (db/repo/registry.ts, db/repo/audit.ts), so no handler can skip it, and the API answers 422 secret_detected.
@@ -30,7 +31,7 @@ before(async () => {
 	ownerToken = `Bearer afk_${prefix}_${secret}`;
 	await repo.settings.set('registry.enabled', true, owner);
 	api = createApiServer({ tokens: repo.tokens, clock: () => new Date() });
-	registerAllHandlers(api, repo, { now: () => new Date() });
+	registerAllHandlers(api, repo, { callKey: TEST_CALL_KEY, now: () => new Date() });
 	base = `http://127.0.0.1:${(await api.listen(0)).port}`;
 });
 after(async () => { await api?.close(); await sql?.end(); });

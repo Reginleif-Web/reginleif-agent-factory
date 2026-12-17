@@ -4,6 +4,7 @@ import { routes } from '../contracts/routes.ts';
 import type { Repo } from '../db/repo/index.ts';
 import { createApiServer } from '../api/server.ts';
 import { registerAllHandlers } from '../api/handlers/register-all.ts';
+import { TEST_CALL_KEY } from './test-call-key.ts';
 
 // A route without a handler answers 501 not_implemented. Every route of contracts/routes.ts is either registered by
 // registerAllHandlers or named here with the package that delivers it. A route listed here that gets a handler fails
@@ -44,7 +45,7 @@ function registered(): string[] {
   const seen: string[] = [];
   const original = api.register.bind(api);
   api.register = (method, path, handler, options) => { seen.push(key(method, path)); original(method, path, handler, options); };
-  registerAllHandlers(api, {} as Repo);
+  registerAllHandlers(api, {} as Repo, { callKey: TEST_CALL_KEY });
   return seen;
 }
 

@@ -12,6 +12,7 @@ import { DANGEROUS_OPERATIONS } from "../rights/chief-engineer.ts";
 import { answerOwnerRequest, createRightRequest, recordEngineerAnswer } from "../rights/requests.ts";
 import { connectBench, databaseBench, jsonb } from "./database-bench.ts";
 import { FakeEngineerAdapter } from "./fake-engineer-adapter.ts";
+import { TEST_CALL_KEY } from "./test-call-key.ts";
 
 // chief-engineer, right-steps and permission-by-record, integration: the real database (its triggers and constraints) and the
 // real activity, with a fake that implements the AgentAdapter interface in place of the model. The fake decides nothing: the
@@ -298,7 +299,7 @@ describe("chief-engineer: no answer, a limit or a lost run leave the request wai
 });
 
 describe("right-steps and permission-by-record at the request path", () => {
-	const subject = { projectId: project!, taskId: task!, participant: "builder", agentId: requesterAgent!, sessionRef: null };
+	const subject = { projectId: project!, taskId: task!, participant: "builder", agentId: requesterAgent!, sessionRef: null, worktree: null };
 	it("a right the record gives makes no request and no run; near misses become requests the engineer decides", async () => {
 		// At this phase a record gives only a right to a server operation (check.ts: the worker guards for paths and programs come later).
 		const right = { action: "POST /registry/drafts/{id}/confirm", target: "record-target", conditions: { variant: ["one"] } };
@@ -306,12 +307,12 @@ describe("right-steps and permission-by-record at the request path", () => {
 		await admin`INSERT INTO registry_records(id,kind,authority,source,status,scope_type,project_id,reuse,"right") VALUES (${record},'permission','owner','owner_button','draft','project',${project!},'standing',${jsonb(right)}::text::jsonb)`;
 		await admin`UPDATE registry_records SET status='active' WHERE id=${record}`;
 		const before = (await admin`SELECT count(*)::int AS n FROM right_requests`)[0]!.n;
-		const held = await api.transaction((tx) => createRightRequest(tx, { subject, runId: requesterRun!, right, reason: "need", tried: "none" }));
+		const held = await api.transaction((tx) => createRightRequest(tx, { subject, runId: requesterRun!, right, reason: "need", tried: "none", key: TEST_CALL_KEY }));
 		assert.deepEqual([held.status, (held.body as any).source], [200, "record"]);
 		assert.equal((await admin`SELECT count(*)::int AS n FROM right_requests`)[0]!.n, before, "a held right writes no request row");
 		const startsBefore = adapter.starts.length;
 		for (const near of [{ ...right, target: "record-target-2" }, { ...right, conditions: { variant: ["two"] } }, { ...right, action: "write" }]) {
-			const made = await api.transaction((tx) => createRightRequest(tx, { subject, runId: requesterRun!, right: near, reason: "need", tried: "none" }));
+			const made = await api.transaction((tx) => createRightRequest(tx, { subject, runId: requesterRun!, right: near, reason: "need", tried: "none", key: TEST_CALL_KEY }));
 			assert.equal(made.status, 202);
 			assert.equal((made.body as any).state, "open");
 		}
@@ -324,7 +325,7 @@ describe("right-steps and permission-by-record at the request path", () => {
 		await admin`INSERT INTO tasks(id,project_id,status,origin_type,depth,workflow_id) VALUES (${standing},${project!},'RUNNING','standing',0,${"standing-" + standing})`.catch(async () => {
 			await createRepo(drizzle(admin)).tasks.createStanding({ id: standing, projectId: project!, createdBy: owner!, revisionId: randomUUID() });
 		});
-		const made = await api.transaction((tx) => createRightRequest(tx, { subject: { projectId: project!, taskId: null, participant: null, agentId: null, sessionRef: "ordinary-session" }, runId: null, right: { action: "read", target: "docs/session.md", conditions: null }, reason: "need", tried: "none" }));
+		const made = await api.transaction((tx) => createRightRequest(tx, { subject: { projectId: project!, taskId: null, participant: null, agentId: null, sessionRef: "ordinary-session", worktree: null }, runId: null, right: { action: "read", target: "docs/session.md", conditions: null }, reason: "need", tried: "none", key: TEST_CALL_KEY }));
 		const requestId = (made.body as any).id as string;
 		assert.equal((await control.rightRequests.get(requestId))!.handlingTaskId, standing);
 		await ask(requestId);

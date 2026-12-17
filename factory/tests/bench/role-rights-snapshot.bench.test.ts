@@ -35,7 +35,7 @@ test('role-rights: only the assigned participant obtains the role rights', async
   const held = await repo.transaction(tx => roleForParticipant(tx, task, 'builder'));
   assert.equal((await repo.transaction(tx => roleForParticipant(tx, task, 'other'))), undefined);
   assert.ok(held);
-  const subject = { projectId: project, taskId: task, participant: 'builder', agentId: builder, sessionRef: null };
+  const subject = { projectId: project, taskId: task, participant: 'builder', agentId: builder, sessionRef: null, worktree: null };
   const check = (call: typeof right, participant = 'builder') => repo.transaction(tx => checkForSubject(tx, { ...subject, participant }, call, new Date(0)));
   assert.equal((await check(right)).source, 'role');
   assert.equal((await check({ ...right, target: 'other' })).allowed, false);

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { answerState, repeatRefusal, createRightRequest, answerOwnerRequest, recordEngineerAnswer } from '../rights/requests.ts';
 import { isDangerousOperation } from '../rights/chief-engineer.ts';
+import { TEST_CALL_KEY } from './test-call-key.ts';
 
 test('call_owner remains open until an owner answer closes it', () => {
   assert.equal(answerState([]), 'open');
@@ -19,7 +20,7 @@ test('repeat refusal is found only in the same task and copies the reason', asyn
 test('a held right creates no request, while a missing right uses the standing task', async () => {
   let created: any;
   const tx = { tasks: { list: async () => [{ id: 'standing' }] }, rightRequests: { create: async (row: unknown) => { created = row; return row; }, list: async () => [] }, rightAnswers: { listForRequest: async () => [], create: async () => assert.fail('unexpected answer') } } as any;
-  const input = { subject: { projectId: null, taskId: null, participant: null, agentId: null, sessionRef: 'session' }, runId: null, right: { action: 'read', target: 'file', conditions: {} }, reason: 'need', tried: 'none' };
+  const input = { subject: { projectId: null, taskId: null, participant: null, agentId: null, sessionRef: 'session', worktree: null }, runId: null, right: { action: 'read', target: 'file', conditions: {} }, reason: 'need', tried: 'none', key: TEST_CALL_KEY };
   const held = await createRightRequest(tx, input, async () => ({ allowed: true, source: 'role' }));
   assert.equal(held.status, 200);
   assert.equal(created, undefined);
@@ -33,7 +34,7 @@ test('a held right creates no request, while a missing right uses the standing t
 // is the Control Worker's (control/activities/chief-engineer.ts), so the request path leaves such a request open and writes no answer.
 test('the request path writes no code answer for the owner list or a repeat of a refusal', async () => {
   const tx = { rightRequests: { list: async () => [{ id: 'prior' }], create: async (row: unknown) => row }, rightAnswers: { listForRequest: async () => [{ answer: 'refuse', reason: 'same reason' }], create: async () => assert.fail('the request path must not write an answer') } } as any;
-  const input = { subject: { projectId: 'project', taskId: 'task', participant: 'worker', agentId: 'agent', sessionRef: null }, runId: 'run', right: { action: 'read', target: 'file', conditions: {} }, reason: 'need', tried: 'none' };
+  const input = { subject: { projectId: 'project', taskId: 'task', participant: 'worker', agentId: 'agent', sessionRef: null, worktree: null }, runId: 'run', right: { action: 'read', target: 'file', conditions: {} }, reason: 'need', tried: 'none', key: TEST_CALL_KEY };
   const missing = async () => ({ allowed: false, source: 'none' as const });
   const refusal = await createRightRequest(tx, input, missing);
   assert.equal(refusal.status === 202 && refusal.body.state, 'open');

@@ -5,7 +5,8 @@ import { RightAnswerRefusedError } from "../../db/repo/rights.ts";
 import type { SettingsReader } from "../../db/repo/settings.ts";
 import { finalTaskStates } from "../../contracts/states.ts";
 import { regulationClauseIds } from "../../registry/regulation.ts";
-import { buildEngineerPrompt, engineerAnswerOf, isDangerousOperation, regulationHasClauses, type EngineerAnswer } from "../../rights/chief-engineer.ts";
+import { buildEngineerPrompt, engineerAnswerOf, regulationHasClauses, type EngineerAnswer } from "../../rights/chief-engineer.ts";
+import { onOwnerList } from "../../rights/call-reading.ts";
 import { redactText } from "../../rights/redact.ts";
 import { answerState, recordEngineerAnswer, repeatRefusal } from "../../rights/requests.ts";
 import { endEngineerRun, runEngineer, type AskChiefEngineerWiring, type WaitReason } from "./engineer-run.ts";
@@ -103,12 +104,13 @@ export const AskChiefEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, 
 	};
 
 	// 0. A request nobody can use the answer of is closed by code before anything else, the model never asked: its task has ended, or the agent that
-		// asked is suspended. The database refuses a grant for either (migration 0019 guard), so asking the engineer would only pay for a run whose
-		// grant it then refuses.
-		const unusable = await unusableReason(repo, request);
-		if (unusable !== null) return codeStep("refuse", unusable);
-		// 1. The owner's list (security.md "Dangerous operations", G15, D34): never the engineer's, never the model's.
-	if (isDangerousOperation({ action: request.action ?? "", target: request.target ?? "" })) return codeStep("call_owner", "owner list");
+	// asked is suspended. The database refuses a grant for either (migration 0019 guard), so asking the engineer would only pay for a run whose
+	// grant it then refuses.
+	const unusable = await unusableReason(repo, request);
+	if (unusable !== null) return codeStep("refuse", unusable);
+	// 1. The owner's list (security.md "Dangerous operations", G15, D34): never the engineer's, never the model's.
+	// Read on the raw call when the request was made (rights/call-reading.ts) and on the stored row: either one makes it the owner's.
+	if (onOwnerList(request)) return codeStep("call_owner", "owner list");
 	// 2. A repeat of a refused request in the same task gets the same refusal.
 	const refusal = await repeatRefusal(repo, request.taskId, request.requestHash ?? "");
 	if (refusal !== undefined) return codeStep("refuse", refusal ?? "repeat of a refused request");

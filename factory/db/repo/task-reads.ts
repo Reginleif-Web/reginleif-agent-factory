@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { MACHINE_RUN_ROLES } from '../../contracts/run-roles.ts';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { reviewFindingOutcomes, taskReviews } from '../schema/reviews.ts';
-import { taskArtifacts, taskEvents, taskRuns } from '../schema/runs.ts';
+import { taskArtifacts, taskEvents, taskRuns, workspaces } from '../schema/runs.ts';
 
 /** The run roles of the machine contract (contracts/run-roles.ts). */
 const MACHINE_ROLES = MACHINE_RUN_ROLES;
@@ -28,6 +28,15 @@ export const taskReadRepo = (db: PostgresJsDatabase<any>) => ({
 		if (!row || typeof payload?.machineId !== 'string') return undefined;
 		const role = row.eventType === 'lifecycle_agent_assigned' ? 'implement' : payload.role;
 		return (MACHINE_ROLES as readonly unknown[]).includes(role) ? { machineId: payload.machineId, role: role as MachineRole } : undefined;
+	},
+	/**
+	 * The worktree of a run (`task_runs.workspace_id` -> `workspaces.worktree_path`): the path bound of a wide grant (rights/grant-scope.ts).
+	 * Null while the run has no workspace yet, and once its workspace is cleaned (the path may then belong to another task's worktree).
+	 */
+	worktreeOfRun: async (runId: string): Promise<string | null> => {
+		const [row] = await db.select({ path: workspaces.worktreePath, state: workspaces.state }).from(taskRuns)
+			.innerJoin(workspaces, eq(workspaces.id, taskRuns.workspaceId)).where(eq(taskRuns.id, runId)).limit(1);
+		return row && row.state !== 'cleaned' && typeof row.path === 'string' && row.path !== '' ? row.path : null;
 	},
 	runsForSession: async (sessionId: string) => db.select().from(taskRuns).where(and(eq(taskRuns.sessionId, sessionId), isNull(taskRuns.finishedAt))),
   runs: (taskId: string, { status, role }: { status?: string; role?: string } = {}) => db.select().from(taskRuns).where(and(

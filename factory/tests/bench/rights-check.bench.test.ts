@@ -9,13 +9,14 @@ import { standingTaskFor } from '../../rights/standing-task.ts';
 import { issueConfirmation, verifyConfirmation } from '../../api/second-press.ts';
 import { routes } from '../../contracts/routes.ts';
 import { connectBench, databaseBench, jsonb } from '../database-bench.ts';
+import { TEST_CALL_KEY } from '../test-call-key.ts';
 
 const bench = databaseBench(import.meta.url);
 let sql: ReturnType<typeof connectBench>, repo: Repo;
 const project = randomUUID(), otherProject = randomUUID(), agent = randomUUID(), task = randomUUID(), record = randomUUID();
 const now = new Date('2030-01-01T00:00:00.000Z');
 const right = { action: 'POST /devices', target: 'bench-file', conditions: { variant: ['one'] } };
-const subject = { projectId: project, taskId: task, participant: 'builder', agentId: agent, sessionRef: null };
+const subject = { projectId: project, taskId: task, participant: 'builder', agentId: agent, sessionRef: null, worktree: null };
 
 before(async () => {
   const db = await bench;
@@ -41,7 +42,7 @@ test('permission-by-record: exact project and call, and one concurrent use', asy
 });
 
 test('permission-by-record: standing permission applies to a session; decisions do not', async () => {
-  const session = { projectId: project, taskId: null, participant: null, agentId: null, sessionRef: 'bench-session' };
+  const session = { projectId: project, taskId: null, participant: null, agentId: null, sessionRef: 'bench-session', worktree: null };
   const standing = randomUUID(), decision = randomUUID();
   const alternate = { ...right, target: 'another-file' };
   await sql`INSERT INTO registry_records(id,kind,authority,source,status,scope_type,project_id,reuse,"right") VALUES (${standing},'permission','owner','owner_button','draft','project',${project},'standing',${jsonb(alternate)}::text::jsonb)`;
@@ -93,7 +94,7 @@ test('permission-second-press: marked operations retain scoped one-use confirmat
   for (const route of routes.filter(route => route.secondPress)) {
     for (const source of ['record', 'grant'] as const) {
       const call = { action: `${route.method} ${route.path}`, target: 'bench', conditions: {} };
-      const result = await checkRights({ call, suspended: false, guard: false, deny: [], roles: [], records: source === 'record' ? [{ id: 'record', number: '1', right: call, once: false }] : [], grants: source === 'grant' ? [{ id: 'grant', right: call }] : [], consume: async () => false });
+      const result = await checkRights({ call, key: TEST_CALL_KEY, suspended: false, guard: false, deny: [], roles: [], records: source === 'record' ? [{ id: 'record', number: '1', right: call, once: false }] : [], grants: source === 'grant' ? [{ id: 'grant', right: call, callDigest: TEST_CALL_KEY.digest(call) }] : [], consume: async () => false });
       assert.equal(result.source, source);
       const scope = { actorId: owner, channel: 'api', deviceSessionId: null, operation: call.action, targetType: 'bench', targetId: randomUUID(), requestHash: 'bench' };
       await repo.transaction(async tx => {
