@@ -135,8 +135,10 @@ export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 			return { kind: "waiting", reason: "run_lost" };
 		}
 		const outcome = (await adapter.collectResult(executionId)).outcome;
-		// The run has ended: the provider's leftovers go (never a worktree); a repeat is harmless.
-		await adapter.cleanup(executionId).catch(() => undefined);
+		// The run has ended. The provider's leftovers go (never a worktree; a repeat is harmless) except for a decision: its leftovers are what a
+			// repeated call collects the same report from, so they stay until the caller has used the answer (`finish` below). Removed earlier, a failed
+			// write of the answer would make the next call launch a new, paid run for a request the first run had already decided.
+		if (outcome.status !== "decision") await adapter.cleanup(executionId).catch(() => undefined);
 		if (outcome.status === "limit") {
 			await record("failed", { errorCode: "limit", ...(outcome.waitSeconds === null ? {} : { limitWaitSeconds: outcome.waitSeconds }) });
 			return { kind: "waiting", reason: "engineer_limit" };
@@ -152,7 +154,10 @@ export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 		}
 		return {
 			kind: "collected", runId: runRow.id, agentId, decision: outcome.decision,
-			finish: async (status, errorCode) => { await record(status, errorCode === undefined ? {} : { errorCode }); },
+			finish: async (status, errorCode) => {
+					await record(status, errorCode === undefined ? {} : { errorCode });
+					await adapter.cleanup(executionId).catch(() => undefined);
+				},
 		};
 	} catch (error) {
 		if (!(error instanceof AdapterError)) throw error;

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Repo } from "../../db/repo/index.ts";
 import { RightAnswerRefusedError } from "../../db/repo/rights.ts";
 import type { SettingsReader } from "../../db/repo/settings.ts";
+import { finalTaskStates } from "../../contracts/states.ts";
 import { regulationClauseIds } from "../../registry/regulation.ts";
 import { buildEngineerPrompt, engineerAnswerOf, isDangerousOperation, regulationHasClauses, type EngineerAnswer } from "../../rights/chief-engineer.ts";
 import { redactText } from "../../rights/redact.ts";
@@ -62,6 +63,21 @@ export const abandonAskChiefEngineerRun = async (db: PostgresJsDatabase<any>, wi
 	await endEngineerRun(db, wiring, askChiefEngineerRunKey(input.requestId), "step_timeout", now);
 };
 
+const FINAL_TASK_STATES: ReadonlySet<string> = new Set(finalTaskStates);
+
+/**
+ * Why no answer of the engineer could be used any more, or null: the task of the request has ended (a grant for it is refused by the database,
+ * "grant task has ended"), or the agent that asked is suspended ("requesting agent suspended"). The same two facts the guard of a grant reads,
+ * read here before the model is asked.
+ */
+const unusableReason = async (repo: Repo, request: { taskId: string | null; runId: string | null }): Promise<string | null> => {
+	const task = request.taskId ? await repo.tasks.get(request.taskId, { includeDeleted: true }) : undefined;
+	if (task && FINAL_TASK_STATES.has(task.status ?? "")) return "task ended";
+	const requester = request.runId ? await repo.taskReads.getRun(request.runId) : undefined;
+	if (requester?.agentId && await repo.rightsSuspensions.openForAgent(requester.agentId)) return "requesting agent suspended";
+	return null;
+};
+
 const stored = (answers: readonly { id: string; step: number | null; stepKind: string | null; answer: string | null; clauseId: string | null; reason: string | null }[], written: boolean): AskChiefEngineerResult => {
 	const last = answers.at(-1)!;
 	const state = answerState(answers);
@@ -86,7 +102,12 @@ export const AskChiefEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, 
 		}
 	};
 
-	// 1. The owner's list (security.md "Dangerous operations", G15, D34): never the engineer's, never the model's.
+	// 0. A request nobody can use the answer of is closed by code before anything else, the model never asked: its task has ended, or the agent that
+		// asked is suspended. The database refuses a grant for either (migration 0019 guard), so asking the engineer would only pay for a run whose
+		// grant it then refuses.
+		const unusable = await unusableReason(repo, request);
+		if (unusable !== null) return codeStep("refuse", unusable);
+		// 1. The owner's list (security.md "Dangerous operations", G15, D34): never the engineer's, never the model's.
 	if (isDangerousOperation({ action: request.action ?? "", target: request.target ?? "" })) return codeStep("call_owner", "owner list");
 	// 2. A repeat of a refused request in the same task gets the same refusal.
 	const refusal = await repeatRefusal(repo, request.taskId, request.requestHash ?? "");
@@ -126,6 +147,20 @@ const write = async (repo: Repo, requestId: string, runId: string, answer: Engin
 		const answers = await repo.rightAnswers.listForRequest(requestId);
 		if (answers.length) return stored(answers, false);
 		if (error instanceof Error && error.message === "invalid chief engineer") return { outcome: "waiting", reason: "engineer_unavailable" };
+		// A guard of the database refused the answer (the task ended or the requester was suspended after the engineer was asked, ...): asking again
+		// would meet the same refusal, so the request ends here as a refusal of the code, with the database's reason. The engineer being suspended
+		// meanwhile is the one refusal that passes by itself, like the check above.
+		if (error instanceof RightAnswerRefusedError) {
+			if (/independent chief engineer run/.test(error.reason)) return { outcome: "waiting", reason: "engineer_unavailable" };
+			try {
+				return stored([await repo.rightAnswers.create({ id: randomUUID(), requestId, step: 1, stepKind: "code", answer: "refuse", reason: `answer refused by the database: ${error.reason}`.slice(0, 500), answeredBy: { type: "code" } })], true);
+			} catch (refused) {
+				if (!(refused instanceof RightAnswerRefusedError)) throw refused;
+				const raced = await repo.rightAnswers.listForRequest(requestId);
+				if (raced.length) return stored(raced, false);
+				throw refused;
+			}
+		}
 		throw error;
 	}
 };
