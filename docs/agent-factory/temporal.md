@@ -367,8 +367,15 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
 - A machine activity's result is data about a run. No machine result is read as a decision of the owner.
 
 **Loop steps: the chief engineer's two steps.** `AskChiefEngineer` and `AnswerBlock` are not Temporal activities. No workflow
-schedules them: a loop of the Control Worker process (the block loop for `AnswerBlock`; the poll that answers a right
-request for `AskChiefEngineer`) calls each as a plain function, so no workflow task contains the call. The catalog gives them the place `loop`:
+schedules them: a loop of the Control Worker process (the block loop for `AnswerBlock`, `control/block-answer-loop.ts`; the
+rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) calls each as a plain function, so no workflow task contains the call. The catalog gives them the place `loop`:
+- **The rights request loop** lists the right requests that have no `right_answers` row (a request of a deleted handling task is left out; a
+  `call_owner` row is already an answer and waits for the owner, never for the engineer), in id order with a cursor so none is starved, and calls
+  `AskChiefEngineer` with the request id for each, round after round, as the block loop does. It decides nothing: the owner's list, a repeated
+  refusal, an empty regulation, the grant check and the one immutable row (with the grant row in the same transaction) are the step's. A request has no
+  deadline of its own: the permission hook answers "deny, request still waiting" before its tool's limit and the agent asks again by the request number, so
+  a request is answered also after the hook left it, and an engineer that is away leaves it waiting, nobody is told (G13, G14), until it is back. A restart
+  of the Control Worker loses nothing: the run of a request is continued by its key, and two Control Workers at once write one row.
 - No workflow task bounds them, so their `S` is not held below the workflow task timeout. The start check of the Control
   Worker and the invariants apply that bound to `local` rows only. A call of a step spawns programs (`raf`, `claude`: the
   records probe, the environment checks, the launch), so its time follows the load of the machine; a bound set for an

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { refusing } from "./errors.ts";
 import { rightAnswers, rightGrants, rightRequests, rightsSuspensions, roleAssignments, roles } from "../schema/rights.ts";
@@ -69,7 +69,18 @@ export const rightRequestRepo = (db: PostgresJsDatabase<any>) => ({
 		if (requestHash !== undefined) conditions.push(eq(rightRequests.requestHash, requestHash));
 		return db.select().from(rightRequests).where(and(...conditions)).orderBy(desc(rightRequests.createdAt), desc(rightRequests.id));
 	},
+	/**
+	 * The requests that wait for the chief engineer: no `right_answers` row yet (the code's, the engineer's or the owner's: a `call_owner` row is already an
+	 * answer and waits for the owner, never for the engineer), in id order after `after`. The request of a deleted handling task is not listed. The Control
+	 * Worker's rights request loop asks `AskChiefEngineer` about each (temporal.md "Loop steps").
+	 */
+	waitingForEngineer: async (after: string | null, limit: number): Promise<{ id: string }[]> =>
+		db.select({ id: rightRequests.id }).from(rightRequests)
+			.innerJoin(tasks, eq(tasks.id, rightRequests.handlingTaskId))
+			.where(and(isNull(tasks.deletedAt), sql`NOT EXISTS (SELECT 1 FROM ${rightAnswers} WHERE ${rightAnswers.requestId} = ${rightRequests.id})`, ...(after === null ? [] : [gt(rightRequests.id, after)])))
+			.orderBy(asc(rightRequests.id)).limit(limit),
 });
+export type RightRequestRepo = ReturnType<typeof rightRequestRepo>;
 
 export const rightAnswerRepo = (db: PostgresJsDatabase<any>) => ({
 	create: async (input: RightAnswerInsert): Promise<RightAnswer> => refusing((reason) => new RightAnswerRefusedError(reason), async () =>

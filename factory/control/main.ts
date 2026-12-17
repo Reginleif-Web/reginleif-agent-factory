@@ -26,6 +26,7 @@ import type { AskChiefEngineerWiring } from "./activities/engineer-run.ts";
 import { createControlActivities, createEngineerSteps, loadEngineerStepBounds } from "./activities/index.ts";
 import type { DeadlineTimer } from "./step-deadline.ts";
 import { createBlockAnswerLoop } from "./block-answer-loop.ts";
+import { createRightsRequestLoop } from "./rights-request-loop.ts";
 import { loadEngineerWiring, readOwnMachineId } from "./engineer-wiring.ts";
 import { connectControl, controlPassword } from "./index.ts";
 import { createOutboxRelay, loadRelaySettings, type RelayEffects, type RelayRepo, type RelayTimers } from "./outbox-relay.ts";
@@ -115,6 +116,7 @@ export interface StartControlOptions {
 	readonly now?: () => number;
 	readonly relayIdleMs?: number;
 	readonly blockIdleMs?: number;
+	readonly rightsIdleMs?: number;
 	readonly log?: (message: string, error: unknown) => void;
 }
 
@@ -198,6 +200,13 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 		...(options.timers !== undefined ? { timers: options.timers } : {}),
 		log,
 	});
+	// The right requests of agents (the permission hook's, the worker's): the loop that calls `AskChiefEngineer`, so a request is answered instead of waiting out the hook.
+	const rightsLoop = createRightsRequestLoop({
+		repo: options.repo,
+		ask: (input) => engineerSteps.AskChiefEngineer(input),
+		...(options.timers !== undefined ? { timers: options.timers } : {}),
+		log,
+	});
 
 	// Logs, artifacts and execution folders are removed by their retention periods (database.md "Retention"). The interval has no default:
 	// unset, no sweep runs and the Control Worker says which key is missing.
@@ -229,6 +238,7 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 		part("the Temporal worker", () => worker.run()),
 		part("the outbox relay", () => relay.run(abort.signal, options.relayIdleMs)),
 		part("the block answer loop", () => blockLoop.run(abort.signal, options.blockIdleMs)),
+		part("the rights request loop", () => rightsLoop.run(abort.signal, options.rightsIdleMs)),
 		...(retentionLoop === undefined ? [] : [part("the retention sweep", () => retentionLoop.run(abort.signal))]),
 	]).then(() => { if (failure) throw failure; });
 	// The caller learns of a failure through `done`; this keeps one that comes before it is awaited from being an unhandled rejection.
