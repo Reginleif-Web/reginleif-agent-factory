@@ -10,12 +10,13 @@ import type { TaskRepository } from "../db/repo/tasks.ts";
 import type { WorkerRepository } from "../db/repo/workers.ts";
 import { readNotifyOrder, type NotifyEvent } from "./notify-effect.ts";
 import { withDeadline, type DeadlineTimer } from "./step-deadline.ts";
+import { isTransientFailure } from "./transient-failure.ts";
 import type { WorkflowClient } from "./workflow-client.ts";
 
 export const RELAY_SETTING_KEYS = ["relay.leaseSeconds", "relay.retrySeconds", "relay.maxAttempts", "relay.retryMaxSeconds"] as const;
 // Chosen, not measured: a lease must outlast one Update round trip to a healthy workflow (an Update is a few activities long),
 // and a relay that died is taken over after at most this long. It is also the deadline of one Temporal call of a delivery (a call that
-// outlasts it is released and tried again, `bounded` below); an effect that legitimately takes longer (a stop order's wait) is covered by the lease heartbeat.
+// outlasts it is released and tried again without counting, `bounded` below); an effect that legitimately takes longer (a stop order's wait) is covered by the lease heartbeat.
 export const DEFAULT_LEASE_SECONDS = 60;
 // Chosen, not measured: delay before the first retry of a failed delivery (Temporal down, workflow not there yet); the looks of the
 // sent sweep at a `sent` row whose effect is not visible yet start at this delay and grow like the retries, up to the same limit.
@@ -169,10 +170,15 @@ export const createOutboxRelay = (options: RelayOptions) => {
 	// A call to Temporal (start, Update, Signal) has no deadline of its own: the SDK waits as long as the server does, and a workflow that never answers
 	// an Update would hold this relay, one row after the other, forever, while the heartbeat keeps the row's lease. So each call ends after one lease
 	// (`relay.leaseSeconds`): a call that outlasts the time its row is leased for is stuck, not slow. The row is then released with the retry delay like any
-	// failed delivery (and counted against `relay.maxAttempts`); the repeat is the same Update id, workflow id or Signal, so it meets what the first did.
+	// failed delivery, but its claim is given back (the outcome is unknown, so it is not counted against `relay.maxAttempts`, isTransientFailure); the repeat is
+	// the same Update id, workflow id or Signal, so it meets what the first did.
 	// The orders to a machine (`effects`) are bounded where they are made, by the activity's own timeouts (machine-orders.ts).
 	const bounded = <T>(settings: RelaySettings, what: string, call: () => Promise<T>): Promise<T> =>
 		withDeadline(call, settings.leaseSeconds, `outbox relay ${what}`, options.deadlines);
+
+		// Consecutive transient failures per row, for the backoff only (the row's `attempts` is refunded, so it cannot grow the delay). Kept in this process: a
+		// restart starts the backoff again from the base delay, which only retries sooner. Dropped at the row's first outcome that is not transient.
+		const transientStreak = new Map<string, number>();
 
 	// Writes the refusal of a decision whose task is closed, unless the workflow already resolved it: a row delivered again after
 	// an Update that ended the workflow must keep its `applied` outcome.
@@ -295,12 +301,20 @@ export const createOutboxRelay = (options: RelayOptions) => {
 			verdict = await route(row, settings);
 		} catch (error) {
 			stop();
+			// The outcome is unknown (deadline, transport failure): never counted, however long it lasts; the backoff grows with the streak and is capped.
+			if (isTransientFailure(error)) {
+				const streak = (transientStreak.get(row.id!) ?? 0) + 1;
+				transientStreak.set(row.id!, streak);
+				return (await repo.outbox.release(row.id!, owner, errorText(error), retryDelaySeconds(streak, settings), { refundAttempt: true })) ? "released" : "lost";
+			}
+			transientStreak.delete(row.id!);
 			const attempts = row.attempts ?? 1;
 			// `attempts` counts claims, so this was attempt number `attempts`: the last one ends the row.
 			if (attempts >= settings.maxAttempts) return fail(row, errorText(error), settings);
 			return (await repo.outbox.release(row.id!, owner, errorText(error), retryDelaySeconds(attempts, settings))) ? "released" : "lost";
 		}
 		stop();
+		transientStreak.delete(row.id!);
 		if (verdict.end === "failed") return fail(row, verdict.error, settings);
 		const written = verdict.end === "sent" ? await repo.outbox.markSent(row.id!, owner) : await repo.outbox.markDone(row.id!, owner);
 		return written ? verdict.end : "lost";

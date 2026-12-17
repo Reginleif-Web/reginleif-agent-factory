@@ -584,7 +584,7 @@ describe("outbox relay deadline of a Temporal call", () => {
 		assert.equal(store.rows.get("r2")!.state, "done");
 	});
 
-	it("every Temporal call of a delivery has it: the start and the Update too, and a row that times out at relay.maxAttempts ends failed with a notice", async () => {
+	it("every Temporal call of a delivery has it: the start and the Update too, and a timeout is released without counting, even with relay.maxAttempts 1", async () => {
 		const store = fakeStore({ "relay.leaseSeconds": 10, "relay.maxAttempts": 1 });
 		store.addTask("t1", "CREATED");
 		store.addRow("r1", "start_workflow", { taskId: "t1" });
@@ -599,10 +599,11 @@ describe("outbox relay deadline of a Temporal call", () => {
 		};
 		const relay = createOutboxRelay({ repo: store.repo, workflows: client, owner: "relay-a", timers: fakeTimers().timers, deadlines: clock.deadlines });
 		const result = await relay.pressOnce();
-		assert.deepEqual(result.rows.map((r) => r.outcome), ["failed", "failed"]);
+		assert.deepEqual(result.rows.map((r) => r.outcome), ["released", "released"]);
 		assert.match(store.rows.get("r1")!.lastError ?? "", /startTask did not return within 10 s/);
 		assert.match(store.rows.get("r2")!.lastError ?? "", /sendDecision did not return within 10 s/);
-		assert.equal([...store.notifications.values()].filter((n) => n.eventType === "retry_limit_exceeded").length, 2);
+		assert.equal(store.notifications.length, 0);
+		assert.deepEqual([store.rows.get("r1")!.attempts, store.rows.get("r2")!.attempts], [0, 0], "the claims are given back");
 	});
 
 	it("a call that returns in time is not touched", async () => {

@@ -386,8 +386,8 @@ request for `AskChiefEngineer`) calls each as a plain function, so no workflow t
   error code `step_timeout`, the adapter told to stop, the work stays open, nobody is told, G13); the next call makes a new attempt
   with a new execution id. A call that returns, or fails by itself, ends the count. The count lives in the process: a restart begins it again.
 - The same rule holds for every other call a Control Worker loop waits for that has no Temporal timeout: each Temporal call of the
-  outbox relay (start, Update, Signal) ends after one lease (`relay.leaseSeconds`) and its row is released with the retry delay like any
-  failed delivery; an order to a machine (`control/machine-orders.ts`) ends after its `C`, or, for a row without one, after `Q` and
+  outbox relay (start, Update, Signal) ends after one lease (`relay.leaseSeconds`) and its row is released with the retry delay, without
+  counting toward `relay.maxAttempts` (the outcome is unknown, "Retry limit"); an order to a machine (`control/machine-orders.ts`) ends after its `C`, or, for a row without one, after `Q` and
   three attempts of `S` (R-C). The workflow of an order goes on under its stable id, so the repeat joins it.
 - The interval one sample covers is one whole call of the step: the reads, the database writes and the spawns of that
   call (the first call of a run holds the start of the engineer, a middle call one status read, the last the collection and the
@@ -592,6 +592,18 @@ order. The owner acts through administration: closes the row (`done`) when its e
 Defaults: `relay.leaseSeconds` 60, `relay.retrySeconds` 30, `relay.maxAttempts` 8, `relay.retryMaxSeconds` 600.
 A lease that expired (a relay that died) is taken over by the next claim and counts as an attempt as well.
 
+**Unknown outcome is never counted.** A decision must never be lost to transport trouble, so a delivery whose outcome is unknown
+is transient: a deadline expiry (`StepTimeoutError`, one lease per Temporal call, `C` or `Q + 3 x S` per machine order), a gRPC
+code that means no answer (unavailable, deadline exceeded, cancelled, unknown, aborted, resource exhausted, internal), a
+refused or broken socket or database connection, or a Temporal timeout of a machine's activity (`control/transient-failure.ts`,
+the `cause` chain is looked through). Such a row is released with the same backoff, which grows with the consecutive transient
+failures of the row (kept in the relay's memory; a restart begins it at the base delay) up to `relay.retryMaxSeconds`, and its
+claim is given back (`release` with `refundAttempt`), so no outage of any length ends it `failed` or raises `retry_limit_exceeded`.
+Only a definite answer of the receiver counts: a verdict of the relay, a failed or missing workflow, a refused Update, a handler
+that is not configured. A retried decision after an unknown outcome is applied once: the Update id is the decision id (Temporal
+dedupes it and the workflow's `handled` set returns the stored outcome). The looks of the sent sweep below are not deliveries and
+keep their own count.
+
 **The relay loop is never silent.** The relay does not start on an invalid `relay.*` setting (not a positive integer):
 `run` reads the settings first and throws `Outbox relay does not start: ...`, the same rule as the Control Worker start check.
 A round that fails after the start (the database is unreachable, a setting was changed to an invalid value) is logged once
@@ -646,8 +658,8 @@ one activity run. A `StopExecution` that returns "not confirmed" fails the workf
   yet `cleaned`, with the machine of their worker), runs `CleanupWorkspace` for each, and marks the row `cleaned` or, when the
   worker keeps a worktree with unpublished changes, `kept`; the order ends `sent` and the sweep closes it when every
   worktree carries an answer. The worker remembers only `removed` (contract `remember`): a `kept` answer is true for now, so a
-  later order, after the publish, asks the worktree again and can remove it. A machine that does not answer fails the order, which the relay
-  tries again with its backoff and ends with the one notice at `relay.maxAttempts`. The contract of the activity has no force
+  later order, after the publish, asks the worktree again and can remove it. A machine that does not answer (a timeout) leaves the order's outcome unknown, so the relay
+  tries again with its backoff and never counts it; an order that the machine answers with a failure counts and ends with the one notice at `relay.maxAttempts`. The contract of the activity has no force
   flag and refuses an unknown field, so nothing can make it remove a worktree with unpublished changes (owner decision, 1 Dec).
   Logs, artifacts and execution folders are not removed by this order; the retention sweep of the Control Worker removes them
   (database.md "Retention").

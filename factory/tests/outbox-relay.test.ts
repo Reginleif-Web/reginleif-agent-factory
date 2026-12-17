@@ -147,6 +147,25 @@ describe("per-task delivery order", () => {
 		assert.deepEqual(await claimed(b, "B"), [a3]);
 	});
 
+	it("a release that refunds the attempt gives the claim back (never below 0); a plain release keeps it counted", async () => {
+		const taskId = await seedTask("RUNNING");
+		const id = await seedRow("wake", taskId);
+		const relay = newRelayRepo();
+		assert.equal((await relay.outbox.claim({ owner: "R", leaseSeconds: 60, limit: 50 })).some((r) => r.id === id), true);
+		assert.equal((await rowOf(id)).attempts, 1);
+		assert.equal(await relay.outbox.release(id, "R", "deadline", 30, { refundAttempt: true }), true);
+		assert.equal((await rowOf(id)).attempts, 0);
+		await admin`UPDATE outbox_events SET next_attempt_at = now() - interval '1 second' WHERE id = ${id}`;
+		await relay.outbox.claim({ owner: "R", leaseSeconds: 60, limit: 50 });
+		assert.equal(await relay.outbox.release(id, "R", "refused", 30), true);
+		assert.equal((await rowOf(id)).attempts, 1, "a plain release counts");
+		await admin`UPDATE outbox_events SET attempts = 0, next_attempt_at = now() - interval '1 second' WHERE id = ${id}`;
+		await relay.outbox.claim({ owner: "R", leaseSeconds: 60, limit: 50 });
+		await admin`UPDATE outbox_events SET attempts = 0 WHERE id = ${id}`;
+		assert.equal(await relay.outbox.release(id, "R", "deadline", 30, { refundAttempt: true }), true);
+		assert.equal((await rowOf(id)).attempts, 0, "never below 0");
+	});
+
 	it("two relays with interleaved rows of one task deliver them in insertion order", async () => {
 		const taskId = await seedTask("RUNNING");
 		const ids = [await seedRow("stop_run", taskId, { n: 1 }), await seedRow("stop_run", taskId, { n: 2 }), await seedRow("stop_run", taskId, { n: 3 })];
