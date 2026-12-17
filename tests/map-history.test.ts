@@ -9,7 +9,9 @@ import { ensureFresh } from "../src/map/fresh.js";
 import { HISTORY_SCOPE } from "../src/map/history.js";
 import { COCHANGE_MAX_FILES, createGitHistory, parseGitLog, worktreeScope } from "../src/map/history-ingest.js";
 import { mapRangeToHead, parseHunks, pathHistory, relatedFiles, searchCommits, symbolHistory } from "../src/map/history-query.js";
-import { createCountingParser, createMapWorld } from "./helpers/map-world.js";
+import { createCountingParser, createMapWorld, useMapTestTimeout } from "./helpers/map-world.js";
+
+useMapTestTimeout();
 
 let world: MapWorld;
 

@@ -13,7 +13,9 @@ import { HISTORY_SCOPE, stubHistory } from "../src/map/history.js";
 import { acquireUpdateLock, MAP_BUSY } from "../src/map/lock.js";
 import { databasePaths, openStore, treeScope } from "../src/map/store.js";
 import { messagesFor } from "../src/messages.js";
-import { createCountingParser, createMapWorld, initRepository } from "./helpers/map-world.js";
+import { createCountingParser, createMapWorld, ensureOutsideAnyRepository, initRepository, useMapTestTimeout } from "./helpers/map-world.js";
+
+useMapTestTimeout();
 
 let world: MapWorld;
 
@@ -260,16 +262,18 @@ describe("map core: worktrees and keys", () => {
 	test("a folder outside a git repository is refused with a clear code, in the user's language", async () => {
 		const plain = `${world.folder}/plain`;
 		await mkdir(plain, { recursive: true });
+		const restore = ensureOutsideAnyRepository(plain);
+		try {
+			const result = await ensureFresh(world.runtime, plain);
 
-		const result = await ensureFresh(world.runtime, plain);
-
-		expect(result.ok).toBe(false);
-		if (result.ok) return;
-		expect(result.error.code).toBe("map-not-git-repository");
-		expect(result.error.message).toBe(messagesFor("en").map.notGitRepository(plain));
-		const russian = await ensureFresh({ ...world.runtime, language: "ru" }, plain);
-		expect(russian.ok ? "" : russian.error.message).toBe(messagesFor("ru").map.notGitRepository(plain));
-		expect(messagesFor("ru").map.notGitRepository(plain)).not.toBe(messagesFor("en").map.notGitRepository(plain));
+			expect(result.ok).toBe(false);
+			if (result.ok) return;
+			expect(result.error.code).toBe("map-not-git-repository");
+			expect(result.error.message).toBe(messagesFor("en").map.notGitRepository(plain));
+			const russian = await ensureFresh({ ...world.runtime, language: "ru" }, plain);
+			expect(russian.ok ? "" : russian.error.message).toBe(messagesFor("ru").map.notGitRepository(plain));
+			expect(messagesFor("ru").map.notGitRepository(plain)).not.toBe(messagesFor("en").map.notGitRepository(plain));
+		} finally { restore(); }
 	});
 });
 

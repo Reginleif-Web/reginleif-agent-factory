@@ -12,7 +12,9 @@ import { parseCommand, runCli } from "../src/cli.js";
 import { CAPS } from "../src/map/answers.js";
 import { databasePaths } from "../src/map/store.js";
 import { discoverRepository } from "../src/map/git.js";
-import { createMapWorld } from "./helpers/map-world.js";
+import { createMapWorld, outsideAnyRepository, useMapTestTimeout } from "./helpers/map-world.js";
+
+useMapTestTimeout();
 
 // `raf map` end to end through runCli on real git repositories in temporary folders, with the real tree-sitter parser and the real
 // TypeScript compiler. One shared world holds the fixture most tests read; the tests that change a repository make their own.
@@ -338,15 +340,17 @@ describe("raf map: status", () => {
 
 describe("raf map: outside a repository and progress", () => {
 	test("outside a git repository every command fails with the map's error in the JSON error form", async () => {
-		const folder = (await mkdtemp(join(tmpdir(), "rig-map-nogit-"))).replaceAll("\\", "/");
+		const { folder, restore } = await outsideAnyRepository();
 		extraFolders.push(folder);
-		const ports: RuntimePorts = { ...shared.ports, currentDirectory: folder };
-		for (const args of [["map", "find", "x"], ["map", "file", "a.ts"], ["map", "status"], ["map", "find", "x", "--json"]]) {
-			const result = await run(ports, args);
-			expect(result.code).not.toBe(0);
-			expect(result.lines).toHaveLength(1);
-			expect(JSON.parse(result.text)).toEqual({ error: { code: "map-not-git-repository", message: expect.stringContaining(folder) } });
-		}
+		try {
+			const ports: RuntimePorts = { ...shared.ports, currentDirectory: folder };
+			for (const args of [["map", "find", "x"], ["map", "file", "a.ts"], ["map", "status"], ["map", "find", "x", "--json"]]) {
+				const result = await run(ports, args);
+				expect(result.code).not.toBe(0);
+				expect(result.lines).toHaveLength(1);
+				expect(JSON.parse(result.text)).toEqual({ error: { code: "map-not-git-repository", message: expect.stringContaining(folder) } });
+			}
+		} finally { restore(); }
 	}, TIMEOUT_MS);
 
 	test("a large first build reports its counts on stderr as progress events and writes nothing else to stdout", async () => {

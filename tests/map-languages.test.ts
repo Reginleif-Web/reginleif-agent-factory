@@ -12,7 +12,9 @@ import { detectLanguage, LANGUAGE_IDS } from "../src/map/language.js";
 import { createDefaultParser } from "../src/map/parser.js";
 import { resolveImport } from "../src/map/resolve.js";
 import { createTreeSitterParser, TREE_SITTER_PARSER_VERSION } from "../src/map/tree-sitter-parser.js";
-import { createMapWorld } from "./helpers/map-world.js";
+import { createMapWorld, useMapTestTimeout } from "./helpers/map-world.js";
+
+useMapTestTimeout();
 
 // One fixture per language (tests/fixtures/map-languages, small real-looking files; the `.txt` keeps the type checker and the editors
 // from treating them as code of this repository). Symbols are compared whole: kind, `Parent.name`, line range, exported.

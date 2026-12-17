@@ -168,6 +168,23 @@ export const readProcessTable = (): ProcessRow[] => {
 	return result.status === 0 ? parsePosixTable(result.stdout, Date.now()) : [];
 };
 
+/**
+ * The same table without holding the process: the periodic guard check runs inside the test runner, and a synchronous table read
+ * (measured here: 2.5 to 7 s per read with about 420 processes and other test runs on the machine) stops its event loop for the whole
+ * read, so the timers of tests running at that moment (5 s each) fire late and fail, and the next test's cleanup then removes the
+ * folder a timed-out test still uses.
+ */
+export const readProcessTableAsync = (): Promise<ProcessRow[]> =>
+	new Promise((resolve) => {
+		const [file, args] = process.platform === "win32"
+			? [POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_TABLE_SCRIPT]]
+			: ["ps", ["-axo", "pid=,ppid=,etimes=,comm="]];
+		execFile(file as string, args as string[], { encoding: "utf8", windowsHide: true, timeout: TABLE_TIMEOUT_MS, maxBuffer: TABLE_BUFFER_BYTES }, (error, stdout) => {
+			if (error !== null) resolve([]);
+			else resolve(process.platform === "win32" ? parseWindowsTable(stdout) : parsePosixTable(stdout, Date.now()));
+		});
+	});
+
 // ---- the ledger and closing what it lists --------------------------------------------------------------------------
 
 export const readLedger = (path: string): LedgerEntry[] => {
@@ -336,7 +353,7 @@ export const evaluateGuard = (rows: readonly ProcessRow[], entries: readonly Led
 };
 
 export type GuardEnvironment = {
-	table: () => ProcessRow[];
+	table: () => ProcessRow[] | Promise<ProcessRow[]>;
 	ledger: () => LedgerEntry[];
 	now: () => number;
 	/** Called once with the first violation; the real one closes the run's processes and exits. */
@@ -348,19 +365,28 @@ export const createGuard = (environment: GuardEnvironment, limits: GuardLimits, 
 	const startedAtMs = environment.now();
 	let stopped = false;
 	let cancel: (() => void) | undefined;
-	const check = (): GuardViolation | null => {
-		if (stopped) return null;
-		const violation = evaluateGuard(environment.table(), environment.ledger(), startedAtMs, limits);
-		if (violation !== null) {
-			stopped = true;
-			cancel?.();
-			environment.onViolation(violation);
+	// A read still under way when the next tick comes is not started again (reads can take seconds on a loaded machine).
+	let reading = false;
+	const check = async (): Promise<GuardViolation | null> => {
+		if (stopped || reading) return null;
+		reading = true;
+		try {
+			const table = await environment.table();
+			if (stopped) return null;
+			const violation = evaluateGuard(table, environment.ledger(), startedAtMs, limits);
+			if (violation !== null) {
+				stopped = true;
+				cancel?.();
+				environment.onViolation(violation);
+			}
+			return violation;
+		} finally {
+			reading = false;
 		}
-		return violation;
 	};
 	return {
 		check,
-		start: (): void => { cancel = schedule(check, intervalMs); },
+		start: (): void => { cancel = schedule(() => { void check(); }, intervalMs); },
 		stop: (): void => { stopped = true; cancel?.(); },
 	};
 };
@@ -385,7 +411,7 @@ export const beginGuardedRun = (ledgerPath: string, limits: GuardLimits, cleanup
 		for (const row of subtree) killPid(row.pid);
 	};
 	const guard = createGuard({
-		table: readProcessTable,
+		table: readProcessTableAsync,
 		ledger: () => readLedger(ledgerPath),
 		now: Date.now,
 		onViolation: (violation) => {
