@@ -261,18 +261,31 @@ is every call the code cannot read completely. The list is code with a test of i
 covered by a wide grant, so it names families and errs towards exact. **A dangerous call is granted exactly or not at all**: if the engineer
 chooses a wider width for one, the code stores `exact`, and the grant is still given for that call. The same rule runs again at every check: a
 `command` or `tool` grant never covers a dangerous call or a line the code cannot read, whatever it was granted for, so a wide grant does not let
-such a call pass without a request of its own. The check order is unchanged: refusals, roles and records come first, redaction applies as before
-(the width is judged on the redacted call), and the grants of a participant are found as before. The owner reads the width in
+such a call pass without a request of its own. The check order is unchanged: refusals, roles and records come first, the width is judged on
+the raw call (below, "A secret in a call"), and the grants of a participant are found as before. The owner reads the width in
 `GET /rights/grants` and ends a grant with `POST /rights/grants/{id}/revoke`, which ends every call it covered. A grant row from before the width
 existed is `exact`, and so is the owner's own grant after a `call_owner`: it stands on the owner's act for that request.
 
-**A secret in a call.** A tool call can hold a secret the agent typed (a token in a command line). The factory keeps and shows only the
-redacted call (the pattern list of security.md T12, one function in `F/rights/redact.ts`): the request, the grant, the audit rows, the
-answers of the API and the chief engineer's prompt. The check redacts the incoming call and the stored right the same way before the
-exact match, so a grant still covers the call it was given for. Two calls that differ only in the secret are therefore one call: the
-chief engineer judged the call without the secret, so a grant is for the call with a secret at that place; telling secrets apart would
-need a stored derivative of each (a hash of a weak password leaks it). Any other difference in the call is a different call. A secret
-that matches no pattern is stored as typed (T12).
+**A secret in a call.** A tool call can hold a secret the agent typed (a token in a command line). A decision about a call is made on what
+will actually run: the raw call as the API receives it from the permission hook, held in memory and never stored. The check (refusals, roles,
+records, the tool lists, the width of a grant and the danger rule) reads the raw call; so does the request path, which reads from it, when it
+receives it, the owner's list and the width each wider scope may have (`right_requests.call_reading`, `F/rights/call-reading.ts`), and the
+later answer of the chief engineer or of the code uses that reading, never the stored row. An exact grant is matched by the keyed digest of
+the raw call (`call_digest`, HMAC-SHA256 of its canonical JSON under a key derived from the API's secret `af_api`, `F/rights/call-key.ts`):
+the request carries it, the grant copies it, and the check compares the digest of the incoming call with it. A bare hash is never stored (a
+hash of a weak password could be guessed). Two calls that differ only in the secret are therefore two calls: the second asks again, and the
+request hash includes the digest, so a refusal of one is not a refusal of the other. A grant or a request stored before the digest existed
+matches no call exactly and is granted `exact` only: it asks again. A new `af_api` password is a new key, and every exact grant asks once
+again.
+
+Masking is for storage and display only, and it hides the secret token and nothing else (the rights mask, one function in
+`F/rights/redact.ts`): it replaces only a span of token characters (letters, digits and `- _ . / + = : @ ~`), never a shell metacharacter, a
+space, a quote, a brace or a line break, and a check in the function refuses any other replacement. So the request, the grant, the audit
+rows, the answers of the API and the chief engineer's prompt show every command, separator and redirection of the call:
+`echo password=x&&rm -rf ~` is shown as `echo password=[redacted]&&rm -rf ~`. A credential value is masked up to its first metacharacter, a
+password in a URL only when it is all token characters, and a private key block only in its key material (between its header and footer, or
+on the header's own line when the footer is missing). A secret that matches no pattern, or the part of one after a metacharacter, is stored
+as typed (T12).
 
 *One statement, to which other documents point.* The prompt when the registry is unreachable is the fail-open of an
 ordinary session and is kept on purpose (G1). A Factory run (`claude -p`) has no prompt to fall back to: with the registry

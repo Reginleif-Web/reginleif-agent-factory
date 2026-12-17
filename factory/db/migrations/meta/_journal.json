@@ -134,6 +134,13 @@
       "when": 1797515870975,
       "tag": "0019_grant_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797526499868,
+      "tag": "0020_rights_call_digest",
+      "breakpoints": true
     }
   ]
 }

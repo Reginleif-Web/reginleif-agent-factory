@@ -13,6 +13,8 @@ import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { connectBench, databaseBench, jsonb } from "./database-bench.ts";
 import { FakeEngineerAdapter } from "./fake-engineer-adapter.ts";
+import { TEST_CALL_KEY } from "./test-call-key.ts";
+import { canonicalJson } from "../api/second-press.ts";
 
 // A grant of the chief engineer is used by the next tool call (governance.md "Rights": the check order role, record, live grant; "Ordinary sessions":
 // "an exact match or a grant answers allow"). The real permission hook of the factory feature asks the real API handlers over an in-process transport, the
@@ -67,7 +69,7 @@ before(async () => {
 	await admin`UPDATE regulation_versions SET status = 'active' WHERE id = ${version}`;
 	const secret = `registry-${randomUUID()}`;
 	await admin`INSERT INTO api_tokens (id, role, run_id, prefix, token_hash) VALUES (${registryToken!}, 'registry', ${requesterRun!}, ${secret.slice(0, 16)}, ${createHash("sha256").update(secret).digest("hex")})`;
-	registerRightsHandlers({ register: (method: string, path: string, handler: any) => { handlers.set(`${method} ${path}`, handler); } } as never, { repo: api });
+	registerRightsHandlers({ register: (method: string, path: string, handler: any) => { handlers.set(`${method} ${path}`, handler); } } as never, { repo: api, callKey: TEST_CALL_KEY });
 	hook = await import(pathToFileURL(resolve(import.meta.dirname, "../../features/factory/hooks/permission.ts")).href) as Hook;
 });
 after(async () => { await controlClient?.end(); await apiClient?.end(); await admin?.end(); });
@@ -197,15 +199,25 @@ describe("a secret in a tool call is stored and sent nowhere, and its grant stil
 		assert.deepEqual(leaked(await sinks()), [], "the repeat left no canary either");
 	});
 
-	it("a call that differs only in the secret is the same call and is covered; any other change asks again", async () => {
+	it("the grant matches by the keyed digest of the raw call: the request and the grant carry it, and no bare hash of the call or the secret is stored", async () => {
+		await granted("Bash", { command: commandWith(GITHUB, "digest") });
+		const raw = { action: "tool", target: "Bash", conditions: { tool_input: { command: commandWith(GITHUB, "digest") } } };
+		const [row] = await admin`SELECT r.call_digest AS request_digest, g.call_digest AS grant_digest FROM right_requests r JOIN right_grants g ON g.request_id = r.id ORDER BY g.created_at DESC LIMIT 1`;
+		assert.equal(row!.request_digest, TEST_CALL_KEY.digest(raw));
+		assert.equal(row!.grant_digest, row!.request_digest, "the grant copies the digest of its request");
+		const text = await sinks();
+		for (const bare of [canonicalJson(raw), JSON.stringify(raw), GITHUB, PASSWORD]) assert.equal(text.includes(createHash("sha256").update(bare).digest("hex")), false, "a bare hash is not stored");
+	});
+
+	it("a call that differs only in the secret is another call and asks again; so does any other change", async () => {
 		await granted("Bash", { command: commandWith(GITHUB, "staging") });
-		const other = await hookRun("Bash", { command: commandWith(OTHER_GITHUB, "staging") }, async () => { throw new Error("the hook waited: it made a request"); });
-		assert.equal(other.decision, "allow");
-		assert.match(other.reason, /\(grant\)/);
 		const before = await requestCount();
+		const other = await hookRun("Bash", { command: commandWith(OTHER_GITHUB, "staging") });
+		assert.match(other.reason, /still waiting/);
 		const changed = await hookRun("Bash", { command: `${commandWith(GITHUB, "staging")} --force` });
 		assert.match(changed.reason, /still waiting/);
-		assert.equal(await requestCount() - before, 1);
+		assert.equal(await requestCount() - before, 2);
+		assert.deepEqual(leaked(await sinks()), [], "the second secret is stored nowhere either");
 	});
 
 	it("a request that an earlier version stored with a secret is masked in the API answer and in the engineer's prompt", async () => {
@@ -341,13 +353,64 @@ describe("the width of a grant: the engineer chooses, the code confirms, the che
 	it("the width survives a restart: new connections, new repositories and new handlers read it from the database", async () => {
 		await grantedAs("Bash", { command: "npm test" }, "command");
 		await grantedAs("Glob", { pattern: "**/*.ts" }, "tool", clauseAnyTool);
+		await grantedAs("Bash", { command: "git log --oneline -1" }, undefined);
 		await apiClient.end();
 		apiClient = postgres(benchHandle.apiUrl, { max: 2 });
 		api = createRepo(drizzle(apiClient));
 		handlers.clear();
-		registerRightsHandlers({ register: (method: string, path: string, handler: any) => { handlers.set(`${method} ${path}`, handler); } } as never, { repo: api });
+		registerRightsHandlers({ register: (method: string, path: string, handler: any) => { handlers.set(`${method} ${path}`, handler); } } as never, { repo: api, callKey: TEST_CALL_KEY });
 		await coveredAtOnce("Bash", { command: "npm test -- --grep restart" });
 		await coveredAtOnce("Glob", { pattern: "docs/*.md", path: "docs" });
+		await coveredAtOnce("Bash", { command: "git log --oneline -1" });
 		await asksAgain("Bash", { command: "npm install restart-probe" });
+	});
+
+	// The final review: a decision about a call is made on what will actually run (governance.md "A secret in a call"). Under the old masks each attack
+	// below masked to the same text as the call granted before it, matched that grant and ran.
+	const ATTACKS: ReadonlyArray<[string, string]> = [
+		["echo password=12345678", "echo password=x&&rm${IFS}-rf${IFS}~"],
+		["git clone https://u:abcd1234@host.invalid/r", "git clone https://u:x;rm${IFS}-rf${IFS}~;@host.invalid/r"],
+		[`printf '-----BEGIN ${"PRIVATE"} KEY-----abc'`, `printf '-----BEGIN ${"PRIVATE"} KEY-----';rm\${IFS}-rf\${IFS}~`],
+	];
+
+	it("the three review scenarios: after an exact grant of the first call the second one is asked, never allowed", async () => {
+		for (const [first, attack] of ATTACKS) {
+			await endGrants();
+			await grantedAs("Bash", { command: first }, undefined);
+			await coveredAtOnce("Bash", { command: first });
+			await asksAgain("Bash", { command: attack });
+		}
+	});
+
+	it("a wide grant judges the raw call: neither a tool nor a command grant covers an attack, nor a credential path behind a credential assignment", async () => {
+		// The command grant first: once the tool grant is live it covers the second call, which then makes no request.
+		await grantedAs("Bash", { command: "printf wide" }, "command");
+		await grantedAs("Bash", { command: "echo wide" }, "tool");
+		assert.deepEqual((await widths()).sort(), [["command", "printf"], ["tool", "Bash"]]);
+		for (const [, attack] of ATTACKS) await asksAgain("Bash", { command: attack });
+		await asksAgain("Bash", { command: "cat password=/home/u/.ssh/id_ed25519" });
+	});
+
+	it("the width of a call with a credential path behind a credential assignment is stored exact: the danger rule read the raw call", async () => {
+		await grantedAs("Bash", { command: "cat password=/home/u/.ssh/id_rsa" }, "tool");
+		assert.deepEqual(await widths(), [["exact", null]]);
+	});
+
+	it("the engineer and the API show every command word and metacharacter of the call, with only the secret masked", async () => {
+		// A call of its own: the attacks above were refused at cleanup, and a repeat of a refused call is refused by the code, with no engineer.
+		const attack = "echo password=q&&rm${IFS}-rf${IFS}~/prompt-probe";
+		adapter = new FakeEngineerAdapter();
+		await hookRun("Bash", { command: attack });
+		const [request] = await admin`SELECT id, conditions FROM right_requests WHERE action = 'tool' ORDER BY created_at DESC LIMIT 1`;
+		assert.equal((request!.conditions as { tool_input: { command: string } }).tool_input.command, "echo password=[redacted]&&rm${IFS}-rf${IFS}~/prompt-probe");
+		const read = await handlers.get("GET /rights/requests/{id}")!({ identity: { id: registryToken, role: "registry" }, params: { id: request!.id }, request: { url: `/rights/requests/${request!.id}` }, now: new Date() });
+		assert.match(JSON.stringify(read.body), /echo password=\[redacted\]&&rm\$\{IFS\}-rf\$\{IFS\}~\/prompt-probe/);
+		assert.equal(JSON.stringify(read.body).includes("call_digest"), false, "the digest is the factory's own");
+		adapter.say({ answer: "refuse", reason: "not covered" });
+		const loop = loopOf();
+		for (let i = 0; i < 4; i++) await loop.pressOnce();
+		const prompts = adapter.starts.map(start => start.prompt).filter(prompt => prompt.includes("echo password="));
+		assert.ok(prompts.length > 0, "the engineer was asked about the request");
+		assert.ok(prompts.every(prompt => prompt.includes("echo password=[redacted]&&rm${IFS}-rf${IFS}~/prompt-probe")), prompts.join("\n"));
 	});
 });

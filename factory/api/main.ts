@@ -12,6 +12,7 @@ import { erasureFileIn } from "../history/erasure-file.ts";
 import { createLogger } from "../lib/log.ts";
 import { createEmbedderClient, httpEmbedderTransport } from "../registry/embedder-client.ts";
 import { defaultEmbeddingModel, type Embedder } from "../registry/search.ts";
+import { CallKey } from "../rights/call-key.ts";
 import { createApiServer } from "./server.ts";
 import { registerAllHandlers } from "./handlers/register-all.ts";
 
@@ -45,6 +46,8 @@ export interface ApiConfig {
 	readonly stopTimeoutMs: number;
 	// The erasure file in the backups directory (AF_BACKUPS_DIR; history/erasure-file.ts). Undefined: the emergency erasure is refused.
 	readonly erasureFile?: string;
+	// The key of the digest of a rights call (rights/call-key.ts), derived from the API's own secret `af_api`.
+	readonly callKey: CallKey;
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -87,6 +90,7 @@ export const loadApiConfig = async (env: Env): Promise<ApiConfig> => {
 		reembedBatch: integerValue("AF_REEMBED_BATCH", env.AF_REEMBED_BATCH ?? DEFAULT_REEMBED_BATCH, 1, 1000),
 		reembedIntervalMs: integerValue("AF_REEMBED_INTERVAL_MS", env.AF_REEMBED_INTERVAL_MS ?? DEFAULT_REEMBED_INTERVAL_MS, 1, 86_400_000),
 		stopTimeoutMs: integerValue("AF_API_STOP_TIMEOUT_MS", env.AF_API_STOP_TIMEOUT_MS ?? DEFAULT_STOP_TIMEOUT_MS, 1, 600_000),
+		callKey: CallKey.fromSecret(password),
 	};
 };
 
@@ -124,7 +128,7 @@ export const startApi = async (config: ApiConfig, log = createLogger()): Promise
 			});
 		}
 		api = createApiServer({ tokens: repo.tokens, logger: log });
-		registerAllHandlers(api, repo, { embed, erasureFile: config.erasureFile });
+		registerAllHandlers(api, repo, { callKey: config.callKey, embed, erasureFile: config.erasureFile });
 		const address = await api.listen(config.port);
 		const server = api;
 		let stopping: Promise<void> | undefined;

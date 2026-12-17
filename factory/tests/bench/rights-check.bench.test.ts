@@ -9,6 +9,7 @@ import { standingTaskFor } from '../../rights/standing-task.ts';
 import { issueConfirmation, verifyConfirmation } from '../../api/second-press.ts';
 import { routes } from '../../contracts/routes.ts';
 import { connectBench, databaseBench, jsonb } from '../database-bench.ts';
+import { TEST_CALL_KEY } from '../test-call-key.ts';
 
 const bench = databaseBench(import.meta.url);
 let sql: ReturnType<typeof connectBench>, repo: Repo;
@@ -93,7 +94,7 @@ test('permission-second-press: marked operations retain scoped one-use confirmat
   for (const route of routes.filter(route => route.secondPress)) {
     for (const source of ['record', 'grant'] as const) {
       const call = { action: `${route.method} ${route.path}`, target: 'bench', conditions: {} };
-      const result = await checkRights({ call, suspended: false, guard: false, deny: [], roles: [], records: source === 'record' ? [{ id: 'record', number: '1', right: call, once: false }] : [], grants: source === 'grant' ? [{ id: 'grant', right: call }] : [], consume: async () => false });
+      const result = await checkRights({ call, key: TEST_CALL_KEY, suspended: false, guard: false, deny: [], roles: [], records: source === 'record' ? [{ id: 'record', number: '1', right: call, once: false }] : [], grants: source === 'grant' ? [{ id: 'grant', right: call, callDigest: TEST_CALL_KEY.digest(call) }] : [], consume: async () => false });
       assert.equal(result.source, source);
       const scope = { actorId: owner, channel: 'api', deviceSessionId: null, operation: call.action, targetType: 'bench', targetId: randomUUID(), requestHash: 'bench' };
       await repo.transaction(async tx => {

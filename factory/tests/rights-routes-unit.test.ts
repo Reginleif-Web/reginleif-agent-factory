@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { registerRightsHandlers } from '../api/handlers/rights.ts';
 import type { Repo } from '../db/repo/index.ts';
+import { TEST_CALL_KEY } from './test-call-key.ts';
 
 type Handler = (context: any) => Promise<{ status: number; body: any }>;
 
@@ -10,7 +11,7 @@ function setup(tx: Record<string, unknown>) {
   const scopes = new Map<string, any>();
   const api = { register: (method: string, path: string, handler: Handler, options?: { authorizeScope?: unknown }) => { handlers.set(`${method} ${path}`, handler); scopes.set(`${method} ${path}`, options?.authorizeScope); } };
   const repo = { ...tx, transaction: async (fn: (tx: unknown) => unknown) => fn(tx) } as unknown as Repo;
-  registerRightsHandlers(api as never, { repo, now: () => new Date(0) });
+  registerRightsHandlers(api as never, { repo, now: () => new Date(0), callKey: TEST_CALL_KEY });
   return { call: (key: string, context: Record<string, unknown>) => handlers.get(key)!({ request: { method: 'POST', url: '/x' }, route: { path: key }, requestId: 'req', params: {}, body: {}, ...context }), scopes, handlers };
 }
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { it } from "node:test";
 import { migrate } from "../db/migrate.ts";
+import { readCall } from "../rights/call-reading.ts";
 import { connectBench, databaseBench, jsonb } from "./database-bench.ts";
 
 // Migration 0019: the width of a grant (governance.md "The width of a grant"). The answer of the chief engineer holds the width the code
@@ -16,8 +17,8 @@ async function fixture(sql: Sql, action: string, target: string, conditions: unk
 	await sql`INSERT INTO agents (id) VALUES (${requester}), (${engineer})`;
 	await sql`INSERT INTO tasks (id, depth) VALUES (${task}, 0)`;
 	await sql`INSERT INTO task_runs (id, task_id, agent_id, role) VALUES (${requesterRun}, ${task}, ${requester}, 'implementer')`;
-	await sql`INSERT INTO right_requests (id, task_id, run_id, participant, action, target, conditions, handling_task_id, request_hash)
-		VALUES (${request}, ${task}, ${requesterRun}, 'builder', ${action}, ${target}, ${jsonb(conditions)}::text::jsonb, ${task}, ${randomUUID()})`;
+	await sql`INSERT INTO right_requests (id, task_id, run_id, participant, action, target, conditions, handling_task_id, request_hash, call_reading)
+		VALUES (${request}, ${task}, ${requesterRun}, 'builder', ${action}, ${target}, ${jsonb(conditions)}::text::jsonb, ${task}, ${randomUUID()}, ${jsonb(readCall({ action, target, conditions }))}::text::jsonb)`; // since 0020 the API stores the reading of the raw call with every request
 	await sql`INSERT INTO task_runs (id, task_id, agent_id, role) VALUES (${engineerRun}, ${task}, ${engineer}, 'chief_engineer')`;
 	const answer = (scope: string | null, scopeKey: string | null, extra: { stepKind?: string; answer?: string } = {}) => {
 		const id = randomUUID();

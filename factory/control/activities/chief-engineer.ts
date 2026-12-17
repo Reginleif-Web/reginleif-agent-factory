@@ -4,7 +4,8 @@ import type { Repo } from "../../db/repo/index.ts";
 import { RightAnswerRefusedError } from "../../db/repo/rights.ts";
 import type { SettingsReader } from "../../db/repo/settings.ts";
 import { regulationClauseIds } from "../../registry/regulation.ts";
-import { buildEngineerPrompt, engineerAnswerOf, isDangerousOperation, regulationHasClauses, type EngineerAnswer } from "../../rights/chief-engineer.ts";
+import { buildEngineerPrompt, engineerAnswerOf, regulationHasClauses, type EngineerAnswer } from "../../rights/chief-engineer.ts";
+import { onOwnerList } from "../../rights/call-reading.ts";
 import { redactText } from "../../rights/redact.ts";
 import { answerState, recordEngineerAnswer, repeatRefusal } from "../../rights/requests.ts";
 import { endEngineerRun, runEngineer, type AskChiefEngineerWiring, type WaitReason } from "./engineer-run.ts";
@@ -87,7 +88,8 @@ export const AskChiefEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, 
 	};
 
 	// 1. The owner's list (security.md "Dangerous operations", G15, D34): never the engineer's, never the model's.
-	if (isDangerousOperation({ action: request.action ?? "", target: request.target ?? "" })) return codeStep("call_owner", "owner list");
+	// Read on the raw call when the request was made (rights/call-reading.ts) and on the stored row: either one makes it the owner's.
+	if (onOwnerList(request)) return codeStep("call_owner", "owner list");
 	// 2. A repeat of a refused request in the same task gets the same refusal.
 	const refusal = await repeatRefusal(repo, request.taskId, request.requestHash ?? "");
 	if (refusal !== undefined) return codeStep("refuse", refusal ?? "repeat of a refused request");
