@@ -2,14 +2,16 @@
 // (docs/reports/git-gateway-mutation-checks.md). The poisoned-config tests of worker-git.test.ts mask the first one: a redirected `.git` whose
 // repository holds a program key is refused for the key, so a redirect to a clean repository was never tried.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, test } from "node:test";
 
+import type { OwnedDir } from "../deploy/owned.ts";
+import { execFileSyncHidden as execFileSync } from "../process-hygiene/hidden-process.ts";
 import { GitLayerError, resolveInside, runGit, runRemoteGit, type GitPolicy } from "../worker/git/hardening.ts";
+import { disposeScratch, makeScratch } from "./scratch.ts";
 
+let scratch: OwnedDir;
 let root: string;
 const fwd = (p: string): string => p.replaceAll("\\", "/");
 const git = (cwd: string, ...args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -25,8 +27,11 @@ const initRepo = (name: string): string => {
 	return dir;
 };
 
-before(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), "git-repo-guards-")); });
-after(() => { fs.rmSync(root, { recursive: true, force: true }); });
+before(async () => {
+	scratch = await makeScratch("af-git-repo-guards-");
+	root = fs.realpathSync(scratch.path);
+});
+after(async () => { await disposeScratch(scratch); });
 
 describe("which repository a call runs in", () => {
 	test("a .git pointer redirected to another repository is refused even when that repository's config is clean", async () => {
@@ -59,12 +64,25 @@ describe("which repository a call runs in", () => {
 });
 
 describe("calls on something that is not a repository, and paths with a NUL byte", () => {
-	test("a call in a folder that is no Git repository is RepoMissing, not another error", async () => {
+	// Git looks for a repository in every folder above the one it runs in, so a plain folder is "no repository" only when none of its
+	// parents is one; the scratch folder lies under the temp directory, which is inside the project's worktree when TEMP is the project's
+	// .tmp. A `.git` pointer to a folder that is no repository ends the search at the folder itself, in any environment.
+	test("a call in a folder whose .git is no repository is RepoMissing, not another error", async () => {
 		const registered = initRepo("registered-2");
 		const nowhere = path.join(root, "nowhere");
 		fs.mkdirSync(nowhere);
+		fs.writeFileSync(path.join(nowhere, ".git"), `gitdir: ${fwd(path.join(root, "no-such-git-dir"))}\n`);
 		const error = await rejected(() => runGit(["status", "--porcelain"], { cwd: nowhere, policy: policyFor(registered, "nowhere") }));
 		assert.equal(error.code, "RepoMissing");
+	});
+
+	test("a plain folder inside another repository is that repository, which is not the registered one", async () => {
+		const registered = initRepo("registered-3");
+		const enclosing = initRepo("enclosing");
+		const inside = path.join(enclosing, "plain");
+		fs.mkdirSync(inside);
+		const error = await rejected(() => runGit(["status", "--porcelain"], { cwd: inside, policy: policyFor(registered, "inside") }));
+		assert.equal(error.code, "UnsafeGitConfig");
 	});
 
 	test("a path with a NUL byte is a PathEscape of the validator, not an error of the file system", async () => {

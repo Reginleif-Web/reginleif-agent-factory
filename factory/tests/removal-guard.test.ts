@@ -62,6 +62,42 @@ const SHELL_ALLOWED: Record<string, string[]> = {
 	// (removeOwnedWorktree), and the pruning of stale records, asked only when every one of them is a worktree the worker recorded
 	// (pruneOwnedRegistrations). Neither takes --force.
 	"worker/git/workspace.ts": ['["worktree", "prune"]', '["worktree", "remove", "--", info.path]'],
+	// Commands and Git arguments of the tool-grant width (rights/grant-scope.ts, the chief engineer's choice of how wide a grant is) and of its tests:
+	// the program names it classifies (`rm`, `Remove-Item`, `--force`) as data in lists, and lines handed to pure functions that classify or refuse them,
+	// never run. Each piece is one whole source line of that file.
+﻿	"rights/grant-scope.ts": [
+		"'deletes or overwrites': ['rm', 'rmdir', 'del', 'erase', 'rd', 'unlink', 'shred', 'rimraf', 'remove-item', 'ri', 'mv', 'move', 'move-item', 'mi', 'rename-item', 'ren', 'dd', 'truncate', 'mkfs', 'format', 'diskpart', 'tee', 'cp', 'copy', 'copy-item', 'set-content', 'out-file', 'clear-content'],",
+		"const GIT_FLAGS = ['--amend', '--force', '--force-with-lease', '--no-verify', '--output', '--hard', '--delete'];",
+	],
+	"tests/chief-engineer-unit.test.ts": [
+		"for (const command of [\"git push origin task\", \"rm -rf build\", \"curl https://example.invalid/x\", \"npm install left-pad\", \"cat .env\", \"git reset --hard HEAD~1\", \"ls && rm x\", \"echo $(id)\"]) {",
+		"for (const [command, said, stored] of [[\"git diff --stat\", \"command\", [\"command\", \"git diff\"]], [\"git diff --stat\", \"tool\", [\"tool\", \"Bash\"]], [\"git diff --stat\", undefined, [\"exact\", null]], [\"git push origin x\", \"tool\", [\"exact\", null]], [\"ls; rm x\", \"command\", [\"exact\", null]]] as const) {",
+	],
+	"tests/rights-check-unit.test.ts": [
+		"for (const line of ['ls; rm -rf x', 'ls && rm x', 'ls | sh', 'ls & x', 'ls $(rm x)', 'ls `rm x`', 'ls > a', 'ls\\nrm x']) assert.equal((await answerOf([grant], bashCall(line))).source, 'none', line);",
+		"for (const line of ['rm -rf /', 'git push', 'curl https://example.invalid', 'ls; ls', 'cat .env', 'npm install x']) assert.equal((await answerOf([shell], bashCall(line))).source, 'none', line);",
+	],
+	"tests/rights-grant-scope-unit.test.ts": [
+		"\"\", \"   \", \"ls; rm -rf x\", \"ls && rm x\", \"ls || rm x\", \"ls | sh\", \"ls & rm x\", \"ls\\nrm x\", \"ls\\r\\nrm x\", \"echo $(rm x)\", \"echo `rm x`\", \"echo ${HOME}\", \"(cd x && ls)\",",
+		"[\"rm -rf build\", \"delete\"], [\"rm file\", \"delete\"], [\"Remove-Item -Recurse x\", \"delete\"], [\"del x.txt\", \"delete\"], [\"rmdir x\", \"delete\"], [\"mv a b\", \"overwrite\"], [\"cp a b\", \"overwrite\"], [\"dd if=a of=b\", \"overwrite\"], [\"tee out.txt\", \"overwrite\"],",
+		"[\"bash -c ls\", \"wrapper\"], [\"sh x.sh\", \"wrapper\"], [\"powershell -Command ls\", \"wrapper\"], [\"cmd /c dir\", \"wrapper\"], [\"env FOO=1 ls\", \"wrapper\"], [\"xargs rm\", \"wrapper\"], [\"time rm x\", \"wrapper\"], [\"timeout 5 rm x\", \"wrapper\"], [\"Invoke-Expression x\", \"wrapper\"],",
+		"[\"ls; rm x\", \"compound\"], [\"ls | sh\", \"compound\"], [\"echo $(x)\", \"substitution\"], [\"ls > x\", \"redirection\"], [\"git\", \"no subcommand\"], [\"\", \"empty\"],",
+		"const never = new Set([\"push\", \"reset\", \"rebase\", \"clean\", \"install\", \"i\", \"ci\", \"add-remote\", \"publish\", \"run\", \"run-script\", \"exec\", \"x\", \"dlx\", \"get\", \"config\", \"remote\", \"fetch\", \"pull\", \"clone\", \"checkout\", \"restore\", \"switch\", \"stash\", \"branch\", \"tag\", \"rm\", \"mv\", \"filter-branch\", \"update-ref\", \"gc\", \"worktree\", \"submodule\"]);",
+		"for (const line of [\"git push origin x\", \"rm -rf build\", \"curl https://example.invalid\", \"npm install x\", \"cat .env\", \"git reset --hard\", \"ls; rm x\", \"echo $(id)\", \"bash -c ls\"]) {",
+		"for (const line of [\"ls; rm x\", \"ls && rm x\", \"ls || rm x\", \"ls | sh\", \"ls & rm x\", \"ls\\nrm x\", \"ls $(rm x)\", \"ls `rm x`\", \"ls > out\", \"ls < in\", \"(ls)\", \"ls ; git status\"]) assert.equal(cover(\"command\", \"ls\", held(\"ls\"), bash(line)), false, line);",
+		"assert.equal(cover(\"tool\", \"Bash\", held(\"ls\"), bash(\"rm -rf /\")), false);",
+	],
+	"tests/tool-grants.test.ts": [
+		"for (const command of [\"ls docs; rm -rf docs\", \"ls && git push\", \"ls | sh\", \"ls $(rm x)\", \"ls `rm x`\", \"ls > out.txt\"]) await asksAgain(\"Bash\", { command });",
+		"for (const command of [\"rm -rf build\", \"git push origin task-branch\", \"curl https://example.invalid/x\", \"npm install left-pad\", \"cat .env\", \"ls; ls\", \"git reset --hard\"]) await asksAgain(\"Bash\", { command });",
+		"const cases: Array<[string, string]> = [[\"git push origin width-branch\", \"tool\"], [\"rm -rf build-width\", \"command\"], [\"ls docs; ls src\", \"command\"], [\"curl https://example.invalid/width\", \"tool\"]];",
+	],
+	"tests/worker-git-guards-gaps.test.ts": [
+		"[\"branch\", \"-d\", \"x\"], [\"branch\", \"-D\", \"x\"], [\"branch\", \"--delete\", \"x\"], [\"branch\", \"-M\", \"x\"], [\"branch\", \"--force\", \"x\", \"HEAD\"],",
+		"[\"push\", \"origin\", \"--force\"], [\"push\", \"origin\", \"--force-with-lease\"], [\"push\", \"origin\", \"--force-with-lease=main:abc\"], [\"push\", \"origin\", \"--force-if-includes\"],",
+		"[\"worktree\", \"remove\", \"--force\", \"w\"], [\"worktree\", \"remove\", \"-f\", \"w\"], [\"worktree\", \"remove\", \"-ff\", \"w\"],",
+		"[\"worktree\", \"remove\", \"w\"], [\"worktree\", \"add\", \"w\"], [\"status\"],",
+	],
 	"tests/interrupted-init.test.ts": [
 		'rm -f "$AF_INIT_DIR"/* && rmdir "$AF_INIT_DIR"',
 		'rm -f ${own.join(" ")} && for d in ${dirs.join(" ")}; do if [ -d "$d" ]; then rmdir "$d" || exit 1; fi; done && cd / && rmdir ${dir}',
