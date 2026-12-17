@@ -19,7 +19,7 @@ test('a suspended run is refused even when its call is unreadable', async () => 
   const api = { register: (method: string, path: string, callback: unknown) => { handlers.set(`${method} ${path}`, callback); } };
   const tx = {
     tokens: { get: async () => ({ runId: 'run' }) },
-    taskReads: { getRun: async () => ({ taskId: 'task', workerId: 'worker', agentId: 'agent', participant: 'builder' }) },
+    taskReads: { getRun: async () => ({ taskId: 'task', workerId: 'worker', agentId: 'agent', participant: 'builder' }), worktreeOfRun: async () => null },
     tasks: { get: async () => ({ projectId: 'project' }) },
     agents: { lock: async () => {} },
     rightsSuspensions: { openForAgent: async () => ({ id: 'suspension' }) },
