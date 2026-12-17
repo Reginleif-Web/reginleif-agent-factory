@@ -549,3 +549,68 @@ describe("relay-press-once", () => {
 		assert.equal(store.rows.get("r1")!.state, "sent");
 	});
 });
+
+// The class behind the deadline: a call to Temporal has none of its own, so one that never returns would hold the relay on its row (the heartbeat even
+// keeps the lease) and every later row with it. Each call ends after one lease; the row is released like any failed delivery and the round goes on.
+describe("outbox relay deadline of a Temporal call", () => {
+	const fakeDeadlines = () => {
+		const asked: number[] = [];
+		const pending = new Set<() => void>();
+		const deadlines = { after: (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+			asked.push(ms);
+			pending.add(resolve);
+			signal.addEventListener("abort", () => { pending.delete(resolve); resolve(); }, { once: true });
+		}) };
+		return { deadlines, asked, fire: () => { for (const resolve of [...pending]) resolve(); pending.clear(); } };
+	};
+
+	it("a Signal that never returns is released at one lease and the next row of the round is delivered", async () => {
+		const store = fakeStore({ "relay.leaseSeconds": 45 });
+		store.addRow("r1", "wake", { taskId: "t1" });
+		store.addRow("r2", "wake", { taskId: "t2" });
+		const clock = fakeDeadlines();
+		const woken: string[] = [];
+		const client = { ...fakeTemporal().client, wake: async (taskId: string) => {
+			woken.push(taskId);
+			if (taskId === "t1") { queueMicrotask(clock.fire); return new Promise<void>(() => undefined); }
+		} };
+		const relay = createOutboxRelay({ repo: store.repo, workflows: client, owner: "relay-a", timers: fakeTimers().timers, deadlines: clock.deadlines });
+		const result = await relay.pressOnce();
+		assert.deepEqual(result.rows.map((r) => r.outcome), ["released", "done"]);
+		assert.deepEqual(woken, ["t1", "t2"], "the round went past the stuck call");
+		assert.deepEqual(clock.asked, [45_000, 45_000], "the deadline is relay.leaseSeconds");
+		assert.match(store.rows.get("r1")!.lastError ?? "", /did not return within 45 s/);
+		assert.equal(store.rows.get("r1")!.state, "pending", "the row is tried again after the retry delay");
+		assert.equal(store.rows.get("r2")!.state, "done");
+	});
+
+	it("every Temporal call of a delivery has it: the start and the Update too, and a row that times out at relay.maxAttempts ends failed with a notice", async () => {
+		const store = fakeStore({ "relay.leaseSeconds": 10, "relay.maxAttempts": 1 });
+		store.addTask("t1", "CREATED");
+		store.addRow("r1", "start_workflow", { taskId: "t1" });
+		store.addTask("t2", "RUNNING");
+		store.addDecision("d1", "t2", "approve", "recorded");
+		store.addRow("r2", "deliver_decision", { taskId: "t2", decisionId: "d1" });
+		const clock = fakeDeadlines();
+		const client = {
+			...fakeTemporal().client,
+			startTask: async () => { queueMicrotask(clock.fire); return new Promise<never>(() => undefined); },
+			sendDecision: async () => { queueMicrotask(clock.fire); return new Promise<never>(() => undefined); },
+		};
+		const relay = createOutboxRelay({ repo: store.repo, workflows: client, owner: "relay-a", timers: fakeTimers().timers, deadlines: clock.deadlines });
+		const result = await relay.pressOnce();
+		assert.deepEqual(result.rows.map((r) => r.outcome), ["failed", "failed"]);
+		assert.match(store.rows.get("r1")!.lastError ?? "", /startTask did not return within 10 s/);
+		assert.match(store.rows.get("r2")!.lastError ?? "", /sendDecision did not return within 10 s/);
+		assert.equal([...store.notifications.values()].filter((n) => n.eventType === "retry_limit_exceeded").length, 2);
+	});
+
+	it("a call that returns in time is not touched", async () => {
+		const store = fakeStore();
+		store.addRow("r1", "wake", { taskId: "t1" });
+		const clock = fakeDeadlines();
+		const relay = createOutboxRelay({ repo: store.repo, workflows: fakeTemporal().client, owner: "relay-a", timers: fakeTimers().timers, deadlines: clock.deadlines });
+		assert.deepEqual((await relay.pressOnce()).rows.map((r) => r.outcome), ["done"]);
+		assert.deepEqual(clock.asked, [DEFAULT_LEASE_SECONDS * 1000]);
+	});
+});

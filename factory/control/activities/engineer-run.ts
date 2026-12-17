@@ -19,7 +19,8 @@ import { resolveEngineerPrincipal } from "../engineer-principal.ts";
 // tells nobody (G13, G14). The one exception is an adapter that cannot run at all: that is the owner's to fix, so it is told once
 // (engineer-notice.ts) and the run stays `starting` instead of one failed run row per round.
 
-export type WaitReason = "engineer_unavailable" | "engineer_not_configured" | "run_lost" | "engineer_limit" | "run_failed" | "unusable_answer" | "adapter_error";
+/** `step_timeout`: the caller's per-call deadline (control/step-deadline.ts) ended a call of the step before it returned; the work stays open and the next call asks again. */
+export type WaitReason = "engineer_unavailable" | "engineer_not_configured" | "run_lost" | "engineer_limit" | "run_failed" | "unusable_answer" | "adapter_error" | "step_timeout";
 
 /** What the activities need from the worker side: the one adapter the engineer runs on, and where a run with no worktree works. */
 export interface AskChiefEngineerWiring {
@@ -63,6 +64,32 @@ type Row = typeof taskRuns.$inferSelect;
 const LIVE = new Set(["created", "starting", "running", "finished"]);
 const executionIdOf = (key: string, attempt: number): string => rowId(`${key}|${attempt}`);
 
+/** The last attempt of a key (the attempts are numbered from 1 and never skip) and the number of the next one. */
+const lastAttempt = async (db: PostgresJsDatabase<any>, key: string): Promise<{ last: Row | undefined; next: number }> => {
+	let attempt = 1;
+	let last: Row | undefined;
+	for (;;) {
+		const row = (await db.select().from(taskRuns).where(eq(taskRuns.executionId, executionIdOf(key, attempt))).limit(1))[0];
+		if (!row) return { last, next: attempt };
+		last = row;
+		attempt += 1;
+	}
+};
+
+/**
+ * Ends the attempt of `key` that is still going as `failed`, the way an engineer failure ends it (the adapter's refusal in `runEngineer`): the run row
+ * is failed with `errorCode`, the work it was for stays open and nobody is told (G13), and the next call makes a new attempt with a new execution
+ * id. The run the hung call may have started is told to stop first (`cancel` is idempotent, by process identity). Returns false when no attempt is going
+ * (none was made, or it has ended): nothing is written then. A finished run is never touched: its answer is the caller's to use.
+ */
+export const endEngineerRun = async (db: PostgresJsDatabase<any>, wiring: AskChiefEngineerWiring | undefined, key: string, errorCode: string, now: Date): Promise<boolean> => {
+	const { last } = await lastAttempt(db, key);
+	if (!last || !last.executionId || !["created", "starting", "running"].includes(last.status ?? "")) return false;
+	await wiring?.adapter.cancel(last.executionId).catch(() => undefined);
+	await RecordRun(db, { taskId: last.taskId, executionId: last.executionId, role: "chief_engineer", participant: "chief_engineer", agentId: last.agentId, attemptNumber: null, status: "failed", errorCode }, now);
+	return true;
+};
+
 export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wiring: AskChiefEngineerWiring | undefined, spec: EngineerRunSpec, now: Date): Promise<EngineerRunResult> => {
 	// The engineer: unassigned, over its limit, suspended or not routable means the work waits and nobody is told.
 	if (!wiring) return { kind: "waiting", reason: "engineer_not_configured" };
@@ -70,14 +97,7 @@ export const runEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 	const taskId = spec.taskId;
 
 	// The last attempt is continued while it lives; after a dead one the next call makes a new attempt.
-	let attempt = 1;
-	let last: Row | undefined;
-	for (;;) {
-		const row = (await db.select().from(taskRuns).where(eq(taskRuns.executionId, executionIdOf(spec.key, attempt))).limit(1))[0];
-		if (!row) break;
-		last = row;
-		attempt += 1;
-	}
+	const { last, next: attempt } = await lastAttempt(db, spec.key);
 	const executionId = last && LIVE.has(last.status ?? "") ? last.executionId! : executionIdOf(spec.key, attempt);
 	let run = last && last.executionId === executionId ? last : undefined;
 	const originalAgent = run?.agentId ? await repo.agents.get(run.agentId) : undefined;

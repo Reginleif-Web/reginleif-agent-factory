@@ -43,5 +43,5 @@ export class FakeEngineerAdapter implements AgentAdapter {
 	async validateEnvironment(): Promise<never> { throw new Error("not used"); }
 	async attach(): Promise<never> { throw new Error("not used"); }
 	async streamOutput(): Promise<never> { throw new Error("not used"); }
-	async cancel(): Promise<never> { throw new Error("not used"); }
+	async cancel(_executionId?: string): Promise<never> { throw new Error("not used"); }
 }

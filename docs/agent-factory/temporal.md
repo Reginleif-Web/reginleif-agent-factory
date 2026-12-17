@@ -379,6 +379,16 @@ request for `AskChiefEngineer`) calls each as a plain function, so no workflow t
   activities and nothing else), so no workflow can schedule one as a local activity and break the bound by mistake.
 - Each call does one bounded piece of an engineer run and is repeated by its caller with the same key; a repeat never
   starts a second run. A spawn that is slow is a slow call, never a lost answer, so nothing waits on a signal.
+- No Temporal timeout bounds a call either, so `createEngineerSteps` gives each step its bound (`control/step-deadline.ts`) and a step cannot
+  be made without it: a call that has not returned after its `S` is cut off and returns `waiting` with the reason `step_timeout`; the
+  loop calls it again on its next pass (idempotent by the key). Calls of one task or request that keep timing out until `C` has passed
+  since the first was started end the engineer's run as failed, the way an engineer's failure ends it (the run row `failed` with the
+  error code `step_timeout`, the adapter told to stop, the work stays open, nobody is told, G13); the next call makes a new attempt
+  with a new execution id. A call that returns, or fails by itself, ends the count. The count lives in the process: a restart begins it again.
+- The same rule holds for every other call a Control Worker loop waits for that has no Temporal timeout: each Temporal call of the
+  outbox relay (start, Update, Signal) ends after one lease (`relay.leaseSeconds`) and its row is released with the retry delay like any
+  failed delivery; an order to a machine (`control/machine-orders.ts`) ends after its `C`, or, for a row without one, after `Q` and
+  three attempts of `S` (R-C). The workflow of an order goes on under its stable id, so the repeat joins it.
 - The interval one sample covers is one whole call of the step: the reads, the database writes and the spawns of that
   call (the first call of a run holds the start of the engineer, a middle call one status read, the last the collection and the
   answer's transaction). Samples are taken by the live runs of the measurement harness (`measure/live`) under the working load of the machine.
