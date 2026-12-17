@@ -38,7 +38,8 @@ export class FakeEngineerAdapter implements AgentAdapter {
 		const outcome = typeof this.ends === "function" ? this.ends(this.roles.get(executionId) ?? "decide_right") : this.ends;
 		return { outcome, usage: { provider: "fake", model: null, source: "estimated" as const, startedAt: null, endedAt: null, wallSeconds: null } };
 	}
-	async cleanup(executionId: string) { this.cleaned.push(executionId); }
+	// Like the real adapters (they remove the execution's own folder): a cleaned execution is forgotten, so a start with its id launches a new run.
+	async cleanup(executionId: string) { this.cleaned.push(executionId); this.state.delete(executionId); this.roles.delete(executionId); }
 	async getCapabilities(): Promise<never> { throw new Error("not used"); }
 	async validateEnvironment(): Promise<never> { throw new Error("not used"); }
 	async attach(): Promise<never> { throw new Error("not used"); }

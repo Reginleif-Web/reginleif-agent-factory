@@ -114,14 +114,14 @@ export const createEngineerSteps = (repo: Repo, db: PostgresJsDatabase<any>, chi
 		AskChiefEngineer: boundStep<AskChiefEngineerInput, AskChiefEngineerResult>({
 			...common, name: "AskChiefEngineer", bound: guard.bounds.AskChiefEngineer,
 			keyOf: (input) => input.requestId,
-			step: (input) => AskChiefEngineer(repo, db, chiefEngineer, input, new Date()),
+			step: (input, signal) => AskChiefEngineer(repo, db, chiefEngineer, input, new Date(), signal),
 			timedOut: () => ({ outcome: "waiting", reason: "step_timeout" }),
 			abandon: (input) => abandonAskChiefEngineerRun(db, chiefEngineer, input, new Date()),
 		}),
 		AnswerBlock: boundStep<AnswerBlockInput, AnswerBlockResult>({
 			...common, name: "AnswerBlock", bound: guard.bounds.AnswerBlock,
 			keyOf: (input) => input.taskId,
-			step: (input) => AnswerBlock(repo, db, chiefEngineer, input, new Date()),
+			step: (input, signal) => AnswerBlock(repo, db, chiefEngineer, input, new Date(), signal),
 			timedOut: () => ({ outcome: "waiting", reason: "step_timeout" }),
 			abandon: (input) => abandonAnswerBlockRun(repo, db, chiefEngineer, input, new Date()),
 		}),

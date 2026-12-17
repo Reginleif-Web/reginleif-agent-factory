@@ -42,11 +42,11 @@ const noticesRaised = async () => (await admin`SELECT (SELECT count(*)::int FROM
 
 // A request row, as the request path writes it (the handler writes it with af_api; the fields are the same).
 let counter = 0;
-const makeRequest = async (action: string, target: string, options: { taskId?: string; createdAt?: Date } = {}): Promise<string> => {
+const makeRequest = async (action: string, target: string, options: { taskId?: string; createdAt?: Date; runId?: string } = {}): Promise<string> => {
 	const id = randomUUID();
 	const taskId = options.taskId ?? task!;
 	await admin`INSERT INTO right_requests(id,task_id,run_id,participant,action,target,conditions,reason,tried,request_hash,handling_task_id,created_at)
-		VALUES (${id},${taskId},${requesterRun!},'builder',${action},${target},null,'need it','nothing',${requestHash(canonicalJson({ action, target, n: ++counter }))},${taskId},${options.createdAt ?? new Date()})`;
+		VALUES (${id},${taskId},${options.runId ?? requesterRun!},'builder',${action},${target},null,'need it','nothing',${requestHash(canonicalJson({ action, target, n: ++counter }))},${taskId},${options.createdAt ?? new Date()})`;
 	return id;
 };
 
@@ -221,6 +221,89 @@ describe("restart, concurrency and an engineer that is away", () => {
 		adapter.say({ answer: "grant", reason: "covered", clause_id: clauseRead });
 		assert.equal(resultOf(await loop.pressOnce(), request)?.outcome, "answered");
 		assert.equal((await answersOf(request)).length, 1);
+	});
+});
+
+// A write of the engineer's answer that the database refuses (migration 0019 guard: "grant task has ended", "requesting agent suspended") must end the request,
+// never leave it open for a paid engineer run every round. The class: an answer write refused by a database guard is not turned into a terminal answer.
+describe("an answer the database refuses ends the request; no round launches a paid run again", () => {
+	/** A task, its requester agent and requester run of their own, so ending the task or suspending the agent touches no other test. */
+	const freshRequester = async (status = "RUNNING") => {
+		const [taskId, agentId, runId] = [randomUUID(), randomUUID(), randomUUID()];
+		await admin`INSERT INTO agents(id,name,provider,adapter_type,capabilities,enabled,concurrency_limit,configuration) VALUES (${agentId},${"requester-" + agentId},'fake','fake','{}'::jsonb,true,1,'{}'::jsonb)`;
+		await admin`INSERT INTO tasks(id,project_id,status,origin_type,depth,workflow_id) VALUES (${taskId},${project!},'RUNNING','owner',0,${"task-" + taskId})`;
+		await admin`INSERT INTO task_runs(id,task_id,role,agent_id,participant,status,execution_id,attempt_number) VALUES (${runId},${taskId},'implementer',${agentId},'builder','running',${randomUUID()},1)`;
+		if (status !== "RUNNING") await admin`UPDATE tasks SET status = ${status} WHERE id = ${taskId}`;
+		return { taskId, agentId, runId };
+	};
+	const suspend = (agentId: string) => admin`INSERT INTO rights_suspensions(id,agent_id,event_key) VALUES (${randomUUID()},${agentId},${randomUUID()})`;
+
+	it("the task ends while the engineer thinks: the grant is refused by the database, the request ends as a code refusal with the reason, and later rounds start no run", async () => {
+		const { taskId, runId } = await freshRequester();
+		const request = await makeRequest("read", "docs/ended.md", { taskId, runId });
+		adapter.say({ answer: "grant", reason: "covered", clause_id: clauseRead });
+		adapter.onCollect = async () => { await admin`UPDATE tasks SET status = 'FAILED' WHERE id = ${taskId}`; };
+		const loop = loopOf();
+		const first = resultOf(await loop.pressOnce(), request);
+		assert.ok(first && first.outcome === "answered", JSON.stringify(first));
+		assert.deepEqual([first.state, first.stepKind], ["refused", "code"]);
+		assert.match(first.reason ?? "", /grant task has ended/);
+		for (let round = 0; round < 3; round++) await loop.pressOnce();
+		assert.equal(adapter.starts.length, 1, "one paid run for the request, never one per round");
+		assert.deepEqual((await answersOf(request)).map((row) => [row.step_kind, row.answer]), [["code", "refuse"]]);
+		assert.equal((await grantsOf(request)).length, 0);
+	});
+
+	it("the requester is suspended while the engineer thinks: the same, a code refusal with the reason", async () => {
+		const { taskId, agentId, runId } = await freshRequester();
+		const request = await makeRequest("read", "docs/suspended-late.md", { taskId, runId });
+		adapter.say({ answer: "grant", reason: "covered", clause_id: clauseRead });
+		adapter.onCollect = async () => { await suspend(agentId); };
+		const loop = loopOf();
+		const first = resultOf(await loop.pressOnce(), request);
+		assert.ok(first && first.outcome === "answered", JSON.stringify(first));
+		assert.deepEqual([first.state, first.stepKind], ["refused", "code"]);
+		assert.match(first.reason ?? "", /requesting agent suspended/);
+		for (let round = 0; round < 2; round++) await loop.pressOnce();
+		assert.equal(adapter.starts.length, 1);
+	});
+
+	it("a request whose task is already final is not listed, and the step itself refuses it by code without asking the model", async () => {
+		const { taskId, runId } = await freshRequester("FAILED");
+		const request = await makeRequest("read", "docs/final.md", { taskId, runId });
+		adapter.say({ answer: "grant", reason: "never asked", clause_id: clauseRead });
+		const loop = loopOf();
+		assert.equal(resultOf(await loop.pressOnce(), request), undefined, "a final task's request does not wait for the engineer");
+		const steps = createEngineerSteps(control, db, wiring(), { bounds: { AskChiefEngineer: BOUND, AnswerBlock: BOUND }, log: () => undefined });
+		const direct = await steps.AskChiefEngineer({ requestId: request });
+		assert.ok(direct.outcome === "answered", JSON.stringify(direct));
+		assert.deepEqual([direct.state, direct.stepKind, direct.reason], ["refused", "code", "task ended"]);
+		assert.equal(adapter.starts.length, 0);
+	});
+
+	it("a request of a suspended requester is refused by code before the model is asked", async () => {
+		const { taskId, agentId, runId } = await freshRequester();
+		await suspend(agentId);
+		const request = await makeRequest("read", "docs/suspended.md", { taskId, runId });
+		adapter.say({ answer: "grant", reason: "never asked", clause_id: clauseRead });
+		const result = resultOf(await loopOf().pressOnce(), request);
+		assert.ok(result && result.outcome === "answered", JSON.stringify(result));
+		assert.deepEqual([result.state, result.stepKind, result.reason], ["refused", "code", "requesting agent suspended"]);
+		assert.equal(adapter.starts.length, 0);
+	});
+
+	it("a write that fails for another reason (the database is away) leaves the finished run collectable: the next round writes the same answer, with no second run", async () => {
+		const request = await makeRequest("read", "docs/away.md");
+		adapter.say({ answer: "grant", reason: "covered", clause_id: clauseRead });
+		let broken = true;
+		const away: Repo = { ...control, transaction: (operation) => broken ? Promise.reject(Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" })) : control.transaction(operation) };
+		const steps = createEngineerSteps(away, db, wiring(), { bounds: { AskChiefEngineer: BOUND, AnswerBlock: BOUND }, log: () => undefined });
+		const loop = createRightsRequestLoop({ repo: control, ask: (input) => steps.AskChiefEngineer(input), log: () => undefined });
+		assert.equal(resultOf(await loop.pressOnce(), request)?.outcome, "failed");
+		broken = false;
+		const second = resultOf(await loop.pressOnce(), request);
+		assert.ok(second && second.outcome === "answered" && second.state === "granted", JSON.stringify(second));
+		assert.equal(adapter.starts.length, 1, "the engineer's run was collected again, not launched again");
 	});
 });
 

@@ -5,9 +5,11 @@
 // the loop is alive, the heartbeat of a relay row even keeps its lease. Temporal bounds an activity by its S and C; a plain function or a client
 // call has none, so the bound is made here and applied where the call is made (never left to the callee).
 //
-// A call that runs out its deadline is abandoned, not cancelled: its promise is let go and its late result or failure is dropped. That is safe
-// because every call bounded this way is idempotent by its key (a repeat never starts a second run, a second workflow or a second row), so the
-// loop's next pass calls it again and meets what the abandoned call managed to write.
+// A call that runs out its deadline is abandoned: its promise is let go and its late result or failure is dropped. The call is told to stop
+// (an AbortSignal passed to the step, aborted at the deadline) so one that can be cancelled ends; one that cannot stays running, and then it is
+// the only call of its key: a later pass at the same key starts no second call (`boundStep` below) until the hung one ends or the window C has
+// passed. Every call bounded this way is also idempotent by its key (a repeat never starts a second run, a second workflow or a second row),
+// so the loop's next pass calls it again and meets what the abandoned call managed to write.
 //
 // Time is injected (`DeadlineTimer`, `now`), so a test drives a never-returning call with a fake clock and waits for nothing.
 
@@ -85,9 +87,10 @@ export interface StepBound {
 export interface BoundStepOptions<I, R> {
 	readonly name: string;
 	readonly bound: StepBound;
-	/** The key a series of timeouts is counted for: what makes two calls "the same work" (a task, a request). */
+	/** The key a series of timeouts is counted for: what makes two calls "the same work" (a task, a request); at most one call per key is in flight. */
 	readonly keyOf: (input: I) => string;
-	readonly step: (input: I) => Promise<R>;
+	/** `signal` is aborted when the call times out or is let go: a step that can stop its work (a request, a spawn) listens to it. */
+	readonly step: (input: I, signal: AbortSignal) => Promise<R>;
 	/** What the loop sees when a call timed out: a result of the step's own type that says the work waits (never a thrown error). */
 	readonly timedOut: () => R;
 	/** Ends the work the hung calls were doing the way the step's own failure ends it; called once when the series has run out its window. Bounded by S too. */
@@ -100,32 +103,59 @@ export interface BoundStepOptions<I, R> {
 
 /**
  * The step with a deadline of S per call. A call that times out returns `timedOut()` and is repeated by the loop's next pass (the step is
- * idempotent by its key). When calls of one key keep timing out until C has passed since the first one was started, the work is abandoned
- * (`abandon`), the series ends, and the next pass starts it afresh. A failure of the step that is not a timeout passes through unchanged.
+ * idempotent by its key). At most one call per key is in flight: a pass at a key whose earlier call has not ended starts no second call and
+ * returns `timedOut()` (a call that timed out and still runs counts toward the window like one that times out now), so a call that hangs never
+ * piles up concurrent calls for the same work. When calls of one key keep timing out until C has passed since the first one was started, the
+ * hung call is let go (its signal aborted), the work is abandoned (`abandon`), the series ends, and the next pass starts it afresh. A failure of
+ * the step that is not a timeout passes through unchanged.
  */
 export const boundStep = <I, R>(options: BoundStepOptions<I, R>): ((input: I) => Promise<R>) => {
 	const series = createTimeoutSeries(options.bound.windowSeconds);
 	const now = options.now ?? Date.now;
 	const log = options.log ?? ((message: string, error: unknown) => { if (error === null) console.log(message); else console.error(message); });
+	// The call of each key that has not ended yet.
+	const flights = new Map<string, { readonly controller: AbortController; timedOut: boolean }>();
+
+	// The series has run out its window: the hung call is let go and the work it was doing is ended; a failure of that is logged and never stops the loop.
+	const letGo = async (key: string, input: I, flight: { readonly controller: AbortController }): Promise<void> => {
+		series.clear(key);
+		flight.controller.abort(new StepTimeoutError(options.name, options.bound.seconds));
+		if (flights.get(key) === flight) flights.delete(key);
+		try {
+			await withDeadline(() => options.abandon(input), options.bound.seconds, `${options.name} abandon`, options.timer);
+			log(`${options.name} for ${key}: calls kept timing out for ${options.bound.windowSeconds} s; the run was ended as failed and the work starts afresh on the next pass`, null);
+		} catch (abandonError) {
+			log(`${options.name} for ${key}: calls kept timing out for ${options.bound.windowSeconds} s and the run could not be ended: ${abandonError instanceof Error ? abandonError.message : String(abandonError)}`, abandonError);
+		}
+	};
+
 	return async (input) => {
 		const key = options.keyOf(input);
 		const startedAt = now();
+		const running = flights.get(key);
+		if (running !== undefined) {
+			// This pass starts no call. One still within its S is the other caller's; one that timed out and still has not ended is counted.
+			if (!running.timedOut) return options.timedOut();
+			log(`${options.name} for ${key}: the earlier call is still running, no second call is started`, null);
+			if (series.hit(key, startedAt, now())) await letGo(key, input, running);
+			return options.timedOut();
+		}
+		const flight = { controller: new AbortController(), timedOut: false };
+		flights.set(key, flight);
+		const call = (async () => options.step(input, flight.controller.signal))();
+		const over = (): void => { if (flights.get(key) === flight) flights.delete(key); };
+		call.then(over, over);
 		try {
-			const result = await withDeadline(() => options.step(input), options.bound.seconds, options.name, options.timer);
+			const result = await withDeadline(() => call, options.bound.seconds, options.name, options.timer);
 			series.clear(key);
 			return result;
 		} catch (error) {
 			if (!isStepTimeout(error)) { series.clear(key); throw error; }
+			flight.timedOut = true;
+			// A call that can stop does and frees its key; one that cannot stays the key's only call until it ends or C has passed.
+			flight.controller.abort(error);
 			log(`${options.name} for ${key}: a call did not return within ${options.bound.seconds} s, it is called again on the next pass`, error);
-			if (series.hit(key, startedAt, now())) {
-				series.clear(key);
-				try {
-					await withDeadline(() => options.abandon(input), options.bound.seconds, `${options.name} abandon`, options.timer);
-					log(`${options.name} for ${key}: calls kept timing out for ${options.bound.windowSeconds} s; the run was ended as failed and the work starts afresh on the next pass`, null);
-				} catch (abandonError) {
-					log(`${options.name} for ${key}: calls kept timing out for ${options.bound.windowSeconds} s and the run could not be ended: ${abandonError instanceof Error ? abandonError.message : String(abandonError)}`, abandonError);
-				}
-			}
+			if (series.hit(key, startedAt, now())) await letGo(key, input, flight);
 			return options.timedOut();
 		}
 	};
