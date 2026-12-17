@@ -6,7 +6,7 @@ import type { SettingsReader } from "../../db/repo/settings.ts";
 import { regulationClauseIds } from "../../registry/regulation.ts";
 import { buildEngineerPrompt, engineerAnswerOf, isDangerousOperation, regulationHasClauses, type EngineerAnswer } from "../../rights/chief-engineer.ts";
 import { answerState, recordEngineerAnswer, repeatRefusal } from "../../rights/requests.ts";
-import { runEngineer, type AskChiefEngineerWiring, type WaitReason } from "./engineer-run.ts";
+import { endEngineerRun, runEngineer, type AskChiefEngineerWiring, type WaitReason } from "./engineer-run.ts";
 
 export type { AskChiefEngineerWiring, WaitReason } from "./engineer-run.ts";
 
@@ -53,6 +53,14 @@ export type AskChiefEngineerResult =
 
 const clip = (text: string | null | undefined, size: number): string => (text ?? "").slice(0, size);
 
+/** The key of the engineer's run for a right request: one run per request, the same across calls (engineer-run.ts). */
+const askChiefEngineerRunKey = (requestId: string): string => `ask-chief-engineer|${requestId}`;
+
+/** Ends the engineer's run of the request as failed (engineer-run.ts `endEngineerRun`): what the caller's deadline does once calls of the step have timed out for the whole of C. The request stays open; the next call makes a new attempt. */
+export const abandonAskChiefEngineerRun = async (db: PostgresJsDatabase<any>, wiring: AskChiefEngineerWiring | undefined, input: AskChiefEngineerInput, now: Date): Promise<void> => {
+	await endEngineerRun(db, wiring, askChiefEngineerRunKey(input.requestId), "step_timeout", now);
+};
+
 const stored = (answers: readonly { id: string; step: number | null; stepKind: string | null; answer: string | null; clauseId: string | null; reason: string | null }[], written: boolean): AskChiefEngineerResult => {
 	const last = answers.at(-1)!;
 	const state = answerState(answers);
@@ -87,7 +95,7 @@ export const AskChiefEngineer = async (repo: Repo, db: PostgresJsDatabase<any>, 
 
 	// 4. The engineer's run (engineer-run.ts): unassigned, over its limit, suspended or not routable means the request waits.
 	const run = await runEngineer(repo, db, wiring, {
-		role: "decide_right", key: `ask-chief-engineer|${request.id}`, taskId: request.handlingTaskId, missingTask: "a right request names its handling task",
+		role: "decide_right", key: askChiefEngineerRunKey(request.id), taskId: request.handlingTaskId, missingTask: "a right request names its handling task",
 		prompt: () => promptFor(repo, request),
 	}, now);
 	if (run.kind === "waiting") return { outcome: "waiting", reason: run.reason };

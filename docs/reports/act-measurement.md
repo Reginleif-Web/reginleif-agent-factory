@@ -6,7 +6,7 @@ Owner decision of 2 Dec (source `owner:2026-12-02`): registry.gateTimeoutMs 5000
 
 Machine: 24 logical CPUs (13th Gen Intel(R) Core(TM) i7-13700KF), 64 GiB, win32. Node v24.16.0. PostgreSQL 16, the real Temporal server on wall-clock time (namespace `af-measure`), the real API, the real executor as its own process with real Git over a disposable repository of 2,000 files and a local bare remote, the stand-in agent under the real runner.
 
-Status counts: measured 32, derived 38, violation 2, pending 2, owner 12.
+Status counts: measured 34, derived 40, owner 12.
 
 Regimes: `idle` is the run without added load; `busy` adds two processes that spin on one CPU core each and a third that writes to the stack's PostgreSQL as fast as it can. The rules use the busy figures; idle ones are recorded below. Both regimes ran under the machine's normal working load (section Machine load during the run): the figures, and every value derived from them, include it.
 
@@ -45,10 +45,10 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `act.ChooseBlockHandler.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.00003; clamp(ceil(5 x 0.00003 = 0.000149), 2, 9) = 2 |
 | `act.CaptureRegulationVersion.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.003788; clamp(ceil(5 x 0.003788 = 0.018938), 2, 9) = 2 |
 | `act.CaptureRegulationVersion.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.AskChiefEngineer.S` | - | violation | R-S-live | 14 | 3 x max of 14 | n/a | max(2, ceil(3 x max 3.712 = 11.136)) = 12 BLOCKED: local S 12 is not below the workflow task timeout 10: the activity is too slow for local |
-| `act.AskChiefEngineer.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AskChiefEngineer.S is violation: local S 12 is not below the workflow task timeout 10: the activity is too slow for local BLOCKED: act.AskChiefEngineer.S is violation: local S 12 is not below the workflow task timeout 10: the activity is too slow for local |
-| `act.AnswerBlock.S` | - | violation | R-S-live | 16 | 3 x max of 16 | n/a | max(2, ceil(3 x max 6.508 = 19.524)) = 20 BLOCKED: local S 20 is not below the workflow task timeout 10: the activity is too slow for local |
-| `act.AnswerBlock.C` | - | pending | R-C | 0 | n/a | n/a | pending: act.AnswerBlock.S is violation: local S 20 is not below the workflow task timeout 10: the activity is too slow for local BLOCKED: act.AnswerBlock.S is violation: local S 20 is not below the workflow task timeout 10: the activity is too slow for local |
+| `act.AskChiefEngineer.S` | `12` | measured | R-S-live | 14 | 3 x max of 14 | n/a | max(10, ceil(3 x max 3.712 = 11.136)) = 12 |
+| `act.AskChiefEngineer.C` | `36` | derived | R-C | 0 | n/a | n/a | 3 x S 12 = 36 |
+| `act.AnswerBlock.S` | `20` | measured | R-S-live | 16 | 3 x max of 16 | n/a | max(10, ceil(3 x max 6.508 = 19.524)) = 20 |
+| `act.AnswerBlock.C` | `60` | derived | R-C | 0 | n/a | n/a | 3 x S 20 = 60 |
 | `act.PrepareWorkspace.S` | `17` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 3.210102; max(10, ceil(5 x 3.210102 = 16.050512)) = 17 |
 | `act.PrepareWorkspace.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
 | `act.PrepareWorkspace.C` | `371` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 17 = 371 |
@@ -103,12 +103,7 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 
 ## Not written yet
 
-The Control Worker refuses to start while any of these is unset, and says which. They are not written.
-
-- `act.AskChiefEngineer.S` (violation): local S 12 is not below the workflow task timeout 10: the activity is too slow for local
-- `act.AskChiefEngineer.C` (pending): act.AskChiefEngineer.S is violation: local S 12 is not below the workflow task timeout 10: the activity is too slow for local
-- `act.AnswerBlock.S` (violation): local S 20 is not below the workflow task timeout 10: the activity is too slow for local
-- `act.AnswerBlock.C` (pending): act.AnswerBlock.S is violation: local S 20 is not below the workflow task timeout 10: the activity is too slow for local
+Every key has a value.
 
 ## Samples, idle against busy
 

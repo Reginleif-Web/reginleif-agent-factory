@@ -4,8 +4,11 @@ import type { Repo } from "../../db/repo/index.ts";
 import { routingReadRepo } from "../../db/repo/routing-reads.ts";
 import { taskRuns } from "../../db/schema/runs.ts";
 import { createRegistryService } from "../../registry/service.ts";
-import { AnswerBlock, type AnswerBlockInput } from "./answer-block.ts";
-import { AskChiefEngineer, type AskChiefEngineerInput, type AskChiefEngineerWiring } from "./chief-engineer.ts";
+import type { SettingsReader } from "../../db/repo/settings.ts";
+import { loadActivityCatalog } from "../activity-catalog.ts";
+import { boundStep, type DeadlineTimer, type StepBound } from "../step-deadline.ts";
+import { abandonAnswerBlockRun, AnswerBlock, type AnswerBlockInput, type AnswerBlockResult } from "./answer-block.ts";
+import { abandonAskChiefEngineerRun, AskChiefEngineer, type AskChiefEngineerInput, type AskChiefEngineerResult, type AskChiefEngineerWiring } from "./chief-engineer.ts";
 import { MachineLiveness, type MachineLivenessInput } from "./machine-liveness.ts";
 import { LoadSettings } from "./load-settings.ts";
 import { NotifyUser, type NotifyUserInput } from "./notify-user.ts";
@@ -81,9 +84,48 @@ export type ControlActivities = ReturnType<typeof createControlActivities>;
 // the Temporal worker, so no workflow can schedule them as local activities and no workflow task bounds them. Each does one bounded piece of an
 // engineer run and is repeated by its caller with the same key; without the wiring (no adapter in this process) the engineer is unavailable: the
 // work waits and nobody is told. Their results are plain data and never cross a payload converter, so they need no boundary mapping.
-export const createEngineerSteps = (repo: Repo, db: PostgresJsDatabase<any>, chiefEngineer: AskChiefEngineerWiring | undefined) => ({
-	AskChiefEngineer: (input: AskChiefEngineerInput) => AskChiefEngineer(repo, db, chiefEngineer, input, new Date()),
-	AnswerBlock: (input: AnswerBlockInput) => AnswerBlock(repo, db, chiefEngineer, input, new Date()),
-});
+//
+// No Temporal timeout bounds them either, so the steps are made with their bound (control/step-deadline.ts): one call is cut off after its `S`, the loop
+// calls it again on its next pass, and calls that keep timing out for the whole `C` end the engineer's run as failed, the way a failure of the engineer ends
+// it (the work stays open, the next call makes a new attempt). There is no way to make a step without its bound.
+export type EngineerStepName = "AskChiefEngineer" | "AnswerBlock";
+
+export interface EngineerStepGuard {
+	readonly bounds: Readonly<Record<EngineerStepName, StepBound>>;
+	/** Tests inject a fake timer and clock; production uses the real ones. */
+	readonly timer?: DeadlineTimer;
+	readonly now?: () => number;
+	readonly log?: (message: string, error: unknown) => void;
+}
+
+/** `act.AskChiefEngineer.S|C` and `act.AnswerBlock.S|C` of the settings: the deadline of one call and the window of repeated timeouts (3 x S, R-C). Throws, like the start check, when one is unset or invalid. */
+export const loadEngineerStepBounds = async (settings: SettingsReader): Promise<Record<EngineerStepName, StepBound>> => {
+	const catalog = await loadActivityCatalog(settings);
+	const boundOf = (name: EngineerStepName): StepBound => {
+		const { S, C } = catalog.timeouts(name);
+		return { seconds: S!, windowSeconds: C! };
+	};
+	return { AskChiefEngineer: boundOf("AskChiefEngineer"), AnswerBlock: boundOf("AnswerBlock") };
+};
+
+export const createEngineerSteps = (repo: Repo, db: PostgresJsDatabase<any>, chiefEngineer: AskChiefEngineerWiring | undefined, guard: EngineerStepGuard) => {
+	const common = { ...(guard.timer === undefined ? {} : { timer: guard.timer }), ...(guard.now === undefined ? {} : { now: guard.now }), ...(guard.log === undefined ? {} : { log: guard.log }) };
+	return {
+		AskChiefEngineer: boundStep<AskChiefEngineerInput, AskChiefEngineerResult>({
+			...common, name: "AskChiefEngineer", bound: guard.bounds.AskChiefEngineer,
+			keyOf: (input) => input.requestId,
+			step: (input) => AskChiefEngineer(repo, db, chiefEngineer, input, new Date()),
+			timedOut: () => ({ outcome: "waiting", reason: "step_timeout" }),
+			abandon: (input) => abandonAskChiefEngineerRun(db, chiefEngineer, input, new Date()),
+		}),
+		AnswerBlock: boundStep<AnswerBlockInput, AnswerBlockResult>({
+			...common, name: "AnswerBlock", bound: guard.bounds.AnswerBlock,
+			keyOf: (input) => input.taskId,
+			step: (input) => AnswerBlock(repo, db, chiefEngineer, input, new Date()),
+			timedOut: () => ({ outcome: "waiting", reason: "step_timeout" }),
+			abandon: (input) => abandonAnswerBlockRun(repo, db, chiefEngineer, input, new Date()),
+		}),
+	};
+};
 
 export type EngineerSteps = ReturnType<typeof createEngineerSteps>;

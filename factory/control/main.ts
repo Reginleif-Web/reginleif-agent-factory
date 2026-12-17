@@ -23,7 +23,8 @@ import { layoutOf } from "../worker/settings.ts";
 import { createRetentionLoop, loadSweepSeconds } from "./retention.ts";
 import { createLogger } from "../lib/log.ts";
 import type { AskChiefEngineerWiring } from "./activities/engineer-run.ts";
-import { createControlActivities, createEngineerSteps } from "./activities/index.ts";
+import { createControlActivities, createEngineerSteps, loadEngineerStepBounds } from "./activities/index.ts";
+import type { DeadlineTimer } from "./step-deadline.ts";
 import { createBlockAnswerLoop } from "./block-answer-loop.ts";
 import { loadEngineerWiring, readOwnMachineId } from "./engineer-wiring.ts";
 import { connectControl, controlPassword } from "./index.ts";
@@ -109,6 +110,9 @@ export interface StartControlOptions {
 	readonly workflowsPath?: string;
 	readonly workflowBundle?: WorkflowBundleWithSourceMap;
 	readonly timers?: RelayTimers;
+	/** The timer and the clock of the deadlines of the loops' calls (step-deadline.ts); tests pass fake ones, production uses the real ones. */
+	readonly deadlineTimer?: DeadlineTimer;
+	readonly now?: () => number;
 	readonly relayIdleMs?: number;
 	readonly blockIdleMs?: number;
 	readonly log?: (message: string, error: unknown) => void;
@@ -166,8 +170,6 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 		}
 	}
 	const activities = createControlActivities(options.repo, options.db, options.engineer);
-	// The chief engineer's steps are the loops' own calls (catalog place `loop`): they are not given to the Temporal worker.
-	const engineerSteps = createEngineerSteps(options.repo, options.db, options.engineer);
 	const worker = await createControlWorker({
 		connection: options.connection,
 		client: options.client,
@@ -177,10 +179,14 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 		...(options.workflowsPath !== undefined ? { workflowsPath: options.workflowsPath } : {}),
 		...(options.workflowBundle !== undefined ? { workflowBundle: options.workflowBundle } : {}),
 	});
-	const orders = options.orders ?? createMachineOrders(options.client, options.repo.settings);
+	// The chief engineer's steps are the loops' own calls (catalog place `loop`): they are not given to the Temporal worker. No workflow task bounds
+	// them, so each is made with a deadline of its `S` and a window of its `C` (step-deadline.ts); the worker's own start check has just validated the keys.
+	const engineerSteps = createEngineerSteps(options.repo, options.db, options.engineer, { bounds: await loadEngineerStepBounds(options.repo.settings), ...(options.deadlineTimer === undefined ? {} : { timer: options.deadlineTimer }), ...(options.now === undefined ? {} : { now: options.now }), log });
+	const orders = options.orders ?? createMachineOrders(options.client, options.repo.settings, { ...(options.deadlineTimer === undefined ? {} : { timer: options.deadlineTimer }) });
 	const relay = createOutboxRelay({
 		repo: options.repo as unknown as RelayRepo,
 		workflows: createWorkflowClient(options.client),
+		...(options.deadlineTimer === undefined ? {} : { deadlines: options.deadlineTimer }),
 		effects: options.effects ?? controlEffects(options.repo, { executionsRoot: options.executionsRoot, machineId: options.machineId }, orders, log),
 		owner: options.owner,
 		...(options.timers !== undefined ? { timers: options.timers } : {}),

@@ -47,7 +47,7 @@ test("the Temporal worker registers the local activities only; the steps come fr
 	for (const name of STEPS) assert.ok(!registered.includes(name), `${name} is not registered with the Temporal worker`);
 	const catalog = catalogOf(() => 1);
 	assert.deepEqual(registered, [...catalog.localNames()].sort(), "every local activity, and nothing else");
-	assert.deepEqual(Object.keys(createEngineerSteps(repo, {} as never, undefined)).sort(), [...STEPS].sort());
+	assert.deepEqual(Object.keys(createEngineerSteps(repo, {} as never, undefined, { bounds: { AskChiefEngineer: { seconds: 12, windowSeconds: 36 }, AnswerBlock: { seconds: 20, windowSeconds: 60 } } })).sort(), [...STEPS].sort());
 });
 
 test("no workflow source names a loop step: the form cannot change the history of a running workflow", () => {

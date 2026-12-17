@@ -9,11 +9,13 @@ import type { SettingsReader } from "../db/repo/settings.ts";
 import type { TaskRepository } from "../db/repo/tasks.ts";
 import type { WorkerRepository } from "../db/repo/workers.ts";
 import { readNotifyOrder, type NotifyEvent } from "./notify-effect.ts";
+import { withDeadline, type DeadlineTimer } from "./step-deadline.ts";
 import type { WorkflowClient } from "./workflow-client.ts";
 
 export const RELAY_SETTING_KEYS = ["relay.leaseSeconds", "relay.retrySeconds", "relay.maxAttempts", "relay.retryMaxSeconds"] as const;
 // Chosen, not measured: a lease must outlast one Update round trip to a healthy workflow (an Update is a few activities long),
-// and a relay that died is taken over after at most this long. A longer Update is covered by the lease heartbeat below.
+// and a relay that died is taken over after at most this long. It is also the deadline of one Temporal call of a delivery (a call that
+// outlasts it is released and tried again, `bounded` below); an effect that legitimately takes longer (a stop order's wait) is covered by the lease heartbeat.
 export const DEFAULT_LEASE_SECONDS = 60;
 // Chosen, not measured: delay before the first retry of a failed delivery (Temporal down, workflow not there yet); the looks of the
 // sent sweep at a `sent` row whose effect is not visible yet start at this delay and grow like the retries, up to the same limit.
@@ -119,6 +121,8 @@ export interface RelayOptions {
 	/** Names this relay in `lease_owner`; unique per relay process. */
 	readonly owner: string;
 	readonly timers?: RelayTimers;
+	/** The timer of the deadline of each Temporal call (step-deadline.ts); tests pass a fake one. */
+	readonly deadlines?: DeadlineTimer;
 	readonly clock?: () => Date;
 	readonly batch?: number;
 	/** Where `run` reports a round that failed (`error` is null for the recovery line); defaults to the console. */
@@ -162,6 +166,14 @@ export const createOutboxRelay = (options: RelayOptions) => {
 	const batch = options.batch ?? DEFAULT_BATCH;
 	const log = options.log ?? ((message: string, error: unknown) => { if (error === null) console.log(message); else console.error(message); });
 
+	// A call to Temporal (start, Update, Signal) has no deadline of its own: the SDK waits as long as the server does, and a workflow that never answers
+	// an Update would hold this relay, one row after the other, forever, while the heartbeat keeps the row's lease. So each call ends after one lease
+	// (`relay.leaseSeconds`): a call that outlasts the time its row is leased for is stuck, not slow. The row is then released with the retry delay like any
+	// failed delivery (and counted against `relay.maxAttempts`); the repeat is the same Update id, workflow id or Signal, so it meets what the first did.
+	// The orders to a machine (`effects`) are bounded where they are made, by the activity's own timeouts (machine-orders.ts).
+	const bounded = <T>(settings: RelaySettings, what: string, call: () => Promise<T>): Promise<T> =>
+		withDeadline(call, settings.leaseSeconds, `outbox relay ${what}`, options.deadlines);
+
 	// Writes the refusal of a decision whose task is closed, unless the workflow already resolved it: a row delivered again after
 	// an Update that ended the workflow must keep its `applied` outcome.
 	const refuseClosed = async (decisionId: string): Promise<void> => {
@@ -180,16 +192,16 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		}
 	};
 
-	const startWorkflow = async (row: Row): Promise<Verdict> => {
+	const startWorkflow = async (row: Row, settings: RelaySettings): Promise<Verdict> => {
 		const task = row.taskId ? await repo.tasks.get(row.taskId, { includeDeleted: true }) : undefined;
 		if (!task) return { end: "failed", error: "task_missing" };
 		// PostgreSQL decides: a final task, or one whose workflow already ran, is never started again (temporal.md:21-22).
 		if (FINAL_TASK_STATES.has(task.status ?? "") || task.status !== "CREATED" || task.workflowRunId) return { end: "done" };
-		await workflows.startTask(task.id);
+		await bounded(settings, "startTask", () => workflows.startTask(task.id));
 		return { end: "sent" };
 	};
 
-	const deliverDecision = async (row: Row): Promise<Verdict> => {
+	const deliverDecision = async (row: Row, settings: RelaySettings): Promise<Verdict> => {
 		if (!row.decisionId || !row.taskId) return { end: "failed", error: "deliver_decision row without decision or task" };
 		const decision = await repo.decisions.get(row.decisionId);
 		if (!decision) return { end: "failed", error: "decision_missing" };
@@ -204,7 +216,7 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		// Update is still sent and returns the stored outcome (the relay never moves a decision back to `delivering`).
 		if (decision.deliveryState === "recorded") await repo.decisions.updateDelivery(decision.id, { deliveryState: "delivering", deliveredAt: clock() }, ["recorded"]);
 		try {
-			await workflows.sendDecision(task.id, decision.kind!, decision.id);
+			await bounded(settings, "sendDecision", () => workflows.sendDecision(task.id, decision.kind!, decision.id));
 		} catch (error) {
 			// An Update the workflow ended in a non-retryable data conflict (temporal.md "Refusal codes"): a repeat reads the same rows and
 			// fails the same way, so it is neither a delivery failure to retry (it would burn relay.maxAttempts and end `failed`, holding
@@ -218,10 +230,10 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		return { end: "sent" };
 	};
 
-	const wake = async (row: Row): Promise<Verdict> => {
+	const wake = async (row: Row, settings: RelaySettings): Promise<Verdict> => {
 		if (!row.taskId) return { end: "failed", error: "wake row without task" };
 		try {
-			await workflows.wake(row.taskId);
+			await bounded(settings, "wake", () => workflows.wake(row.taskId!));
 		} catch (error) {
 			if (!isNotFound(error)) throw error;
 			// No workflow to wake (not started or already closed): the wake-up is true in PostgreSQL and needs no delivery.
@@ -248,11 +260,11 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		return { end: "done" };
 	};
 
-	const route = async (row: Row): Promise<Verdict> => {
+	const route = async (row: Row, settings: RelaySettings): Promise<Verdict> => {
 		switch (row.kind) {
-			case "start_workflow": return startWorkflow(row);
-			case "deliver_decision": return deliverDecision(row);
-			case "wake": return wake(row);
+			case "start_workflow": return startWorkflow(row, settings);
+			case "deliver_decision": return deliverDecision(row, settings);
+			case "wake": return wake(row, settings);
 			case "stop_run": return effect("stopRun")(row);
 			case "cleanup": return effect("cleanup")(row);
 			case "notify": return notify(row);
@@ -280,7 +292,7 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		const stop = timers.every(Math.max(1, Math.floor((settings.leaseSeconds * 1000) / HEARTBEATS_PER_LEASE)), () => { void repo.outbox.extend(row.id!, owner, settings.leaseSeconds).catch(() => undefined); });
 		let verdict: Verdict;
 		try {
-			verdict = await route(row);
+			verdict = await route(row, settings);
 		} catch (error) {
 			stop();
 			const attempts = row.attempts ?? 1;
