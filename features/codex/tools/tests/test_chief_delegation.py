@@ -88,15 +88,15 @@ class ChiefDelegationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory)
             prompt = cwd / "brief.txt"
-            prompt.write_text("Найди объявление функции.", encoding="utf-8")
+            prompt.write_text("\u041d\u0430\u0439\u0434\u0438 \u043e\u0431\u044a\u044f\u0432\u043b\u0435\u043d\u0438\u0435 \u0444\u0443\u043d\u043a\u0446\u0438\u0438.", encoding="utf-8")
             fake = cwd / "fake_cli.py"
             fake.write_text(
                 "import json, sys\n"
                 "task = sys.stdin.buffer.read().decode('utf-8')\n"
-                "assert task.startswith('Найди объявление функции.')\n"
+                "assert task.startswith('\u041d\u0430\u0439\u0434\u0438 \u043e\u0431\u044a\u044f\u0432\u043b\u0435\u043d\u0438\u0435 \u0444\u0443\u043d\u043a\u0446\u0438\u0438.')\n"
                 "assert 'STATUS: done | question | blocked' in task\n"
                 "assert 'Do not delegate, commit or push' in task\n"
-                "print(json.dumps({'is_error': False, 'result': 'STATUS: done\\nDone: Найдено'}))\n",
+                "print(json.dumps({'is_error': False, 'result': 'STATUS: done\\nDone: \u041d\u0430\u0439\u0434\u0435\u043d\u043e'}))\n",
                 encoding="utf-8",
             )
             args = SimpleNamespace(cwd=cwd, model="sonnet", effort="medium", read_only=True,
@@ -106,4 +106,4 @@ class ChiefDelegationTest(unittest.TestCase):
                     patch.object(self.module, "claude_args", return_value=[sys.executable, "-I", str(fake)]), \
                     contextlib.redirect_stdout(output):
                 self.module.run_claude(args)
-            self.assertEqual(output.getvalue(), "STATUS: done\nDone: Найдено\n")
+            self.assertEqual(output.getvalue(), "STATUS: done\nDone: \u041d\u0430\u0439\u0434\u0435\u043d\u043e\n")
