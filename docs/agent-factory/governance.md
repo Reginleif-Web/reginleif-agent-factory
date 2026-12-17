@@ -265,7 +265,7 @@ engineer's, people in the zone, a release from quarantine, a safety limit and an
 
 **How.** The routing is code, never a prompt (rights/blocks.ts): a block enters BLOCKED with the engineer as its handler
 unless the kind or the cause is on the owner's list (quarantine, a dangerous operation the workflow names, a cost, an owner's
-own credential, a usage limit that stops every agent). The engineer's step is the Control Worker's activity `AnswerBlock`:
+own credential, a usage limit that stops every agent). The engineer's step is the Control Worker's loop step `AnswerBlock` (temporal.md "Activities"):
 the code checks the routing, the model (through the AgentAdapter, as for a right request) answers with a choice of the
 kind or, for `scope` and `agent_question`, with text, and the code checks the answer again: an answer that does a dangerous
 operation, raises a budget, or carries a secret is replaced by a `code` call to the owner, and an answer outside the kind's

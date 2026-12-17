@@ -94,8 +94,8 @@ test("rules: local S, machine S, H, liveness, stop, Q, C with hand-computed valu
 		["act.MonitorExecution.H", 15], ["act.RunAutomatedChecks.H", 20],
 		// R-stop: ceil(3 x max(3.5, 10.5)) = 32; floor 15 + 2.5 = 17.5 -> 18
 		["stop.orderSeconds", 32],
-		// R-S-live: local floor 2, factor 3 on the max; machine floor 10
-		["act.AskChiefEngineer.S", 6], ["act.AskChiefEngineer.C", 18], ["act.AnswerBlock.S", 2], ["act.AnswerBlock.C", 6],
+		// R-S-live: factor 3 on the max, floor 10 for what the workflow task timeout does not bound; the chief engineer's steps (place loop, no queue) get R-C = 3 x S
+		["act.AskChiefEngineer.S", 10], ["act.AskChiefEngineer.C", 30], ["act.AnswerBlock.S", 10], ["act.AnswerBlock.C", 30],
 		["act.StartAgentExecution.S", 24], ["act.StartAgentExecution.C", 162], ["act.CollectResults.S", 10], ["act.CollectResults.C", 120],
 		// R-derived-by-setting: gate 5 + ceil(5 x 0.049 = 0.245) = 6, C 18; Monitor ceiling; checks 1800 + 10; gpu 7200 + 10, H max(15, 20)
 		["act.AskQuestionGate.S", 6], ["act.AskQuestionGate.C", 18], ["act.MonitorExecution.S", 3600], ["act.RunAutomatedChecks.S", 1810],
@@ -164,14 +164,31 @@ test("rules: a local S of 10 s or more is a violation, never clamped", () => {
 			assert.equal(r.get("act.PrepareTask.C")?.status, "pending", "C of a violating S is not computed");
 		} else assert.equal(s?.status, "measured");
 	}
+});
+
+// The chief engineer's steps are called by a Control Worker loop, never inside a workflow task, and one call spawns programs, so under the
+// machine's working load 3 x the slowest call passes the workflow task timeout. That is no violation for them (place `loop`): the samples
+// of the first live measurement (max 3.712 s and 6.508 s, docs/reports/act-measurement.md) give S 12 and 20 and C = 3 x S (no queue).
+test("rules: a chief engineer step whose 3 x max is above the workflow task timeout is measured, not a violation", () => {
 	const live = fullInputs();
-	live.live = { ...live.live, AskChiefEngineer: [3.4] }; // ceil(10.2) = 11 >= 10
-	const rl = byKey(computeValues(live));
-	assert.equal(rl.get("act.AskChiefEngineer.S")?.status, "violation");
-	live.live = { ...live.live, AskChiefEngineer: [3.3] }; // ceil(9.9) = 10 >= 10
-	assert.equal(byKey(computeValues(live)).get("act.AskChiefEngineer.S")?.status, "violation");
-	live.live = { ...live.live, AskChiefEngineer: [3.0] }; // ceil(9) = 9
-	assert.equal(valueOf(computeValues(live), "act.AskChiefEngineer.S"), 9);
+	live.live = { ...live.live, AskChiefEngineer: [0.575, 3.712], AnswerBlock: [0.616, 6.508] };
+	const r = byKey(computeValues(live));
+	for (const [key, value] of [["act.AskChiefEngineer.S", 12], ["act.AskChiefEngineer.C", 36], ["act.AnswerBlock.S", 20], ["act.AnswerBlock.C", 60]] as const) {
+		assert.equal(r.get(key)?.value, value, key);
+		assert.notEqual(r.get(key)?.status, "violation", key);
+	}
+	assert.equal(r.get("act.AnswerBlock.S")?.status, "measured");
+	assert.equal(r.get("act.AnswerBlock.S")?.rule, "R-S-live");
+	assert.equal(r.get("act.AnswerBlock.C")?.rule, "R-C");
+	assert.match(r.get("act.AnswerBlock.C")?.detail ?? "", /^3 x S 20 = 60/);
+	assert.equal(r.has("act.AnswerBlock.Q"), false, "no queue, no queue wait");
+	assert.equal(r.get("invariants"), undefined, "S 20 of a step is no broken invariant");
+});
+
+test("rules: the invariants hold a loop step to C >= S but not to the workflow task timeout", () => {
+	assert.deepEqual(checkInvariants({ "act.AnswerBlock.S": 20, "act.AnswerBlock.C": 60 }), []);
+	assert.deepEqual(checkInvariants({ "act.AnswerBlock.S": 20, "act.AnswerBlock.C": 10 }), ["act.AnswerBlock.C (10) must be >= act.AnswerBlock.S (20)"]);
+	assert.deepEqual(checkInvariants({ "act.PrepareTask.S": 20, "act.PrepareTask.C": 60 }), ["act.PrepareTask.S must be below 10"]);
 });
 
 test("rules: no live samples -> pending with what is missing; machine Q stays computed", () => {

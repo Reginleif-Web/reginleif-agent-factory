@@ -17,7 +17,7 @@ import { Client, Connection, type WorkflowHandle } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { loadApiConfig, startApi } from "../api/main.ts";
 import { recordDecision } from "../api/decisions.ts";
-import { ACTIVITIES, settingKey, type ActivityName, type TimeoutKind } from "../control/activity-catalog.ts";
+import { ACTIVITIES, placeHasQueue, settingKey, type ActivityName, type TimeoutKind } from "../control/activity-catalog.ts";
 import { createControlActivities, type ControlActivities } from "../control/activities/index.ts";
 import { createOutboxRelay, type RelayRepo } from "../control/outbox-relay.ts";
 import { CONTROL_QUEUE, createWorkflowClient, taskWorkflowId } from "../control/workflow-client.ts";
@@ -61,7 +61,7 @@ const MONITOR_SECONDS = 150;
 const ATTEMPTS = 3;
 /** Value of the setting `act.<name>.<kind>` for the scenarios; each kind of each activity of the catalog gets one. */
 const timeoutSeconds = (name: ActivityName, kind: TimeoutKind): number => {
-	const own = ACTIVITIES[name].place === "local" ? LOCAL_SECONDS : name === "MonitorExecution" ? MONITOR_SECONDS : MACHINE_SECONDS;
+	const own = !placeHasQueue(ACTIVITIES[name].place) ? LOCAL_SECONDS : name === "MonitorExecution" ? MONITOR_SECONDS : MACHINE_SECONDS;
 	return kind === "S" || kind === "H" ? own : own * ATTEMPTS;
 };
 // The longest S, C or H an activity in flight can carry (Q is a wait for a worker, not a call in flight).

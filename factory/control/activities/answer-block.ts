@@ -10,7 +10,7 @@ import { buildBlockPrompt } from "../../rights/block-answers.ts";
 import { blockHandler, checkBlockSaid, blockSaidOf, engineerChoices, type BlockSaid, type BlockVerdict } from "../../rights/blocks.ts";
 import { runEngineer, type AskChiefEngineerWiring, type WaitReason } from "./engineer-run.ts";
 
-// AnswerBlock (D28: a local activity of the Control Worker; governance.md "Blocks and questions"): the chief engineer answers a BLOCKED
+// AnswerBlock (catalog place `loop`: a step of the Control Worker's block loop, no Temporal activity; governance.md "Blocks and questions"): the chief engineer answers a BLOCKED
 // task, an agent's question included, at once. The owner's decision: the task does not wait for the owner, the owner sees every
 // decision and can override it, a dangerous operation is the owner's alone.
 //

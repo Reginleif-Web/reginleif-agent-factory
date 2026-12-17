@@ -1,4 +1,4 @@
-import { ACTIVITIES, invalidTimeoutKeys, settingKey, type ActivityName, type TimeoutKind } from "../control/activity-catalog.ts";
+import { ACTIVITIES, invalidTimeoutKeys, placeHasQueue, settingKey, type ActivityName, type TimeoutKind } from "../control/activity-catalog.ts";
 import { ATTEMPTS, LIVE_FACTOR, MACHINE_FLOOR_S } from "../measure/rules.ts";
 import { stubSettings } from "./temporal/task-stub.ts";
 
@@ -27,13 +27,13 @@ const keyOf = (key: string): { name: ActivityName; kind: TimeoutKind } => {
 export const fakeAcceptanceSettings = (report: Readonly<Record<string, unknown>>): Record<string, unknown> => {
 	const bench = stubSettings();
 	const machineS = Math.max(MACHINE_FLOOR_S, Math.ceil(LIVE_FACTOR * LOADED_COLLECT_RESULTS_SECONDS));
-	const sOf = (name: ActivityName): number => (ACTIVITIES[name].place === "local" ? (bench[settingKey(name, "S")] as number) : machineS);
+	const sOf = (name: ActivityName): number => (!placeHasQueue(ACTIVITIES[name].place) ? (bench[settingKey(name, "S")] as number) : machineS);
 	const missing: Record<string, unknown> = {};
 	for (const key of invalidTimeoutKeys(report)) {
 		const { name, kind } = keyOf(key);
 		if (kind === "S") missing[key] = sOf(name);
 		else if (kind === "C") {
-			const queue = ACTIVITIES[name].place === "local" ? 0 : (report[settingKey(name, "Q")] ?? bench[settingKey(name, "Q")]);
+			const queue = !placeHasQueue(ACTIVITIES[name].place) ? 0 : (report[settingKey(name, "Q")] ?? bench[settingKey(name, "Q")]);
 			missing[key] = (queue as number) + ATTEMPTS * sOf(name);
 		} else missing[key] = bench[key];
 	}

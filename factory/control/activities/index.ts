@@ -34,8 +34,9 @@ export { DecisionNotFoundError, isRefusalCode, refusalCodes, TASK_CLOSED, type R
 // The local activities bound to a repo and a database (connected as af_control), keyed by their ActivityCatalog names. Each
 // takes one argument, as Temporal passes it. Timeouts come from the settings `act.<Name>.*` through the ActivityCatalog.
 // NotifyUser takes the time here, outside the workflow: the workflow code has no clock it may pass on.
-// Every catalog `local` activity is registered here (a test holds the two lists together), and every result leaves through
-// `jsonPlainActivities`: the JSON payload converter of a local activity holds no bigint or Date, so one mapping at this boundary maps them.
+// Every catalog `local` activity is registered here and nothing else (a test holds the two lists together; the chief engineer's `loop` steps
+// are `createEngineerSteps` below), and every result leaves through `jsonPlainActivities`: the JSON payload converter of a local activity holds
+// no bigint or Date, so one mapping at this boundary maps them.
 export const createControlActivities = (repo: Repo, db: PostgresJsDatabase<any>, chiefEngineer?: AskChiefEngineerWiring) => {
 	const recordPrecedent = createRecordPrecedent({ service: createRegistryService(repo), records: repo.registry.records });
 	const captureRegulationVersion = createCaptureRegulationVersion({
@@ -71,12 +72,18 @@ export const createControlActivities = (repo: Repo, db: PostgresJsDatabase<any>,
 		RecordPrecedent: (input: RecordPrecedentInput) => recordPrecedent(input),
 		// The regulation version active at a run's start, captured once into the run row (registry-capture).
 		CaptureRegulationVersion: (input: { readonly runId: string }) => captureRegulationVersion(input),
-		// The chief engineer's answer to a right request, one bounded step per call (D28). Without the wiring (no adapter in this process)
-		// the engineer is unavailable: the request waits and nobody is told.
-		AskChiefEngineer: (input: AskChiefEngineerInput) => AskChiefEngineer(repo, db, chiefEngineer, input, new Date()),
-		// The chief engineer's answer to a BLOCKED task or an agent's question, one bounded step per call (the same wiring and the same waiting rule).
-		AnswerBlock: (input: AnswerBlockInput) => AnswerBlock(repo, db, chiefEngineer, input, new Date()),
 	});
 };
 
 export type ControlActivities = ReturnType<typeof createControlActivities>;
+
+// The chief engineer's two steps (catalog place `loop`): plain functions the Control Worker's loops call (control/main.ts), never registered with
+// the Temporal worker, so no workflow can schedule them as local activities and no workflow task bounds them. Each does one bounded piece of an
+// engineer run and is repeated by its caller with the same key; without the wiring (no adapter in this process) the engineer is unavailable: the
+// work waits and nobody is told. Their results are plain data and never cross a payload converter, so they need no boundary mapping.
+export const createEngineerSteps = (repo: Repo, db: PostgresJsDatabase<any>, chiefEngineer: AskChiefEngineerWiring | undefined) => ({
+	AskChiefEngineer: (input: AskChiefEngineerInput) => AskChiefEngineer(repo, db, chiefEngineer, input, new Date()),
+	AnswerBlock: (input: AnswerBlockInput) => AnswerBlock(repo, db, chiefEngineer, input, new Date()),
+});
+
+export type EngineerSteps = ReturnType<typeof createEngineerSteps>;

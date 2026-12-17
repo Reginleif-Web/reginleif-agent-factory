@@ -1,5 +1,6 @@
-// What a Claude start spends before the runner is launched. A chief engineer start runs inside a local activity (it must end well
-// before the workflow task timeout), and every program the adapter asks costs a process start: on the live measurement of 17 Dec the
+// What a Claude start spends before the runner is launched. A chief engineer start is the first call of a Control Worker
+// loop step (catalog place `loop`, no workflow task bounds it, but its S is 3 x the slowest call under load), and every program the adapter
+// asks costs a process start: on the live measurement of 17 Dec the
 // start was `raf exec list` (the launcher's records probe), then the environment checks one after another with `raf exec list`
 // asked again, then `raf exec start`. The work that does not change an answer is not done: the checks assert on what was asked and
 // on what was open together, never on elapsed time.

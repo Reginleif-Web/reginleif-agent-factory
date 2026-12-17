@@ -23,7 +23,7 @@ import { layoutOf } from "../worker/settings.ts";
 import { createRetentionLoop, loadSweepSeconds } from "./retention.ts";
 import { createLogger } from "../lib/log.ts";
 import type { AskChiefEngineerWiring } from "./activities/engineer-run.ts";
-import { createControlActivities } from "./activities/index.ts";
+import { createControlActivities, createEngineerSteps } from "./activities/index.ts";
 import { createBlockAnswerLoop } from "./block-answer-loop.ts";
 import { loadEngineerWiring, readOwnMachineId } from "./engineer-wiring.ts";
 import { connectControl, controlPassword } from "./index.ts";
@@ -166,6 +166,8 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 		}
 	}
 	const activities = createControlActivities(options.repo, options.db, options.engineer);
+	// The chief engineer's steps are the loops' own calls (catalog place `loop`): they are not given to the Temporal worker.
+	const engineerSteps = createEngineerSteps(options.repo, options.db, options.engineer);
 	const worker = await createControlWorker({
 		connection: options.connection,
 		client: options.client,
@@ -186,7 +188,7 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 	});
 	const blockLoop = createBlockAnswerLoop({
 		repo: options.repo,
-		answer: (input) => activities.AnswerBlock(input),
+		answer: (input) => engineerSteps.AnswerBlock(input),
 		...(options.timers !== undefined ? { timers: options.timers } : {}),
 		log,
 	});

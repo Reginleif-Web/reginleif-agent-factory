@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ACTIVITIES } from "../../control/activity-catalog.ts";
+import { ACTIVITIES, placeHasQueue } from "../../control/activity-catalog.ts";
 import { createFakeAgentAdapter } from "./agent-adapter.ts";
 import { ActivityError, type ActivityErrorKind, type ActivityOutput, ERROR_CLASS_OF, MACHINE_ACTIVITY_NAMES, type MachineActivityName, SAMPLE_INPUTS, SAMPLE_OUTPUTS, contractOf } from "../../contracts/machine-activities.ts";
 import { type MachineFakes, createMachineFakes } from "./machine-activities.ts";
@@ -26,7 +26,7 @@ const ALL_ERROR_KINDS = Object.keys(ERROR_CLASS_OF) as ActivityErrorKind[];
 describe("machine activity fakes", () => {
 	it("cover every activity whose place is machine or gpu", () => {
 		const expected = Object.entries(ACTIVITIES)
-			.filter(([, definition]) => definition.place !== "local")
+			.filter(([, definition]) => placeHasQueue(definition.place))
 			.map(([name]) => name)
 			.sort();
 		assert.deepEqual([...MACHINE_ACTIVITY_NAMES].sort(), expected);
