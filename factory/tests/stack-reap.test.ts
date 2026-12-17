@@ -70,7 +70,12 @@ describe("a stack that is down", () => {
 			const container = await startBenchStack(info);
 			assert.equal(await findContainer(info.project), container);
 			const mounts = JSON.parse(await runChecked("docker", ["inspect", "--format", "{{json .Mounts}}", container])) as Array<{ Type: string; Source: string }>;
-			const fromWorktree = mounts.filter((mount) => mount.Type === "bind" && /reginleif-agent-factory[^/\\]*[/\\]factory[/\\]/i.test(mount.Source));
+			// The factory folder of THIS worktree, from where the test file lies: a worktree can be a sibling folder of the repository or live
+			// inside it (.claude/worktrees/<name>), so no folder name is assumed.
+			const factoryRoot = `${fileURLToPath(new URL("..", import.meta.url)).replaceAll("\\", "/").replace(/\/+$/u, "")}/`.toLowerCase();
+			// Docker Desktop reports a host path as `E:\...` or, depending on its backend, as `/run/desktop/mnt/host/e/...` (also `/host_mnt/e/...`).
+			const hostPath = (source: string): string => `${source.replaceAll("\\", "/").replace(/^\/(?:run\/desktop\/mnt\/host|host_mnt)\/([a-z])\//iu, "$1:/")}/`.toLowerCase();
+			const fromWorktree = mounts.filter((mount) => mount.Type === "bind" && hostPath(mount.Source).startsWith(factoryRoot));
 			assert.ok(fromWorktree.length > 0, `bind mounts from the worktree are what pin its folder: ${JSON.stringify(mounts.map((mount) => mount.Source))}`);
 			await stackCleanups.runAll();
 			assert.notEqual((await run("docker", ["inspect", container])).code, 0, "the container, with its mounts, no longer exists");
