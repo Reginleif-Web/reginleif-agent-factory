@@ -120,7 +120,10 @@ export class FakeLauncher implements RunnerLauncher {
 		this.probeResult = { launchId, alive: true };
 		return launchId;
 	}
+	/** How many times the records were asked for: in production every probe is one `raf exec list` process. */
+	probes = 0;
 	async probe(): Promise<{ launchId: string; alive: boolean } | null> {
+		this.probes += 1;
 		if (this.probeFails) throw new Error("rig exec records unreadable");
 		return this.probeResult;
 	}
@@ -148,9 +151,24 @@ export type CommandAnswer = { code: number; stdout?: string; stderr?: string };
 export class FakeCommands implements CommandRunner {
 	calls: string[] = [];
 	answers = new Map<string, CommandAnswer>();
+	/**
+	 * For a test of questions that must be asked together: every call waits until this many calls are open at once, then all go on.
+	 * Questions asked one after another never get past the first (the test times out), whatever the machine's speed.
+	 */
+	meetAt = 0;
+	private meeting: (() => void)[] = [];
 	async run(file: string, args: readonly string[]): Promise<{ code: number; stdout: string; stderr: string }> {
 		const key = `${path.basename(file).replace(/\.[a-z]+$/u, "")} ${args.join(" ")}`;
 		this.calls.push(key);
+		if (this.meetAt > 0) {
+			await new Promise<void>((resolve) => {
+				this.meeting.push(resolve);
+				if (this.meeting.length < this.meetAt) return;
+				const all = this.meeting;
+				this.meeting = [];
+				for (const release of all) release();
+			});
+		}
 		const answer = this.answers.get(key);
 		return answer === undefined ? { code: -1, stdout: "", stderr: "not found" } : { code: answer.code, stdout: answer.stdout ?? "", stderr: answer.stderr ?? "" };
 	}
