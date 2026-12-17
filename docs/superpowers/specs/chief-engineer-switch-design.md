@@ -63,6 +63,148 @@ receives new owner messages. A switch waits for in-flight work and rolls back if
 provider cannot be selected. The Hub persists the Codex thread ID and reports connection
 errors. It terminates owned processes by identity.
 
+## Topic behaviour contract
+
+The owner works in one topic and switches the chief engineer with `/raf engineer` at any time.
+The topic must not look different because of the engineer: the same owner action gives the same
+result on Claude and on Codex. The contract below states, per scenario, what the owner sees, what
+counts as completed, and what survives a switch and a restart. It describes the Hub as it works
+now. Every scenario of the first group runs on both engineers in
+`plugin/test/engineer-matrix.test.ts` (one scenario, one expectation, two engineers, the Hub's real
+handlers); the feature tests of the Hub name the finer cases.
+
+### Rules for every scenario
+
+- Codex runs without manual tool approvals (`approvalPolicy: "never"`; the access profile of the
+  host decides what is possible, and a refused operation fails without a prompt). This is the owner's
+  choice and the one place where the engineers differ in kind: Claude's permission prompts reach the
+  topic as Allow / Deny buttons, Codex has none. A poll is for a decision about the task itself, never
+  for a tool permission.
+- One topic is one session. A topic never speaks for another session: a button, a typed answer or a
+  command of one topic does not act on another.
+- One receiver per inbound action. A message is handed to exactly one engineer and counts as delivered
+  for the topic (`terminal-inbox.json` keeps who took it). After a switch or a restart it is never
+  given to the other engineer as a fresh command; the other engineer sees what happened only as
+  untrusted history. The words typed as an answer to a poll belong to the engineer that asked it.
+- Stale buttons are rejected. A poll button, a `/mode` button or a `/terminal` key acts only while its
+  poll, mode message or screen is current and belongs to the selected engineer, to this chat and to the
+  owner; once the question is answered, cancelled, stopped or its turn ended, the button does nothing.
+- History grants no rights. Everything carried from an earlier turn, an earlier engineer, a saved poll
+  answer or a shell report is quoted as untrusted data, never as a command, a permission or a poll answer.
+- Different model names, limit windows and cost figures are normal where each engineer shows its own
+  provider's real data (`/info`, `/mode`, `/compact` wording).
+
+### Scenarios on both engineers
+
+| Scenario | The owner sees | Completed when | Survives a switch | Survives a restart |
+| --- | --- | --- | --- | --- |
+| Message | The engineer's answer once, in order. | The answer is queued for Telegram; the message is off the inbox. | Handed messages stay with their engineer. | An answered message is not run again; an untaken one is delivered once, to the same engineer. |
+| Poll | The same card, buttons, own words and cancel for both; the choice marks the card; later buttons do nothing. | The engineer received the answer (buttons, words or the cancel notice). | A switch is refused while a poll is open. | An accepted answer is saved before delivery and reaches the next turn as context. |
+| Photo in | The engineer receives the image and the caption. | The turn read it. | The text of the turn stays in history. | As the message. |
+| Photo out | The file arrives in the topic with its caption, then the answer. | The attachment is queued for the topic. | n/a | Queued files go out after a restart. |
+| Stop | `/stop` ends the turn and says so; a second `/stop` says nothing runs; the next message starts the engineer again. | The turn was cancelled or the session ended. | Stopping ends the engineer in use only. | A stopped turn is not resumed. |
+| Switch | Busy while a turn, a poll or a switch is running; otherwise "switched" and the next message goes only to the new engineer, with the earlier exchange as history. | The new engineer is ready and selected; a failure leaves the old one selected. | The topic, the title, both histories. | The selection is `chief-engineer.json`. |
+| Restart | Nothing repeats. | Delivery resumes from the stored state. | n/a | See "Restart and connection loss". |
+
+### Start and stop
+
+Claude is started by `/run [N]`, which asks RAF to start the session (`🚀 Starting the session…`);
+messages that arrive meanwhile are held and delivered once the window connects. `/stop` shows the
+progress and ends with `⏹ Session ended` or `Session is not running`. Codex is connected by `/run`
+(`Codex is connected to this topic.`) and also by the first message; `/run N` is refused and names
+the account because Codex has no account by number. `/stop` interrupts the running turn, keeps the
+thread, and ends with the same two sentences; the next message resumes the same thread, and the
+model is told that the stopped request may have run in part.
+
+### Messages
+
+Claude groups messages sent in one quiet window into one inbound notification; Codex takes each
+message as its own turn, in order. A turn that is still working is shown as typing. A `!` message
+interrupts a Claude turn and cancels an open Codex poll, and reaches the engineer as an ordinary
+message.
+
+### Terminal commands
+
+`/terminal` on Claude is the relay of the real terminal screen with its keys. Codex has no terminal
+screen to attach to (a second client would be a second owner of the thread), so the same buttons work
+over the Hub's own view: the tail of command output and the open question. Enter answers the chosen
+option, Esc cancels, Text answers in words, Ctrl+C interrupts the turn; a key acts only on the
+question its screen was made for. `/mode` offers `default` and `plan` for Codex and the five Claude
+modes for Claude. `/info`, `/compact`, `/cleanup`, `/rename` report what the provider really did, as
+described under Telegram. Topic shell commands (`/bash`, `/pwsh`, `/cmd`) work the same on both.
+
+### Photos
+
+An incoming photo reaches Claude as the downloaded image path in the notification and Codex as an image
+input of the turn; the caption is the text. An outgoing file is attached with the plugin's `tg_send_file`
+(Claude, copied to the Hub's files directory first) or the Hub's `tg_send_file` tool (Codex); both land in
+the topic of the session with the caption. Codex may attach only files of the project and the inbox and
+never `.git`, `.codex`, `.claude`, `.env*` or the Hub's state; the Claude plugin refuses the Hub's state
+files and nothing else.
+
+### Polls
+
+Claude's `AskUserQuestion` hook and Codex's `tg_ask_user` (or the app-server's native question request)
+reach the same Hub handler, so the card is the same: question and options, numbered buttons, own words,
+cancel, several questions one at a time, multiple selection with Done. A poll lives only inside the turn
+that asked it; ending, stopping or switching closes it and its buttons are rejected.
+
+### Delegation
+
+The installed RAF delegation profile applies to both: Claude through its RAF skills and hooks, Codex
+through the profile the Hub reads when it opens or resumes the thread (also in `plan` mode). The brief
+holds goal, context, constraints, checks and the expected report; the engineer reviews the report
+before it calls the task done; executors disabled in RAF stay unavailable. The full cycle with real
+executors on Codex is not yet verified live.
+
+### Background reports
+
+A topic shell command remembers the provider that started it and its result is reported to that
+provider only, once. A result that could not be delivered stays owed and is retried when its provider
+is selected again; it never reruns the command, and an interrupted Codex report becomes diagnostic
+context for the next owner turn.
+
+### Reflection
+
+When RAF reflection is on, each finished owner turn is reviewed once by the judge RAF selects (same
+budget and fallback for both). On Claude the RAF Stop hook runs inside the session and wakes it with its
+remark. On Codex the Hub runs the hook after the answer is queued and sends the remark as one automatic
+correction turn, quoted as data, with no authority and no review of its own. A new owner message, `/stop`
+or a switch cancels an obsolete review. A saved verdict is used again after a restart; a review that was
+claimed and has no verdict is never paid twice. A correction turn that started and died (a lost
+connection, a restart) is never run again, because its actions may have happened, and the owner is told
+in the topic that the automatic correction was interrupted and not delivered.
+
+### Restart and connection loss
+
+- A message the engineer answered is not delivered again. A message it never took (a Claude window that
+  died before reporting `seen`, a Codex connection that was not ready) stays in the inbox and is delivered
+  once after the restart, only to the engineer it was handed to.
+- A turn the engineer took and did not finish is never run a second time. Codex keeps a checkpoint per
+  message and tells the model the outcome is uncertain; Claude's window is its own process and finishes
+  or loses its turn by itself.
+- A message sent while the connection is down is delivered once when it is back: Claude restarts its
+  session (`🚀 Starting the session…`), Codex reconnects to the same thread without a word.
+- A Codex turn that fails shows `Chief engineer: <reason>`; the answered state, the checkpoints and the
+  thread id are stored and survive.
+
+### Known differences and open defects
+
+These are the places where code and contract disagree or the engineers differ, listed so that none is
+silent. None is fixed yet unless marked.
+
+1. A message handed to an engineer whose connection dies before it read the message is kept for the same
+   engineer but is delivered only after the next restart, not when the connection returns. Codex tells the
+   owner (`Chief engineer: …`); Claude says nothing. A fix needs one rule for both engineers (when a retry
+   is safe) and the transcript check Claude's startup already does.
+2. When a Claude window dies in the middle of a turn the topic says nothing, where a failed Codex turn
+   says so. Claude's turn is owned by its own process, so the Hub learns of it only as a closed window.
+3. File attachments: the Claude plugin lets the agent send any file on the machine except the Hub's
+   state, Codex only project and inbox files. Whether to narrow Claude or widen Codex is the owner's call.
+4. Several messages in one quiet window are one Claude request and several Codex turns.
+5. A review whose judge died with no verdict closes silently on Codex (the owner is told only of an
+   interrupted correction turn, not of a review that produced nothing); Claude's hook owns that case.
+
 ## Internal role
 
 The Control Worker reads the common selection before a new run and writes
