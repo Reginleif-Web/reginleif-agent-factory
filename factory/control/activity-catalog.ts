@@ -130,6 +130,12 @@ export const createActivityCatalog = (snapshot: Readonly<Record<string, unknown>
  */
 export const WORKFLOW_TASK_TIMEOUT_SECONDS = 10;
 
+/**
+ * Attempts of S that make up an activity's C (R-C, measure/rules.ts: C = Q + ATTEMPTS x S). Chosen, not measured. The one source of the count: measure/rules.ts
+ * (`ATTEMPTS`) and control/machine-orders.ts (the bound of an order with no C) both take it from here, so the bound of an order cannot drift from the rule.
+ */
+export const R_C_ATTEMPTS = 3;
+
 /** The local activities whose `S` is not below the workflow task timeout (the bound check of the Control Worker and the tests). A `loop` step runs in no workflow task and is not checked. */
 export const localTimeoutViolations = (catalog: ActivityCatalog, bound: number = WORKFLOW_TASK_TIMEOUT_SECONDS): string[] =>
 	catalog.localNames().filter((name) => {

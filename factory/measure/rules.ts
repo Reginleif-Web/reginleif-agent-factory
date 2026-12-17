@@ -22,7 +22,7 @@
 //                          chiefEngineerRunS (wall time of one chief engineer run). One sample of AskChiefEngineer / AnswerBlock is the
 //                          duration of one call of the step (spawns of raf and claude included), taken under the machine's working load.
 import { join } from "node:path";
-import { ACTIVITIES, WORKFLOW_TASK_TIMEOUT_SECONDS, allTimeoutKeys, localTimeoutViolations, placeHasQueue, settingKey } from "../control/activity-catalog.ts";
+import { ACTIVITIES, R_C_ATTEMPTS, WORKFLOW_TASK_TIMEOUT_SECONDS, allTimeoutKeys, localTimeoutViolations, placeHasQueue, settingKey } from "../control/activity-catalog.ts";
 import type { ActivityCatalog, ActivityName, TimeoutKind } from "../control/activity-catalog.ts";
 import { p99Label, p99OrMax, maximum } from "./stats.ts";
 
@@ -95,7 +95,7 @@ const LOCAL_CEILING_S = WORKFLOW_TASK_TIMEOUT_SECONDS - 1; // R-S-local clamp to
 const MACHINE_FACTOR = 5; // R-S-machine
 export const MACHINE_FLOOR_S = 10; // R-S-machine, R-S-live (machine), margin of R-derived-by-setting
 export const LIVE_FACTOR = 3; // R-S-live
-export const ATTEMPTS = 3; // R-C
+export const ATTEMPTS = R_C_ATTEMPTS; // R-C (the count lives in control/activity-catalog.ts, shared with machine-orders.ts)
 const RESTART_FACTOR = 3; // R-Q
 const SILENCE_FACTOR_Q = 2; // R-Q
 const H_FLOOR_S = 15; // R-H

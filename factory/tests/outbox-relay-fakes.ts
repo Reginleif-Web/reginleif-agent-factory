@@ -45,7 +45,8 @@ export const fakeStore = (settings: Record<string, unknown> = {}) => {
 		markSent: async (id: string, owner: string) => { hooks.beforeMarkSent?.(); return finish(id, owner, { state: "sent", lastError: null }); },
 		markDone: async (id: string, owner: string) => finish(id, owner, { state: "done", lastError: null }),
 		markFailed: async (id: string, owner: string, error: string) => finish(id, owner, { state: "failed", lastError: error }),
-		release: async (id: string, owner: string, error: string, retryAfterSeconds: number) => finish(id, owner, { lastError: error, nextAttemptAt: now + retryAfterSeconds * 1000 }),
+		release: async (id: string, owner: string, error: string, retryAfterSeconds: number, options: { refundAttempt?: boolean } = {}) =>
+			finish(id, owner, { lastError: error, nextAttemptAt: now + retryAfterSeconds * 1000, ...(options.refundAttempt ? { attempts: Math.max((rows.get(id)?.attempts ?? 0) - 1, 0) } : {}) }),
 		// The sent sweep: `sent` rows whose check time has come, closed to `done` once the effect is seen in PostgreSQL.
 		listSent: async (limit: number) => [...rows.values()].filter((row) => row.state === "sent" && (row.nextAttemptAt === null || row.nextAttemptAt <= now))
 			.sort((a, b) => (a.seq < b.seq ? -1 : 1)).slice(0, limit).map((row) => ({ ...row })),

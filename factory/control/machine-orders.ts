@@ -8,7 +8,7 @@ import { machineQueue } from "../contracts/machine-queue.ts";
 import type { SettingsReader } from "../db/repo/settings.ts";
 import { MACHINE_NON_RETRYABLE } from "../workflows/task-lifecycle.ts";
 import type { MachineOrderActivity, MachineOrderInput } from "../workflows/machine-order.ts";
-import { ACTIVITIES, createActivityCatalog, settingKey, type ActivityName } from "./activity-catalog.ts";
+import { ACTIVITIES, R_C_ATTEMPTS, createActivityCatalog, settingKey, type ActivityName } from "./activity-catalog.ts";
 import { withDeadline, type DeadlineTimer } from "./step-deadline.ts";
 import { CONTROL_QUEUE } from "./workflow-client.ts";
 
@@ -28,8 +28,8 @@ export const stopOrderWorkflowId = (orderId: string): string => `stop-order-${or
 export const sweepOrderWorkflowId = (workerId: string, sweepId: string): string => `retention-order-${workerId}-${sweepId}`;
 export const cleanupOrderWorkflowId = (orderId: string, key: string): string => `cleanup-order-${orderId}-${key}`;
 
-/** Chosen, not measured: the attempts of an activity without its own C that an order is allowed, the same count as R-C (measure/rules.ts: C = Q + 3 x S), so a row with no C gets the bound its C would have. */
-export const MACHINE_ORDER_ATTEMPTS = 3;
+/** The attempts of an activity without its own C that an order is allowed: the count of R-C itself (measure/rules.ts: C = Q + ATTEMPTS x S), the one constant in activity-catalog.ts, so a row with no C gets the bound its C would have. */
+export const MACHINE_ORDER_ATTEMPTS = R_C_ATTEMPTS;
 
 export const createMachineOrders = (client: Client, settings: SettingsReader, ports: { readonly timer?: DeadlineTimer } = {}): MachineOrders => {
 	const run = async <T>(workflowId: string, activity: MachineOrderActivity, workerId: string, input: Record<string, unknown>): Promise<T> => {
