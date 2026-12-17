@@ -127,6 +127,13 @@
       "when": 1796124947200,
       "tag": "0018_settings_source",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797515870975,
+      "tag": "0019_grant_scope",
+      "breakpoints": true
     }
   ]
 }
