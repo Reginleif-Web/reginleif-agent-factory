@@ -102,7 +102,14 @@ stopped process stays stopped).
   waits 5 s, then 10, 20 and 40 s; the fifth failure in a row ends the tries for that process (`supervisor.gaveUp`). When
   every process of the machine is given up, the supervisor ends with the phase `gave-up`. Nothing starts a given-up process
   again until `raf factory start`. A process that ran two minutes before it ended starts the count again.
-- **Nobody is told.** Rig has no channel to the owner's notices, so a give-up or a wait that ran out shows only in
+- **The owner is told once.** On the server, when the supervisor gives up on a process, it opens one
+  `infrastructure_unavailable` notice (key `infrastructure_unavailable:factory-supervisor`) through the factory's own notice
+  table, so it reaches the owner like the other notices. It is sent once per give-up: a second process given up on in the
+  same outage adds nothing, and `raf factory status` never sends it. A database that does not answer is asked again after
+  2 s, then 4, 8, 16 and every 30 s, for at most 30 minutes; when every process is given up on, the supervisor waits for
+  that before it ends. A new supervisor (`raf factory start`) resolves the notice at its first look, since every count starts
+  at zero. A machine that is not the server has no database to write to, and a wait for dependencies that ran out
+  (`dependencies-unavailable`) has no notice either (the database is the thing missing): both show only in
   `raf factory status`. Look at it after a restart of the machine.
 
 ## After a reboot with nobody at the PC

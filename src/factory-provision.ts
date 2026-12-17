@@ -240,6 +240,26 @@ export const completePendingSetup = async (runtime: RuntimePorts, layout: Factor
 	return { kind: "done" };
 };
 
+// ---- the owner's notice of a supervisor that gave up ------------------------------------------------------------------------
+
+export type SupervisorNoticeKind = "gave-up" | "recovered";
+
+/**
+ * Tells the factory's own notice table that the supervisor gave up on a process, or that it no longer has: the script opens one
+ * `infrastructure_unavailable` notice (the owner's existing notice path; the client delivers it) or resolves it. Server only: only the server
+ * reaches the database. `not-ready`: the database does not answer yet, ask again later.
+ */
+export const setSupervisorNotice = async (runtime: RuntimePorts, layout: FactoryLayout, kind: SupervisorNoticeKind): Promise<SetupAttempt> => {
+	const ready = await releaseOf(runtime, layout);
+	if (!ready.ok) return { kind: "failed", reason: ready.error.message };
+	if (ready.value.config === null) return { kind: "failed", reason: messagesFor(runtime.language).factory.machineNotServer() };
+	const ran = await runtime.process.run("node", [joinPath(ready.value.dir, "factory", "deploy", "provision.ts"), kind === "gave-up" ? "supervisor-gave-up" : "supervisor-recovered"], { environment: serverEnvironment(ready.value.config), timeoutMs: SCRIPT_TIMEOUT_MS });
+	if (!ran.ok) return { kind: "failed", reason: scrub(ran.error) };
+	if (ran.value.exitCode === EXIT_DATABASE) return { kind: "not-ready", reason: scrub(ran.value.stderr) };
+	if (ran.value.exitCode !== 0) return { kind: "failed", reason: scrub(ran.value.stderr) || String(ran.value.exitCode) };
+	return { kind: "done" };
+};
+
 // ---- the owner token, shown once by `status` ------------------------------------------------------------------------------
 
 export type OwnerTokenOutcome = { kind: "none" } | { kind: "shown"; token: string } | { kind: "error"; reason: string };

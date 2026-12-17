@@ -16,6 +16,9 @@
 //        revokes the owner's live tokens and issues a new owner token: {"owner": {...}, "token": "...", "revoked": n}, shown once.
 //        The name is the second press (owner's decision of 1 Dec): refused with `confirmation_mismatch` unless it is the owner's exact name,
 //        and nothing is revoked. `raf factory owner token` runs both, after it has asked the person at a terminal.
+//   node factory/deploy/provision.ts supervisor-gave-up | supervisor-recovered
+//        the supervisor's give-up and its recovery, for the owner's notice: the first opens one `infrastructure_unavailable` notice (nothing
+//        when it is already open), the second resolves it. {"raised": bool} / {"resolved": bool}. The supervisor (src/factory-supervisor.ts) runs them.
 // It runs on the server with the API's own database account (`af_api`, read from the secrets directory like the API process does): nothing
 // can authenticate through the HTTP API before the first owner exists. Settings come from the environment (AF_SECRETS_DIR, AF_PG_PORT, ...)
 // as for the API; no password is read from an environment variable.
@@ -26,6 +29,7 @@
 // token of `--keep-owner-token`: it goes to that store too, under its own name, until `owner-token-take` hands it over once.
 // Exit status: 0 done; 2 a wrong command line; 3 the database cannot be reached or is not set up yet (nothing was written; run it again once
 // the stack is up and migrated); 4 refused (the reason is a code on standard error); 5 `owner-token-take` found no token; 1 anything else.
+import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -38,10 +42,12 @@ import { CREDENTIAL_API_TOKEN, CREDENTIAL_CERTIFICATE, CREDENTIAL_OWNER_TOKEN, p
 import { parseCliArgs, reportCliFailure, UsageError } from "./cli-args.ts";
 import { ownerTokenFlagOf } from "./process-contract.ts";
 
+/** The one open `infrastructure_unavailable` notice of a supervisor that gave up on a process of the factory (operations.md, "Autostart and the supervisor"). */
+export const SUPERVISOR_NOTICE_KEY = "infrastructure_unavailable:factory-supervisor";
 export const EXIT_DATABASE = 3;
 export const EXIT_REFUSED = 4;
 export const EXIT_NO_TOKEN = 5;
-const USAGE = "usage: node factory/deploy/provision.ts server --factory-root <root> (--owner-name <name> | --default-owner-name <name>) [--telegram-user-id <id>] [--keep-owner-token] | owner-exists | owner-token-take --factory-root <root> | machine-add --name <name> | owner-token-preview | owner-token --confirm-owner-name <owner name>";
+const USAGE = "usage: node factory/deploy/provision.ts server --factory-root <root> (--owner-name <name> | --default-owner-name <name>) [--telegram-user-id <id>] [--keep-owner-token] | owner-exists | owner-token-take --factory-root <root> | machine-add --name <name> | owner-token-preview | owner-token --confirm-owner-name <owner name> | supervisor-gave-up | supervisor-recovered";
 const DEFAULT_WORKER_NAME = "server";
 const DEFAULT_CREDENTIAL_PREFIX = "AgentFactory";
 
@@ -166,6 +172,20 @@ export const runProvision = async (argv: readonly string[], deps: ProvisionDeps)
 			opened = await open(deps);
 			const issued = await reissueOwnerToken(opened.repo, values["--confirm-owner-name"]!);
 			deps.out(JSON.stringify({ owner: { id: issued.ownerId, name: issued.ownerName }, token: issued.token.secret, revoked: issued.revokedTokenIds.length }));
+			return 0;
+		}
+		if (command === "supervisor-gave-up" || command === "supervisor-recovered") {
+			parseCliArgs(rest, { flags: {} });
+			opened = await open(deps);
+			const { notifications } = opened.repo;
+			// One open notice for the whole outage: asked again while it is open, it adds nothing; recovered with none open, it changes nothing.
+			if (command === "supervisor-recovered") deps.out(JSON.stringify({ resolved: await notifications.resolveOpen(SUPERVISOR_NOTICE_KEY) }));
+			else if (await notifications.hasOpen(SUPERVISOR_NOTICE_KEY)) deps.out(JSON.stringify({ raised: false }));
+			else {
+				const now = deps.now();
+				await notifications.create({ id: randomUUID(), eventType: "infrastructure_unavailable", dedupKey: SUPERVISOR_NOTICE_KEY, taskId: null, workerId: null, state: "open", occurrences: 1, firstRaisedAt: now, lastRaisedAt: now });
+				deps.out(JSON.stringify({ raised: true }));
+			}
 			return 0;
 		}
 		throw new UsageError(`unknown command: ${command ?? "(none)"}`);
