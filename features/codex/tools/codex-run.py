@@ -14,9 +14,9 @@ Commands:
 start and reply refuse on a cswap account outside "codex" in ~/.raf/account-allowlist.json.
 
 Usage budget (owner rule): start and reply read the weekly usage from Codex's session logs (~/.codex/sessions) and refuse,
-with exit code 3 and no job, when the weekly window is at 70% or today's usage (against the baseline of the first check of
+with exit code 3 and no job, when the weekly window is at 90% or today's usage (against the baseline at the start of
 the local day: the newest log record of the same window before midnight, else 0; codex-budget.json beside the jobs folder is
-only a cache) is 10 points; with --json the error code is `budget_refused` (reason weekly_cap, daily_cap or unreadable,
+only a cache) is 20 points; with --json the error code is `budget_refused` (reason weekly_cap, daily_cap or unreadable,
 plus the budget numbers). Unreadable usage always refuses; `budget --refresh` gets a reading. Running jobs are never stopped. `budget [--json]` prints the numbers (added to the JSON interface:
 the `budget` command, error code `budget_refused`, exit code 3; version unchanged, nothing was removed).
 
@@ -631,15 +631,19 @@ def spawn_supervisor(d):
         process_spawn.popen(cmd, start_new_session=True, **kw)
 
 
-# ---------- Codex usage budget (owner rule: at most 10 points of the weekly limit a day, 70% per weekly window) ----------
+# ---------- Codex usage budget ----------
 #
-# Codex writes `rate_limits` into the token_count events of its session logs; `secondary` is the weekly window. Before
+# Codex writes `rate_limits` into the token_count events of its session logs; the weekly window (7 days) is in `primary` or
+# `secondary`, told apart by `window_minutes`. Before
 # `start` and `reply` the guard reads the newest record and refuses (exit code BUDGET_EXIT_CODE, no job created) when the
 # window is at the weekly cap or today's usage reached the daily cap. Usage that cannot be read refuses too, always.
 # Running jobs are never stopped by it.
-WEEKLY_CAP_PERCENT = 70.0
-DAILY_CAP_PERCENT = 10.0
+# RAF policy for the Pro 100 allowance: reserve the last 10% for direct use and allow up to 20 points a day.
+WEEKLY_CAP_PERCENT = 90.0
+DAILY_CAP_PERCENT = 20.0
 BUDGET_EXIT_CODE = 3
+# The weekly window in minutes (7 × 24 × 60): the `window_minutes` value Codex writes for it; other windows are not the budget.
+BUDGET_WEEK_MINUTES = 10080
 # Session logs examined for the newest record: a log's modification time is not older than its last record, so the newest
 # record is in one of the most recently written logs; 20 covers many sessions running at once.
 BUDGET_LOGS_SCANNED = 20
@@ -663,6 +667,21 @@ def budget_file():
     return JOBS_DIR.parent / "codex-budget.json"
 
 
+def weekly_window(limits):
+    """The seven-day window of one rate_limits record, whichever slot Codex wrote it in (`primary` or `secondary`), or None.
+    A `secondary` window without `window_minutes` is the weekly one of older logs; every other window is not the budget."""
+    for slot in ("primary", "secondary"):
+        window = limits.get(slot)
+        if not isinstance(window, dict):
+            continue
+        minutes = window.get("window_minutes")
+        if minutes is None and slot == "secondary":
+            return window
+        if minutes is not None and float(minutes) == BUDGET_WEEK_MINUTES:
+            return window
+    return None
+
+
 def newest_rate_limits(path, before=None, resets=None):
     """(timestamp, weekly dict) of the last token_count record of one session log with a weekly window, or None. `before`:
     only records older than this instant; `resets`: only records of the window that resets at that time (within tolerance)."""
@@ -680,11 +699,12 @@ def newest_rate_limits(path, before=None, resets=None):
         try:
             rec = json.loads(line)
             limits = rec["payload"]["rate_limits"]
-            weekly = limits["secondary"]
             if limits.get("limit_id") not in (None, "codex"):
                 continue
+            weekly = weekly_window(limits)
+            if weekly is None:
+                continue
             used, used_resets = float(weekly["used_percent"]), float(weekly["resets_at"])
-            window = float(weekly.get("window_minutes") or 10080)
             stamp = datetime.fromisoformat(str(rec["timestamp"]).replace("Z", "+00:00")).timestamp()
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
@@ -692,7 +712,7 @@ def newest_rate_limits(path, before=None, resets=None):
             continue
         if resets is not None and abs(used_resets - resets) > BUDGET_RESET_TOLERANCE_SECONDS:
             continue
-        return stamp, {"used_percent": used, "resets_at": used_resets, "window_minutes": window}
+        return stamp, {"used_percent": used, "resets_at": used_resets, "window_minutes": BUDGET_WEEK_MINUTES}
     return None
 
 
