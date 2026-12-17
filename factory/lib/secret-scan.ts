@@ -9,7 +9,8 @@
 export type SecretPattern = { name: string; pattern: RegExp };
 
 // Formats of well-known credentials. Each pattern is anchored on its fixed prefix or shape, so ordinary prose does not match.
-const KNOWN: readonly SecretPattern[] = [
+// Exported for the masking of a rights call (rights/redact.ts), which replaces only the secret token of a match, never the text around it.
+export const SECRET_PATTERNS: readonly SecretPattern[] = [
 	{ name: "private_key_block", pattern: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/ },
 	{ name: "aws_access_key_id", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
 	{ name: "github_token", pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b/ },
@@ -28,7 +29,7 @@ const KNOWN: readonly SecretPattern[] = [
 // a hex digest (one case, 16 symbols) and an ordinary identifier are not. The thresholds are a call: 32 characters is the
 // shortest secret the factory itself makes (a 128-bit random value in base64url is 22; its 32-byte secrets are 43), and
 // 3.5 bits per character separates random text from words, measured on the samples in tests/secret-scan-unit.test.ts.
-const RANDOM_RUN = /[A-Za-z0-9_-]{32,}/g;
+export const RANDOM_RUN = /[A-Za-z0-9_-]{32,}/g;
 const RANDOM_MIN_ENTROPY = 3.5;
 
 const entropy = (value: string): number => {
@@ -42,13 +43,13 @@ const entropy = (value: string): number => {
 	return bits;
 };
 
-const looksRandom = (run: string): boolean => /[A-Z]/.test(run) && /[a-z]/.test(run) && /[0-9]/.test(run) && entropy(run) >= RANDOM_MIN_ENTROPY;
+export const looksRandom = (run: string): boolean => /[A-Z]/.test(run) && /[a-z]/.test(run) && /[0-9]/.test(run) && entropy(run) >= RANDOM_MIN_ENTROPY;
 
-export const SECRET_PATTERN_NAMES: readonly string[] = [...KNOWN.map((entry) => entry.name), "random_token"];
+export const SECRET_PATTERN_NAMES: readonly string[] = [...SECRET_PATTERNS.map((entry) => entry.name), "random_token"];
 
 // The name of the first pattern that matches, or null. Never returns the matched text.
 export const findSecret = (text: string): string | null => {
-	for (const { name, pattern } of KNOWN) if (pattern.test(text)) return name;
+	for (const { name, pattern } of SECRET_PATTERNS) if (pattern.test(text)) return name;
 	for (const match of text.matchAll(RANDOM_RUN)) if (looksRandom(match[0])) return "random_token";
 	return null;
 };
@@ -65,7 +66,7 @@ const globalOf = (pattern: RegExp): RegExp => new RegExp(pattern.source, pattern
 export const maskSecrets = (text: string): { text: string; patterns: string[] } => {
 	const patterns: string[] = [];
 	let out = text;
-	for (const { name, pattern } of KNOWN) {
+	for (const { name, pattern } of SECRET_PATTERNS) {
 		const global = name === "private_key_block" ? PRIVATE_KEY_BLOCK : globalOf(pattern);
 		global.lastIndex = 0;
 		const masked = out.replace(global, REDACTED);

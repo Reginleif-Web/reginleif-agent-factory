@@ -5,7 +5,9 @@ import { standingTaskFor } from './standing-task.ts';
 import { findSecret } from '../lib/secret-scan.ts';
 import { checkForSubject, type CheckAnswer, type Right, type RightSubject } from './check.ts';
 import type { GrantScope } from '../contracts/grant-scopes.ts';
-import { checkGrantAnswer, isDangerousOperation, loadGrantCheckInput } from './chief-engineer.ts';
+import { checkGrantAnswer, loadGrantCheckInput } from './chief-engineer.ts';
+import { onOwnerList, readCall } from './call-reading.ts';
+import type { CallKey } from './call-key.ts';
 import { redactRight, redactText } from './redact.ts';
 
 type Answer = { answer: string | null; reason?: string | null };
@@ -25,15 +27,23 @@ export async function repeatRefusal(tx: Pick<Repo, 'rightRequests' | 'rightAnswe
 }
 
 type RequestStore = Pick<Repo, 'tasks' | 'rightRequests' | 'rightAnswers' | 'agents' | 'policies' | 'registry' | 'rightsSuspensions' | 'roleAssignments' | 'roles' | 'rightGrants'>;
-export async function createRightRequest(tx: RequestStore, given: { subject: RightSubject; runId: string | null; right: Right; reason: string; tried: string; now?: Date }, check?: () => Promise<CheckAnswer>) {
-  // The call and the free text are redacted before anything is stored, hashed or checked (rights/redact.ts, security.md T12): the row, the
-  // grant copied from it, the audit rows the database writes for both and the engineer's prompt are then free of what the agent typed.
-  const input = { ...given, right: redactRight(given.right), reason: redactText(given.reason), tried: redactText(given.tried) };
-  const result = await (check ?? (() => checkForSubject(tx, input.subject, input.right, input.now ?? new Date())))();
+export async function createRightRequest(tx: RequestStore, given: { subject: RightSubject; runId: string | null; right: Right; reason: string; tried: string; now?: Date; key: CallKey }, check?: () => Promise<CheckAnswer>) {
+  // `given.right` is the raw call, as the agent will run it, held in memory only (governance.md "A secret in a call", security.md T12). Every
+  // decision reads it: the check below, the keyed digest an exact grant is matched by, and the reading of the owner's list and of the widths
+  // that the later answer uses. What is stored, hashed and shown is the masked call and the masked free text, so the row, the grant copied
+  // from it, the audit rows the database writes for both and the engineer's prompt are free of what the agent typed.
+  const raw = given.right;
+  const callDigest = given.key.digest(raw);
+  const callReading = readCall(raw);
+  const right = redactRight(raw);
+  const reason = redactText(given.reason), tried = redactText(given.tried);
+  const result = await (check ?? (() => checkForSubject(tx, given.subject, raw, given.now ?? new Date(), { key: given.key })))();
   if (result.allowed || result.source === 'refused') return { status: 200 as const, body: result };
-  const hash = requestHash(canonicalJson({ ...input.right, answer: 'grant' }));
-  const handlingTaskId = input.subject.taskId ?? await standingTaskFor(tx.tasks, input.subject.projectId);
-  const row = await tx.rightRequests.create({ id: randomUUID(), taskId: input.subject.taskId, sessionRef: input.subject.taskId ? null : input.subject.sessionRef, runId: input.runId, participant: input.subject.participant, action: input.right.action, target: input.right.target, conditions: input.right.conditions, reason: input.reason, tried: input.tried, requestHash: hash, handlingTaskId });
+  // The hash names the call that will run (by its digest), so a refusal is repeated for that call and an owner's confirmation is bound to it;
+  // the same masked text with another secret is another call.
+  const hash = requestHash(canonicalJson({ ...right, answer: 'grant', call_digest: callDigest }));
+  const handlingTaskId = given.subject.taskId ?? await standingTaskFor(tx.tasks, given.subject.projectId);
+  const row = await tx.rightRequests.create({ id: randomUUID(), taskId: given.subject.taskId, sessionRef: given.subject.taskId ? null : given.subject.sessionRef, runId: given.runId, participant: given.subject.participant, action: right.action, target: right.target, conditions: right.conditions, reason, tried, requestHash: hash, handlingTaskId, callDigest, callReading });
   // The request path writes no answer. It runs as af_api, and the database lets af_api write the owner's step only (database.md "Rights tables",
   // the trigger of right_answers, migration 0007): the `code` step, which closes a repeat of a refusal and hands the owner's list to the owner, is
   // af_control's, written by the Control Worker's rights request loop (control/activities/chief-engineer.ts, before any model call).
@@ -76,7 +86,7 @@ export async function recordEngineerAnswer(tx: EngineerStore, input: { requestId
   if (await tx.rightsSuspensions.openForAgent(run.agentId)) throw new Error('invalid chief engineer');
   if ((await tx.rightAnswers.listForRequest(request.id)).length) throw new Error('request already answered');
   const code = (answer: 'refuse' | 'call_owner', reason: string) => tx.rightAnswers.create({ id: randomUUID(), requestId: request.id, step: 1, stepKind: 'code', answer, reason, answeredBy: { type: 'code' } });
-  if (isDangerousOperation({ action: request.action ?? '', target: request.target ?? '' })) return code('call_owner', 'owner list');
+  if (onOwnerList(request)) return code('call_owner', 'owner list');
   const reason = cleanReason(input.reason);
   if (input.answer === 'grant') {
     if (!input.clauseId) return code('refuse', 'grant check failed: no active clause');

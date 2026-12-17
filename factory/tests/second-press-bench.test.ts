@@ -11,6 +11,7 @@ import { connectBench, databaseBench, jsonb } from './database-bench.ts';
 import { issueConfirmation } from '../api/second-press.ts';
 import { erasureFileIn } from '../history/erasure-file.ts';
 import { disposeScratch, makeScratch } from './scratch.ts';
+import { TEST_CALL_KEY } from './test-call-key.ts';
 
 const benchPromise = databaseBench(import.meta.url);
 const owner = randomUUID(), project = randomUUID(), secret = randomUUID(), relaySecret = randomUUID();
@@ -23,7 +24,7 @@ const probe = createApiServer({ tokens: { byHash: async () => undefined } });
 const registered = new Set<string>();
 const register = probe.register.bind(probe);
 probe.register = (method, path, handler, options) => { registered.add(`${method} ${path}`); register(method, path, handler, options); };
-registerAllHandlers(probe, {} as Repo);
+registerAllHandlers(probe, {} as Repo, { callKey: TEST_CALL_KEY });
 const covered = routes.filter(route => route.secondPress && registered.has(`${route.method} ${route.path}`));
 
 before(async () => {
@@ -44,7 +45,7 @@ before(async () => {
   api = createApiServer({ tokens: repo.tokens, clock: () => clock });
   // The emergency erasure refuses without an erasure file (history.md "Emergency erase"): a disposable backups directory.
   backups = await makeScratch('af-test-second-press-backups-');
-  registerAllHandlers(api, repo, { now: () => clock, erasureFile: erasureFileIn(backups.path) });
+  registerAllHandlers(api, repo, { callKey: TEST_CALL_KEY, now: () => clock, erasureFile: erasureFileIn(backups.path) });
   base = `http://127.0.0.1:${(await api.listen(0)).port}`;
 });
 after(async () => { try { await api?.close(); await sql?.end(); } finally { if (backups !== undefined) await disposeScratch(backups); } });
@@ -155,7 +156,7 @@ for (const route of covered) for (const source of ['record', 'grant'] as const) 
   } else {
     const request = randomUUID(), requestHash = randomUUID();
     await repo.transaction(async tx => {
-      await tx.rightRequests.create({ id: request, sessionRef: session, action: right.action, target: right.target, conditions: right.conditions, reason: 'bench', tried: 'bench', requestHash, handlingTaskId: '00000000-0000-4000-8000-000000000008' });
+      await tx.rightRequests.create({ id: request, sessionRef: session, action: right.action, target: right.target, conditions: right.conditions, callDigest: TEST_CALL_KEY.digest(right), reason: 'bench', tried: 'bench', requestHash, handlingTaskId: '00000000-0000-4000-8000-000000000008' });
       await tx.rightAnswers.create({ id: randomUUID(), requestId: request, step: 1, stepKind: 'code', answer: 'call_owner' });
       const confirmation = await issueConfirmation(tx, { actorId: owner, channel: 'api', deviceSessionId: null, operation: 'right.answer', targetType: 'right_request', targetId: request, requestHash }, new Date()); // the grant trigger compares expires_at with the database now(), so the window must start now, not at module load
       await tx.rightAnswers.create({ id: randomUUID(), requestId: request, step: 2, stepKind: 'owner', answer: 'grant', ownerActRef: confirmation.confirmation_id, answeredBy: { type: 'owner', id: owner } });

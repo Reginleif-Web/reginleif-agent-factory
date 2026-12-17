@@ -12,6 +12,7 @@ import { applyEraseList, readEraseList } from '../history/erase-list.ts';
 import { erasureFileIn, readErasureFile } from '../history/erasure-file.ts';
 import { connectBench, databaseBench } from './database-bench.ts';
 import { disposeScratch, makeScratch } from './scratch.ts';
+import { TEST_CALL_KEY } from './test-call-key.ts';
 
 const benchPromise = databaseBench(import.meta.url);
 const owner = randomUUID();
@@ -40,7 +41,7 @@ before(async () => {
 	backups = await makeScratch('af-test-history-api-backups-');
 	erasureFile = erasureFileIn(backups.path);
 	api = createApiServer({ tokens: repo.tokens, clock: () => new Date() });
-	registerAllHandlers(api, repo, { now: () => new Date(), erasureFile });
+	registerAllHandlers(api, repo, { callKey: TEST_CALL_KEY, now: () => new Date(), erasureFile });
 	base = `http://127.0.0.1:${(await api.listen(0)).port}`;
 });
 after(async () => { try { await api?.close(); await sql?.end(); } finally { await disposeScratch(backups); } });
@@ -284,7 +285,7 @@ test('the erasure fails cleanly when the erasure file cannot be written, and whe
 	};
 	const serve = async (file: string | undefined) => {
 		const other = createApiServer({ tokens: repo.tokens, clock: () => new Date() });
-		registerAllHandlers(other, repo, { now: () => new Date(), erasureFile: file });
+		registerAllHandlers(other, repo, { callKey: TEST_CALL_KEY, now: () => new Date(), erasureFile: file });
 		const url = `http://127.0.0.1:${(await other.listen(0)).port}`;
 		const post = async (headers: Record<string, string>, what: unknown = body) => {
 			const res = await fetch(url + '/history/erase', { method: 'POST', headers: { authorization: tokens.owner!, 'content-type': 'application/json', 'idempotency-key': randomUUID(), ...headers }, body: JSON.stringify(what) });

@@ -15,6 +15,7 @@ import { createRepo, type Repo } from "../db/repo/index.ts";
 import { DANGEROUS_OPERATIONS } from "../rights/chief-engineer.ts";
 import { connectBench, databaseBench, jsonb } from "./database-bench.ts";
 import { FakeEngineerAdapter } from "./fake-engineer-adapter.ts";
+import { TEST_CALL_KEY } from "./test-call-key.ts";
 
 // The Control Worker's loop over the right requests that wait for the chief engineer (temporal.md, the `AskChiefEngineer` row; governance.md "Rights",
 // "Ordinary sessions"; api.md `POST /rights/requests`), on the real database and the real step, with a fake that implements the AgentAdapter
@@ -317,7 +318,7 @@ describe("permission-by-record: a hook request is answered by the engineer inste
 	const BASE = "https://factory.invalid/api/";
 	let hook: Hook;
 	before(async () => {
-		registerRightsHandlers({ register: (method: string, path: string, handler: any) => { handlers.set(`${method} ${path}`, handler); } } as never, { repo: api });
+		registerRightsHandlers({ register: (method: string, path: string, handler: any) => { handlers.set(`${method} ${path}`, handler); } } as never, { repo: api, callKey: TEST_CALL_KEY });
 		hook = await import(pathToFileURL(resolve(import.meta.dirname, "../../features/factory/hooks/permission.ts")).href) as Hook;
 	});
 

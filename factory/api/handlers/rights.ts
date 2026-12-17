@@ -6,25 +6,30 @@ import { apiRow, apiRows, query, response } from './shared.ts';
 import { confirmationHeader, confirmationId, secondPress } from '../second-press.ts';
 import { principalOf } from '../../db/repo/audit.ts';
 import { maskSecretsIn } from '../../lib/secret-scan.ts';
+import type { CallKey } from '../../rights/call-key.ts';
 import { checkForSubject, type Right } from '../../rights/check.ts';
-import { redactRight } from '../../rights/redact.ts';
+import { maskTokensIn } from '../../rights/redact.ts';
 import { answerOwnerRequest, answerState, createRightRequest } from '../../rights/requests.ts';
 
 type Tx = Parameters<Parameters<Repo['transaction']>[0]>[0];
 
-// The call of a check or a request enters the factory here, and leaves this function redacted (rights/redact.ts, security.md T12): the
-// check, the request, the grant and everything the engineer reads work on the redacted form, never on what the agent typed.
+// The call of a check or a request enters the factory here, raw: the tool and its whole input as the agent will run it (governance.md "A
+// secret in a call", security.md T12). Every decision reads this raw call in memory: the check, the danger rule, the owner's list and the keyed
+// digest an exact grant is matched by. It is never stored: the request path stores its masked form (rights/requests.ts).
 function parseCall(action: string, target: unknown): Right | undefined {
-  if (typeof target === 'string') return redactRight({ action, target, conditions: {} });
+  if (typeof target === 'string') return { action, target, conditions: {} };
   if (!target || typeof target !== 'object' || Array.isArray(target)) return undefined;
   const value = target as Record<string, unknown>;
   if (typeof value.target !== 'string' || !Object.hasOwn(value, 'conditions') || Object.keys(value).some(key => key !== 'target' && key !== 'conditions')) return undefined;
-  return redactRight({ action, target: value.target, conditions: value.conditions });
+  return { action, target: value.target, conditions: value.conditions };
 }
 
-// Rows an earlier version stored with a secret in them are masked on the way out too: the owner's client and the agent's hook read these.
-const redactedRequest = <T extends Record<string, any>>(row: T): T => ({ ...row, target: maskSecretsIn(row.target), conditions: maskSecretsIn(row.conditions), reason: maskSecretsIn(row.reason), tried: maskSecretsIn(row.tried) });
-const redactedGrant = <T extends Record<string, any>>(row: T): T => ({ ...row, right: maskSecretsIn(row.right), reason: maskSecretsIn(row.reason) });
+// What the API shows of a request or a grant: the call in its rights mask (only the secret token masked, every command and metacharacter shown),
+// the free text in the general mask. Rows an earlier version stored with a secret in them are masked on the way out too: the owner's client and
+// the agent's hook read these. The digest and the reading of the raw call are the factory's own and are not shown.
+const withoutCallFacts = <T extends Record<string, any>>(row: T): T => { const { callDigest: _digest, callReading: _reading, ...rest } = row; return rest as T; };
+const redactedRequest = <T extends Record<string, any>>(row: T): T => withoutCallFacts({ ...row, action: maskTokensIn(row.action), target: maskTokensIn(row.target), conditions: maskTokensIn(row.conditions), reason: maskSecretsIn(row.reason), tried: maskSecretsIn(row.tried) });
+const redactedGrant = <T extends Record<string, any>>(row: T): T => withoutCallFacts({ ...row, right: maskTokensIn(row.right), reason: maskSecretsIn(row.reason) });
 
 type Subject = { projectId: string | null; taskId: string | null; participant: string | null; agentId: string | null; sessionRef: string | null; runId: string | null };
 type Resolved = { subject: Subject } | { status: 403 | 404 };
@@ -83,7 +88,8 @@ const suspensionRow = (row: Record<string, any>) => {
 
 const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-export function registerRightsHandlers(api: HandlerRegistrar, { repo, now = () => new Date() }: HandlerDeps): void {
+// `callKey` makes the keyed digest of a raw call (rights/call-key.ts); api/main.ts derives it from the API's secret.
+export function registerRightsHandlers(api: HandlerRegistrar, { repo, now = () => new Date(), callKey }: HandlerDeps & { callKey: CallKey }): void {
   api.register('POST', '/rights/check', async context => {
     const input = context.body as SubjectInput & { action: string; target: unknown };
     return repo.transaction(async tx => {
@@ -91,7 +97,7 @@ export function registerRightsHandlers(api: HandlerRegistrar, { repo, now = () =
       if (!('subject' in resolved)) return failure(resolved.status);
       const call = parseCall(input.action, input.target);
       const { runId: _runId, ...subject } = resolved.subject;
-      return response(200, await checkForSubject(tx, subject, call, now()));
+      return response(200, await checkForSubject(tx, subject, call, now(), { key: callKey }));
     });
   });
 
@@ -120,7 +126,7 @@ export function registerRightsHandlers(api: HandlerRegistrar, { repo, now = () =
       const right = parseCall(input.action, input.target);
       if (!right) return response(400, { code: 'validation_failed' });
       const { runId, ...subject } = resolved.subject;
-      const result = await createRightRequest(tx, { subject, runId, right, reason: input.reason, tried: input.tried, now: now() });
+      const result = await createRightRequest(tx, { subject, runId, right, reason: input.reason, tried: input.tried, now: now(), key: callKey });
       return response(result.status, result.body);
     });
   }, { authorizeScope: async ({ identity }) => identity.role === 'registry' });

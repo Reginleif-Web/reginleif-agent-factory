@@ -7,6 +7,7 @@ import {
 	buildEngineerPrompt, checkGrantAnswer, DANGEROUS_OPERATIONS, dangerousOperation, isDangerousOperation, parseEngineerAnswer, type GrantCheckInput,
 } from "../rights/chief-engineer.ts";
 import { recordEngineerAnswer } from "../rights/requests.ts";
+import { readCall } from "../rights/call-reading.ts";
 
 const C1 = "00000000-0000-4000-8000-0000000000c1";
 // chief-engineer (testing.md): the code side. The security.md list is read from the document itself, so a row added there that the
@@ -73,7 +74,7 @@ describe("chief-engineer: the engineer's answer is data until the code accepts i
 	});
 
 	const base: GrantCheckInput = {
-		request: { action: "read", target: "doc", conditions: null },
+		request: { action: "read", target: "doc", conditions: null }, reading: readCall({ action: "read", target: "doc", conditions: null }),
 		answer: { answer: "grant", clauseId: C1, reason: "covered" },
 		clause: { id: C1, kind: "rule", status: "active", scopeType: "global", projectId: null, action: "read", target: null, reuse: "standing" },
 		clauseInRegulation: true, projectId: "p1", requesterRole: "implementer", requesterRunId: "r1", engineerRunId: "e1",
@@ -165,8 +166,9 @@ describe("chief-engineer: recordEngineerAnswer is the one writer and decides wha
 // for a dangerous call or a call it cannot read, and the writer stores the confirmed width, never the model's word.
 describe("chief-engineer: the width of a grant is the engineer's choice and the code's check", () => {
 	const toolRequest = (tool: string, input: Record<string, unknown>) => ({ action: "tool", target: tool, conditions: { tool_input: input } });
+	// The request as the API received it: its reading is what the code read from that raw call (rights/call-reading.ts).
 	const scoped = (request: ReturnType<typeof toolRequest>, scope?: "exact" | "command" | "tool"): GrantCheckInput => ({
-		request, answer: { answer: "grant", clauseId: C1, reason: "covered", ...(scope ? { scope } : {}) },
+		request, reading: readCall(request), answer: { answer: "grant", clauseId: C1, reason: "covered", ...(scope ? { scope } : {}) },
 		clause: { id: C1, kind: "rule", status: "active", scopeType: "global", projectId: null, action: "tool", target: null, reuse: "standing" },
 		clauseInRegulation: true, projectId: "p1", requesterRole: "implementer", requesterRunId: "r1", engineerRunId: "e1",
 	});
@@ -210,7 +212,8 @@ describe("chief-engineer: the width of a grant is the engineer's choice and the 
 		const request = { action: "tool", target: "Bash", conditions: { tool_input: { command: "git diff --stat" } } };
 		const clause = { id: C1, kind: "rule", status: "active", scopeType: "global", projectId: null, action: "tool", target: null, reuse: "standing" };
 		for (const [command, said, stored] of [["git diff --stat", "command", ["command", "git diff"]], ["git diff --stat", "tool", ["tool", "Bash"]], ["git diff --stat", undefined, ["exact", null]], ["git push origin x", "tool", ["exact", null]], ["ls; rm x", "command", ["exact", null]]] as const) {
-			const { tx, rows } = store({ ...request, conditions: { tool_input: { command } } }, { clause });
+			const asked = { ...request, conditions: { tool_input: { command } } };
+			const { tx, rows } = store({ ...asked, callReading: readCall(asked) }, { clause });
 			await recordEngineerAnswer(tx, { requestId: "request", engineerRunId: "engineer", answer: "grant", clauseId: C1, reason: "covered", ...(said ? { scope: said } : {}) });
 			assert.deepEqual(rows.map((row) => [row.stepKind, row.answer, row.scope, row.scopeKey]), [["chief_engineer", "grant", stored[0], stored[1]]], `${command} ${said}`);
 			// The reason the owner reads says when a wider width was asked for and not stored; it is untouched otherwise.

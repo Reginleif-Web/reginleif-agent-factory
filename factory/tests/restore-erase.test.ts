@@ -20,6 +20,7 @@ import { migrate } from "../db/migrate.ts";
 import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { Cleanups, createTestStack, leftovers, newSecretsDir, trackedProject, type TestStack } from "./helpers.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
+import { TEST_CALL_KEY } from "./test-call-key.ts";
 
 // Invented sample texts (never from real data); neither matches a secret pattern, so the write layer accepts them.
 const ERASED_TEXT = "lantern-key-handover-zebra-quartz";
@@ -69,7 +70,7 @@ describe("an erasure made after the newest backup survives the loss of the live 
 			await repo.tokens.create({ id: randomUUID(), role: "owner", prefix, tokenHash: createHash("sha256").update(secret).digest("hex"), ownerId } as never);
 			await repo.settings.set("confirm.windowSeconds", 60, ownerId);
 			const api = createApiServer({ tokens: repo.tokens, clock: () => new Date() });
-			registerAllHandlers(api, repo, { now: () => new Date(), erasureFile: erasureFileIn(backupsDir) });
+			registerAllHandlers(api, repo, { callKey: TEST_CALL_KEY, now: () => new Date(), erasureFile: erasureFileIn(backupsDir) });
 			const base = `http://127.0.0.1:${(await api.listen(0)).port}`;
 			try {
 				const post = async (headers: Record<string, string>) => {
