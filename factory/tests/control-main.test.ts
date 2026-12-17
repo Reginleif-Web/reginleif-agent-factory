@@ -210,6 +210,29 @@ describe("the parts run together", () => {
 		await running.stop();
 	});
 
+	it("a right request of an agent is answered by the engineer through the process's own loop (production wiring), once, and a stop leaves nothing open", { timeout: PROCESS_MS }, async () => {
+		const [task, requesterAgent, requesterRun, clause, request, version] = Array.from({ length: 6 }, () => randomUUID());
+		await sql`INSERT INTO agents(id,name,provider,adapter_type,capabilities,enabled,concurrency_limit,configuration) VALUES (${requesterAgent!},'requester','fake','fake','{}'::jsonb,true,1,'{}'::jsonb)`;
+		await sql`INSERT INTO tasks(id,project_id,status,origin_type,depth,workflow_id) VALUES (${task!},${project!},'RUNNING','owner',0,${"task-" + task})`;
+		await sql`INSERT INTO task_runs(id,task_id,role,agent_id,participant,status,execution_id,attempt_number) VALUES (${requesterRun!},${task!},'implementer',${requesterAgent!},'builder','running',${randomUUID()},1)`;
+		await sql`INSERT INTO registry_records(id,kind,status,scope_type,action,target,reuse,problem,decision) VALUES (${clause!},'rule','draft','global','read',null,'standing','reading project files','Reading a project file is allowed.')`;
+		await sql`INSERT INTO regulation_versions(id,status,clauses,clauses_bytes) VALUES (${version!},'draft',${jsonb([clause])}::text::jsonb,100)`;
+		await sql`UPDATE regulation_versions SET status = 'active' WHERE id = ${version!}`;
+		await sql`INSERT INTO right_requests(id,task_id,run_id,participant,action,target,conditions,reason,tried,request_hash,handling_task_id)
+			VALUES (${request!},${task!},${requesterRun!},'builder','read','docs/loop.md',null,'need it','nothing',${"hash-" + request},${task!})`;
+		adapter.say({ answer: "grant", reason: "reading is covered", clause_id: clause });
+		const starts = adapter.starts.length;
+		const ownClient = postgres((await bench).controlUrl, { max: 4 });
+		const running = await startControl(options({ repo: createRepo(drizzle(ownClient)), db: drizzle(ownClient), rightsIdleMs: 20 }));
+		// The loop calls AskChiefEngineer: the engineer's answer and the grant are written, and the request is asked about no more.
+		await eventually(async () => assert.deepEqual((await sql`SELECT step_kind, answer, clause_id FROM right_answers WHERE request_id = ${request!}`).map((row) => [row.step_kind, row.answer, row.clause_id]), [["chief_engineer", "grant", clause]]));
+		assert.equal((await sql`SELECT * FROM right_grants WHERE request_id = ${request!}`).length, 1);
+		assert.equal(adapter.starts.length - starts, 1, "one run of the engineer, however many rounds the loop made");
+		await running.stop();
+		await running.done;
+		await ownClient.end();
+	});
+
 	it("a stop_run order reaches the production effect: closed by the worker's confirmation, bypassed through the runner's file when nobody answers on this machine, left open for another machine", { timeout: PROCESS_MS }, async () => {
 		const root = await makeScratch("af-control-executions-");
 		try {
