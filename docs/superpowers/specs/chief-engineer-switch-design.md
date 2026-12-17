@@ -171,8 +171,10 @@ budget and fallback for both). On Claude the RAF Stop hook runs inside the sessi
 remark. On Codex the Hub runs the hook after the answer is queued and sends the remark as one automatic
 correction turn, quoted as data, with no authority and no review of its own. A new owner message, `/stop`
 or a switch cancels an obsolete review. A saved verdict is used again after a restart; a review that was
-claimed and has no verdict is never paid twice. On Codex, a review whose judge died with no verdict tells
-the owner once that the review produced nothing (not on `/stop`, a switch or a stale review). A correction turn that started and died (a lost
+claimed and has no verdict is never paid twice. On both engineers, a review whose judge died with no verdict tells
+the owner once that the review produced nothing (not on `/stop`, a switch or a stale review). On Claude the
+RAF Stop hook gives the notice itself, once per turn, through the same wake channel as its reflection (a
+guarded turn, so it is not reviewed), and only when every judge path (Codex, then the Haiku/Sonnet pair) ended with no verdict. A correction turn that started and died (a lost
 connection, a restart) is never run again, because its actions may have happened, and the owner is told
 in the topic that the automatic correction was interrupted and not delivered.
 
@@ -199,14 +201,11 @@ in the topic that the automatic correction was interrupted and not delivered.
 These are the places where code and contract disagree or the engineers differ, listed so that none is
 silent.
 
-1. Claude's review is owned by the RAF Stop hook inside the session (`reflect.py`), whose own `main()`
-   swallows a crash of the judge. When it dies with no verdict the hook ends uncertain and the Hub is not
-   told, so the owner gets no notice on Claude where Codex now gives one. Fixing it belongs to the RAF hook,
-   not to the Hub.
+None open.
 
 Fixed in the Hub and covered by the engineer matrix on both engineers: the retry rule after a lost
 connection, the notice for a Claude window lost in a turn, the shared attachment rule, one request for
-a quiet window on Codex, and the notice for a Codex review with no verdict.
+a quiet window on Codex, and the notice for a review with no verdict (on Claude given by the RAF Stop hook).
 
 ## Internal role
 
