@@ -16,6 +16,8 @@ import { createStopRunEffect, stopConfirmation, temporalStop } from "../control/
 import { CONTRACT_VERSION } from "../contracts/contract-version.ts";
 import { parseWorkerSettings } from "../worker/settings.ts";
 import { startControlChild, writeStackSettings, type ControlChild } from "./control-child.ts";
+import { bounded, createChildWatch, keepCopy, openRunFolder, pendingWorkflowsOf, writeInFlightDump, type ChildWatch, type RunFolder, type WorkflowServiceLike } from "./evidence.ts";
+import { systemLiveClock } from "./live/clock.ts";
 import { recordLoad, startCaseLoad } from "./case-load.ts";
 import { startLoad, type Load } from "./load.ts";
 import { localCases, type LocalCase } from "./local-cases.ts";
@@ -61,6 +63,8 @@ interface Context {
 	setRegime(regime: Regime): void;
 	load: Load | undefined;
 	extra: Record<string, unknown>;
+	/** The run folder and what the watchdog dump reads (evidence.ts). */
+	evidence: { readonly folder: RunFolder; readonly watch: ChildWatch; calls: number; pending?: () => Promise<unknown> };
 }
 
 const log = (context: Pick<Context, "files">, line: string): void => {
@@ -72,14 +76,31 @@ const finding = (context: Pick<Context, "files">, line: string): void => {
 	log(context, `FINDING ${line}`);
 };
 
-/** Watchdog: a call that does not settle within WATCHDOG_MS stops the program with a line a Monitor greps for. */
-const guarded = async <T>(context: Pick<Context, "files">, label: string, work: Promise<T>, limitMs = WATCHDOG_MS): Promise<T> => {
-	let timer: NodeJS.Timeout | undefined;
-	const expired = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`WATCHDOG: ${label} took longer than ${limitMs / 1000} s`)), limitMs); });
+/** How long the watchdog dump waits for the Temporal probe: the system may be what hung, and the dump must not hang with it. */
+const PENDING_PROBE_MS = 10_000;
+
+/** What is in flight, to the run folder, before the watchdog stops the program. Never throws: the program has to stop either way. */
+const dumpInFlight = async (context: Pick<Context, "files" | "evidence" | "progress">, label: string, callNumber: number, elapsedMs: number, limitMs: number): Promise<void> => {
+	try {
+		const { evidence } = context;
+		const pending = evidence.pending === undefined ? null : await bounded(evidence.pending, PENDING_PROBE_MS, systemLiveClock.after);
+		const file = writeInFlightDump(evidence.folder, { firedAt: new Date().toISOString(), caseName: `${context.progress.phase}: ${context.progress.item}`, call: label, callNumber, elapsedMs: Math.round(elapsedMs), limitMs, pending, children: evidence.watch.states() });
+		log(context, `in-flight dump of the call that took too long: ${file}`);
+	} catch (error) {
+		log(context, `the in-flight dump could not be written: ${error instanceof Error ? error.message : String(error)}`);
+	}
+};
+
+/** Watchdog: a call that does not settle within WATCHDOG_MS writes what is in flight, then stops the program with a line a Monitor greps for. */
+export const guarded = async <T>(context: Pick<Context, "files" | "evidence" | "progress">, label: string, work: Promise<T>, limitMs = WATCHDOG_MS, after: (ms: number, fn: () => void) => () => void = systemLiveClock.after): Promise<T> => {
+	let cancel: (() => void) | undefined;
+	const callNumber = ++context.evidence.calls;
+	const startedMs = performance.now();
+	const expired = new Promise<never>((_, reject) => { cancel = after(limitMs, () => { void dumpInFlight(context, label, callNumber, performance.now() - startedMs, limitMs).then(() => reject(new Error(`WATCHDOG: ${label} took longer than ${limitMs / 1000} s`))); }); });
 	try {
 		return await Promise.race([work, expired]);
 	} finally {
-		clearTimeout(timer);
+		cancel?.();
 	}
 };
 
@@ -277,7 +298,7 @@ const stopPhase = async (context: Context): Promise<void> => {
 			if (have >= wanted) continue;
 			// The activity path alone needs a heartbeat that cannot answer first (600 s) and the real Control Worker (it serves the workflow that carries the order);
 			// the heartbeat path alone needs no Temporal way and no Control Worker: its relay would close the row by its own sweep (state `sent`) or act on it (`pending`).
-			const control: ControlChild | undefined = path === "activity" ? await startControlChild(context.stack, context.world) : undefined;
+			const control: ControlChild | undefined = path === "activity" ? await startControlChild(context.stack, context.world, context.evidence.watch) : undefined;
 			if (control !== undefined) context.stack.cleanups.add(() => control.stop());
 			await context.world.stopExecutor();
 			context.world.startExecutor({ heartbeatMs: path === "activity" ? 600_000 : 15_000 });
@@ -377,7 +398,12 @@ export const runProgram = async (options: ProgramOptions, ownPids: ReadonlySet<n
 		if (!verdict.ok) throw new PreflightRefused(verdict);
 	}
 	const stack = await startMeasureStack();
+	// This run's own evidence folder (a resume opens another one): nothing a later run does replaces what is in it.
+	const folder = openRunFolder(out);
 	const context = { options, files, sink, stack, progress: { phase: "start", item: "" }, load: undefined, extra: {} } as unknown as Context;
+	const watch = createChildWatch({ folder, onFinding: (line) => finding(context, line) });
+	context.evidence = { folder, watch, calls: 0, pending: () => pendingWorkflowsOf(stack.connection.workflowService as unknown as WorkflowServiceLike, stack.namespace) };
+	log(context, `run folder ${folder.dir}`);
 	const setRegime = (regime: Regime): void => writeFileSync(files.regime, regime);
 	(context as { setRegime: (regime: Regime) => void }).setRegime = setRegime;
 	const ticker = setInterval(() => log(context, `progress ${context.progress.phase}: ${context.progress.item}`), 30_000);
@@ -387,7 +413,7 @@ export const runProgram = async (options: ProgramOptions, ownPids: ReadonlySet<n
 			{ checkId: "short", command: process.execPath, args: [SLEEPER, String(SHORT_BEATS * 5 + 5)] },
 			{ checkId: "long", command: process.execPath, args: [SLEEPER, String(Math.max(SHORT_BEATS + 1, Math.round(LONG_BEATS * options.scale)) * 5 + 5)] },
 		];
-		context.world = await createMachineWorld(stack, { baseDir: machineWorkDirOf(out), sampleFile: files.samples, regimeFile: files.regime, checks });
+		context.world = await createMachineWorld(stack, { baseDir: machineWorkDirOf(out), sampleFile: files.samples, regimeFile: files.regime, checks, runFolder: folder, childWatch: watch, say: (line) => log(context, line) });
 		context.workers = undefined as never;
 		const phases = options.phases;
 		const run: Record<Phase, (c: Context) => Promise<void>> = { local: localPhase, machine: machinePhase, gaps: gapsPhase, restart: restartPhase, stop: stopPhase };
@@ -404,14 +430,23 @@ export const runProgram = async (options: ProgramOptions, ownPids: ReadonlySet<n
 		return { values };
 	} catch (error) {
 		// What the executor said is kept next to the samples: the folder it lives in is removed with the stack.
+		// The tail stays at the old path for the readers that know it; the whole files are kept in the run folder, which no later run replaces.
+		context.world?.preserveEvidence();
 		for (const name of ["executor.log", "executor.stderr.log"]) {
-			try { writeFileSync(join(out, `failed-${name}`), readFileSync(join(context.world.factoryRoot, name === "executor.log" ? "executor.log" : "../executor.stderr.log"), "utf8").slice(-20_000)); } catch { /* none */ }
+			try { writeFileSync(join(out, `failed-${name}`), readFileSync(name === "executor.log" ? join(context.world.factoryRoot, "executor.log") : context.world.executorStderrPath, "utf8").slice(-20_000)); } catch { /* none */ }
 		}
 		try {
 			const rows = await stack.admin`SELECT o.id, o.state, o.payload, r.id AS run, r.worker_id, r.execution_id, (SELECT count(*) FROM audit_log a WHERE a.action = 'worker.stop_run' AND a.target_id = o.id)::int AS audits FROM outbox_events o LEFT JOIN task_runs r ON r.id = (o.payload->>'run_id')::uuid WHERE o.kind = 'stop_run' ORDER BY o.seq DESC LIMIT 4`;
-			writeFileSync(join(out, "failed-orders.json"), JSON.stringify({ rows, worker: context.world.base.workerId }, null, 1));
+			const text = JSON.stringify({ rows, worker: context.world.base.workerId }, null, 1);
+			writeFileSync(join(out, "failed-orders.json"), text);
+			writeFileSync(folder.path("failed-orders.json"), text);
 		} catch { /* none */ }
-		try { writeFileSync(join(out, "failed-proxy.txt"), `heartbeats seen ${context.world.proxy.heartbeatArrivals.length}; last answer: ${context.world.proxy.lastHeartbeatAnswer}\n`); } catch { /* none */ }
+		try {
+			const text = `heartbeats seen ${context.world.proxy.heartbeatArrivals.length}; last answer: ${context.world.proxy.lastHeartbeatAnswer}\n`;
+			writeFileSync(join(out, "failed-proxy.txt"), text);
+			writeFileSync(folder.path("failed-proxy.txt"), text);
+		} catch { /* none */ }
+		for (const name of ["failed-executor.log", "failed-executor.stderr.log"]) keepCopy(folder, join(out, name), name);
 		throw error;
 	} finally {
 		clearInterval(ticker);
