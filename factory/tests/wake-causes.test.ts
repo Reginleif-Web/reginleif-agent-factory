@@ -177,18 +177,35 @@ describe("capacity frees: the tasks that wait for an agent are woken (ASSIGNED a
 		assert.deepEqual(await woken(() => sql`UPDATE task_runs SET status = 'finished' WHERE id = ${run}`), sorted(here, there));
 	});
 
-	test("a run that its task's claim on the same machine covers ends: the claim, not the run, is the cause", async () => {
+	test("a run that its task's claim covers ends: the run is the cause (it was counted, the claim was not), and the claim it took over ends with it", async () => {
 		const owner = await holding(project, "RUNNING", { worker: limitedWorker });
 		const run = await insertRun(owner, limitedWorker, "running");
-		await insertTask(project, "ASSIGNED");
-		assert.deepEqual(await woken(() => sql`UPDATE task_runs SET status = 'finished' WHERE id = ${run}`), []);
+		const waiter = await insertTask(project, "ASSIGNED");
+		assert.deepEqual(await woken(() => sql`UPDATE task_runs SET status = 'finished' WHERE id = ${run}`), [waiter]);
+		assert.equal((await sql`SELECT 1 FROM capacity_claims WHERE task_id = ${owner} AND released_at IS NULL`).length, 0);
 	});
 
-	test("a run on a machine without a limit, with an adapter that is not exclusive, ends: nobody is woken", async () => {
+	test("a task that leaves its holding states while its run is live frees nothing: the run still counts, and its end wakes the waiters", async () => {
+		const owner = await holding(project, "RUNNING");
+		const run = await insertRun(owner, freeWorker, "running");
+		const waiter = await insertTask(project, "ASSIGNED");
+		assert.deepEqual(await woken(() => sql`UPDATE tasks SET status = 'CANCELLING' WHERE id = ${owner}`), [], "the claim ended, the run counts");
+		assert.deepEqual(await woken(() => sql`UPDATE task_runs SET status = 'cancelled' WHERE id = ${run}`), [waiter]);
+	});
+
+	test("a run on an agent and a machine without a limit, with an adapter that is not exclusive, ends: the waiters of its project (its limits count the run), not of another", async () => {
 		const owner = await insertTask(project, "RUNNING");
 		const run = await insertRun(owner, freeWorker, "running");
-		await insertTask(project, "ASSIGNED");
-		assert.deepEqual(await woken(() => sql`UPDATE task_runs SET status = 'died' WHERE id = ${run}`), []);
+		const here = await insertTask(project, "ASSIGNED");
+		await insertTask(otherProject, "ASSIGNED");
+		assert.deepEqual(await woken(() => sql`UPDATE task_runs SET status = 'died' WHERE id = ${run}`), [here]);
+	});
+
+	test("a run that is recorded as ended when it is inserted frees its place as well, and ends the claim it took over", async () => {
+		const owner = await holding(project, "RUNNING");
+		const waiter = await insertTask(project, "ASSIGNED");
+		assert.deepEqual(await woken(() => insertRun(owner, freeWorker, "finished")), [waiter]);
+		assert.equal((await sql`SELECT 1 FROM capacity_claims WHERE task_id = ${owner} AND released_at IS NULL`).length, 0);
 	});
 
 	test("a run of a machine-exclusive adapter ends: the waiters of every project", async () => {
@@ -210,7 +227,7 @@ describe("capacity frees: the tasks that wait for an agent are woken (ASSIGNED a
 	});
 
 	test("the exclusive adapters the run trigger names are the ones routing counts (adapters/machine-exclusive.ts)", async () => {
-		const definition = (await sql<{ def: string }[]>`SELECT pg_get_functiondef('af_0023_wake_on_change'::regproc) AS def`)[0]!.def;
+		const definition = (await sql<{ def: string }[]>`SELECT pg_get_functiondef('af_0027_wake_run_freed'::regproc) AS def`)[0]!.def;
 		const named = [...definition.matchAll(/adapter_type IN \(([^)]*)\)/g)].flatMap((m) => [...m[1]!.matchAll(/'([^']+)'/g)].map((x) => x[1]!));
 		assert.deepEqual(named.sort(), [...MACHINE_EXCLUSIVE_ADAPTER_TYPES].sort());
 	});

@@ -489,8 +489,8 @@ is the outbox kind `wake` ([temporal.md](temporal.md), "Wake-ups"). The rows are
 `af_0023_wake_on_change`, `SECURITY DEFINER` like the `stop_run` writer of the rights tables) on the writes that can free a wait: `tasks`
 (`status` to a final state), `capacity_claims.released_at` (the capacity a task held is free; every release passes through this column,
 so the task leaving the holding states, its deletion and a replacing decision are one cause), `task_dependencies.removed_at`,
-`task_runs` (a status that occupied a machine left, no claim of the task covers it, and the machine has a concurrency limit or the adapter
-is machine-exclusive), `workers` (online, or capabilities, platform,
+`task_runs` (a status that occupied a place left, or the run was recorded as ended when it was inserted: a live run is load in every scope,
+"Capacity claims", "Occupancy"), `workers` (online, or capabilities, platform,
 limit changed), `agents` (added or enabled, restored, adapter, provider, capabilities, limit, gate lifted or ending earlier),
 `execution_policies` (insert), `projects.repository_url` (set). The trigger is on the write itself, so there is no repository function
 to forget and no code path that can bypass it; the row is part of the transaction of the change. Who gets a row: the dependents of the
@@ -635,37 +635,65 @@ opposite order to the release trigger.
   serialized: the scopes project, agent and machine overlap in every decision), then reads the load, decides, stores the decision
   event and writes the claim. A routing that starts later sees the earlier claim, so at most `limit` tasks hold a place at any
   moment, and when a place is free one of the competitors gets it (no livelock: a task that was only routed to ASSIGNED, with no
-  claim, counts against nobody). The load is the live claims of the other tasks, plus the runs on a machine that no claim of their
-  own task covers (a reviewer's run, a run left by a task whose claim was released), each counted once. The partial unique indexes
+  claim, counts against nobody). The load is what occupies a place now ("Occupancy" below), each task counted once in each scope.
+  The partial unique indexes
   `capacity_claims_live_task` (one live claim for each task) and `capacity_claims_live_exclusive` (one live claim of a
   machine-exclusive adapter for each machine) are the constraint behind the lock.
-- **Limits.** The project's `max_concurrent_tasks` counts the live claims of the project; `max_tasks_per_agent` those of one agent
-  inside the project; an agent's own `concurrency_limit` those of the agent over all projects; a machine's `concurrency_limit` the
-  claims and uncovered runs on it (a run of a task that holds no claim, such as one resumed from a pause); the adapter rule "one job at a time on a machine" the live claims with the same `exclusive_key`
-  and the uncovered runs of such an adapter. A refused task gets the filter that refused it (`project_limit`, `agent_task_limit`,
+- **Limits.** The project's `max_concurrent_tasks` counts the tasks of the project that occupy a place; `max_tasks_per_agent` those on
+  one agent inside the project; an agent's own `concurrency_limit` those on the agent over all projects; a machine's
+  `concurrency_limit` those on it; the adapter rule "one job at a time on a machine" the tasks that occupy a place of such an
+  adapter on that machine (the same `exclusive_key`). A refused task gets the filter that refused it (`project_limit`, `agent_task_limit`,
   `agent_concurrency`, `worker_concurrency`, `adapter_exclusive`) and waits like any task with no eligible agent. (A task whose
   budget is spent is refused by `run_budget` and is PAUSED, not made to wait: temporal.md "Run budgets".)
-- **Release.** A trigger on `tasks` releases the claim in the same transaction as the status write that takes the task out of
-  PLANNING, ASSIGNED, RUNNING and VERIFYING (the states in which it holds an agent: a run's end, a failure that blocks, a pause, a
-  stop, a cancel, a final state, a deletion), so no caller can end a task and forget its place. A new decision for the same task
-  (its next attempt) releases its earlier claim in the same transaction. A claim stays while the task is ASSIGNED, RUNNING or
-  VERIFYING; the checks' runs run on the implementer's machine under it.
+- **Release.** Three things end a claim, each in the transaction of its cause, so no caller can end something and forget the
+  place. A trigger on `tasks` releases it with the status write that takes the task out of PLANNING, ASSIGNED, RUNNING and
+  VERIFYING (a failure that blocks, a pause, a stop, a cancel, a final state, a deletion). A trigger on `task_runs` (migration
+  0027) releases it when a run of the task that was made after the claim ends, or is recorded as ended when it is inserted: the
+  claim covered the gap up to that run, and the run's own end is the end of the place. A new decision for the same task (its
+  next attempt) releases its earlier claim. Releasing a claim never frees a place a live run still occupies: the run is counted
+  on its own ("Occupancy"). The checks run inside the implementer's run.
 - **Reviewer and settler.** The reviewer of VERIFYING and the settling run of a dispute are not routed, but they occupy the same
   limits, so `RequestReview` claims their place in one transaction under the routing lock (the same `capacityFilter` over the same
   load): the first eligible reviewer, in agent id order, that fits on the implementer's machine gets the task's claim, which
-  replaces the implementer's (`decision_key` `review:<task>:<round>` or `settle:<task>:<round>`; a retry finds it by the key). The
-  reviewer's run is then covered by that claim and counted once. When none fits, nothing is claimed and the task waits.
+  replaces the implementer's, if any is left (`decision_key` `review:<task>:<round>` or `settle:<task>:<round>`; a retry finds it
+  by the key). The reviewer's run is then covered by that claim and counted once. When none fits, nothing is claimed and the task
+  waits holding nothing: the implementer's run has ended, so it occupies no place, and two tasks that each need the other's agent
+  both get a reviewer.
 - **Waits (migration 0026).** `capacity_waits` has one row for each task that waits for a reviewer's or a settler's place: `task_id`
   (primary key, no foreign key, for the reason of `capacity_claims`), `role` (`review` or `settle`), `created_at`. `RequestReview`
-  inserts it in a transaction of its own before it checks a second time, the claim that ends the wait deletes it, and a trigger on
-  `tasks` deletes it when the task's status or `deleted_at` changes. The wake trigger of migration 0023 (`af_0023_wake_selecting`,
+  inserts it in a transaction of its own before it checks a second time, the claim that ends the wait deletes it, and the release
+  trigger on `tasks` deletes it when the task's status or `deleted_at` changes. The wait row is always taken before the claim row
+  (the release trigger deletes it, then releases the claim; `RequestReview` clears it, then replaces the claim), so a status
+  write and a placement of the same task cannot lock the two in opposite orders. The wake trigger of migration 0023 (`af_0023_wake_selecting`,
   replaced by 0026) wakes, besides the tasks in ASSIGNED and PLANNING, the tasks in VERIFYING or RUNNING that have a row: they are
   waiters to every cause that frees a place (temporal.md "Wake-ups").
 - **Retry.** `SelectAgent` is idempotent by task and attempt: the stored decision is returned and no second claim is made. When the
   claim of that decision was released in between (the task paused and resumed), the stored pair is claimed again if it still fits;
   if it no longer fits, the task is refused (`NoEligibleAgent`, nothing stored) and routes afresh at its next attempt.
-- Migration 0022 gives a task that holds an agent when it runs a claim on the machine of its newest run. A released claim stays as
-  a record of the routing.
+- Migration 0022 gives a task that holds an agent when it runs a claim on the machine of its newest run (migration 0027 dates it at
+  that run, so the run covers it). A released claim stays as a record of the routing.
+
+### Occupancy
+
+A limit counts exactly what occupies the resource now, and a task never holds a place it is not using while it waits for another
+(no hold and wait). `capacityClaimRepo.load` (`F/db/repo/capacity-claims.ts`) is the one place that decides it:
+
+- **The truth is the live runs.** A run in `created`, `starting`, `running` or `cancelling` occupies its agent, its machine, the
+  machine-exclusive key of its adapter and, through its task, the project and the project's agent, whatever status the task is in:
+  a task that was cancelled or blocked while its run is still stopping holds its places until the run is recorded as ended. The
+  runs count for every scope, not only for the machine.
+- **A claim covers only the gap.** A live claim of another task counts only while no run of that task has been made since the claim
+  (`task_runs.created_at >= capacity_claims.created_at`): after that the run is the truth, and when it ends the place is free
+  even if the task is still VERIFYING or RUNNING and waits for a reviewer or a settler. So a waiting task holds nothing.
+- **Counting.** A scope is occupied by tasks, so a task with a claim and a run in one scope, or two runs, counts once there. The task
+  being routed holds nothing in the project and per-agent scopes (a task does not compete with itself), and its own live runs
+  still occupy the agent, the machine and the exclusive adapter.
+- **Wake-ups.** A place is freed by the end of a live run or by the release of a claim that no run has taken over; both wake the
+  waiters (temporal.md "Wake-ups"). The end of a run (`af_0027_wake_run_freed`) wakes the waiters of its task's project, and of
+  every project when its agent or machine has a concurrency limit or its adapter is machine-exclusive; the release of a claim wakes
+  the same set, and nothing when a run took the claim over (that run's end wakes).
+- **Order of locks.** The routing lock first; a task's wait row before its claim row, always (the release trigger and
+  `RequestReview` both); the run trigger takes the claim row only.
 
 ## Notifications
 
