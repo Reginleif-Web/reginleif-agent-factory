@@ -32,14 +32,14 @@ async function fixture(sql: Sql, call: Call, digest: string | null, reading: unk
 	return { answer, request };
 }
 const bash = (command: string): Call => ({ action: "tool", target: "Bash", conditions: { tool_input: { command } } });
-const asReceived = (call: Call) => [call, TEST_CALL_KEY.digest(call), readCall(call, {})] as const;
+const asReceived = async (call: Call) => [call, TEST_CALL_KEY.digest(call), await readCall(call, {})] as const;
 
 it("the grant copies the digest of its request, and neither row changes it afterwards", async () => {
 	const db = await bench;
 	await migrate({ url: db.migratorUrl });
 	const sql = connectBench(db.migratorUrl);
 	try {
-		const [call, digest, reading] = asReceived(bash("git diff --stat"));
+		const [call, digest, reading] = await asReceived(bash("git diff --stat"));
 		const { answer, request } = await fixture(sql, call, digest, reading);
 		const written = answer("exact", null);
 		await written.run;
@@ -63,7 +63,7 @@ it("a digest has one shape: the keyed HMAC-SHA256, never a bare hash or a call",
 it("a chief engineer's grant of a call the reading of the raw call put on the owner's list is refused, even when the stored row looks harmless", async () => {
 	const db = await bench, sql = connectBench(db.migratorUrl);
 	try {
-		const [call, digest, reading] = asReceived(bash("echo masked"));
+		const [call, digest, reading] = await asReceived(bash("echo masked"));
 		const { answer, request } = await fixture(sql, call, digest, { ...reading, ownerList: true });
 		await assert.rejects(answer("exact", null).run, /owner's list is granted by the owner only/);
 		assert.equal((await sql`SELECT 1 FROM right_answers WHERE request_id = ${request}`).length, 0, "nothing was written");
@@ -73,7 +73,7 @@ it("a chief engineer's grant of a call the reading of the raw call put on the ow
 it("a width is granted only as the reading of the raw call gives it; a request without a reading is granted exact only", async () => {
 	const db = await bench, sql = connectBench(db.migratorUrl);
 	try {
-		const [call, digest, reading] = asReceived(bash("git diff --stat"));
+		const [call, digest, reading] = await asReceived(bash("git diff --stat"));
 		assert.deepEqual([reading.widths.command?.scope, reading.widths.command?.key], ["command", "git diff"], "the reading this test stands on");
 		const other = await fixture(sql, call, digest, reading);
 		await assert.rejects(other.answer("command", "git").run, /grant width must follow the reading of its call/);

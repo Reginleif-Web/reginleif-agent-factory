@@ -306,7 +306,7 @@ describe("the width of a grant: the engineer chooses, the code confirms, the che
 		await grantedAs("Bash", { command: "ls docs" }, "command");
 		await coveredAtOnce("Bash", { command: "ls -la src/x" });
 		// An absolute path: the worktree is not known to the check, so it is not proven inside it.
-		for (const command of ["ls docs; rm -rf docs", "ls && git push", "ls | sh", "ls $(rm x)", "ls `rm x`", "ls > out.txt", "ls -la /tmp/outside-probe", "ls ../outside-probe"]) await asksAgain("Bash", { command });
+		for (const command of ["ls docs; rm -rf docs", "ls && git push", "ls | sh", "ls $(rm x)", "ls `rm x`", "ls > out.txt", "ls -la /tmp/outside-probe", "ls ../outside-probe"]) await asksAgain("Bash", { command }); // removal-guard: data-only
 	});
 
 	it("tool: any input of the tool is allowed for the rest of the task, and no other tool", async () => {
@@ -323,11 +323,11 @@ describe("the width of a grant: the engineer chooses, the code confirms, the che
 		await grantedAs("Bash", { command: "ls src" }, "tool");
 		await coveredAtOnce("Bash", { command: "pwd" });
 		await coveredAtOnce("Bash", { command: "git log --oneline -3" });
-		for (const command of ["rm -rf build", "git push origin task-branch", "curl https://example.invalid/x", "npm install left-pad", "cat .env", "ls; ls", "git reset --hard", "npm test -- --grep probe", "python -m pip install probe", "git grep -O probe"]) await asksAgain("Bash", { command });
+		for (const command of ["rm -rf build", "git push origin task-branch", "curl https://example.invalid/x", "npm install left-pad", "cat .env", "ls; ls", "git reset --hard", "npm test -- --grep probe", "python -m pip install probe", "git grep -O probe"]) await asksAgain("Bash", { command }); // removal-guard: data-only
 	});
 
 	it("a dangerous call that the engineer grants with the width tool or command is stored exact, and that grant covers only that call", async () => {
-		const cases: Array<[string, string]> = [["git push origin width-branch", "tool"], ["rm -rf build-width", "command"], ["ls docs; ls src", "command"], ["curl https://example.invalid/width", "tool"]];
+		const cases: Array<[string, string]> = [["git push origin width-branch", "tool"], ["rm -rf build-width", "command"], ["ls docs; ls src", "command"], ["curl https://example.invalid/width", "tool"]]; // removal-guard: data-only
 		for (const [command, scope] of cases) {
 			await endGrants();
 			await grantedAs("Bash", { command }, scope);

@@ -8,6 +8,7 @@ import type { GrantScope } from '../contracts/grant-scopes.ts';
 import { checkGrantAnswer, loadGrantCheckInput } from './chief-engineer.ts';
 import { onOwnerList, readCall } from './call-reading.ts';
 import type { CallKey } from './call-key.ts';
+import type { GitRunner } from './git-reads.ts';
 import { redactRight, redactText } from './redact.ts';
 
 type Answer = { answer: string | null; reason?: string | null };
@@ -32,17 +33,17 @@ export async function repeatRefusal(tx: Pick<Repo, 'rightRequests' | 'rightAnswe
 }
 
 type RequestStore = Pick<Repo, 'tasks' | 'rightRequests' | 'rightAnswers' | 'agents' | 'policies' | 'registry' | 'rightsSuspensions' | 'roleAssignments' | 'roles' | 'rightGrants'>;
-export async function createRightRequest(tx: RequestStore, given: { subject: RightSubject; runId: string | null; right: Right; reason: string; tried: string; now?: Date; key: CallKey }, check?: () => Promise<CheckAnswer>) {
+export async function createRightRequest(tx: RequestStore, given: { subject: RightSubject; runId: string | null; right: Right; reason: string; tried: string; now?: Date; key: CallKey; git?: GitRunner }, check?: () => Promise<CheckAnswer>) {
   // `given.right` is the raw call, as the agent will run it, held in memory only (governance.md "A secret in a call", security.md T12). Every
   // decision reads it: the check below, the keyed digest an exact grant is matched by, and the reading of the owner's list and of the widths
   // that the later answer uses. What is stored, hashed and shown is the masked call and the masked free text, so the row, the grant copied
   // from it, the audit rows the database writes for both and the engineer's prompt are free of what the agent typed.
   const raw = given.right;
   const callDigest = given.key.digest(raw);
-  const callReading = readCall(raw, { worktree: given.subject.worktree });
+  const callReading = await readCall(raw, { worktree: given.subject.worktree, ...(given.git ? { git: given.git } : {}) });
   const right = redactRight(raw);
   const reason = redactText(given.reason), tried = redactText(given.tried);
-  const result = await (check ?? (() => checkForSubject(tx, given.subject, raw, given.now ?? new Date(), { key: given.key })))();
+  const result = await (check ?? (() => checkForSubject(tx, given.subject, raw, given.now ?? new Date(), { key: given.key, ...(given.git ? { git: given.git } : {}) })))();
   if (result.allowed || result.source === 'refused') return { status: 200 as const, body: result };
   // The hash names the call that will run (by its digest), so a refusal is repeated for that call and an owner's confirmation is bound to it;
   // the same masked text with another secret is another call.

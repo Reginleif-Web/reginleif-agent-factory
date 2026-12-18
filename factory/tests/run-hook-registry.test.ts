@@ -30,7 +30,7 @@ import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { freePort } from "../deploy/lib.ts";
 import { runRights } from "../rights/run-profile.ts";
-import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
+import { execFileSyncHidden as execFileSync, spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { connectBench, databaseBench, jsonb } from "./database-bench.ts";
 import { FakeEngineerAdapter } from "./fake-engineer-adapter.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
@@ -56,6 +56,7 @@ let adapter = new FakeEngineerAdapter();
 
 const wiring = (): AskChiefEngineerWiring => ({ adapter, model: "fake-model", maxSeconds: 60, scratchDir: (id) => `scratch/${id}` });
 const BOUND = { seconds: 30, windowSeconds: 90 };
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
 const loopOf = () => {
 	const steps = createEngineerSteps(control, db, wiring(), { bounds: { AskChiefEngineer: BOUND, AnswerBlock: BOUND }, log: () => undefined });
 	return createRightsRequestLoop({ repo: control, ask: (input) => steps.AskChiefEngineer(input), log: () => undefined });
@@ -73,7 +74,16 @@ before(async () => {
 	scratch = await makeScratch("run-hook-registry-");
 	worktree = path.join(scratch.path, "wt");
 	files = path.join(scratch.path, "files");
-	await Promise.all([fs.mkdir(worktree, { recursive: true }), fs.mkdir(files, { recursive: true })]);
+	await Promise.all([fs.mkdir(path.join(worktree, "src"), { recursive: true }), fs.mkdir(files, { recursive: true })]);
+	// A real repository with two commits: a command width on `git diff` is judged by asking git which files the call prints (rights/git-reads.ts),
+	// and git answers nothing in a folder that is no repository (the call is then exact-only and asks).
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: worktree, env: GIT_ENV, encoding: "utf8" });
+	git("init", "-q", "-b", "main");
+	for (const text of ["one", "two"]) {
+		await fs.writeFile(path.join(worktree, "src", "a.ts"), `export const note = "${text}";\n`);
+		git("add", "-A");
+		git("-c", "commit.gpgsign=false", "commit", "-q", "-m", text);
+	}
 
 	await admin`INSERT INTO owners(id) VALUES (${owner!})`;
 	await admin`INSERT INTO projects(id,name) VALUES (${project!}, 'run hook registry')`;
@@ -164,7 +174,7 @@ const asProgram = async (tool: string, input: Record<string, unknown>, reg: RunR
 		child.on("close", (exitCode) => resolve({ exitCode, stdout, stderr }));
 		child.stdin.end(hookCall(tool, input));
 	});
-	await Promise.all([fs.rm(profileFile, { force: true }), fs.rm(registryFile, { force: true })]);
+	// The two files are inside the scratch directory, which disposeScratch removes entry by entry at the end of the file.
 	return read(outcome);
 };
 

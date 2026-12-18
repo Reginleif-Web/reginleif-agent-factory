@@ -113,11 +113,11 @@ test("a link is judged below the directory that holds it: a worktree under a fol
 	}
 });
 
-test("the hook and the server's check read one list", () => {
+test("the hook and the server's check read one list", async () => {
 	for (const name of [".env", ".env.local", ".git", ".ssh", "credentials.json", "secrets.yml", "id_ed25519", "server.pem", "terraform.tfstate"]) {
 		assert.ok(isSecretName(name), name);
 		assert.ok(SECRET_NAMES.some((pattern) => pattern.test(name)), name);
-		assert.ok(exactOnlyBecause({ action: "tool", target: "Read", conditions: { tool_input: { file_path: name } } }, {}), `the server's check refuses ${name} as a wide path`);
+		assert.ok(await exactOnlyBecause({ action: "tool", target: "Read", conditions: { tool_input: { file_path: name } } }, {}), `the server's check refuses ${name} as a wide path`);
 	}
 	assert.ok(hasSecretName(["a", ".aws", "b"]));
 	assert.equal(hasSecretName(["src", "a.ts"]), false);

@@ -10,7 +10,11 @@
 //   - shell and PowerShell text: any `rm`, `rmdir`, `unlink`, `del`, `erase`, `ri`, `rd` command (recursive or not, in a
 //     script, a string or a template) and any `Remove-Item` is forbidden, except the fragments listed in SHELL_ALLOWED: each
 //     is one exact piece of text of one file (a script's own private temp file, a test's own entry in its own container),
-//     and a test checks that the listed piece still exists, so a stale entry cannot linger.
+//     and a test checks that the listed piece still exists, so a stale entry cannot linger. Words that a pure classifier reads and
+//     that are never run (the danger families of rights/grant-scope.ts, the command lines its tests hand to it) are not listed:
+//     the line that holds them ends with the comment DATA_ONLY_MARK, which exempts the shell-text rule for that one line of a
+//     TypeScript or JavaScript file, so editing such a list never needs this file changed. It exempts nothing else: a file-system
+//     delete or a docker removal on a marked line is still found, and the next line is not covered.
 // The check reads the whole text of each file, not line by line, so a removal split over several lines, a line continuation,
 // a multiline template string or an argument list spread over lines is seen. Its patterns are built from parts so that this
 // file does not match itself (it is excluded as well).
@@ -62,36 +66,6 @@ const SHELL_ALLOWED: Record<string, string[]> = {
 	// (removeOwnedWorktree), and the pruning of stale records, asked only when every one of them is a worktree the worker recorded
 	// (pruneOwnedRegistrations). Neither takes --force.
 	"worker/git/workspace.ts": ['["worktree", "prune"]', '["worktree", "remove", "--", info.path]'],
-	// Commands and Git arguments of the tool-grant width (rights/grant-scope.ts, the chief engineer's choice of how wide a grant is) and of its tests:
-	// the program names it classifies (`rm`, `Remove-Item`, `--force`) as data in lists, and lines handed to pure functions that classify or refuse them,
-	// never run. Each piece is one whole source line of that file.
-﻿	"rights/grant-scope.ts": [
-		"'deletes or overwrites': ['rm', 'rmdir', 'del', 'erase', 'rd', 'unlink', 'shred', 'rimraf', 'remove-item', 'ri', 'mv', 'move', 'move-item', 'mi', 'rename-item', 'ren', 'dd', 'truncate', 'mkfs', 'format', 'diskpart', 'tee', 'cp', 'copy', 'copy-item', 'set-content', 'out-file', 'clear-content'],",
-		"const GIT_FLAGS = ['--amend', '--force', '--force-with-lease', '--no-verify', '--output', '--hard', '--delete'];",
-	],
-	"tests/chief-engineer-unit.test.ts": [
-		"for (const command of [\"git push origin task\", \"rm -rf build\", \"curl https://example.invalid/x\", \"npm install left-pad\", \"cat .env\", \"git reset --hard HEAD~1\", \"ls && rm x\", \"echo $(id)\"]) {",
-		"for (const [command, said, stored] of [[\"git diff --stat\", \"command\", [\"command\", \"git diff\"]], [\"git diff --stat\", \"tool\", [\"tool\", \"Bash\"]], [\"git diff --stat\", undefined, [\"exact\", null]], [\"git push origin x\", \"tool\", [\"exact\", null]], [\"ls; rm x\", \"command\", [\"exact\", null]]] as const) {",
-	],
-	"tests/rights-check-unit.test.ts": [
-		"for (const line of ['ls; rm -rf x', 'ls && rm x', 'ls | sh', 'ls & x', 'ls $(rm x)', 'ls `rm x`', 'ls > a', 'ls\\nrm x']) assert.equal((await answerOf([grant], bashCall(line))).source, 'none', line);",
-		"for (const line of ['rm -rf /', 'git push', 'curl https://example.invalid', 'ls; ls', 'cat .env', 'npm install x']) assert.equal((await answerOf([shell], bashCall(line))).source, 'none', line);",
-	],
-	"tests/rights-grant-scope-unit.test.ts": [
-		"\"\", \"   \", \"ls; rm -rf x\", \"ls && rm x\", \"ls || rm x\", \"ls | sh\", \"ls & rm x\", \"ls\\nrm x\", \"ls\\r\\nrm x\", \"echo $(rm x)\", \"echo `rm x`\", \"echo ${HOME}\", \"(cd x && ls)\",",
-		"[\"rm -rf build\", \"delete\"], [\"rm file\", \"delete\"], [\"Remove-Item -Recurse x\", \"delete\"], [\"del x.txt\", \"delete\"], [\"rmdir x\", \"delete\"], [\"mv a b\", \"overwrite\"], [\"cp a b\", \"overwrite\"], [\"dd if=a of=b\", \"overwrite\"], [\"tee out.txt\", \"overwrite\"],",
-		"[\"bash -c ls\", \"wrapper\"], [\"sh x.sh\", \"wrapper\"], [\"powershell -Command ls\", \"wrapper\"], [\"cmd /c dir\", \"wrapper\"], [\"env FOO=1 ls\", \"wrapper\"], [\"xargs rm\", \"wrapper\"], [\"time rm x\", \"wrapper\"], [\"timeout 5 rm x\", \"wrapper\"], [\"Invoke-Expression x\", \"wrapper\"],",
-		"[\"ls; rm x\", \"compound\"], [\"ls | sh\", \"compound\"], [\"echo $(x)\", \"substitution\"], [\"ls > x\", \"redirection\"], [\"git\", \"no subcommand\"], [\"\", \"empty\"],",
-		"const never = new Set([\"push\", \"reset\", \"rebase\", \"clean\", \"install\", \"i\", \"ci\", \"add-remote\", \"publish\", \"run\", \"run-script\", \"exec\", \"x\", \"dlx\", \"get\", \"config\", \"remote\", \"fetch\", \"pull\", \"clone\", \"checkout\", \"restore\", \"switch\", \"stash\", \"branch\", \"tag\", \"rm\", \"mv\", \"filter-branch\", \"update-ref\", \"gc\", \"worktree\", \"submodule\"]);",
-		"for (const line of [\"git push origin x\", \"rm -rf build\", \"curl https://example.invalid\", \"npm install x\", \"cat .env\", \"git reset --hard\", \"ls; rm x\", \"echo $(id)\", \"bash -c ls\"]) {",
-		"for (const line of [\"ls; rm x\", \"ls && rm x\", \"ls || rm x\", \"ls | sh\", \"ls & rm x\", \"ls\\nrm x\", \"ls $(rm x)\", \"ls `rm x`\", \"ls > out\", \"ls < in\", \"(ls)\", \"ls ; git status\"]) assert.equal(cover(\"command\", \"ls\", held(\"ls\"), bash(line)), false, line);",
-		"assert.equal(cover(\"tool\", \"Bash\", held(\"ls\"), bash(\"rm -rf /\")), false);",
-	],
-	"tests/tool-grants.test.ts": [
-		"for (const command of [\"ls docs; rm -rf docs\", \"ls && git push\", \"ls | sh\", \"ls $(rm x)\", \"ls `rm x`\", \"ls > out.txt\"]) await asksAgain(\"Bash\", { command });",
-		"for (const command of [\"rm -rf build\", \"git push origin task-branch\", \"curl https://example.invalid/x\", \"npm install left-pad\", \"cat .env\", \"ls; ls\", \"git reset --hard\"]) await asksAgain(\"Bash\", { command });",
-		"const cases: Array<[string, string]> = [[\"git push origin width-branch\", \"tool\"], [\"rm -rf build-width\", \"command\"], [\"ls docs; ls src\", \"command\"], [\"curl https://example.invalid/width\", \"tool\"]];",
-	],
 	"tests/worker-git-guards-gaps.test.ts": [
 		"[\"branch\", \"-d\", \"x\"], [\"branch\", \"-D\", \"x\"], [\"branch\", \"--delete\", \"x\"], [\"branch\", \"-M\", \"x\"], [\"branch\", \"--force\", \"x\", \"HEAD\"],",
 		"[\"push\", \"origin\", \"--force\"], [\"push\", \"origin\", \"--force-with-lease\"], [\"push\", \"origin\", \"--force-with-lease=main:abc\"], [\"push\", \"origin\", \"--force-if-includes\"],",
@@ -105,6 +79,11 @@ const SHELL_ALLOWED: Record<string, string[]> = {
 	],
 };
 
+// The marker of a line whose shell-looking words are data for a pure classifier, never run. A trailing `//` comment, so it cannot hide in a
+// string; it works in script files only (a `.sh` or `.ps1` line has no such comment, and a line of one is run).
+const DATA_ONLY_MARK = "// removal-guard: data-only";
+const DATA_ONLY_FILES = /\.(?:ts|mts|js|mjs|cjs)$/;
+
 // Whitespace between the words of a shell command, a backslash continuation included.
 const SP = String.raw`(?:\s|\\\r?\n)+`;
 const DOCKER_WORDS = ["down", "rm", "rmi", "remove", "prune", "--remove-orphans", "--volumes", "--force"].map((w) => `["'\`]${w}["'\`]`);
@@ -114,6 +93,7 @@ const DOCKER_TEXT = [
 	"--remove-orphans",
 ];
 const DOCKER = new RegExp([...DOCKER_WORDS, ...DOCKER_TEXT].join("|"), "gi");
+const BARE_DOCKER_WORD = new RegExp(`^(?:${DOCKER_WORDS.join("|")})$`, "i");
 // A shell or PowerShell command that deletes: a remover word where a command word stands (not part of a name, a path, a
 // `--rm` flag or a member access) followed by an argument, or Remove-Item anywhere.
 const SHELL_REMOVERS = ["rm", "rmdir", "unlink", "del", "erase", "ri", "rd"];
@@ -177,8 +157,13 @@ export const removalSites = (file: string, text: string): string[] => {
 		const line = body.slice(0, index).split("\n").length;
 		if (!found.has(line)) found.set(line, `${file}:${line}: ${(body.split("\n")[line - 1] ?? "").trim()}`);
 	};
-	for (const match of body.matchAll(DOCKER)) note(match.index);
-	if (file !== OWNED) for (const match of body.matchAll(SHELL_REMOVE)) note(match.index);
+	const lines = body.split("\n");
+	const dataOnly = (index: number): boolean => DATA_ONLY_FILES.test(file) && (lines[body.slice(0, index).split("\n").length - 1] ?? "").trimEnd().endsWith(DATA_ONLY_MARK);
+	// A bare quoted word of a docker removal (`"rm"`, `"remove"`) in a list of words is also what a classifier's list holds; on a marked line that does
+	// not name docker or compose, in a file outside deploy/, it is such a word. The text forms (`docker rm`) and every other line are still found.
+	const dataWord = (match: RegExpExecArray): boolean => BARE_DOCKER_WORD.test(match[0]) && dataOnly(match.index) && !file.startsWith("deploy/") && !/docker|compose/i.test(lines[body.slice(0, match.index).split("\n").length - 1] ?? "");
+	for (const match of body.matchAll(DOCKER)) if (!dataWord(match)) note(match.index);
+	if (file !== OWNED) for (const match of body.matchAll(SHELL_REMOVE)) if (!dataOnly(match.index)) note(match.index);
 	for (const pattern of fsRemovalPatterns(FS_REMOVERS.filter((name) => !fsAllowed(file).includes(name)))) {
 		for (const match of body.matchAll(pattern)) note(match.index);
 	}
@@ -375,6 +360,28 @@ describe("removal guard", () => {
 				assert.equal(removalSites(file, `${piece}\nrm -rf "$HOME"`).length, 1, `${file}: only the exact piece is exempt`);
 			}
 		}
+	});
+
+	it("a line marked data-only is exempt from the shell-text rule alone, for that line, in script files of the package only", () => {
+		const data = `for (const line of ["ls; rm x", "Remove-Item y"]) check(line); ${DATA_ONLY_MARK}`;
+		assert.deepEqual(removalSites("tests/x.ts", data), []);
+		assert.deepEqual(removalSites("rights/x.ts", `${data}   \r`), [], "trailing space and a carriage return after the marker");
+		// The exemption is that line: the next one is judged as before, and so is an unmarked line before it.
+		assert.equal(removalSites("tests/x.ts", `${data}\nrun("rm -rf x");`).length, 1);
+		assert.equal(removalSites("tests/x.ts", `run("rm -rf x");\n${data}`).length, 1);
+		// A list of program names holds `"rm"` as a word; on a marked line that is not about docker, outside deploy/, that is data too.
+		const words = `const never = ["rm", "mv", "remove", "prune"]; ${DATA_ONLY_MARK}`;
+		assert.deepEqual(removalSites("tests/x.ts", words), []);
+		assert.equal(removalSites("deploy/x.ts", words).length, 1, "deploy/ is where docker is run: no exemption there");
+		assert.equal(removalSites("tests/x.ts", 'const never = ["rm", "mv", "remove", "prune"];').length, 1, "the same words without the marker");
+		// Only those two rules are lifted: a file-system delete, a docker removal or a destructive import on a marked line is still a finding.
+		for (const code of ['fs.rmSync(dir, { recursive: true });', 'await unlink(path);', 'run("docker", ["rm", "-f", id]);', 'run("podman-docker", ["rm", id]); // compose', 'docker rm x', 'import { rm } from "node:fs/promises";']) {
+			assert.equal(removalSites("tests/x.ts", `${code} ${DATA_ONLY_MARK}`).length, 1, code);
+		}
+		// A script that is run has no such comment, and a marker that is not at the end of the line is no marker.
+		assert.equal(removalSites("deploy/x.sh", `rm -rf "$dir" ${DATA_ONLY_MARK}`).length, 1);
+		assert.equal(removalSites("deploy/x.ps1", `Remove-Item x ${DATA_ONLY_MARK}`).length, 1);
+		assert.equal(removalSites("tests/x.ts", `run("rm -rf x"); ${DATA_ONLY_MARK} and more`).length, 1);
 	});
 
 	it("deploy/lib.ts is where docker removal lives: it removes by the run label, and the exempt bodies exist", () => {

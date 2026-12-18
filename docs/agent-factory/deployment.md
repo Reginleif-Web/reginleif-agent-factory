@@ -1155,7 +1155,8 @@ whole procedure, including the manual switch-over, is in `recovery.md`. It also 
 resource of a test run (container, volume, network) carries the label `af.run=<fresh run id>`, and the one function that
 removes anything, `removeOwned` in `factory/deploy/lib.ts`, selects by that label only: a project, container or volume
 is never removed for being named like a test's or being found next to it. `factory/tests/removal-guard.test.ts` fails
-when any other file under `factory/` holds a removal command. `factory/tests/first-start.test.ts` covers the first
+when any other file under `factory/` holds a removal command (the words of a pure classifier, never run, are not listed in the test: the line
+that holds them ends with the comment `// removal-guard: data-only`, which lifts the shell-text rule for that line only). `factory/tests/first-start.test.ts` covers the first
 start (no password in any process, no trust rule ever written, wrapper started as documented), and
 `factory/tests/verify-init.test.ts` covers `verify-init.ts` against a real database with a table of deliberate
 breakages. `factory/tests/temporal-bootstrap.test.ts` covers the Temporal role and databases: the isolation in both

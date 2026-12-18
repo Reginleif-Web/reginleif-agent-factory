@@ -196,7 +196,7 @@ test('a command-width grant covers the same program and subcommand with other ar
 
 test('a command-width grant never covers a compound line, a substitution or a redirection, and never a dangerous call', async () => {
   const grant = wide(bashCall('ls docs'), 'command', 'ls');
-  for (const line of ['ls; rm -rf x', 'ls && rm x', 'ls | sh', 'ls & x', 'ls $(rm x)', 'ls `rm x`', 'ls > a', 'ls\nrm x']) assert.equal((await answerOf([grant], bashCall(line))).source, 'none', line);
+  for (const line of ['ls; rm -rf x', 'ls && rm x', 'ls | sh', 'ls & x', 'ls $(rm x)', 'ls `rm x`', 'ls > a', 'ls\nrm x']) assert.equal((await answerOf([grant], bashCall(line))).source, 'none', line); // removal-guard: data-only
   const log = wide(bashCall('git log --oneline'), 'command', 'git log');
   assert.equal((await answerOf([log], bashCall('git log --output=x'))).source, 'none');
   assert.equal((await answerOf([log], bashCall('git log -3'))).source, 'grant');
@@ -212,7 +212,7 @@ test('a tool-width grant covers any input of that tool, for any plain command an
   assert.equal((await answerOf([read], toolCall('Read', { file_path: '.env' }))).source, 'none');
   const shell = wide(bashCall('ls'), 'tool', 'Bash');
   assert.equal((await answerOf([shell], bashCall('git status'))).source, 'grant');
-  for (const line of ['rm -rf /', 'git push', 'curl https://example.invalid', 'ls; ls', 'cat .env', 'npm install x', 'npm test', 'cat /etc/passwd']) assert.equal((await answerOf([shell], bashCall(line))).source, 'none', line);
+  for (const line of ['rm -rf /', 'git push', 'curl https://example.invalid', 'ls; ls', 'cat .env', 'npm install x', 'npm test', 'cat /etc/passwd']) assert.equal((await answerOf([shell], bashCall(line))).source, 'none', line); // removal-guard: data-only
 });
 
 test('an exact grant still covers the dangerous call it was given for, and only that call', async () => {
