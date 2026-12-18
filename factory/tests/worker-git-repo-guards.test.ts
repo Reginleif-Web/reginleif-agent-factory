@@ -50,7 +50,8 @@ describe("which repository a call runs in", () => {
 		const inner = path.join(repo, "sub");
 		fs.mkdirSync(inner);
 		const error = await rejected(() => runGit(["status", "--porcelain"], { cwd: repo, policy: policyFor(inner, "inner") }));
-		assert.equal(error.code, "BadInput");
+		assert.equal(error.code, "RepoMissing", "the registered path is a machine setting, not an argument");
+		assert.equal(error.retry, "infra");
 		assert.match(error.message, /top-level/u);
 	});
 
@@ -58,7 +59,8 @@ describe("which repository a call runs in", () => {
 		const plain = path.join(root, "plain");
 		fs.mkdirSync(plain);
 		const error = await rejected(() => runRemoteGit(["ls-remote", "x"], { policy: policyFor(plain, "plain") }));
-		assert.equal(error.code, "BadInput");
+		assert.equal(error.code, "RepoMissing", "the registered path is a machine setting, not an argument");
+		assert.equal(error.retry, "infra");
 		assert.match(error.message, /top-level/u);
 	});
 });

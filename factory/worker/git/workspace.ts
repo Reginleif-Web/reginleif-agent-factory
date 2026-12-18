@@ -89,7 +89,7 @@ async function assertRepo(paths: GitLayerPaths): Promise<string> {
 	if (top.code !== 0) throw new GitLayerError("RepoMissing", `not a Git repository: ${paths.repoRoot}`);
 	const real = await fs.realpath(paths.repoRoot);
 	const reported = await fs.realpath(top.stdout.trim());
-	if (path.relative(real, reported) !== "") throw new GitLayerError("BadInput", "repoRoot must be the repository top-level directory");
+	if (path.relative(real, reported) !== "") throw new GitLayerError("RepoMissing", "repoRoot must be the repository top-level directory");
 	return real;
 }
 
@@ -490,7 +490,7 @@ export async function hasUnpublishedWork(paths: GitLayerPaths, worktreePath: str
 function remoteUrl(paths: GitLayerPaths, target: string): string {
 	validateRemoteName(target);
 	const url = Object.hasOwn(paths.remotes, target) ? paths.remotes[target] : undefined;
-	if (url === undefined || url.length === 0) throw new GitLayerError("BadInput", `remote ${target} is not configured for the worker`);
+	if (url === undefined || url.length === 0) throw new GitLayerError("RemoteMissing", `remote ${target} is not configured for the worker`);
 	return url;
 }
 

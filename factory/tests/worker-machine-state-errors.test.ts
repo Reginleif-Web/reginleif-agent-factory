@@ -72,8 +72,19 @@ describe("the Git layer: a missing state of the machine is a retried code", () =
 		await assert.rejects(createWorktree({ ...paths, repoRoot: path.join(root, "missing") }, { key: "k", branch: "task/k", baseRef: "main" }), isMachineState("RepoMissing"));
 	});
 
+	test("a remote the machine settings do not name is RemoteMissing (infra): the repository's defaultTarget is not an argument of the task", async () => {
+		const wt = await createWorktree(paths, { key: "impl-2", branch: "task/two", baseRef: "main" });
+		g(paths.repoRoot, "remote", "remove", "origin"); // the worker's settings name no remote (the layer refuses a repository that carries its own url)
+		const absent = { ...paths, remotes: {} };
+		await assert.rejects(checkBaseMerge(absent, { worktreePath: wt.worktreePath, branch: "task/two", target: "main", remote: "origin" }), isMachineState("RemoteMissing"));
+		await assert.rejects(publishBranch(absent, { worktreePath: wt.worktreePath, branch: "task/two", target: "origin" }), isMachineState("RemoteMissing"));
+		await assert.rejects(hasUnpublishedWork(absent, wt.worktreePath, "origin"), isMachineState("RemoteMissing"));
+	});
+
 	test("a wrong argument stays invalid", async () => {
 		await assert.rejects(createWorktree(paths, { key: "k", branch: "task/k", baseRef: "no-such-ref" }), (e: unknown) => e instanceof GitLayerError && e.code === "BadInput" && e.retry === "invalid");
+		const wt = await createWorktree(paths, { key: "k2", branch: "task/k2", baseRef: "main" });
+		await assert.rejects(publishBranch(paths, { worktreePath: wt.worktreePath, branch: "task/k2", target: "bad name" }), (e: unknown) => e instanceof GitLayerError && e.code === "BadInput" && e.retry === "invalid");
 	});
 });
 
