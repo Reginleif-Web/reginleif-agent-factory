@@ -10,7 +10,7 @@ import { MACHINE_RUN_ROLES } from "./run-roles.ts";
 export { CONTRACT_VERSION };
 
 /**
- * Error kinds of temporal.md "Retry classes", with their class. `infra`, `workerLost` and `external` are retried by Temporal
+ * Error kinds of temporal.md "Retry classes", with their class. `infra`, `workerLost`, `resource` and `external` are retried by Temporal
  * (`external` only after the target is checked by its key); `invalid` is non-retryable.
  */
 export const ERROR_CLASS_OF = {
@@ -23,6 +23,9 @@ export const ERROR_CLASS_OF = {
 	BudgetExceeded: "invalid",
 	BadInput: "invalid",
 	PublishFailed: "external",
+	// The machine has no room for the work right now (a generator ran out of GPU memory): retried later by Temporal like any retried
+	// kind, and never an agent attempt (an attempt is a workflow loop, temporal.md "Retry classes"). Only `RunGpuJob` lists it.
+	ResourceExhausted: "resource",
 } as const;
 
 export type ActivityErrorKind = keyof typeof ERROR_CLASS_OF;
@@ -350,13 +353,18 @@ export const MACHINE_CONTRACTS = {
 			count: positiveInt,
 			maxSeconds: positiveInt,
 		}),
+		// `reason` is why a `failed` or `died` job did not succeed, in the machine's words (the owner reads it); a `succeeded` job has none.
+		// A job that ran out of GPU memory is not an answer but the retried error `ResourceExhausted` (the output is stored under the job
+		// key, so a stored answer would never be tried again).
 		output: z.strictObject({
 			status: z.enum(["succeeded", "failed", "died"]),
 			outputs: z.array(z.strictObject({ name: ref, sha256, size: nonNegInt, mime: ref, width: positiveInt, height: positiveInt, seed: z.number().int() })),
 			usage: z.strictObject({ gpuSeconds: z.number().nonnegative(), waitSeconds: z.number().nonnegative() }),
+			reason: z.string().min(1).max(2000).optional(),
 		}),
-		heartbeat: z.strictObject({ executionId: ref, logOffset: nonNegInt }),
-		errors: ["HeartbeatTimeout", "ValidationError"],
+		// `promptId` is the generator's own id of the job being watched, so a retry attaches by it (agent-adapters.md, GPU queue).
+		heartbeat: z.strictObject({ executionId: ref, logOffset: nonNegInt, promptId: ref.optional() }),
+		errors: ["HeartbeatTimeout", "ValidationError", "ResourceExhausted"],
 		key: (i) => i.jobKey,
 		remember: () => true,
 	}),

@@ -14,6 +14,7 @@ import type { ProcessKiller, RunnerLauncher } from "../adapters/runner-boundary.
 import { systemProcessControl, systemProcessTable, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
 import type { ActivityRuntime, CheckRunner, MachineDeps } from "./activities/deps.ts";
 import { createCheckRunner } from "./check-runner.ts";
+import { createGpuService, type GpuService } from "./gpu.ts";
 import { callTimeoutOf, createWorkerApi, type WorkerApi } from "./client.ts";
 import { CREDENTIAL_API_TOKEN, knownSecretValues, type CredentialStore } from "./credentials.ts";
 import { branchUrl, createGitOps } from "./git-ops.ts";
@@ -54,6 +55,8 @@ export interface MachinePorts {
 	readonly processEnv?: Readonly<Record<string, string | undefined>>;
 	/** System temp roots the work root and every worktree must stay out of; production: `systemTempRoots()`. A test whose folders are under os.tmpdir() and runs no agent passes `[]`. */
 	readonly tempRoots?: readonly string[];
+	/** The generators of this machine (ComfyUI); production builds them from `generators` of the settings, a test hands a service over a fake ComfyUI. */
+	readonly gpu?: GpuService | null;
 }
 
 export interface Machine {
@@ -165,6 +168,8 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 	const git = createGatedGit(ops, gate, ledger);
 	const pullRequests = ports.pullRequests ?? createGitHubPullRequests({ ghPath: settings.ghPath, repositories: settings.repositories, credentials: ports.credentials, configDir: layout.gh });
 
+	const gpu = ports.gpu === undefined ? createGpuService({ settings, layout, clock, table, control }, { ...(ports.fetch === undefined ? {} : { fetch: ports.fetch }) }) : ports.gpu;
+
 	const capabilities = async (): Promise<Record<string, unknown>> => {
 		const out: Record<string, unknown> = {};
 		// `adapters` is what SelectAgent's hard filter "the adapter is available on an online machine" reads (control/routing.ts
@@ -177,6 +182,24 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 				working.push(provider);
 			} catch (error) {
 				out[provider] = { error: errorText(error).slice(0, 200) };
+			}
+		}
+		// ComfyUI is a generator, not an agent: it is a capability of the machine only through the presets that passed their checks
+		// (agent-adapters.md, "ComfyUI"). A server that is not running is no failure when the worker can start it.
+		if (gpu !== null) {
+			try {
+				const environment = await gpu.environment();
+				const verified = environment.presets.filter((preset) => preset.verified);
+				out.comfyui = {
+					roles: ["generator"],
+					verified: verified.map((preset) => preset.id),
+					unverified: environment.presets.filter((preset) => !preset.verified).map((preset) => preset.id),
+					presets: environment.presets.map((preset) => ({ id: preset.id, vramGb: preset.vramGb, verified: preset.verified, failed: preset.checks.filter((check) => check.status === "fail").map((check) => `${check.name}: ${check.detail ?? "failed"}`.slice(0, 300)) })),
+					checks: environment.checks.map((check) => ({ name: check.name, status: check.status, ...(check.detail === undefined ? {} : { detail: check.detail.slice(0, 300) }) })),
+				};
+				if (verified.length > 0) working.push("comfyui");
+			} catch (error) {
+				out.comfyui = { error: errorText(error).slice(0, 200) };
 			}
 		}
 		return { adapters: working, providers: out };
@@ -211,6 +234,7 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 			return branchUrl(repository?.remotes[repository.defaultTarget] ?? repoUrl, branch);
 		},
 		version: options.version,
+		...(gpu === null ? {} : { gpu }),
 		knownSecrets: () => knownSecretsOf(ports.credentials, settings, ports.processEnv ?? process.env),
 	};
 	return { deps, layout, api, recovery, adapters, noteServerTime };

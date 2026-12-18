@@ -73,7 +73,8 @@ Checks are named and stored with the machine record. Minimal set per adapter:
   the profile.
 - Codex: executable and supervisor path, `codex-jobs` folder writable, account and model gates.
 - OpenAI: key present in the machine secret store, endpoint reachable, model in the allowed list, monthly budget left.
-- ComfyUI: HTTP and WebSocket reachable, needed models and nodes present, output folder writable, GPU queue free.
+- ComfyUI: per preset, the workflow file's sha256, the node classes and model files its graph needs, a writable output
+  folder, a ComfyUI version the adapter relies on (see "ComfyUI" below).
 - LM Studio: `lms` found, `lms` can list models; the rest to be checked.
 - Common: Git version, free disk above `disk.minFreeGb`, project repository path exists, clock offset against the server
   below `clock.maxSkew`.
@@ -351,16 +352,72 @@ answers with `allow_agent` or fixes the cause; a review with no other provider w
   GPU job runs at a time on a machine.
 - One `RunGpuJob` activity is one job from submit to fetched outputs, with a heartbeat carrying the generator's own job
   id. After a worker restart the retry first asks the generator's queue by that id: finished (collect), running (attach),
-  absent (resubmit within `attempt.max`). The job names a preset of the machine by id and its parameters (scalars, checked
+  absent (resubmit, see "ComfyUI" below). The job names a preset of the machine by id and its parameters (scalars, checked
   against the preset's whitelist), never a graph; it answers `succeeded`, `failed` or `died` with the outputs (name, sha256, size,
   mime, width, height, seed) and the usage (`gpuSeconds`, `waitSeconds`), contract version 5 (temporal.md).
 - A task waiting for the GPU is ASSIGNED or VERIFYING with the reason "waiting for the GPU" and the queue position.
-  A job that exceeds `gpu.maxSeconds` is cancelled in the generator, then the activity returns `died`.
+  A job that runs longer than its `maxSeconds` is cancelled in the generator, then the activity returns `died` with the reason.
+  The limit counts from the moment the job starts to execute; the time it stood in the generator's queue behind other jobs is
+  `waitSeconds`.
 - Ordering is by task priority, then first come (call). Temporal task order cannot do that, so the slot is a row in
   `gpu_leases` (database.md): a task requests it, the grant goes to the open request with the highest priority and
   oldest request time, and `RunGpuJob` starts only with a grant. A running job is never preempted. A loaded LM Studio
   model counts as holding the slot: loading or unloading a model while a ComfyUI job holds it is not allowed, the adapter
   asks for the slot first.
+
+## ComfyUI (generator; `adapters/comfyui/`, `worker/gpu.ts`)
+
+ComfyUI is a generator, not an agent: it makes files from a preset of the machine and the parameters a task names. It is
+a capability of the machine (`capabilities.providers.comfyui`, role `generator`) through the presets that passed their
+checks, and `adapters` lists `comfyui` only when at least one did.
+
+**Presets are facts of the machine** (`generators.comfyui` of `worker.json`): where ComfyUI is (`baseUrl`, loopback only: it has
+no login), its output folder, the model roots, and per preset the `id`, the workflow file (ComfyUI's "Save (API format)") with
+its `sha256`, the video memory it needs (`vramGb`, a fact for the owner and for routing; the worker never reads the GPU's
+load), the whitelisted `params` (type and bounds of each, and where each goes in the graph: node id and input name), the
+`seed` targets, the model files it needs and the most images one job may ask for. A task names only a preset id, its
+parameters, and a count; never a graph, because a graph can hold custom nodes and custom nodes run arbitrary code. The
+parameters are checked against the whitelist before anything is sent (a name outside it, a wrong type, a value outside its
+bounds, a missing required one: `ValidationError`, not retried). The seed is not a parameter of the list: the job may give
+`seed`, else it is derived from the execution id (a repeat of a job makes the same images, a new execution new ones); image
+number `i` of a job uses seed + `i`.
+
+**Availability.** A preset is available only when verified: its workflow file has the pinned sha256 and is an API-format
+graph whose parameter targets exist, its model files are under a model root, the output folder is writable, and, while
+ComfyUI answers, `/system_stats` reports a version at least `minVersion` (0.28.0, the one whose routes were read), `/object_info`
+has every node class of the graph, and every choice input the graph sets (a model file name) is among what ComfyUI offers. A ComfyUI
+that is not running is not a failure when the worker can start it (`launch`): its node classes are then checked at the first
+job, right after the start and before anything is sent (a failure there is a retried machine error with the reason). A wrong
+hash makes the preset unavailable and a job on it is refused before ComfyUI is asked.
+
+**One job.** Image by image (the GPU holds one job of the factory at a time): the prompt id is a uuid v5 of the execution id, the
+image's number and a resubmission number, so a repeat is the same prompt. ComfyUI does not refuse a repeated id, it queues it
+again, so before sending the adapter asks `/history/{id}` and `/queue`: finished is collected, queued or running is attached
+to, absent is sent. A prompt that vanishes from both while watched (ComfyUI restarted: its queue and history are in memory)
+is sent again once. Heartbeats carry the `promptId`. The job is watched every `pollMs`; ComfyUI unreachable for longer than
+`unreachableSeconds` is `died`. Output files of the output nodes (`type: output`, never previews) are fetched through
+`/view`, their type and size read from the bytes (PNG and JPEG only), hashed, and kept in `<execution folder>/gpu/` with a
+manifest written last. `UploadResults` sends each as an artifact of type `file` with the metadata `{name, mime, width, height,
+seed, preset, workflowSha256}`; for such an execution the run comes from the server's brief, as it has no worktree.
+
+**Cancel is by id.** A job is cancelled with `POST /api/jobs/{id}/cancel`, which cancels that one job whether it runs or
+waits and does nothing for an id that is finished or unknown. The adapter has no call of `POST /interrupt` without an id: that
+one stops whatever runs, which may be the owner's own job. The same cancel ends a job over its time limit (then `died`, with
+the reason) and a job whose activity the server cancelled. A cancel ComfyUI does not confirm within `cancelSeconds` is a retried machine
+error, never an answer, so the job is not repeated beside a still running one.
+
+**Out of memory** (`OutOfMemoryError` in ComfyUI's own error) is the `resource` class (temporal.md "Retry classes"): the activity
+fails with the retried `ResourceExhausted` and no answer is stored. The next call finds the first prompt's history entry,
+and sends the next one (a new resubmission number). Every other ComfyUI error is an answer `failed` with ComfyUI's message, and a
+repeat of the call returns it without sending again.
+
+**On demand** (owner decision). When a job comes and ComfyUI does not answer, the worker starts it from `launch` (hidden
+window, no shell, output to `<root>/worker/comfyui/comfyui.log`), records the process identity (pid and creation time) in
+`<root>/worker/comfyui/process.json`, and waits at most `startTimeoutSeconds`; one that does not answer in time or ends while
+starting is ended by its identity and the job waits as a retried machine error. After `idleSeconds` with no job of the factory
+the worker stops that process, found by the recorded identity: never by image name, never a process it did not start, never a
+pid that now belongs to another process (its record is dropped), and not while ComfyUI holds any job, the owner's included. A
+ComfyUI the owner started has no record and is never stopped. A worker that restarts finds its own record and keeps the same rule.
 
 ## Retention of execution folders (D24)
 

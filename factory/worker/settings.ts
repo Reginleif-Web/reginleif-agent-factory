@@ -5,6 +5,8 @@
 import * as path from "node:path";
 import { z } from "zod";
 
+import { GeneratorsSchema } from "../adapters/comfyui/settings.ts";
+
 /** Default interval of the heartbeat to the API; the time an API call may last is derived from it (client.ts `callTimeoutOf`). */
 export const DEFAULT_HEARTBEAT_MS = 15_000;
 
@@ -64,6 +66,8 @@ export const WorkerSettingsSchema = z.object({
 	codex: z.record(z.string(), z.unknown()).nullable().default(null),
 	/** The OpenAI adapter (adapters/openai): the address, the price table (a source for every number) and the limits of what a call sends. The key is the credential `openai-key`, never a setting. */
 	openai: z.record(z.string(), z.unknown()).nullable().default(null),
+	/** The generators of this machine (image makers such as ComfyUI): where they are, how they are started, and their presets (agent-adapters.md). */
+	generators: GeneratorsSchema.default({ comfyui: null }),
 	/** Separate native decision role: no repository, tools, or coding-job supervisor. All model choices are explicit owner configuration. */
 	chiefEngineerCodex: z.object({
 		codexPath: absolute,

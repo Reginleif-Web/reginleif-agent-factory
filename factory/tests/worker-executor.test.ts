@@ -76,10 +76,12 @@ describe("the executor on Temporal", () => {
 		try {
 			assert.deepEqual(await call(QUEUE, "ReconcileMachine", { contractVersion: V }), { registered: true });
 			assert.ok(world.api.registers.length >= 1, "the machine registered with the API before it polled");
-			// The gpu queue is served by its own worker with the one activity it has: phase 5 supplies the generators.
+			// The gpu queue is served by its own worker with the one activity it has. This machine's settings name no generator, so the call
+			// is answered with a machine condition (retried, never the task's fault: temporal.md "Retry classes"), and says why.
 			const gpu = await failureOf(call(GPU_QUEUE, "RunGpuJob", { contractVersion: V, jobKey: "j", executionId: "e", presetId: "p", params: {}, count: 1, maxSeconds: 60 }));
-			assert.equal(gpu.type, "ValidationError");
-			assert.equal(gpu.nonRetryable, true);
+			assert.equal(gpu.type, "HeartbeatTimeout");
+			assert.equal(gpu.nonRetryable, false);
+			assert.match(gpu.message, /no generator set up/u);
 			const bad = await failureOf(call(QUEUE, "InspectWorkspace", { contractVersion: V }));
 			assert.equal(bad.type, "BadInput");
 			assert.equal(bad.nonRetryable, true);
