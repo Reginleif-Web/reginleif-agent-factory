@@ -499,7 +499,7 @@ describe("agent-writable git config", () => {
 	test("the push goes to the configured URL of the target; an unconfigured target is refused", async () => {
 		const info = await make();
 		commitIn(info.worktreePath, "x.txt");
-		await rejectsWith(publishBranch(paths, { worktreePath: info.worktreePath, branch: "task/one", target: "upstream" }), "BadInput");
+		await rejectsWith(publishBranch(paths, { worktreePath: info.worktreePath, branch: "task/one", target: "upstream" }), "RemoteMissing");
 		await publishBranch(paths, { worktreePath: info.worktreePath, branch: "task/one", target: "origin" });
 		assert.equal(g(remote, "rev-parse", "refs/heads/task/one"), g(info.worktreePath, "rev-parse", "HEAD"));
 	});

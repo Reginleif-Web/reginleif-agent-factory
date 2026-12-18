@@ -139,7 +139,7 @@ describe("the base check: do the task's commits merge onto the current tip of th
 		const b = await task("b");
 		await assert.rejects(checkBaseMerge(paths, { worktreePath: b.worktreePath, branch: "task/other", target: "main", remote: "origin" }), (e: unknown) => e instanceof GitLayerError && e.code === "WorktreeMismatch");
 		await assert.rejects(check("b", b.worktreePath, "--upload-pack=x"), (e: unknown) => e instanceof GitLayerError && e.code === "BadInput");
-		await assert.rejects(checkBaseMerge(paths, { worktreePath: b.worktreePath, branch: "task/b", target: "main", remote: "nowhere" }), (e: unknown) => e instanceof GitLayerError && e.code === "BadInput");
+		await assert.rejects(checkBaseMerge(paths, { worktreePath: b.worktreePath, branch: "task/b", target: "main", remote: "nowhere" }), (e: unknown) => e instanceof GitLayerError && e.code === "RemoteMissing" && e.retry === "infra");
 	});
 
 	test("parallel checks of several tasks do not disturb each other", async () => {
