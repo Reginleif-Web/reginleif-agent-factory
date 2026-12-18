@@ -7,6 +7,7 @@
 // A factory run has no prompt, so every answer that is not a clear "allowed" is a denial: unreachable, a 5xx, an answer it cannot read,
 // a request still waiting at the deadline, a request handed to the owner. It never answers "ask".
 import { RUN_HOOK_TIMEOUT_SECONDS } from "../../contracts/run-hook.ts";
+import { withDeadline } from "../../lib/http-deadline.ts";
 import type { RunRegistry } from "../api.ts";
 import type { Decision } from "./permission.ts";
 
@@ -59,25 +60,31 @@ export async function askFactory(registry: RunRegistry, call: { readonly tool: s
 	const request = async (method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; body: unknown }> => {
 		const left = deadline - deps.clock.now();
 		if (left <= 0) throw new Unreachable("no time is left to ask the factory");
-		let response: Response;
+		// The whole exchange, the answer's body included, runs under one deadline (lib/http-deadline.ts: every outbound call of the factory does).
+		type Exchange = { status: number; body: unknown; unreadable: boolean };
+		let exchange: Exchange;
 		try {
-			response = await deps.transport(`${base}/${path}`, {
-				method,
-				headers: { Authorization: `Bearer ${registry.token}`, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
-				...(body === undefined ? {} : { body: JSON.stringify(body) }),
-				signal: (deps.timeoutSignal ?? realRegistryDeps.timeoutSignal!)(Math.min(CALL_TIMEOUT_MS, left)),
+			exchange = await withDeadline(deps.timeoutSignal, Math.min(CALL_TIMEOUT_MS, left), `${method} ${path}`, async (signal): Promise<Exchange> => {
+				const response = await deps.transport(`${base}/${path}`, {
+					method,
+					headers: { Authorization: `Bearer ${registry.token}`, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+					...(body === undefined ? {} : { body: JSON.stringify(body) }),
+					signal,
+				});
+				if (response.status >= 500) return { status: response.status, body: null, unreadable: false };
+				try {
+					return { status: response.status, body: await response.json(), unreadable: false };
+				} catch (error) {
+					if (signal.aborted) throw error;
+					return { status: response.status, body: null, unreadable: true };
+				}
 			});
 		} catch {
 			throw new Unreachable("the factory is unreachable");
 		}
-		if (response.status >= 500) throw new Unreachable(`the factory is unavailable (${response.status})`);
-		let parsed: unknown;
-		try {
-			parsed = await response.json();
-		} catch {
-			throw new Malformed(`the factory gave an answer that cannot be read (${response.status})`);
-		}
-		return { status: response.status, body: parsed };
+		if (exchange.status >= 500) throw new Unreachable(`the factory is unavailable (${exchange.status})`);
+		if (exchange.unreadable) throw new Malformed(`the factory gave an answer that cannot be read (${exchange.status})`);
+		return { status: exchange.status, body: exchange.body };
 	};
 	// The factory's own answer {allowed, source}: anything else is malformed and never allows. `null` is "nothing found".
 	const fromCheck = (status: number, body: unknown): Decision | null => {
