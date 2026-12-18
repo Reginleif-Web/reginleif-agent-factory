@@ -267,7 +267,7 @@ test('a pattern match in a text artifact is masked and audited by the pattern; t
 
 test('secret-canary over the artifact sinks: a secret in every text type and in a pattern shape is in no file, row, audit entry or answer, and the run is not blocked', async t => {
   const { run } = await scenario();
-  const canaries = [FAKE_GITHUB_TOKEN, `sk-${'Qw3rTy7uIo9pAs1dFg5h'}`, `password = ${'Zq9xZq9xZq9x'}`];
+  const canaries = [FAKE_GITHUB_TOKEN, `sk-${'Qw3rTy7uIo9pAs1dFg5h'}`, `sk-proj-${'Ab3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5kL7mN9pQ'}`, `sk-${'Ab3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5kL7mN9pQrStU'}`, `password = ${'Zq9xZq9xZq9x'}`];
   const answers: string[] = [];
   const ids: string[] = [];
   await setting('artifacts.maxBytes', 1000); // these texts are above the 100 bytes of the other tests

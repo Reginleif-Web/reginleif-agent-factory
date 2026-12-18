@@ -8,6 +8,7 @@ const samples: Record<string, string> = {
 	private_key_block: "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIB",
 	aws_access_key_id: "key AKIA" + "ABCDEFGHIJKLMNOP in the log",
 	github_token: "token ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+	openai_api_key: "sk-" + "proj-Ab3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5kL7mN9pQ",
 	provider_api_key: "sk-" + "ant-api03-abcdefghijklmnopqrstuvwx",
 	slack_token: "xoxb-" + "1234567890-abcdefghij",
 	telegram_bot_token: "bot 1234567890:" + "AAEhBOweik6ad2vzjLhfsdKJ3l4k5j6h7g8",
@@ -21,6 +22,20 @@ const samples: Record<string, string> = {
 test("every pattern of the list finds its own sample", () => {
 	assert.deepEqual(Object.keys(samples).sort(), [...SECRET_PATTERN_NAMES].sort());
 	for (const [name, sample] of Object.entries(samples)) assert.equal(findSecret(sample), name, name);
+});
+
+test("every shape of an OpenAI API key is found: sk-proj-, sk-svcacct-, sk-admin- and the legacy sk- plus 48 characters", () => {
+	for (const key of [
+		"sk-" + "proj-Ab3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5kL7mN9pQ",
+		"sk-" + "proj-T3BlbkFJ_abc-DEF_ghi-JKL_mno-PQR_stu-VWX_yz01-2345",
+		"sk-" + "svcacct-Ab3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5kL7mN9pQ",
+		"sk-" + "admin-Ab3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5kL7mN9pQ",
+		"sk-" + "Ab3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5kL7mN9pQrStU",
+	]) {
+		assert.equal(findSecret(`OPENAI_KEY=${key}`) !== null, true, key);
+		assert.equal(findSecret(`my key is ${key} ok`), "openai_api_key", key);
+	}
+	assert.equal(findSecret("sk-short"), null, "a short value after sk- is ordinary text");
 });
 
 test("a refusal names the pattern and never the text", () => {
