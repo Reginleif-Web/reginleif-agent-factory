@@ -35,6 +35,8 @@ const fullInputs = (): MeasuredInputs => {
 	for (const name of MACHINE_MEASURED) machineS[name] = withP99(100, 0.5);
 	machineS.PrepareWorkspace = withP99(100, 1.2);
 	machineS.UploadResults = withP99(100, 3.0);
+	machineS.StartAgentExecution = withP99(100, 0.5);
+	machineS.CollectResults = withP99(100, 4);
 	return {
 		factoryRoot: join("base", "factory-root"),
 		localS,
@@ -48,8 +50,7 @@ const fullInputs = (): MeasuredInputs => {
 		gpuMaxSeconds: 7200,
 		maxRunSecondsCeiling: 3600,
 		live: {
-			StartAgentExecution: [4, 6, 8, 5],
-			CollectResults: [2, 3],
+			AdapterStart: [4, 6, 8, 5],
 			AskChiefEngineer: [1.0, 1.5, 2.0],
 			AnswerBlock: [0.3],
 			chiefEngineerRunS: [20, 30, 41],
@@ -96,7 +97,10 @@ test("rules: local S, machine S, H, liveness, stop, Q, C with hand-computed valu
 		["stop.orderSeconds", 32],
 		// R-S-live: factor 3 on the max, floor 10 for what the workflow task timeout does not bound; the chief engineer's steps (place loop, no queue) get R-C = 3 x S
 		["act.AskChiefEngineer.S", 10], ["act.AskChiefEngineer.C", 30], ["act.AnswerBlock.S", 10], ["act.AnswerBlock.C", 30],
-		["act.StartAgentExecution.S", 24], ["act.StartAgentExecution.C", 162], ["act.CollectResults.S", 10], ["act.CollectResults.C", 120],
+		// StartAgentExecution: the whole activity in the machine world ceil(5 x 0.5) = 3, plus the real adapter's start ceil(3 x max 8) = 24: max(10, 27) = 27; C = 90 + 3 x 27
+		["act.StartAgentExecution.S", 27], ["act.StartAgentExecution.C", 171],
+		// CollectResults: the whole activity in the machine world, R-S-machine over p99 4: max(10, ceil(5 x 4)) = 20; C = 90 + 60
+		["act.CollectResults.S", 20], ["act.CollectResults.C", 150],
 		// R-derived-by-setting: gate 5 + ceil(5 x 0.049 = 0.245) = 6, C 18; Monitor ceiling; checks 1800 + 10; gpu 7200 + 10, H max(15, 20)
 		["act.AskQuestionGate.S", 6], ["act.AskQuestionGate.C", 18], ["act.MonitorExecution.S", 3600], ["act.RunAutomatedChecks.S", 1810],
 		["act.RunGpuJob.S", 7210], ["act.RunGpuJob.H", 20],
@@ -106,7 +110,8 @@ test("rules: local S, machine S, H, liveness, stop, Q, C with hand-computed valu
 	for (const [key, value] of expected) assert.equal(valueOf(r, key), value, key);
 	assert.equal(byKey(r).get("act.PrepareTask.S")?.rule, "R-S-local");
 	assert.equal(byKey(r).get("act.PrepareWorkspace.S")?.rule, "R-S-machine");
-	assert.equal(byKey(r).get("act.StartAgentExecution.S")?.rule, "R-S-live");
+	assert.equal(byKey(r).get("act.StartAgentExecution.S")?.rule, "R-S-machine+adapter");
+	assert.equal(byKey(r).get("act.CollectResults.S")?.rule, "R-S-machine");
 	assert.equal(byKey(r).get("act.PrepareTask.S")?.statistic, "p99 of 200");
 	assert.equal(byKey(r).get("act.PrepareTask.S")?.regime, "busy");
 	assert.match(byKey(r).get("act.PrepareTask.S")?.detail ?? "", /2\.5/);
@@ -197,15 +202,26 @@ test("rules: no live samples -> pending with what is missing; machine Q stays co
 	const r = byKey(computeValues(a));
 	const pendingKeys = [...r.values()].filter((x) => x.status === "pending").map((x) => x.key).sort();
 	assert.deepEqual(pendingKeys, [
-		"act.AnswerBlock.C", "act.AnswerBlock.S", "act.AskChiefEngineer.C", "act.AskChiefEngineer.S", "act.CollectResults.C",
-		"act.CollectResults.S", "act.StartAgentExecution.C", "act.StartAgentExecution.S", "chiefEngineer.maxSeconds",
+		"act.AnswerBlock.C", "act.AnswerBlock.S", "act.AskChiefEngineer.C", "act.AskChiefEngineer.S", "act.StartAgentExecution.C",
+		"act.StartAgentExecution.S", "chiefEngineer.maxSeconds",
 	]);
-	assert.match(r.get("act.StartAgentExecution.S")?.blockedBy ?? "", /live samples of StartAgentExecution/);
+	assert.match(r.get("act.StartAgentExecution.S")?.blockedBy ?? "", /live samples of the real adapter's start call/);
 	assert.match(r.get("act.AnswerBlock.S")?.blockedBy ?? "", /live samples of AnswerBlock/);
-	assert.match(r.get("act.CollectResults.C")?.blockedBy ?? "", /act\.CollectResults\.S is pending/);
+	assert.match(r.get("act.StartAgentExecution.C")?.blockedBy ?? "", /act\.StartAgentExecution\.S is pending/);
 	assert.equal(r.get("act.StartAgentExecution.Q")?.value, 90, "Q depends on silence and restart only");
-	assert.equal(r.get("act.CollectResults.Q")?.status, "derived");
+	assert.equal(r.get("act.CollectResults.S")?.status, "measured", "CollectResults needs no live sample: the whole activity is timed in the machine world");
 	assert.equal(r.get("act.StartAgentExecution.S")?.value, null);
+});
+
+test("rules: a live adapter call never stands in for a whole activity (CollectResults and StartAgentExecution need the machine world's samples)", () => {
+	const a = fullInputs();
+	delete a.machineS.CollectResults;
+	delete a.machineS.StartAgentExecution;
+	const r = byKey(computeValues(a));
+	assert.equal(r.get("act.CollectResults.S")?.status, "pending");
+	assert.match(r.get("act.CollectResults.S")?.blockedBy ?? "", /busy-regime samples of CollectResults/);
+	assert.equal(r.get("act.StartAgentExecution.S")?.status, "pending");
+	assert.match(r.get("act.StartAgentExecution.S")?.blockedBy ?? "", /whole StartAgentExecution activity/);
 });
 
 test("rules: unset settings -> pending (gateTimeoutMs, gpu.maxSeconds, max_run_seconds ceiling)", () => {

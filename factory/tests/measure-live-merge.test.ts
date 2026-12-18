@@ -25,15 +25,15 @@ const engineerRun = (id: string, family: ActivityFamily, steps: StepTiming[], wa
 });
 
 describe("live merge: samples", () => {
-	it("takes start and collect steps of the agent runs, every step of an engineer run by its family, and the wall time of an engineer run", () => {
+	it("takes the start steps of the agent runs as the adapter's own start (never as StartAgentExecution), no collect step as a sample of anything, every step of an engineer run by its family, and the wall time of an engineer run", () => {
 		const live = liveSamples([
-			agentRun("I1", "implement", [step("I1", "validate", null, 0.5), step("I1", "start", "StartAgentExecution", 1.5), step("I1", "status", "MonitorExecution", 0.2), step("I1", "collect", "CollectResults", 0.7), step("I1", "cleanup", null, 0.1)]),
-			agentRun("R1", "review", [step("R1", "start", "StartAgentExecution", 2.5), step("R1", "collect", "CollectResults", 0.9)]),
+			agentRun("I1", "implement", [step("I1", "validate", null, 0.5), step("I1", "start", null, 1.5), step("I1", "status", null, 0.2), step("I1", "collect", null, 0.7), step("I1", "cleanup", null, 0.1)]),
+			agentRun("R1", "review", [step("R1", "start", null, 2.5), step("R1", "collect", null, 0.9)]),
 			engineerRun("C1", "AskChiefEngineer", [step("C1", "start", "AskChiefEngineer", 3), step("C1", "status", "AskChiefEngineer", 0.4), step("C1", "collect", "AskChiefEngineer", 0.6)], 41),
 			engineerRun("C3", "AnswerBlock", [step("C3", "collect", "AnswerBlock", 12)], 13),
 		]);
-		assert.deepEqual(live.StartAgentExecution, [1.5, 2.5]);
-		assert.deepEqual(live.CollectResults, [0.7, 0.9]);
+		assert.deepEqual(live.AdapterStart, [1.5, 2.5]);
+		assert.deepEqual(Object.keys(live).sort(), ["AdapterStart", "AnswerBlock", "AskChiefEngineer", "chiefEngineerRunS"], "no CollectResults or StartAgentExecution sample comes from a live adapter call");
 		assert.deepEqual(live.AskChiefEngineer, [3, 0.4, 0.6]);
 		assert.deepEqual(live.AnswerBlock, [12]);
 		assert.deepEqual(live.chiefEngineerRunS, [41, 13]);
@@ -41,11 +41,12 @@ describe("live merge: samples", () => {
 
 	it("leaves out failed steps and every step of a run that did not finish; a family with no sample is absent, never empty", () => {
 		const live = liveSamples([
-			agentRun("I1", "implement", [step("I1", "start", "StartAgentExecution", 9, false), step("I1", "collect", "CollectResults", 0.7)]),
-			agentRun("I2", "implement", [step("I2", "start", "StartAgentExecution", 1.1), step("I2", "collect", "CollectResults", 0.8)], { status: "failed" }),
+			agentRun("I1", "implement", [step("I1", "start", null, 9, false), step("I1", "collect", null, 0.7)]),
+			agentRun("I2", "implement", [step("I2", "start", null, 1.1), step("I2", "collect", null, 0.8)], { status: "failed" }),
+			agentRun("I3", "implement", [step("I3", "start", null, 2.2)]),
 			engineerRun("C2", "AskChiefEngineer", [step("C2", "collect", "AskChiefEngineer", 5)], 6, { status: "watchdog" }),
 		]);
-		assert.deepEqual(live, { CollectResults: [0.7] });
+		assert.deepEqual(live, { AdapterStart: [2.2] });
 	});
 
 	it("feeds the rules: a measured value where samples exist, pending where they do not", () => {
@@ -53,10 +54,11 @@ describe("live merge: samples", () => {
 			factoryRoot: join("base", "root"), localS: {}, machineS: {}, beatGapS: { MonitorExecution: [], RunAutomatedChecks: [] },
 			stopOrderS: { activityPath: [], heartbeatPath: [], killAndVerify: [] }, restartToFirstPollS: [],
 			worker: { heartbeatMs: 15000, monitorPollMs: 2000, checkHeartbeatMs: 5000, checkTimeoutSeconds: 1800 },
-			live: liveSamples([agentRun("I1", "implement", [step("I1", "start", "StartAgentExecution", 4), step("I1", "collect", "CollectResults", 2)]), engineerRun("C1", "AskChiefEngineer", [step("C1", "collect", "AskChiefEngineer", 1)], 40)]),
+			live: liveSamples([agentRun("I1", "implement", [step("I1", "start", null, 4), step("I1", "collect", null, 2)]), engineerRun("C1", "AskChiefEngineer", [step("C1", "collect", "AskChiefEngineer", 1)], 40)]),
 		} as MeasuredInputs;
 		const results = new Map(computeValues(inputs).map((result) => [result.key, result]));
-		assert.equal(results.get("act.StartAgentExecution.S")?.status, "measured");
+		assert.equal(results.get("act.StartAgentExecution.S")?.status, "pending", "the adapter's start alone is not the activity: the whole-activity samples of the machine world are missing");
+		assert.equal(results.get("act.CollectResults.S")?.status, "pending", "no live adapter call stands in for CollectResults");
 		assert.equal(results.get("act.AskChiefEngineer.S")?.status, "measured");
 		assert.equal(results.get("chiefEngineer.maxSeconds")?.value, 200, "5 x the 40 s run, above the 120 s floor");
 		assert.equal(results.get("act.AnswerBlock.S")?.status, "pending");
@@ -116,15 +118,15 @@ describe("live merge: reading and section", () => {
 
 	it("lists every run with its model, wall time and tokens, totals the tokens per role, and names a step far above its median with the run it belongs to", () => {
 		const lines = liveSection([
-			agentRun("I1", "implement", [step("I1", "start", "StartAgentExecution", 1), step("I1", "collect", "CollectResults", 1)], { usage: usage(1000, 200) }),
-			agentRun("I2", "implement", [step("I2", "start", "StartAgentExecution", 1), step("I2", "collect", "CollectResults", 1)], { usage: usage(3000, 400) }),
-			agentRun("I3", "implement", [step("I3", "start", "StartAgentExecution", 9), step("I3", "collect", "CollectResults", 1)], { usage: { ...usage(2000, 300), tokensOut: undefined } }),
+			agentRun("I1", "implement", [step("I1", "start", null, 1), step("I1", "collect", null, 1)], { usage: usage(1000, 200) }),
+			agentRun("I2", "implement", [step("I2", "start", null, 1), step("I2", "collect", null, 1)], { usage: usage(3000, 400) }),
+			agentRun("I3", "implement", [step("I3", "start", null, 9), step("I3", "collect", null, 1)], { usage: { ...usage(2000, 300), tokensOut: undefined } }),
 			engineerRun("C1", "AskChiefEngineer", [step("C1", "collect", "AskChiefEngineer", 2)], 20),
 		]).join("\n");
 		assert.match(lines, /\| I1 \| implement \| haiku \| finished \| 30\.000 \| 1000 \| 200 \|/u);
 		assert.match(lines, /\| C1 \| chief_engineer \| claude-opus-5-5 \| finished \| 20\.000 \| not recorded \| not recorded \|/u);
 		assert.match(lines, /implement: 3 runs, input 6000, output 600 tokens/u, "the run with no output figure adds nothing and is not counted as zero");
-		assert.match(lines, /\| StartAgentExecution \| 3 \| 1 \| 9 \| 9 \|/u);
-		assert.match(lines, /StartAgentExecution.*9\.0 times.*I3/u);
+		assert.match(lines, /\| AdapterStart \| 3 \| 1 \| 9 \| 9 \|/u);
+		assert.match(lines, /AdapterStart.*9\.0 times.*I3/u);
 	});
 });

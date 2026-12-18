@@ -31,6 +31,10 @@ export const UPLOAD_SIZES = [1 << 20, 20 << 20] as const;
 export const SWEEP_FOLDERS = 200;
 export const SWEEP_FOLDER_BYTES = 5 << 20;
 const STOP_CHILDREN = 3;
+/** What the stand-in implementer leaves uncommitted in one CollectResults sample: 20 edited files of the 2,000 and 5 new ones. */
+export const COLLECT_CHANGED = 20;
+export const COLLECT_NEW = 5;
+const COLLECT_REPORT = { actions: ["edited files"], changedFiles: [], commits: [], testResults: [], artifacts: [], problems: [], uncheckedScenarios: [], requirementDeviations: [], finalStatus: "done" } as const;
 
 export interface MachineCaseOptions {
 	/** Scales every case's samples down (tests of the harness itself); 1 for a real measurement. */
@@ -189,5 +193,50 @@ export const machineCases = (world: MachineWorld, workers: MeasureWorkers, optio
 		run: async () => { await call("ReconcileMachine", {}); },
 	});
 
-	return [prepareCase(), inspectCase(), stopCase(), uploadCase(), publishCase(), cleanupCase(), sweepCase(), reconcileCase()];
+	const startCase = (): MachineCase => {
+		const n = count(100);
+		const ids = pool(2 * n + 10);
+		return {
+			name: "StartAgentExecution",
+			samples: n,
+			note: "the whole activity: the brief and the run token from the API, the recovery lookup, the worktree lock and the start of the stand-in agent under the real runner (the real Claude adapter's own start is a live sample, not this one)",
+			prepare: ids.fill,
+			run: async (i) => {
+				const executionId = ids.at(i);
+				await world.writeScript(executionId, { steps: [] });
+				const { worktreePath } = await prepare(executionId);
+				await call("StartAgentExecution", { executionId, worktreePath, role: "implement", agentId: world.base.agentId });
+			},
+		};
+	};
+
+	const collectCase = (): MachineCase => {
+		const n = count(100);
+		const ids = pool(2 * n + 10);
+		return {
+			name: "CollectResults",
+			samples: n,
+			note: `the whole activity of an implementer run: the lookup, the Git gate (the unit of the run killed and verified), the adapter's result, the commit of what the agent left (${COLLECT_CHANGED} changed and ${COLLECT_NEW} new files) and the read of changes and commits from real Git`,
+			prepare: ids.fill,
+			run: async (i) => {
+				const executionId = ids.at(i);
+				await world.writeScript(executionId, { steps: [{ out: "done\n" }], report: COLLECT_REPORT });
+				const { worktreePath } = await prepare(executionId);
+				await call("StartAgentExecution", { executionId, worktreePath, role: "implement", agentId: world.base.agentId });
+				const folder = new ExecutionFolder(layout.executions, executionId);
+				const deadline = Date.now() + 60_000;
+				while (!existsSync(folder.exitPath)) {
+					if (Date.now() > deadline) throw new Error(`the stand-in agent of ${executionId} did not end`);
+					await new Promise<void>((resolve) => setTimeout(resolve, 25));
+				}
+				// What the agent leaves in its worktree uncommitted: edits of tracked files and new ones.
+				for (let k = 0; k < COLLECT_CHANGED; k++) writeFileSync(join(worktreePath, "d0", `f${k * 40}.txt`), `edited ${i} ${k}\n`);
+				for (let k = 0; k < COLLECT_NEW; k++) writeFileSync(join(worktreePath, `new-${k}.txt`), `new ${i} ${k}\n`);
+				const answer = (await call("CollectResults", { executionId })) as { status: string; reason?: string };
+				if (answer.status !== "collected") throw new Error(`the collect of ${executionId} ended as ${answer.status}${answer.reason === undefined ? "" : `: ${answer.reason}`}`);
+			},
+		};
+	};
+
+	return [prepareCase(), inspectCase(), startCase(), collectCase(), stopCase(), uploadCase(), publishCase(), cleanupCase(), sweepCase(), reconcileCase()];
 };

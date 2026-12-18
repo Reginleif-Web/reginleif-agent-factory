@@ -25,7 +25,7 @@ import { SLEEPER, createMachineWorld, machineWorkDirOf, type MachineWorld } from
 import { machineCases, type MachineCase } from "./machine-cases.ts";
 import { PreflightRefused, collectFacts, judge } from "./preflight.ts";
 import { regimeFromFile, monotonicSeconds } from "./recorder.ts";
-import { computeValues, OWNER_INPUTS, type MeasuredInputs } from "./rules.ts";
+import { computeValues, MACHINE_WORLD_ACTIVITIES, OWNER_INPUTS, type MeasuredInputs } from "./rules.ts";
 import { createSampleSink, readSamples, secondsOf, type Regime, type SampleSink } from "./samples.ts";
 import { startMeasureStack, type MeasureStack } from "./stack.ts";
 import { hasWindow, readWindows, recordWindow, secondsInWindows } from "./windows.ts";
@@ -46,6 +46,8 @@ export interface ProgramOptions {
 	/** 1 for a real measurement; smaller values only exercise the harness. */
 	readonly scale: number;
 	readonly reportId: string;
+	/** Only these cases of the machine phase (by name), e.g. to measure again the activities whose driver was fixed; absent = all. */
+	readonly cases?: readonly string[];
 	/** Skips the pre-flight: only for the harness's own tests, never for a real measurement. */
 	readonly skipPreflight?: boolean;
 	/** Where the report goes; the default is docs/reports/act-measurement.md. A harness trial writes elsewhere so it never replaces a real report. */
@@ -174,9 +176,11 @@ const machinePhase = async (context: Context): Promise<void> => {
 	context.stack.cleanups.add(() => context.workers.close());
 	context.world.startExecutor();
 	await guarded(context, "first poll of the executor", context.world.firstPollSeconds(monotonicSeconds()));
-	const cases: MachineCase[] = machineCases(context.world, context.workers, { scale: context.options.scale });
+	const wanted = context.options.cases;
+	const cases: MachineCase[] = machineCases(context.world, context.workers, { scale: context.options.scale }).filter((item) => wanted === undefined || wanted.includes(item.name));
+	for (const name of wanted ?? []) if (!cases.some((item) => item.name === name)) throw new Error(`--cases: no machine case named ${name}`);
 	await runBothRegimes(context, cases);
-	await concurrentPrepareProbe(context);
+	if (wanted === undefined) await concurrentPrepareProbe(context);
 };
 
 /**
@@ -357,7 +361,7 @@ export const buildInputs = (files: { samples: string; windows: string }, factory
 	for (const name of names) {
 		const busy = secondsInWindows(samples, windows, name, "S", "busy");
 		const idle = secondsInWindows(samples, windows, name, "S", "idle");
-		const isMachine = ["PrepareWorkspace", "InspectWorkspace", "StopExecution", "UploadResults", "PublishArtifacts", "CleanupWorkspace", "SweepExecutionFolders", "ReconcileMachine"].includes(name);
+		const isMachine = MACHINE_WORLD_ACTIVITIES.has(name);
 		if (name === "MonitorExecution" || name === "RunAutomatedChecks") continue;
 		if (isMachine) machine[name] = busy;
 		else { local[name] = busy; localIdle[name] = idle; }

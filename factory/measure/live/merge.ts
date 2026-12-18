@@ -2,7 +2,10 @@
 // activity (the `live` inputs of the rules, measure/rules.ts), and the report section about the runs (time, tokens, spread).
 // Pure over RunResult records; reading is one folder read. A step is a sample only when it succeeded and its run finished: a failed or
 // abandoned call is not a healthy one (the driver saves it with ok false), and a run that did not finish proves nothing about the others.
-//   StartAgentExecution  `start` steps of the agent runs        CollectResults  `collect` steps of the agent runs
+//   AdapterStart         `start` steps of the agent runs: the real adapter's own start call, ONE PART of StartAgentExecution (the worker's
+//                        activity also fetches the brief, looks the run up and holds the worktree lock), so never a sample of it
+//   (the `collect` steps time adapter.collectResult alone, a part of CollectResults, and are no sample of anything: the whole activity,
+//    with the Git gate and the commit of the leftovers, is timed in the machine world, machine-cases.ts)
 //   AskChiefEngineer     every step of the right-request runs    AnswerBlock     every step of the block-answer runs
 //   chiefEngineerRunS    wall time of a whole engineer run (the 5 x max of it is `chiefEngineer.maxSeconds`)
 // For an engineer run each step is one bounded call of the real activity (engineer-port.ts), so each is one sample of that activity.
@@ -22,7 +25,7 @@ interface Entry {
 	readonly seconds: number;
 }
 
-const SAMPLE_NAMES: readonly SampleName[] = ["StartAgentExecution", "CollectResults", "AskChiefEngineer", "AnswerBlock", "chiefEngineerRunS"];
+const SAMPLE_NAMES: readonly SampleName[] = ["AdapterStart", "AskChiefEngineer", "AnswerBlock", "chiefEngineerRunS"];
 
 const num = (x: number): string => (Number.isInteger(x) ? String(x) : x.toFixed(3));
 
@@ -91,8 +94,7 @@ function sampleEntries(results: readonly RunResult[]): Map<SampleName, Entry[]> 
 		}
 		for (const step of run.steps) {
 			if (!step.ok) continue;
-			if (step.kind === "start" && step.family === "StartAgentExecution") add("StartAgentExecution", run.runId, step.seconds);
-			if (step.kind === "collect" && step.family === "CollectResults") add("CollectResults", run.runId, step.seconds);
+			if (step.kind === "start") add("AdapterStart", run.runId, step.seconds);
 		}
 	}
 	return found;

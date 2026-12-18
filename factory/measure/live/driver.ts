@@ -102,7 +102,13 @@ export const summarizeUsage = (usage: UsageReport): UsageSummary => ({
 	...(usage.costEstimate === undefined ? {} : { costEstimate: usage.costEstimate }),
 });
 
-const FAMILY_OF_STEP: Partial<Record<StepKind, ActivityFamily>> = { start: "StartAgentExecution", status: "MonitorExecution", collect: "CollectResults", stop: "StopExecution" };
+/**
+ * The activity a timed step is a sample of. The driver times adapter calls (start, getStatus, collectResult, stop), which are only one part
+ * of the worker's activities of those names (StartAgentExecution also fetches the brief and looks the run up; CollectResults also verifies
+ * the unit through the Git gate, commits the leftovers and reads the changes from Git), so none of them is labeled with an activity: a measured
+ * act.* value times the whole activity (machine-cases.ts). Only the engineer steps, which call the real activity, carry a family.
+ */
+const FAMILY_OF_STEP: Partial<Record<StepKind, ActivityFamily>> = {};
 
 export async function runLive(options: LiveOptions): Promise<LiveSummary> {
 	const { adapter, engineer, workspace, stop, clock, env, outDir, models, runs } = options;
