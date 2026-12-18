@@ -313,10 +313,19 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		const record: RunRecord = { role: input.role, agentId: input.agentId, model: input.model, sessionId: spec.args[spec.args.indexOf("--session-id") + 1] ?? "", profileRights: built.profile.rights, droppedRights: built.dropped };
 		// The files are written through the folder's ledger: run.json, written last, records the identity of the folder and of every
 		// file, and `cleanup` removes exactly those by identity (deploy/owned-write.ts).
+		// The run's registry credential goes only to the hook, in a folder the agent may not read (launch.ts HOOK_SUBDIR); it is written before
+		// the settings that name it, and never into the run record, the spec or the agent's environment.
+		let registryFile: string | null = null;
+		if (input.registry !== undefined) {
+			const hookFolder = await OwnedFolder.create(files.hookFolder, path.basename(files.hookLedger));
+			await hookFolder.write(path.basename(files.registry), JSON.stringify(input.registry));
+			await hookFolder.writeLedger({});
+			registryFile = files.registry;
+		}
 		const folder = await OwnedFolder.create(files.folder, path.basename(files.run));
 		await folder.write(path.basename(files.task), taskDocument(input.role, input.prompt, input.extraNetworkHosts));
 		await folder.write(path.basename(files.profile), JSON.stringify(built.profile, null, 2));
-		await folder.write(path.basename(files.settings), settingsDocument(settings, files.profile));
+		await folder.write(path.basename(files.settings), settingsDocument(settings, files.profile, registryFile));
 		await folder.writeLedger(record);
 		// The intent is written last and before the launch: a crash before it leaves nothing the runner could start from,
 		// a crash after it is found by `lookup` through the launcher's records, never by a second start.
@@ -510,7 +519,7 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		if (state.state === "unclear") throw new AdapterError("Unclear", `the execution folder cannot be read: ${state.reason}`);
 		// Only the adapter's own folder inside the execution folder; the worktree and the runner's files are not ours.
 		const files = claudeFiles(store.dir);
-		const problems = await OwnedFolder.remove(files.folder, path.basename(files.run));
+		const problems = [...(await OwnedFolder.remove(files.hookFolder, path.basename(files.hookLedger))), ...(await OwnedFolder.remove(files.folder, path.basename(files.run)))];
 		if (problems.length > 0) throw new AdapterError("EnvironmentFailed", `the adapter folder could not be removed: ${problems.join("; ").slice(0, 400)}`);
 	};
 

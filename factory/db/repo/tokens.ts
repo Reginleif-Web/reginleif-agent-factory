@@ -21,6 +21,9 @@ export const tokenRepo = (db: PostgresJsDatabase<any>) => ({
 	/** Revokes every live token of one owner at once (the reissue of a lost owner token, security.md "Secrets and rotation"); the ids it revoked. */
 	revokeForOwner: async (ownerId: string): Promise<string[]> => (await db.update(apiTokens).set({ revokedAt: sql`now()`, updatedAt: sql`now()`, rowVersion: sql`${apiTokens.rowVersion} + 1` })
 		.where(and(eq(apiTokens.ownerId, ownerId), eq(apiTokens.role, "owner"), isNull(apiTokens.revokedAt))).returning({ id: apiTokens.id })).map((row) => row.id),
+	/** Revokes every live `registry` token bound to one run (a run has at most one live token, so the next start of the run ends the earlier one); the ids it revoked. */
+	revokeRegistryForRun: async (runId: string): Promise<string[]> => (await db.update(apiTokens).set({ revokedAt: sql`now()`, updatedAt: sql`now()`, rowVersion: sql`${apiTokens.rowVersion} + 1` })
+		.where(and(eq(apiTokens.runId, runId), eq(apiTokens.role, "registry"), isNull(apiTokens.revokedAt))).returning({ id: apiTokens.id })).map((row) => row.id),
 	/** The creation times (never a secret) of one owner's live owner tokens, oldest first: what the reissue shows before it revokes them. */
 	liveCreatedForOwner: async (ownerId: string): Promise<Date[]> => (await db.select({ createdAt: apiTokens.createdAt }).from(apiTokens)
 		.where(and(eq(apiTokens.ownerId, ownerId), eq(apiTokens.role, "owner"), isNull(apiTokens.revokedAt))).orderBy(apiTokens.createdAt, apiTokens.id)).map((row) => row.createdAt),

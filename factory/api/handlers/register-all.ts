@@ -8,7 +8,7 @@ import { registerTasks } from './tasks.ts';
 import { registerHistoryHandlers } from './history.ts';
 import { registerRegistryHandlers } from './registry.ts';
 import { registerRightsHandlers } from './rights.ts';
-import { registerRunBriefHandler } from './run-brief.ts';
+import { registerRunBriefHandler, registerRunRegistryTokenHandler } from './run-brief.ts';
 import { registerRelayHandlers } from '../../telegram/relay-role.ts';
 import type { Embedder } from '../../registry/search.ts';
 import type { CallKey } from '../../rights/call-key.ts';
@@ -33,6 +33,7 @@ export function registerAllHandlers(api: ReturnType<typeof createApiServer>, rep
   registerRegistryHandlers(api, repo, { now, embed });
   registerRightsHandlers(api, { repo, now, callKey });
   registerRunBriefHandler(api, { repo, contractVersion });
+  registerRunRegistryTokenHandler(api, { repo, contractVersion, now });
   registerArtifactHandlers(api, { repo, contractVersion, now });
   registerBlockAnswerHandlers(api, { repo, now });
   registerHistoryHandlers(api, { repo, now, erasureFile });
