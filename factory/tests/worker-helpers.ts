@@ -142,6 +142,15 @@ export class FakeGit implements GitOps {
 		this.events.push(`git:publish:${request.worktreePath}`);
 		return { branch: request.branch, target: request.target, remoteHead: "c1", created: true, pushed: true };
 	}
+	/** What `checkBase` answers: a test sets a conflict or an error to see how the activity passes it on; the calls are recorded. */
+	baseCheck: Awaited<ReturnType<GitOps["checkBase"]>> | Error = { status: "clean", tip: "tip-1" };
+	readonly baseChecks: { branch: string; target: string }[] = [];
+	async checkBase(_repo: string, request: { worktreePath: string; branch: string; target: string }): ReturnType<GitOps["checkBase"]> {
+		this.events.push(`git:checkBase:${request.worktreePath}`);
+		this.baseChecks.push({ branch: request.branch, target: request.target });
+		if (this.baseCheck instanceof Error) throw this.baseCheck;
+		return this.baseCheck;
+	}
 	async cleanup(_repo: string, worktreePath: string): ReturnType<GitOps["cleanup"]> {
 		this.events.push(`git:cleanup:${worktreePath}`);
 		return { status: "removed" };

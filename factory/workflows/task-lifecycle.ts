@@ -62,6 +62,7 @@ interface MachineIO {
 	UploadResults: { in: { executionId: string; fileHash: string }; out: { uploadedHash: string } };
 	RunAutomatedChecks: { in: { executionId: string; checkId: string }; out: { checkId: string; status: "passed" | "failed" | "not_run"; exitCode: number | null; logRef: string } };
 	PublishArtifacts: { in: { branch: string; target: string }; out: { url: string; created: boolean } };
+	CheckBaseMerge: { in: { branch: string; target: string }; out: { status: "clean"; tip: string } | { status: "conflict"; tip: string; paths: string[] } };
 	InspectWorkspace: { in: { worktreePath: string }; out: { clean: boolean; head: string } };
 }
 type MachineName = keyof MachineIO;
@@ -122,6 +123,8 @@ export const RECORD_WORKSPACE_PATCH = "record-workspace";
 export const REVIEW_WORKSPACE_PATCH = "review-workspace";
 /** The block handler choice is pure and takes its facts from ReadBlockFacts; a history recorded before has the one impure ChooseBlockHandler call and no read. */
 export const BLOCK_FACTS_PATCH = "block-facts-read";
+/** The base check between a passed review and AWAITING_APPROVAL (temporal.md "The base moved"; an added step on a live path: histories recorded before it replay without it). */
+export const BASE_CHECK_PATCH = "base-check";
 /**
  * The wait doubles from one pace up to this many paces. Source: a measured failed PersistTaskEvent round writes 6 history events (workflow
  * task, timer start and fire, local activity markers; tests/task-infra-outage-unbounded.test.ts), on a baseline of 41, so a fixed pace spends
@@ -535,6 +538,29 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	};
 
 	/**
+	 * The base check (temporal.md "The base moved", governance.md G20): does the result that passed its review still merge onto the current tip of
+	 * the target? A conflict is a rework round with the reason "base changed" (it counts against `rework.maxRounds` like a failed review, and at the
+	 * limit the task is BLOCKED `rework_limit`); the implementer merges the tip in its own worktree. True when the task left VERIFYING (or the step
+	 * was overtaken), false when it may go on to the owner. A target that cannot be read is a failure of the activity, retried by Temporal and, when
+	 * exhausted, handled by the caller like any machine failure: never a conflict.
+	 */
+	const baseMoved = async (s: TaskState, still: (cur: TaskState) => boolean, round: number): Promise<boolean> => {
+		if (!patchGate.isNew(BASE_CHECK_PATCH) || s.machineId === null) return false;
+		const task = await control.PrepareTask({ taskId, revision: host.state().revision });
+		if (task.repositoryUrl === null) return false;
+		const target = task.defaultBranch ?? "main";
+		const checked = await call("CheckBaseMerge", s.machineId, { branch: taskBranch(taskId), target });
+		if (checked.status === "clean") return false;
+		const detail = { round, target, tip: checked.tip, paths: checked.paths };
+		if (s.rework >= reworkMax) {
+			await raiseBlock(still, (cur) => ({ ...cur, autoFix: 0 }), "rework_limit", `rework.maxRounds ${reworkMax} reached: the base ${target} changed (conflicts: ${checked.paths.join(", ")})`, note("base_changed", { ...detail, limit: true }));
+			return true;
+		}
+		await host.commit(still, (cur) => ({ ...landing(cur, "REWORK_REQUIRED"), rework: cur.rework + 1, autoFix: 0 }), note("base_changed", { ...detail, limit: false }));
+		return true;
+	};
+
+	/**
 	 * The review of VERIFYING (D20, D25): the picked reviewer runs, its verdict is recorded and the task goes on. `pass` to
 	 * AWAITING_APPROVAL; `fail` to REWORK_REQUIRED (or BLOCKED `rework_limit` at `rework.maxRounds`) with the defects to answer; a
 	 * reviewer that gave no verdict blocks `check_environment`, a usage limit it cannot wait out blocks `usage_limit`.
@@ -562,6 +588,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		const reviewId = stableId("review", ended.executionId);
 		await control.RecordReview({ step: "review", taskId, reviewId, executionId: ended.executionId, reviewerId, round, verdict: outcome.verdict, findings: outcome.findings });
 		if (outcome.verdict === "pass") {
+			if (await baseMoved(s, still, round)) return;
 			await host.commit(still, (cur) => landing({ ...cur, autoFix: 0 }, "AWAITING_APPROVAL"), note("review_passed", { round, reviewId }));
 			return;
 		}

@@ -12,6 +12,7 @@ export function workspaceActivities(deps: MachineDeps): {
 	PrepareWorkspace: ActivityFn<"PrepareWorkspace">;
 	InspectWorkspace: ActivityFn<"InspectWorkspace">;
 	PublishArtifacts: ActivityFn<"PublishArtifacts">;
+	CheckBaseMerge: ActivityFn<"CheckBaseMerge">;
 	CleanupWorkspace: ActivityFn<"CleanupWorkspace">;
 	SweepExecutionFolders: ActivityFn<"SweepExecutionFolders">;
 } {
@@ -74,6 +75,15 @@ export function workspaceActivities(deps: MachineDeps): {
 				const entry = (await deps.ledger.byBranch(input.branch))[0];
 				return entry === undefined ? "no-worktree" : (await deps.git.baseline(entry.worktreePath)).head;
 			},
+		}),
+
+		// No key and no stored answer: the target moves, so the answer is asked of Git every time (contract). The base check is the gate before a
+		// task is shown to the owner for approval (temporal.md "The base moved"); it reads, and changes nothing of the worktree or the remote.
+		CheckBaseMerge: defineActivity("CheckBaseMerge", deps, async (input) => {
+			const entry = (await deps.ledger.byBranch(input.branch))[0];
+			if (entry === undefined) throw new ActivityError("ValidationError", `no worktree of this machine holds the branch ${input.branch}`);
+			const checked = await deps.git.checkBase(entry.worktreePath, input.branch, input.target);
+			return checked.status === "clean" ? checked : { status: "conflict", tip: checked.tip, paths: [...checked.paths] };
 		}),
 
 		// Key: the worktree path. Refuses (kept) when the worktree holds work that is not published; never removes the branch. Only a worktree

@@ -260,6 +260,8 @@ describe("TaskWorkflow lifecycle", () => {
 			// It has its own worktree, detached at the commit the implementer's worktree holds: InspectWorkspace reads that commit, PrepareWorkspace makes the worktree.
 			["InspectWorkspace", "VERIFYING"], ["PrepareWorkspace", "VERIFYING"],
 			["StartAgentExecution", "VERIFYING"], ["MonitorExecution", "VERIFYING"], ["CollectResults", "VERIFYING"],
+			// The review passed: the base check asks whether the result still merges onto the target before the owner is asked (temporal.md "The base moved").
+			["CheckBaseMerge", "VERIFYING"],
 			["PublishArtifacts", "ACCEPTED"],
 		];
 		assert.deepEqual(h.seen.filter((s) => s.name !== "SelectAgent").map((s) => [s.name, s.db]), expected);
