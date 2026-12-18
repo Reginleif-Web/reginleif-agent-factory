@@ -17,6 +17,7 @@ import { TEST_CALL_KEY } from './test-call-key.ts';
 const benchPromise = databaseBench(import.meta.url);
 const owner = randomUUID();
 let sql: ReturnType<typeof connectBench>, repo: Repo, api: ReturnType<typeof createApiServer>, base: string;
+let holder: ReturnType<typeof connectBench> | undefined;
 let backups: Awaited<ReturnType<typeof makeScratch>>, erasureFile: string;
 const tokens: Record<string, string> = {};
 
@@ -37,14 +38,23 @@ before(async () => {
 	await addToken('relay', 'relay');
 	await addToken('hub', 'hub');
 	await addToken('registry', 'registry', { sessionRef: 'session-1' });
+	// A transaction that stays open for the whole file, as one in another test database or another suite does: xids are cluster-wide,
+	// so while it is open pg_snapshot_xmin stays at its xid and the default horizon hides every row this file commits. Every test
+	// below therefore runs under the worst case a busy cluster can produce, not under whatever the neighbours happen to do.
+	holder = connectBench(bench.migratorUrl);
+	await holder`BEGIN`;
+	await holder`SELECT pg_current_xact_id()`;
 	await repo.settings.set('confirm.windowSeconds', 60, owner);
 	backups = await makeScratch('af-test-history-api-backups-');
 	erasureFile = erasureFileIn(backups.path);
 	api = createApiServer({ tokens: repo.tokens, clock: () => new Date() });
-	registerAllHandlers(api, repo, { callKey: TEST_CALL_KEY, now: () => new Date(), erasureFile });
+	// Same technique as handlers-admin.test.ts: the handlers see a horizon above everything this database has committed, because the
+	// real one is cluster-wide and any open transaction elsewhere (or the one held above) hides rows committed a moment ago.
+	const covering: Repo = { ...repo, history: { ...repo.history, snapshotXmin: async () => String((await sql`SELECT (pg_current_xact_id()::text::bigint + 1)::text AS horizon`)[0]!.horizon) } };
+	registerAllHandlers(api, covering, { callKey: TEST_CALL_KEY, now: () => new Date(), erasureFile });
 	base = `http://127.0.0.1:${(await api.listen(0)).port}`;
 });
-after(async () => { try { await api?.close(); await sql?.end(); } finally { await disposeScratch(backups); } });
+after(async () => { try { await api?.close(); await holder?.end(); /* closing the connection ends the open transaction */ await sql?.end(); } finally { await disposeScratch(backups); } });
 
 type Answer = { status: number; body: any; headers: Headers };
 async function call(method: string, path: string, who: string | null, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
