@@ -28,7 +28,7 @@ PostgreSQL shows its effect: see "Delivery order" below.
 `TaskWorkflow` keeps in memory: status, `revision`, counters (`attempt`, `rework`, `autoFix`), `executionId` and machine of
 the current run (empty when no run is alive), `runSeq` and `sideRuns` (the counter of started runs and the live review or
 settling runs, see "Runs, their roles and their ids"), worktree reference, `pauseRequested`, `stopping`, `endUnconfirmed`,
-`resumeTo`, `blockKind`, `blockHandler`, `blockReason`, `allowedAgents` (agents the owner allowed for this task), the map
+`resumeTo`, `runAllowance` (what the current run may still spend under the task's budget, "Run budgets"), `blockKind`, `blockHandler`, `blockReason`, `allowedAgents` (agents the owner allowed for this task), the map
 `handled` (decision id to outcome), the settings snapshot, `regulationVersionId` (the version the current run
 started with, stored as `task_runs.regulation_version_id`; rules are always read from the active version, G10 of
 governance.md). Waiting for a decision or a dependency is `condition()` on this state: no worker is held and no timer
@@ -312,6 +312,59 @@ a force_close included: skipping a lost row would break the order, and the spec 
 fail for that reason were the ones delivered to a workflow that an exhausted activity had ended; with the rule above that
 cause is gone.
 
+## Run budgets (spec 17)
+
+The owner's decision: **pause and notify**. When a run exhausts the token or money budget, the run is stopped, the task is
+PAUSED and the owner gets exactly one notice (`budget_exceeded`); the owner then decides through the ordinary pause
+semantics (while PAUSED only `resume`, `cancel`, `add_feedback` and `revise_requirements` apply): resume with more budget
+(a new policy version, an owner action with two presses and an `audit_log` row) or without it, or cancel. A budget crossing is
+never BLOCKED and never FAILED, so the chief engineer does not handle it. Code: `contracts/run-budget.ts` (the rules),
+`control/activities/select-agent.ts` and `control/routing.ts` (the check before a start), `worker/activities/execution.ts`
+(the check on every status read), `workflows/task-lifecycle.ts` (the pause and the notice).
+
+- **Where the budget comes from.** The `max_tokens` and `max_cost` of the project's effective policy (the latest version, else
+  the global one; database.md "Policies"). An unset column is no limit and there is no default, so a task under no policy or a
+  policy without them is unaffected: no query, no filter, no allowance. The spend counted against the budget is the root task's
+  tree (the task and all its descendants), the same sum the child-task check of D19 uses.
+- **Where the spend is kept.** `task_runs.usage_metrics`, written by `RecordRun` from the `usage` that every outcome of
+  `CollectResults` carries (agent-adapters.md "Usage metrics per adapter"), for the implementer, planner, reviewer and settling
+  runs alike: `tokens_in`, `tokens_out`, `wall_seconds`, and `cost_estimate` only for a priced agent. A figure the provider did not
+  report is **absent, never 0**: the run is unmeasured for that figure. A run stopped by the budget records the usage the stop was
+  decided on. A run that was stopped by the owner or lost has no figures and counts as unknown.
+- **Priced and subscription agents.** An agent is priced when it declares a cost per run (`capabilities.cost`, the number routing
+  already reads). A subscription agent declares none: **a cost is never invented for it** (its `usage_metrics` has no
+  `cost_estimate`, whatever the adapter estimated), and **no token or cost budget applies to it**; its wall time (`run.maxSeconds`
+  of each run, enforced by the runner) and the number of its runs (`attempt.max`, `rework.maxRounds`) bound it. Its tokens and
+  wall time are still recorded.
+- **Unknown is not zero.** The spend is a sum of the figures that were reported plus a flag per figure (`tokensUnknown`,
+  `costUnknown`) when some priced run reported none, so it is a lower bound. A lower bound that already reaches the limit proves a
+  crossing; a lower bound below it proves nothing, so an unknown spend never stops a start or a run, and is stored and shown as
+  unknown (the `budget` of the routing decision). A lost request whose cost the docs fix at a worst case (the OpenAI adapter,
+  agent-adapters.md) is counted at that figure by the adapter and arrives as a reported figure.
+- **Before a start.** `SelectAgent` (the implementer's selection and the planner's) reads the budget under the routing lock and
+  filters every priced agent with `run_budget` when the spend has reached a limit (`spent >= limit`, the comparison of D19); a
+  subscription agent passes it. The decision stores the `budget` it was made under. When every agent that failed failed on
+  `run_budget`, `SelectAgent` fails non-retryably with `RunBudgetExhausted` (the decision is stored first, like `NoEligibleAgent`),
+  and the workflow pauses the task from ASSIGNED or PLANNING (`resume_to` is the state it was in), commits the event
+  `run_budget_exhausted` and raises the notice. The workflow counts the selection, so the resume selects afresh: a resume without
+  more budget is checked again, paused again and not announced a second time; a resume after the policy was raised starts the run.
+- **During a run.** The chosen priced agent's decision carries an `allowance` (the limit less the spend, never below 0; null where
+  there is no limit), kept in the workflow state. `MonitorExecution` takes it as the optional `budget` of its input (absent when
+  neither limit is set, so a machine of the previous release keeps working until the owner sets a budget), compares the usage the
+  adapter reports on every status read (`getStatus`) with it, and returns `state: over_budget` with that `usage` at the look that
+  crosses, without waiting for the end of the run. A figure the run has not reported crosses nothing. The workflow then records the
+  run (`cancelling`, error code `budget_exceeded`, the usage), sets `stopping` with `afterStop` ASSIGNED and `pauseRequested`, and
+  the ordinary stop path (`StopExecution`, every stop reaches every live run) ends the run and lands the task in PAUSED with
+  `resumeTo` ASSIGNED; the run row ends `cancelled`. The planner's and the reviewers' runs are not cut mid-run (their spend is
+  recorded and counted at the next start, and a pause of a side run has no resume point of its own).
+- **Exactly one notice.** The notice id is made of the task and the dedupe key `budget_exceeded:<task>:<policy id>` (one crossing
+  is one task under one policy version), and `NotifyUser` returns the stored row for a repeated id and bumps nothing, so a retried
+  activity, a replayed workflow task, a second pause by a resume with no new budget and a Control Worker restart raise it once.
+  A raised budget is a new policy and so a new crossing. The notice is written after the pause is committed and repeated until it
+  is written (the same wait as the notice of a block). The event `run_budget_exhausted` that the notice points at names the limit
+  that was crossed (tokens, cost), the limits, the spend and which figures are unknown; it never states a cost for a subscription
+  agent.
+
 ## BLOCKED kinds and exits
 
 `blockKind` is set when the task enters BLOCKED and decides the exit (architecture). The decision is `resolve_block` with
@@ -475,7 +528,7 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
 |---|---|---|---|---|---|---|
 | `PrepareTask` | local | task id + revision | S C | infra | unknown task | BLOCKED `execution` |
 | `ResolveDependencies` | local | read only | S C | infra | cycle | BLOCKED `dependency` |
-| `SelectAgent` | local | task id + attempt | S C | infra | no agent allowed by profile, or a limit full (it claims the capacity it chooses in the same transaction; a retry returns the stored decision and claims once) | stays ASSIGNED, notice |
+| `SelectAgent` | local | task id + attempt | S C | infra | no agent allowed by profile, or a limit full (it claims the capacity it chooses in the same transaction; a retry returns the stored decision and claims once); `RunBudgetExhausted` when only the spent token or cost budget refused (the decision is stored) | stays ASSIGNED, notice; `RunBudgetExhausted`: PAUSED, one notice ("Run budgets") |
 | `ReadDecision` | local | decision id | S C | infra | actor, revision or single-use check fails | outcome `refused` with a reason, task unchanged |
 | `RecordDecisionOutcome` | local | decision id | S C | infra | none | none; the decision handler waits one pace and asks again (it never fails the Update on infra) |
 | `PersistTaskEvent` | local | event id, expected and new projection | S C | infra | version conflict is re-read, not failed; a row that is neither the expected nor the new state is `StaleProjection` (non-retryable, nothing written) | BLOCKED `execution` |
@@ -492,7 +545,7 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
 | `PrepareWorkspace` | `machine-<id>` | execution id | S Q C | workerLost | repo missing, dirty base | BLOCKED `execution` |
 | `InspectWorkspace` | machine | read only | S Q | workerLost | none | BLOCKED `execution` |
 | `StartAgentExecution` | machine | execution id (intent file first), `role` and `agentId` in the input | S Q C | workerLost | `invalid` | BLOCKED `execution` |
-| `MonitorExecution` | machine | execution id | S Q H | workerLost | none; returns outcome | per outcome |
+| `MonitorExecution` | machine | execution id | S Q H | workerLost | none; returns outcome, or `over_budget` with the usage when the run reaches the optional `budget` of its input ("Run budgets") | per outcome; `over_budget`: stop, PAUSED, one notice |
 | `StopExecution` | machine | execution id | S Q C | workerLost | none | stays CANCELLING, notice |
 | `CollectResults` | machine | execution id | S Q C | workerLost | returns the typed run outcome (contract 2); a report schema invalid becomes a `schemaFinding`, not an error | per outcome, see Run outcome |
 | `UploadResults` | machine, via API | execution id + file hash | S Q C | infra; `ValidationError` (a file over `artifacts.maxBytes`, the server's 413) | none | BLOCKED `execution`; files stay on the machine |
@@ -923,5 +976,4 @@ continuation`.
 
 | Point | Why it is the owner's | Phase | Until then |
 |---|---|---|---|
-| Budgets of subscription agents (what counts as spend when a run is paid by a subscription) | cost, and when a run stops | 5 (several agents) | `max_tokens` and `max_cost` are unset; only the usage limit of the provider stops a run |
 | Repeat interval of notices (`notice.repeatHours`) | what the owner sees | 6 | an open notice is not repeated |

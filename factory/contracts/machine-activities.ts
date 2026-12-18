@@ -222,8 +222,14 @@ export const MACHINE_CONTRACTS = {
 		remember: () => true,
 	}),
 	MonitorExecution: contract({
-		input: z.strictObject({ contractVersion: version, executionId: ref, logOffset: nonNegInt }),
-		output: z.strictObject({ state: z.enum(["starting", "running", "exited", "lost"]), logOffset: nonNegInt }),
+		// `budget` is what the run may still spend (temporal.md "Run budgets"); the workflow passes it only when a limit applies, so a machine
+		// of the previous release keeps working until the owner sets a budget. The activity answers `over_budget`, with the usage it decided
+		// on, at the first status read whose reported figures reach it; the workflow stops the run by the ordinary stop path.
+		input: z.strictObject({ contractVersion: version, executionId: ref, logOffset: nonNegInt, budget: z.strictObject({ tokens: nonNegInt.nullable(), cost: z.number().nonnegative().nullable() }).optional() }),
+		output: z.union([
+			z.strictObject({ state: z.enum(["starting", "running", "exited", "lost"]), logOffset: nonNegInt }),
+			z.strictObject({ state: z.literal("over_budget"), logOffset: nonNegInt, usage: RunUsage }),
+		]),
 		heartbeat: z.strictObject({ executionId: ref, logOffset: nonNegInt }),
 		errors: ["HeartbeatTimeout"],
 		key: (i) => i.executionId,

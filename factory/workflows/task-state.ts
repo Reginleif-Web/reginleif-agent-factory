@@ -134,6 +134,12 @@ export interface TaskState {
 	 * from before this field existed gets {}.
 	 */
 	readonly sideRuns: Readonly<Record<string, SideRun>>;
+	/**
+	 * What the implementer's current run may still spend (tokens, cost; null where there is no limit) and the policy version the limits came from:
+	 * the `allowance` of the routing decision that assigned it, handed to MonitorExecution (temporal.md "Run budgets"). Null when no budget applies
+	 * to the run. A carried state without it reads null.
+	 */
+	readonly runAllowance: { readonly policyId: string | null; readonly tokens: number | null; readonly cost: number | null } | null;
 }
 
 /** The role a run has on the machine (the contract's `role`): the implementer's work, a review, the settling of a disputed review, a plan. */
@@ -185,7 +191,7 @@ export const initialState = (taskId: string): TaskState => ({
 	allowedAgents: [], dependencyIds: [], childIds: [], handled: {}, settings: null,
 	regulationVersionId: null, budgetUsed: 0, contractVersion: CONTRACT_VERSION,
 	agentId: null, eventSeq: 0, noAgentNoticeAttempt: null, runOutcome: null, attemptsInRound: 0, selectionSeq: 0, planSelectionSeq: 0, planAttempts: 0,
-	lastExecutionId: null, openReview: null, runSeq: 0, sideRuns: {},
+	lastExecutionId: null, openReview: null, runSeq: 0, sideRuns: {}, runAllowance: null,
 });
 
 /** A state carried over Continue-As-New: the fields added since it was written take their initial values. */

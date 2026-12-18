@@ -20,6 +20,7 @@
 //  - `routing_rules.match`: `{ role?: string, requiredCapability?: string, priorityAtLeast?: number }`; `{}` matches all.
 
 import { exclusiveKey, isMachineExclusive, MACHINE_EXCLUSIVE_LIMIT } from "../adapters/machine-exclusive.ts";
+import { allowanceOf, crossedBy, hasLimit, isPriced, type BudgetLimits, type RunBudgetState } from "../contracts/run-budget.ts";
 
 export interface RoutingAgent {
 	id: string;
@@ -88,11 +89,13 @@ export interface RoutingInput {
 	pastSuccesses: Readonly<Record<string, number>>;
 	/** The clock: a usage-limit gate with a reset time in the past no longer blocks. */
 	now: Date;
+	/** The task's budget under its policy (control/run-budget.ts); absent or null when the policy sets no limit: nothing is filtered and no allowance is made. */
+	budget?: RunBudgetState | null;
 }
 
 export type FilterName =
 	| "no_agents" | "agent_enabled" | "capability" | "worker_online" | "adapter_on_worker" | "platform" | "profile_tools" | "profile_network"
-	| "project_limit" | "agent_task_limit" | "agent_concurrency" | "worker_concurrency" | "adapter_exclusive" | "budget" | "gate" | "allowed_agents" | "provider_differs";
+	| "project_limit" | "agent_task_limit" | "agent_concurrency" | "worker_concurrency" | "adapter_exclusive" | "budget" | "run_budget" | "gate" | "allowed_agents" | "provider_differs";
 
 export interface Failure { agentId: string | null; workerId: string | null; filter: FilterName }
 export interface Candidate { agentId: string; workerId: string; ruleRank: number | null; cost: number | null; load: number; pastSuccesses: number }
@@ -105,6 +108,10 @@ export interface RoutingDecision {
 	ranking: Candidate[];
 	chosen: { agentId: string; workerId: string } | null;
 	reason: string;
+	/** The budget the decision was made under (what was spent, which figures are unknown); absent when the policy sets no limit. */
+	budget?: RunBudgetState;
+	/** What the chosen run may still spend (a priced agent under a budget); the machine cuts the run on it. Absent: the run is not cut on spend. */
+	allowance?: BudgetLimits;
 }
 
 const obj = (value: unknown): Record<string, unknown> => (value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
@@ -188,12 +195,17 @@ export const route = (input: RoutingInput): RoutingDecision => {
 	const fail = (agentId: string | null, workerId: string | null, filter: FilterName): void => void failures.push({ agentId, workerId, filter });
 	const policy = input.policy;
 	const inputs = { taskId: input.task.id, priority: input.task.priority, role, requiredCapability: capability, agents: input.agents.length, workers: input.workers.length };
+	// The budget of the task (temporal.md "Run budgets"): null when the policy sets no limit, so a task with no budget is routed as before.
+	const budget = input.budget != null && hasLimit(input.budget.limits) ? input.budget : null;
+	const budgetSpent = budget !== null && crossedBy(budget.limits, budget.spent).length > 0;
 	const finish = (ranking: Candidate[]): RoutingDecision => {
 		const failedFilters = [...new Set(failures.map((f) => f.filter))];
 		const best = ranking[0];
+		const stored = budget === null ? {} : { budget };
+		// A priced agent's run is cut on what is left of the budget; a subscription agent has no price, so nothing is counted for it.
 		return best
-			? { inputs, failures, failedFilters, ranking, chosen: { agentId: best.agentId, workerId: best.workerId }, reason: `chosen ${best.agentId} on ${best.workerId} of ${ranking.length} eligible` }
-			: { inputs, failures, failedFilters, ranking, chosen: null, reason: `no eligible agent; failed filters: ${failedFilters.join(", ") || "none"}` };
+			? { inputs, failures, failedFilters, ranking, chosen: { agentId: best.agentId, workerId: best.workerId }, reason: `chosen ${best.agentId} on ${best.workerId} of ${ranking.length} eligible`, ...stored, ...(budget !== null && best.cost !== null ? { allowance: allowanceOf(budget) } : {}) }
+			: { inputs, failures, failedFilters, ranking, chosen: null, reason: `no eligible agent; failed filters: ${failedFilters.join(", ") || "none"}`, ...stored };
 	};
 	if (input.agents.length === 0) {
 		fail(null, null, "no_agents");
@@ -213,6 +225,8 @@ export const route = (input: RoutingInput): RoutingDecision => {
 		if (gateBlocked(agent, input.now)) { fail(agent.id, null, "gate"); continue; }
 		const cost = typeof caps.cost === "number" ? caps.cost : null;
 		if (overBudget(agent, policy)) { fail(agent.id, null, "budget"); continue; }
+		// The actual spend has reached the budget: a priced agent does not start. A subscription agent has no price, so no budget applies to it.
+		if (budgetSpent && isPriced(agent.capabilities)) { fail(agent.id, null, "run_budget"); continue; }
 		if (role === "reviewer" && input.allowedAgents !== null && !input.allowedAgents.includes(agent.id)) { fail(agent.id, null, "allowed_agents"); continue; }
 		if (role === "reviewer" && agent.provider !== null && input.implementerProviders.includes(agent.provider)) { fail(agent.id, null, "provider_differs"); continue; }
 		const agentActive = input.load.agentActive[agent.id] ?? 0;

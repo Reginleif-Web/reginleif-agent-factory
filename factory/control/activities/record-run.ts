@@ -3,6 +3,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agents } from "../../db/schema/agents.ts";
 import { planBranch, taskBranch } from "../../contracts/branches.ts";
+import { isPriced, usageMetricsOf, type UsageFigures } from "../../contracts/run-budget.ts";
 import { sessionIdOf } from "../../contracts/session-id.ts";
 import { createRepo } from "../../db/repo/index.ts";
 import { taskRuns, workspaces } from "../../db/schema/runs.ts";
@@ -51,6 +52,11 @@ export interface RecordRunInput {
 	 * the `workspaces` row that a cleanup order reads. Needs the machine (`workerId`): the row says which machine holds the worktree.
 	 */
 	readonly workspace?: { readonly repository: string; readonly baseCommit: string; readonly worktreePath: string };
+	/**
+	 * What the adapter measured of the run (the `usage` of its outcome): stored as `task_runs.usage_metrics` for the budgets (temporal.md "Run budgets").
+	 * A figure that is absent stays out of the row (unknown, never zero), and the cost is kept only for a priced agent: a subscription agent has no price.
+	 */
+	readonly usage?: UsageFigures;
 }
 
 /** The statuses after which the run does not run again (`unclear` is not one: the inspection of D16 settles it by a later call). */
@@ -94,6 +100,15 @@ const recordWorkspace = async (db: PostgresJsDatabase<any>, input: RecordRunInpu
 		});
 		await tx.update(taskRuns).set({ workspaceId: id, updatedAt: sql`now()`, rowVersion: sql`${taskRuns.rowVersion} + 1` }).where(eq(taskRuns.id, run.id));
 	});
+};
+
+// The usage of the run, written whole under the run's key (a repeat writes the same value). Whether the agent is priced is read from the agent's row:
+// the figures are the adapter's, what a subscription agent is shown is the rule of contracts/run-budget.ts.
+const recordUsage = async (db: PostgresJsDatabase<any>, input: RecordRunInput, usage: UsageFigures): Promise<void> => {
+	const agent = input.agentId === null ? undefined : (await db.select({ capabilities: agents.capabilities }).from(agents).where(eq(agents.id, input.agentId)).limit(1))[0];
+	await db.update(taskRuns).set({
+		usageMetrics: usageMetricsOf(usage, isPriced(agent?.capabilities)), updatedAt: sql`now()`, rowVersion: sql`${taskRuns.rowVersion} + 1`,
+	}).where(eq(taskRuns.executionId, input.executionId));
 };
 
 /**
@@ -187,6 +202,7 @@ export const RecordRun = async (db: PostgresJsDatabase<any>, input: RecordRunInp
 			}
 		}
 		if (input.workspace !== undefined) await recordWorkspace(tx, input, input.workspace, now);
+		if (input.usage !== undefined) await recordUsage(tx, input, input.usage);
 		// The agent no longer writes in the worktree once its run ended; the worktree stays until a cleanup order (database.md "Cleanup on command").
 		if (ended !== null) {
 			await tx.update(workspaces).set({ state: "done", updatedAt: now, rowVersion: sql`${workspaces.rowVersion} + 1` })

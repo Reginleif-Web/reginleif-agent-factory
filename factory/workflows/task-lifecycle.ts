@@ -15,6 +15,7 @@ import type { TransitionEffect } from "../db/repo/decisions.ts";
 import type { ActivityCatalog, ActivityName } from "../control/activity-catalog.ts";
 import { ATTEMPT_MAX_KEY, AUTO_FIX_MAX_KEY, REWORK_MAX_ROUNDS_KEY } from "../control/lifecycle-settings.ts";
 import { taskBranch } from "../contracts/branches.ts";
+import { runCrossed, type BudgetLimits, type RunBudgetState, type UsageFigures } from "../contracts/run-budget.ts";
 import { patchGate } from "./patch-gate.ts";
 import { historyPressed, INFRA_STRETCH_PATCH, maxEventsOf, STRETCH_MAX_DOUBLINGS } from "./rollover.ts";
 import { stableId } from "./stable-id.ts";
@@ -35,6 +36,8 @@ const INVALID_TYPES = ["ValidationError", "PermissionDenied", "BudgetExceeded", 
 export const MACHINE_NON_RETRYABLE = [...INVALID_TYPES, "PublishFailed"];
 
 export const NO_ELIGIBLE_AGENT = "NoEligibleAgent";
+/** The failure type of a selection that only the task's spent token or cost budget refused (control/activities/select-agent.ts); the task is paused for the owner. */
+export const RUN_BUDGET_EXHAUSTED = "RunBudgetExhausted";
 export const DEPENDENCY_CYCLE = "DependencyCycle";
 
 const CHECK_ID = "unit";
@@ -42,21 +45,25 @@ const CHECK_ID = "unit";
 /** A finding of a review run (D25); the mirror of `ReviewFinding` in the machine contract. */
 interface ReviewFindingOut { readonly key: string; readonly kind: "defect" | "requirement_change" | "suggestion"; readonly text: string }
 /** The typed outcome of a run (temporal.md "Run outcomes"); the mirror of `CollectOutcome` in the machine contract (contract version 3). */
-type CollectOutcome =
-	| { status: "collected"; report: { finalStatus: "done" | "partial" | "failed"; findingAnswers?: { key: string; answer: "accepted" | "disputed"; scope: "technical" | "requirements"; reason: string }[]; proposals?: { id: string; title: string; requirements: string; covers: string[]; dependsOn?: string[] }[] } }
+type CollectOutcome = ({ status: "collected"; report: { finalStatus: "done" | "partial" | "failed"; findingAnswers?: { key: string; answer: "accepted" | "disputed"; scope: "technical" | "requirements"; reason: string }[]; proposals?: { id: string; title: string; requirements: string; covers: string[]; dependsOn?: string[] }[] } }
 	| { status: "schemaFinding"; findings: string[] }
 	| { status: "died"; reason: string }
 	| { status: "limit"; waitSeconds: number | null }
 	| { status: "question"; question: string; inquiryId: string; tokenId: string; sessionRef: string | null }
 	| { status: "unclear"; reason: string }
 	| { status: "review"; verdict: "pass" | "fail" | "inconclusive"; findings: ReviewFindingOut[] }
-	| { status: "settled"; outcomes: { key: string; outcome: "confirmed" | "dismissed"; reason: string }[] };
+	| { status: "settled"; outcomes: { key: string; outcome: "confirmed" | "dismissed"; reason: string }[] })
+	/** What the adapter measured of the run, as the run record keeps it (contract `RunUsage`); absent for a run that never started. */
+	& { usage?: UsageFigures };
 
 // The machine contracts as the workflow sees them (the zod contracts live with the fakes and the machine worker, not in workflow code).
 interface MachineIO {
 	PrepareWorkspace: { in: { executionId: string; repo: string; baseRef: string }; out: { worktreePath: string; baseCommit: string } };
 	StartAgentExecution: { in: { executionId: string; worktreePath: string; role: RunRole; agentId: string }; out: { launchId: string } };
-	MonitorExecution: { in: { executionId: string; logOffset: number }; out: { state: "starting" | "running" | "exited" | "lost"; logOffset: number } };
+	MonitorExecution: {
+		in: { executionId: string; logOffset: number; budget?: BudgetLimits };
+		out: { state: "starting" | "running" | "exited" | "lost"; logOffset: number } | { state: "over_budget"; logOffset: number; usage: UsageFigures };
+	};
 	StopExecution: { in: { executionId: string }; out: { confirmed: boolean } };
 	CollectResults: { in: { executionId: string }; out: CollectOutcome };
 	UploadResults: { in: { executionId: string; fileHash: string }; out: { uploadedHash: string } };
@@ -101,6 +108,13 @@ export interface LifecycleHost {
 export const failureType = (error: unknown): string | null =>
 	error instanceof ApplicationFailure ? (error.type ?? null)
 		: error instanceof ActivityFailure && error.cause instanceof ApplicationFailure ? (error.cause.type ?? null) : null;
+
+/** The budget a `RunBudgetExhausted` failure carries as its first detail (control/activities/select-agent.ts), or null. */
+const budgetOfFailure = (error: unknown): RunBudgetState | null => {
+	const failure = error instanceof ActivityFailure ? error.cause : error;
+	const detail = failure instanceof ApplicationFailure ? failure.details?.[0] : undefined;
+	return detail !== null && typeof detail === "object" ? (detail as RunBudgetState) : null;
+};
 
 /**
  * How long a writer waits before it asks the control activities again after their retries ran out (lifecycle steps and decisions alike). It
@@ -186,12 +200,16 @@ const landing = (state: TaskState, to: TaskStatus): TaskState =>
 const blocking = (state: TaskState, kind: BlockKind, reason: string, handler: BlockHandler): TaskState =>
 	state.pauseRequested ? { ...moveTo(blockTask(state, kind, reason, handler), "PAUSED"), resumeTo: "BLOCKED" } : blockTask(state, kind, reason, handler);
 
-const runEnded = (state: TaskState): TaskState => ({ ...state, executionId: null, stopping: false, afterStop: null });
+const runEnded = (state: TaskState): TaskState => ({ ...state, executionId: null, stopping: false, afterStop: null, runAllowance: null });
 
-type RunRowEnd = { status: Parameters<LifecycleControl["RecordRun"]>[0]["status"]; errorCode?: string; errorMessage?: string; limitWaitSeconds?: number };
+type RunRowEnd = { status: Parameters<LifecycleControl["RecordRun"]>[0]["status"]; errorCode?: string; errorMessage?: string; limitWaitSeconds?: number; usage?: UsageFigures };
 
-// What a task_runs row ends as for each typed outcome (temporal.md "Run outcomes"); the review outcomes are runs that finished.
-const endRow = (outcome: CollectOutcome, unknownLimitWait: number): RunRowEnd => {
+// What a task_runs row ends as for each typed outcome (temporal.md "Run outcomes"), with the usage the adapter measured (the budgets read it, "Run budgets").
+const endRow = (outcome: CollectOutcome, unknownLimitWait: number): RunRowEnd =>
+	({ ...endStatus(outcome, unknownLimitWait), ...(outcome.usage === undefined ? {} : { usage: outcome.usage }) });
+
+// The review outcomes are runs that finished.
+const endStatus = (outcome: CollectOutcome, unknownLimitWait: number): RunRowEnd => {
 	switch (outcome.status) {
 		case "collected": return outcome.report.finalStatus === "failed" ? { status: "failed", errorCode: "agent_failed" } : { status: "finished" };
 		case "schemaFinding": return { status: "failed", errorCode: "schemaFinding", errorMessage: outcome.findings.join("; ") };
@@ -724,20 +742,67 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		}
 	};
 
+	/**
+	 * The one notice of a budget crossing (temporal.md "Run budgets"). Its id is made of the task and the dedupe key (the task and the policy
+	 * version the crossing was under), so a retried activity, a replayed workflow task, a second pause by a resume that raised no budget and a
+	 * restart of the Control Worker are all the same notice; a raised budget is a new policy and so a new notice. The pause is already committed,
+	 * so the notice is repeated until it is written, like the notice of a block.
+	 */
+	const noticeBudget = (policyId: string | null): Promise<unknown> => {
+		const dedupKey = `budget_exceeded:${taskId}:${policyId ?? "no-policy"}`;
+		return durably(() => control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "budget_exceeded", dedupKey, taskId }));
+	};
+
+	/**
+	 * A start refused because the task's budget is spent (`RunBudgetExhausted` of SelectAgent): the task is paused where it stands, with the
+	 * counter of its selection moved on so that the owner's resume selects afresh (and is refused again at once when no budget was added).
+	 */
+	const pauseForBudget = async (guard: (cur: TaskState) => boolean, change: (cur: TaskState) => TaskState, error: unknown, where: string): Promise<boolean> => {
+		const budget = budgetOfFailure(error);
+		const committed = await host.commit(guard, (cur) => moveTo(change(cur), "PAUSED"), note("run_budget_exhausted", { where, ...(budget === null ? {} : { budget }) }));
+		if (committed) await noticeBudget(budget?.policyId ?? null);
+		return true;
+	};
+
+	/**
+	 * A run that reached its allowance (MonitorExecution answered `over_budget` with the usage it had): the run record keeps that usage, the
+	 * task is told to stop the run and then pause (`stopping`, `afterStop` ASSIGNED, `pauseRequested`: the ordinary stop path lands it in PAUSED with
+	 * `resumeTo` ASSIGNED), the owner gets the notice, and the stop is carried out. The run row ends `cancelled` once the machine confirms the end.
+	 */
+	const stopForBudget = async (s: TaskState, usage: UsageFigures): Promise<boolean> => {
+		const executionId = s.executionId as string;
+		const machineId = s.machineId as string;
+		const row = { taskId, executionId, role: "implementer" as const, agentId: s.agentId, workerId: machineId, attemptNumber: s.attempt };
+		const allowance = { tokens: s.runAllowance?.tokens ?? null, cost: s.runAllowance?.cost ?? null };
+		await control.RecordRun({ ...row, status: "cancelling", errorCode: "budget_exceeded", usage });
+		const stopping = await host.commit(
+			sameRun(executionId), (cur) => ({ ...cur, pauseRequested: true, stopping: true, afterStop: "ASSIGNED" }),
+			note("run_budget_exhausted", { where: "run", executionId, allowance, crossed: runCrossed(allowance, usage), usage: { tokensIn: usage.tokensIn ?? null, tokensOut: usage.tokensOut ?? null, costEstimate: usage.costEstimate ?? null } }),
+		);
+		if (!stopping) return true;
+		await noticeBudget(s.runAllowance?.policyId ?? null);
+		if (await stopRun(host.state())) await control.RecordRun({ ...row, status: "cancelled", errorCode: "budget_exceeded" });
+		return true;
+	};
+
 	const monitorRun = async (s: TaskState): Promise<boolean> => {
 		const executionId = s.executionId as string;
 		const machineId = s.machineId as string;
 		let logOffset = 0;
+		// What the run may still spend, when a budget applies to it (the machine answers `over_budget` at the look that reaches it).
+		const budget = s.runAllowance !== null && (s.runAllowance.tokens !== null || s.runAllowance.cost !== null)
+			? { budget: { tokens: s.runAllowance.tokens, cost: s.runAllowance.cost } } : {};
 		for (;;) {
 			let raced;
 			try {
-				raced = await raceStop(runAlive(executionId), () => call("MonitorExecution", machineId, { executionId, logOffset }));
+				raced = await raceStop(runAlive(executionId), () => call("MonitorExecution", machineId, { executionId, logOffset, ...budget }));
 			} catch (error) {
 				return onMachineFailure(host.state(), error, "MonitorExecution");
 			}
 			if (raced.stopped) return true;
 			const monitored = raced.value;
 			logOffset = monitored.logOffset;
+			if (monitored.state === "over_budget") return stopForBudget(host.state(), monitored.usage);
 			if (monitored.state === "lost") return lostRun(host.state(), "execution lost");
 			if (monitored.state !== "exited") continue;
 			let outcome: CollectOutcome;
@@ -771,9 +836,21 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			// A wake counts for this wait when it arrived after the check began: the check reads PostgreSQL once, and a cause that committed after
 			// that read is in no answer of it. The count is taken before the call, so such a wake is already in the count when the answer says "wait".
 			const wakesAtCheck = host.wakes();
+			let allowance: BudgetLimits | undefined;
+			let policyId: string | null = null;
 			try {
-				chosen = (await control.SelectAgent({ taskId, attempt: s.selectionSeq })).chosen;
+				const selected = await control.SelectAgent({ taskId, attempt: s.selectionSeq });
+				chosen = selected.chosen;
+				allowance = selected.allowance;
+				policyId = selected.budget?.policyId ?? null;
 			} catch (error) {
+				// The only thing that refused the agents is the task's spent budget: the owner decides (temporal.md "Run budgets").
+				if (failureType(error) === RUN_BUDGET_EXHAUSTED) {
+					return pauseForBudget(
+						(cur) => cur.status === "ASSIGNED" && cur.executionId === null && cur.selectionSeq === s.selectionSeq,
+						(cur) => ({ ...cur, selectionSeq: cur.selectionSeq + 1 }), error, "assign",
+					);
+				}
 				if (failureType(error) !== NO_ELIGIBLE_AGENT) throw error;
 				noAgentWakes = patchGate.isNew(WAKE_BEFORE_CHECK_PATCH) ? wakesAtCheck : host.wakes();
 				if (s.noAgentNoticeAttempt !== s.attempt) {
@@ -790,6 +867,8 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				(cur) => ({
 					...cur, executionId, lastExecutionId: executionId, agentId: chosen.agentId, machineId: chosen.workerId, attempt: cur.attempt + 1, runSeq: cur.runSeq + 1,
 					attemptsInRound: cur.attemptsInRound + 1, selectionSeq: cur.selectionSeq + 1, reselectAgent: false,
+					// What this run may still spend under the task's budget (a priced agent only; none when no limit applies): MonitorExecution cuts the run on it.
+					runAllowance: allowance === undefined || (allowance.tokens === null && allowance.cost === null) ? null : { policyId, tokens: allowance.tokens, cost: allowance.cost },
 				}),
 				note("agent_assigned", { executionId, agentId: chosen.agentId, machineId: chosen.workerId }),
 			);
@@ -868,6 +947,13 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		try {
 			chosen = (await control.SelectAgent({ taskId, attempt: -(s.planSelectionSeq + 1) })).chosen;
 		} catch (error) {
+			// The task's budget is spent: the planner does not start either (a revision of the requirements sends a task back to PLANNING).
+			if (failureType(error) === RUN_BUDGET_EXHAUSTED) {
+				return pauseForBudget(
+					(cur) => planning(cur) && cur.planSelectionSeq === s.planSelectionSeq,
+					(cur) => ({ ...cur, planSelectionSeq: cur.planSelectionSeq + 1 }), error, "plan",
+				);
+			}
 			if (failureType(error) !== NO_ELIGIBLE_AGENT) throw error;
 			planWakes = patchGate.isNew(WAKE_BEFORE_CHECK_PATCH) ? wakesAtCheck : host.wakes();
 			const dedupKey = `no_eligible_agent:${taskId}:plan`;
