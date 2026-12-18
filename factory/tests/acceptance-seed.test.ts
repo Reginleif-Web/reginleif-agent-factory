@@ -78,6 +78,17 @@ test("fake-agent acceptance gives every pending activity room for a slow attempt
 	assert.deepEqual(roomProblems(bare, fakeAcceptanceSettings(bare)), []);
 });
 
+// The class behind the production flake of CollectResults: the report's S was measured over adapter.collectResult alone (max 0.1 s, so the floor 10 s),
+// while the activity also verifies the unit through the Git gate, commits the leftovers and reads the changes (13.8 s on a loaded machine, e2e-lifecycle).
+// The committed value is what production uses; it must hold the slowest whole activity seen, and it follows the report (no test-only override).
+test("the committed report's CollectResults S covers the whole activity seen under load", () => {
+	const report = reportSettings(releaseDir);
+	const s = report["act.CollectResults.S"];
+	assert.equal(typeof s, "number", "the report holds a measured CollectResults S");
+	assert.ok((s as number) > LOADED_COLLECT_RESULTS_SECONDS, `act.CollectResults.S ${String(s)} must exceed the ${LOADED_COLLECT_RESULTS_SECONDS} s the whole activity took on a loaded machine`);
+	assert.deepEqual(Object.keys(fakeAcceptanceSettings(report)).filter((key) => key.startsWith("act.CollectResults.")), [], "the fixture overrides nothing of CollectResults: the test settings follow the report");
+});
+
 // The guard fails on values that break the rules: C of the flat bench (S = C, no room for a retry, below Q) and an S below the loaded sample.
 test("the room check fails on values that break R-C or the retry", () => {
 	const bare = withEveryLiveKeyPending(reportSettings(releaseDir));

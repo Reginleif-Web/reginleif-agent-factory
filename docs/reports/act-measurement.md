@@ -54,18 +54,18 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `act.PrepareWorkspace.C` | `371` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 17 = 371 |
 | `act.InspectWorkspace.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.765522; max(10, ceil(5 x 0.765522 = 3.827611)) = 10 |
 | `act.InspectWorkspace.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
-| `act.StartAgentExecution.S` | `18` | measured | R-S-live | 8 | 3 x max of 8 | n/a | max(10, ceil(3 x max 5.972 = 17.916)) = 18 |
+| `act.StartAgentExecution.S` | `19` | measured | R-S-machine+adapter | 108 | p99 of 100 of the whole activity + 3 x max of 8 real adapter starts | busy | whole activity p99 of 100 = 0.051036; ceil(5 x 0.051036 = 0.255179) = 1; plus the real adapter's start, ceil(3 x max 5.972 = 17.916) = 18; max(10, 1 + 18) = 19 |
 | `act.StartAgentExecution.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
-| `act.StartAgentExecution.C` | `374` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 18 = 374 |
+| `act.StartAgentExecution.C` | `377` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 19 = 377 |
 | `act.MonitorExecution.S` | `7200` | derived | R-derived-by-setting | 0 | n/a | n/a | longest run the policy allows (max_run_seconds ceiling 7200); no margin: S >= the ceiling |
 | `act.MonitorExecution.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
 | `act.MonitorExecution.H` | `18` | measured | R-H | 208 | p99 of 208 | busy | beat gap p99 of 208 = 3.435641; max(15, ceil(5 x 3.435641 = 17.178207)) = 18; SDK throttle point: H - min(0.8 x H, 60) = 3.6 >= gap 3.435641 |
 | `act.StopExecution.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 1.213102; max(10, ceil(5 x 1.213102 = 6.065508)) = 10 |
 | `act.StopExecution.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
 | `act.StopExecution.C` | `350` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 10 = 350 |
-| `act.CollectResults.S` | `10` | measured | R-S-live | 8 | 3 x max of 8 | n/a | max(10, ceil(3 x max 0.102 = 0.306)) = 10 |
+| `act.CollectResults.S` | `38` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 7.579852; max(10, ceil(5 x 7.579852 = 37.899261)) = 38 |
 | `act.CollectResults.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
-| `act.CollectResults.C` | `350` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 10 = 350 |
+| `act.CollectResults.C` | `434` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 38 = 434 |
 | `act.UploadResults.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.640691; max(10, ceil(5 x 0.640691 = 3.203453)) = 10 |
 | `act.UploadResults.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
 | `act.UploadResults.C` | `350` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 10 = 350 |
@@ -131,6 +131,8 @@ Seconds, taken inside the window of the case that measures the activity (the set
 | MachineLiveness S | n 200; median 0.009 s; p95 0.010 s; p99 0.013 s; max 0.015 s | n 200; median 0.008 s; p95 0.010 s; p99 0.012 s; max 1.707 s |
 | PrepareWorkspace S | n 100; median 2.944 s; p95 8.878 s; p99 9.259 s; max 9.272 s | n 100; median 2.899 s; p95 3.073 s; p99 3.210 s; max 3.632 s |
 | InspectWorkspace S | n 100; median 0.612 s; p95 0.679 s; p99 0.715 s; max 0.737 s | n 100; median 0.645 s; p95 0.734 s; p99 0.766 s; max 0.776 s |
+| StartAgentExecution S (whole activity, stand-in agent; re-measured, see Whole-activity re-measurement) | n 100; median 0.039 s; p95 0.053 s; p99 0.230 s; max 0.591 s | n 100; median 0.042 s; p95 0.046 s; p99 0.051 s; max 0.066 s |
+| CollectResults S (whole activity; re-measured, see Whole-activity re-measurement) | n 100; median 4.966 s; p95 5.811 s; p99 14.642 s; max 20.863 s | n 100; median 5.210 s; p95 6.139 s; p99 7.580 s; max 8.150 s |
 | StopExecution S | n 100; median 0.731 s; p95 0.800 s; p99 0.850 s; max 1.009 s | n 100; median 0.747 s; p95 0.830 s; p99 1.213 s; max 3.008 s |
 | UploadResults S | n 100; median 0.213 s; p95 1.631 s; p99 1.763 s; max 1.767 s | n 100; median 0.056 s; p95 0.450 s; p99 0.641 s; max 1.037 s |
 | PublishArtifacts S | n 50; median 1.994 s; p95 2.201 s; p99 17.507 s; max 17.507 s | n 50; median 2.214 s; p95 3.807 s; p99 52.221 s; max 52.221 s |
@@ -202,6 +204,10 @@ Per case: the machine's CPU use over the case (mean and the highest 2-second rea
 | PrepareWorkspace | busy | 33% | 39% | 18.0% | MsMpEng.exe 5.1%, vmmemWSL 4.1%, blender.exe 3.9%, python.exe 1.9%, com.docker.backend.exe 0.7% |
 | InspectWorkspace | idle | 21% | 29% | 16.5% | MsMpEng.exe 5.1%, python.exe 4.1%, blender.exe 3.9%, vmmemWSL 0.9%, System 0.4% |
 | InspectWorkspace | busy | 33% | 38% | 16.9% | MsMpEng.exe 4.9%, blender.exe 3.9%, vmmemWSL 3.9%, python.exe 1.3%, com.docker.backend.exe 0.8% |
+| StartAgentExecution (re-measured) | idle | 16% | 27% | 10.5% | MsMpEng.exe 7.4%, vmmemWSL 0.7%, System 0.4%, com.docker.backend.exe 0.2%, Docker Desktop.exe 0.2% |
+| StartAgentExecution (re-measured) | busy | 28% | 42% | 12.5% | MsMpEng.exe 5.1%, vmmemWSL 4.3%, com.docker.backend.exe 0.7%, System 0.5%, Docker Desktop.exe 0.2% |
+| CollectResults (re-measured) | idle | 16% | 35% | 7.7% | MsMpEng.exe 4.3%, vmmemWSL 0.8%, System 0.5%, com.docker.backend.exe 0.3%, Docker Desktop.exe 0.2% |
+| CollectResults (re-measured) | busy | 28% | 48% | 12.0% | vmmemWSL 4.6%, MsMpEng.exe 4.0%, com.docker.backend.exe 0.8%, System 0.6%, Docker Desktop.exe 0.4% |
 | StopExecution | idle | 20% | 31% | 11.6% | MsMpEng.exe 3.9%, blender.exe 3.8%, vmmemWSL 0.7%, System 0.6%, Telegram.exe 0.3% |
 | StopExecution | busy | 30% | 48% | 16.5% | blender.exe 5.1%, vmmemWSL 4.1%, MsMpEng.exe 3.4%, System 0.8%, com.docker.backend.exe 0.7% |
 | UploadResults | idle | 26% | 42% | 21.8% | blender.exe 16.9%, vmmemWSL 1.1%, MsMpEng.exe 0.7%, explorer.exe 0.4%, System 0.4% |
@@ -260,6 +266,8 @@ Cases with a large spread (slowest sample more than 3 times the median):
 - PublishArtifacts S, idle: max 17.507 s against median 1.994 s (8.8 times). Load of the case: CPU mean 16%, max 42%; busiest outside the run: MsMpEng.exe 3.5%, blender.exe 2.9%, vmmemWSL 0.7%, System 0.6%, ChatGPT.exe 0.3%.
 - PublishArtifacts S, busy: max 52.221 s against median 2.214 s (23.6 times). Load of the case: CPU mean 31%, max 45%; busiest outside the run: blender.exe 8.5%, vmmemWSL 4.1%, MsMpEng.exe 2.9%, com.docker.backend.exe 0.7%, System 0.5%.
 - CleanupWorkspace S, busy: max 16.606 s against median 2.919 s (5.7 times). Load of the case: CPU mean 33%, max 53%; busiest outside the run: vmmemWSL 3.8%, blender.exe 3.5%, MsMpEng.exe 3.3%, com.docker.backend.exe 0.8%, System 0.7%.
+- StartAgentExecution S (re-measured), idle: max 0.591 s against median 0.039 s (15.0 times). Load of the case: CPU mean 16%, max 27%; busiest outside the run: MsMpEng.exe 7.4%, vmmemWSL 0.7%, System 0.4%, com.docker.backend.exe 0.2%, Docker Desktop.exe 0.2%.
+- CollectResults S (re-measured), idle: max 20.863 s against median 4.966 s (4.2 times). Load of the case: CPU mean 16%, max 35%; busiest outside the run: MsMpEng.exe 4.3%, vmmemWSL 0.8%, System 0.5%, com.docker.backend.exe 0.3%, Docker Desktop.exe 0.2%. The slowest idle sample is above the busy p99 (7.580 s); the rule takes the busy regime and its 5 x margin (38 s) stays above that sample.
 - ReconcileMachine S, idle: max 0.036 s against median 0.010 s (3.6 times). Load of the case: CPU mean 23%, max 23%; busiest outside the run: com.docker.backend.exe 4.2%, python.exe 3.9%, blender.exe 3.9%, vmmemWSL 2.9%, MsMpEng.exe 1.0%.
 
 ## Live runs
@@ -293,15 +301,13 @@ Samples of the live activities, seconds:
 
 | Sample | n | Median | p95 | Max |
 |---|---|---|---|---|
-| StartAgentExecution | 8 | 3.507 | 5.972 | 5.972 |
-| CollectResults | 8 | 0.004 | 0.102 | 0.102 |
+| AdapterStart (the real adapter's own start call, one part of StartAgentExecution; no sample of it) | 8 | 3.507 | 5.972 | 5.972 |
 | AskChiefEngineer | 14 | 0.575 | 3.712 | 3.712 |
 | AnswerBlock | 16 | 0.616 | 6.508 | 6.508 |
 | chiefEngineerRunS | 4 | 18.914 | 29.469 | 29.469 |
 
 Live samples with a large spread (slowest more than 3 times the median):
 
-- CollectResults: max 0.102 s against median 0.004 s (25.5 times); the slowest sample is from run I1.
 - AskChiefEngineer: max 3.712 s against median 0.575 s (6.5 times); the slowest sample is from run C1.
 - AnswerBlock: max 6.508 s against median 0.616 s (10.6 times); the slowest sample is from run C4.
 
@@ -311,9 +317,25 @@ Background load at the start of the live runs (2026-12-17T11:15:05.392Z): 24 log
 
 Machine CPU use over the live runs (the runs' own processes included): 32 readings, mean 20.0%, highest 40%; most console windows seen at once: 1.
 
+## Whole-activity re-measurement of StartAgentExecution and CollectResults
+
+The first live pass timed `adapter.start` and `adapter.collectResult` and wrote them as the S of the two activities (CollectResults max 0.102 s, so S fell to the 10 s floor). The worker's CollectResults does more: it verifies the run's unit through the Git gate (three checks, each spawns PowerShell), commits what the implementer left and reads the changes from Git. On a loaded machine that took 9.5 s to 13.8 s, so the 10 s S ended attempts, retried, and ended a task as BLOCKED. A measured act value times the whole activity as the worker runs it, never a sub-call; the live driver now labels no adapter call with an activity name (its steps are `AdapterStart` and unlabeled), and both activities are timed in the machine world: `node measure/main.ts --phases machine --cases StartAgentExecution,CollectResults` (100 samples per regime, the real executor, real Git on a 2,000-file repository, the stand-in agent leaving 20 edited and 5 new files, a collected result). Only these two cases were run again; every other row above is unchanged.
+
+Load: the run started 2026-12-18T03:49:09Z with the machine under its normal working load: 24 logical CPUs; CPU load samples 9, 6, 2, 8, 4 percent (mean 5.8, peak 9); blender.exe (pid 12716), blender.exe (pid 16240) open; busiest processes MsMpEng 77 percent CPU, claude 16, WmiPrvSE 11, claude 11, bun 5. Per-case load is in the table of machine load above (CPU mean 16 percent idle, 28 percent busy; the busy regime adds the two spinners and the database writer, as for every other row). It ran for 50 minutes, other sessions' programs were not stopped.
+
+What each key was timed over, and what the worker's activity does:
+
+| Key | Timed before | The activity does | Timed now |
+|---|---|---|---|
+| `act.CollectResults.S` | `adapter.collectResult` only (live driver) | lookup in the ledger, recovery decision, Git gate (unit dead and verified), adapter result, brief rights, commit of the leftovers, changes and commits from Git | the whole activity, 100 busy samples |
+| `act.StartAgentExecution.S` | `adapter.start` only (live driver) | ledger lookup, brief and run token from the API, recovery decision, worktree lock, adapter start | the whole activity with the stand-in agent (p99 0.051 s) plus the live real-adapter start (max 5.972 s, 8 runs): 19 s; a single sample of the real Claude start through the activity needs paid runs and was not made |
+
+The other keys of the live driver (AskChiefEngineer, AnswerBlock, chiefEngineer.maxSeconds) call the real activity functions, and every machine key of the test program calls the activity through Temporal in the real executor, so none of them timed a sub-call.
+
 ## Stand-ins and limits of this run
 
 - Artifact upload: the API has no handler for `POST /runs/{run_id}/artifacts` and `PUT /artifacts/{id}/content` (api.md lists them; `api/handlers` has none). UploadResults was timed against a stand-in that checksums the bytes and writes them to one file, so its S is without the server's own database work. Measure it again when the handlers exist.
+- StartAgentExecution and CollectResults are timed as whole activities through the real executor (the brief and run token from the API, the recovery lookup, the Git gate, the commit of the leftovers, the read of changes from real Git), with the stand-in agent behind the real runner and a model-free result. The one part of StartAgentExecution that world cannot time is the real Claude adapter's own start; S adds the live measurement of that call (rule R-S-machine+adapter), which double counts the stand-in's small start. A single whole-activity sample of the real Claude adapter needs paid runs (the live driver times adapter calls only, never an activity).
 - The pull request step of PublishArtifacts is not timed (it needs a real private GitHub repository); only the push to a local bare remote is.
 - RecordPrecedent writes through RegistryService and does not embed (the embedding is the API's background pass), so its S is a database write, not the embedder's 110 ms.
 - The stop-order phase calls the real stop effect (`createStopRunEffect`, `temporalStop`) in the driver's process against the real Control Worker process (which serves the workflow that carries the order to the machine) and the real executor; the relay's own outbox loop is not in the timing.
