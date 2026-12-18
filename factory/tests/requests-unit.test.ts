@@ -12,9 +12,20 @@ test('call_owner remains open until an owner answer closes it', () => {
 });
 
 test('repeat refusal is found only in the same task and copies the reason', async () => {
-  const tx = { rightRequests: { list: async (filter: unknown) => { assert.deepEqual(filter, { taskId: 'task', requestHash: 'hash' }); return [{ id: 'old' }]; } }, rightAnswers: { listForRequest: async () => [{ answer: 'refuse', reason: 'denied' }] } } as any;
+  const tx = { rightRequests: { list: async (filter: unknown) => { assert.deepEqual(filter, { taskId: 'task', requestHash: 'hash' }); return [{ id: 'old' }]; } }, rightAnswers: { listForRequest: async () => [{ stepKind: 'chief_engineer', answer: 'refuse', reason: 'denied' }] } } as any;
   assert.equal(await repeatRefusal(tx, null, 'hash'), undefined);
   assert.equal(await repeatRefusal(tx, 'task', 'hash'), 'denied');
+});
+
+// A refusal about the state of the moment (the requester suspended, the task ended, a guard of the database) is a step of the code, not a judgement of the call: it
+// is never repeated as one. Only the engineer's or the owner's refusal of the call itself repeats.
+test('repeat refusal copies the engineer\'s and the owner\'s refusal, never a code refusal', async () => {
+  const of = (answer: { stepKind: string; answer: string; reason: string }) => ({ rightRequests: { list: async () => [{ id: 'old' }] }, rightAnswers: { listForRequest: async () => [answer] } }) as any;
+  assert.equal(await repeatRefusal(of({ stepKind: 'chief_engineer', answer: 'refuse', reason: 'no clause' }), 'task', 'hash'), 'no clause');
+  assert.equal(await repeatRefusal(of({ stepKind: 'owner', answer: 'refuse', reason: 'no' }), 'task', 'hash'), 'no');
+  for (const reason of ['requesting agent suspended', 'task ended', 'answer refused by the database: grant task has ended']) {
+    assert.equal(await repeatRefusal(of({ stepKind: 'code', answer: 'refuse', reason }), 'task', 'hash'), undefined, reason);
+  }
 });
 
 test('a held right creates no request, while a missing right uses the standing task', async () => {

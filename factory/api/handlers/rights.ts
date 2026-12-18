@@ -5,6 +5,7 @@ import type { HandlerDeps, HandlerRegistrar } from './shared.ts';
 import { apiRow, apiRows, query, response } from './shared.ts';
 import { confirmationHeader, confirmationId, secondPress } from '../second-press.ts';
 import { principalOf } from '../../db/repo/audit.ts';
+import { ENDED_RUN_STATUSES } from '../../db/repo/tasks.ts';
 import { maskSecretsIn } from '../../lib/secret-scan.ts';
 import type { CallKey } from '../../rights/call-key.ts';
 import { checkForSubject, type Right } from '../../rights/check.ts';
@@ -47,6 +48,9 @@ async function resolveSubject(tx: Tx, context: HandlerContext, input: SubjectInp
   if (input.run_id) {
     const run = await tx.taskReads.getRun(input.run_id);
     if (!run) return { status: 404 };
+    // A registry token is the run's own for the run's life: a run that has ended asks nothing and files nothing (the database revokes the token when the
+    // run ends, migration 0021; this refusal holds for a token that was left unrevoked all the same, e.g. one made after the run ended).
+    if (identity.role === 'registry' && (ENDED_RUN_STATUSES as readonly string[]).includes(run.status ?? '')) return { status: 403 };
     if (identity.role === 'worker' && run.workerId !== identity.workerId) return { status: 403 };
     if (input.task_id && input.task_id !== run.taskId) return { status: 403 };
     const task = await tx.tasks.get(run.taskId);

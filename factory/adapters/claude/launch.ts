@@ -23,7 +23,15 @@ export const CLAUDE_SUBDIR = "claude";
 /**
  * The folder of the run's registry credential (the `registry` token the server bound to the run, RunRegistry): beside the adapter's folder,
  * not in it, because the agent may read the adapter's folder (its task file) and must not read this one: the file tools are confined to the
- * worktree and the adapter's folder, and no command may name the executions root (profile.ts protectedText). Only the hook reads it.
+ * worktree and the adapter's folder, and no command may name the executions root or this folder's name (profile.ts protectedText; the name catches a
+ * relative path). Only the hook reads it.
+ *
+ * Residual exposure, stated: the file is readable by the same operating-system user the agent's shell runs as, and there is no channel to a hook that the
+ * shell cannot also reach (a hook is a command run by Claude Code's own process: its command line and environment are in the agent's reach, and the settings file
+ * is readable by the agent). What holds is the
+ * text guard on commands, which a command that builds the name indirectly (a glob such as `cl*-hook`, a variable) can still get past while the run
+ * lives; the token it would yield is the run's own, bounded to the run's life (revoked when the run ends, migration 0021), and gives what the hook has:
+ * checks and requests of this run, which the chief engineer decides.
  */
 export const HOOK_SUBDIR = "claude-hook";
 

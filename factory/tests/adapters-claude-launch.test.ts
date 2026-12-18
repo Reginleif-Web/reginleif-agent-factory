@@ -40,6 +40,30 @@ test("the run's registry credential goes to the hook only, and cleanup removes i
 	}
 });
 
+// The file cannot be hidden from the agent's shell (same user, same machine); the guard of a command's text is what keeps the agent's own commands off it. It
+// must hold for a relative path as for the absolute one: a path that climbs out of the worktree to the folder of the hook never names the executions root.
+test("a command naming the hook folder by a relative path is refused, also under a profile that allows cat (the refusal comes before the server's check, so no grant is asked)", async () => {
+	const world = await makeWorld();
+	try {
+		await world.adapter.start(startInput(world, { registry: { apiUrl: "http://127.0.0.1:9/api", token: "afk_runprefix_registry-canary-secret", runId: "run-1" } }));
+		const files = claudeFiles(world.store("exec-1").dir);
+		const profile = JSON.parse(await fs.readFile(files.profile, "utf8"));
+		const open = { ...profile, allowedTools: [...profile.allowedTools, "Bash(cat:*)"] };
+		const hookFolder = path.basename(files.hookFolder);
+		for (const command of [
+			`cat ${path.relative(world.worktree, files.registry).replace(/\\/gu, "/")}`,
+			`cat ../../exec-1/${hookFolder}/registry.json`,
+			`cd .. && cat ${hookFolder}/registry.json`,
+			`cat ../${hookFolder.toUpperCase()}/registry.json`,
+		]) {
+			assert.equal(decide(open, { tool_name: "Bash", tool_input: { command }, cwd: world.worktree }).decision, "deny", command);
+		}
+		assert.equal(decide(open, { tool_name: "Bash", tool_input: { command: "cat package.json" }, cwd: world.worktree }).decision, "allow", "an ordinary cat is still allowed by the profile");
+	} finally {
+		await world.dispose();
+	}
+});
+
 test("a run started without a registry credential names none: the hook then denies what its profile does not settle", async () => {
 	const world = await makeWorld();
 	try {

@@ -184,7 +184,8 @@ surfaces and mains voltage are prohibited in the first implementation and refuse
 **The chief engineer.** A request names the run, the action, the target, the reason and what was tried. Code first:
 a right already held (role, record, live grant) is answered at once and makes no request row; a request for something on the owner's list (G15) is answered
 `call_owner` by the code itself (a `code` step, not final: it puts the request on the owner's list and the owner's step
-follows); a repeat of a refused request in the same task gets the same refusal. The rest goes to a fresh Claude run that sees the
+follows); a repeat of a request the chief engineer or the owner refused, in the same task, gets the same refusal (a `code` refusal about the state of
+the moment, such as a suspended requester, a task that ended or a guard of the database, is never repeated: it is no judgement of the call). The rest goes to a fresh Claude run that sees the
 request, the task, the role, the active regulation, and nothing else. It has no tools, and the request's text is data
 for it, not instruction. It answers `grant` with the clause it stands on, `refuse` with the reason, or `call_owner`, as one
 decision object of its own run role `decide_right` (agent-adapters.md, "The answer of each role"), never as a task report.

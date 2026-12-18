@@ -141,6 +141,13 @@
       "when": 1797526499868,
       "tag": "0020_rights_call_digest",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797600000000,
+      "tag": "0021_run_end_revokes_registry_tokens",
+      "breakpoints": true
     }
   ]
 }
