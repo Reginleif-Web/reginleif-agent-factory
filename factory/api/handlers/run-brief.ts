@@ -44,11 +44,12 @@ export function registerRunBriefHandler(api: HandlerRegistrar, { repo, contractV
 // check as the brief (`runOfMachine`); any other caller is 403 with a `denied` audit row.
 //
 // A run has at most one live token: the same transaction revokes every live registry token of the run before it creates the new one, so
-// a repeated start of the run (a retried activity) invalidates the earlier token. The token closes also by its expiry and by the critical
-// reaction's revocation of the run's tokens (db/repo/tokens.ts revokeForStop).
+// a repeated start of the run (a retried activity) invalidates the earlier token. The token closes also when the run reaches a final status (a
+// trigger on task_runs, migration 0021, so every path that ends a run revokes it; the rights routes refuse a registry token of an ended run all the
+// same, api/handlers/rights.ts), by its expiry and by the critical reaction's revocation of the run's tokens (db/repo/tokens.ts revokeForStop).
 //
 // `expires_at` = now + the run's own time limit (`max_run_seconds` of the project's effective policy, as the brief reads it) + the hook's
-// own wait limit (contracts/run-hook.ts): the token outlives the run by what the last call of the hook can still wait. No policy limit
+// own wait limit (contracts/run-hook.ts): a backstop for a run whose end was never recorded; a run that ended closes its token at once. No policy limit
 // is the same 409 `brief_incomplete` as the brief gives. The secret is in the answer only; the audit row names the run and the tokens.
 export function registerRunRegistryTokenHandler(api: HandlerRegistrar, { repo, now = () => new Date(), contractVersion = CONTRACT_VERSION }: HandlerDeps): void {
   api.register('POST', '/runs/{execution_id}/registry-token', async context => {

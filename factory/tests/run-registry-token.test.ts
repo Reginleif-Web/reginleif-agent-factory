@@ -153,6 +153,39 @@ test('a project with no run time limit in its policy gets 409 and no token', asy
   assert.equal((await liveTokensOf(ids.bareRun)).length, 0);
 });
 
+// The token is the run's own for the run's life: it lives to start + max_run_seconds + the hook's wait as a backstop, but a run that has ended no longer has a
+// reason to call the registry, and a leaked secret must not file requests whose grants (per task and participant) would benefit the next run. Two guards:
+// the database revokes the run's registry tokens in the statement that ends the run (a trigger on task_runs, so every path that finishes a run is covered),
+// and the server refuses a registry token whose run is not live even if a token were left unrevoked.
+for (const ended of ['finished', 'failed', 'died', 'cancelled']) {
+  test(`the registry token of a run is revoked when the run becomes ${ended}`, async () => {
+    const [run, execution] = [randomUUID(), randomUUID()];
+    await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status,attempt_number) VALUES (${run},${ids.task},'implementer',${ids.agent},${ids.machineA},${execution},'running',${10 + ['finished', 'failed', 'died', 'cancelled'].indexOf(ended)})`;
+    const minted = (await ask('machineA', execution)).json;
+    const bearer = `Bearer ${minted.secret}`;
+    assert.equal((await check(bearer, run)).status, 200, 'live while the run lives');
+    await sql`UPDATE task_runs SET status = ${ended} WHERE id = ${run}`;
+    assert.equal((await check(bearer, run)).status, 401, 'refused once the run has ended');
+    assert.notEqual((await liveTokensOf(run))[0]!.revoked_at, null);
+  });
+}
+
+test('a run that is still ending (cancelling) keeps its token, and a token left unrevoked on an ended run is refused by the check', async () => {
+  const [run, execution] = [randomUUID(), randomUUID()];
+  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status,attempt_number) VALUES (${run},${ids.task},'implementer',${ids.agent},${ids.machineA},${execution},'running',20)`;
+  const minted = (await ask('machineA', execution)).json;
+  const bearer = `Bearer ${minted.secret}`;
+  await sql`UPDATE task_runs SET status = 'cancelling' WHERE id = ${run}`;
+  assert.equal((await check(bearer, run)).status, 200, 'a run that is being cancelled is still the hook\'s to ask for');
+  // A token that was never revoked, as one written after the run ended (the trigger fires on the change of status, not on a later insert).
+  const [endedRun, secret] = [randomUUID(), randomUUID()];
+  await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status,attempt_number) VALUES (${endedRun},${ids.task},'implementer',${ids.agent},${ids.machineA},${randomUUID()},'finished',21)`;
+  await sql`INSERT INTO api_tokens (id, role, run_id, prefix, token_hash) VALUES (${randomUUID()}, 'registry', ${endedRun}, 'rrt-ended', ${sha(secret)})`;
+  assert.equal((await check(`Bearer afk_rrt-ended_${secret}`, endedRun)).status, 403, 'a registry token of an ended run files nothing');
+  const response = await fetch(`${base}/rights/requests`, { method: 'POST', headers: { authorization: `Bearer afk_rrt-ended_${secret}`, 'content-type': 'application/json' }, body: JSON.stringify({ run_id: endedRun, action: 'tool', target: 'Bash', reason: 'late', tried: 'none' }) });
+  assert.equal(response.status, 403);
+});
+
 test('the audit rows name the run and the tokens, and never the secret', async () => {
   const answer = (await ask('machineA')).json;
   const rows = await sql`SELECT action, target_type, target_id, details, request_hash FROM audit_log WHERE action = 'token.create' AND target_id = ${answer.token_id}`;
