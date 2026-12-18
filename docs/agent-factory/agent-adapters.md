@@ -194,7 +194,8 @@ event.
    sends: one entry for each adapter that answered `getCapabilities`);
    the platform fits (OS, tools); permissions of the profile allow the agent, tools and network; project limits
    (concurrent tasks, per-agent tasks, the agent's declared cost against `max_cost`, and the budget left from the actual spend of
-   a priced agent: filter `run_budget`, temporal.md "Run budgets") are not exceeded; the account and model gates pass; for review, the
+   a priced agent: filter `run_budget`; the part of it that live priced runs of the same task tree reserve is not left: filter
+   `run_budget_reserved`, a wait; temporal.md "Run budgets") are not exceeded; the account and model gates pass; for review, the
    agent is in the task's `allowedAgents` when the owner restricted it (`allow_agent`); for review, the provider differs
    from the providers of the implementer runs (D20, spec 9.1). Every capacity limit (concurrent tasks of the project, tasks
    of one agent in the project, the agent's own concurrency, the machine's concurrency) is enforced by a claim, not by a

@@ -20,7 +20,7 @@
 //  - `routing_rules.match`: `{ role?: string, requiredCapability?: string, priorityAtLeast?: number }`; `{}` matches all.
 
 import { exclusiveKey, isMachineExclusive, MACHINE_EXCLUSIVE_LIMIT } from "../adapters/machine-exclusive.ts";
-import { allowanceOf, crossedBy, hasLimit, isPriced, type BudgetLimits, type RunBudgetState } from "../contracts/run-budget.ts";
+import { allowanceOf, crossedBy, hasLimit, isPriced, reservedOut, type BudgetLimits, type RunBudgetState } from "../contracts/run-budget.ts";
 
 export interface RoutingAgent {
 	id: string;
@@ -96,7 +96,7 @@ export interface RoutingInput {
 
 export type FilterName =
 	| "no_agents" | "agent_enabled" | "capability" | "worker_online" | "adapter_on_worker" | "platform" | "profile_tools" | "profile_network"
-	| "project_limit" | "agent_task_limit" | "agent_concurrency" | "worker_concurrency" | "adapter_exclusive" | "budget" | "run_budget" | "gate" | "allowed_agents" | "provider_differs";
+	| "project_limit" | "agent_task_limit" | "agent_concurrency" | "worker_concurrency" | "adapter_exclusive" | "budget" | "run_budget" | "run_budget_reserved" | "gate" | "allowed_agents" | "provider_differs";
 
 export interface Failure { agentId: string | null; workerId: string | null; filter: FilterName }
 export interface Candidate { agentId: string; workerId: string; ruleRank: number | null; cost: number | null; load: number; pastSuccesses: number }
@@ -199,6 +199,7 @@ export const route = (input: RoutingInput): RoutingDecision => {
 	// The budget of the task (temporal.md "Run budgets"): null when the policy sets no limit, so a task with no budget is routed as before.
 	const budget = input.budget != null && hasLimit(input.budget.limits) ? input.budget : null;
 	const budgetSpent = budget !== null && crossedBy(budget.limits, budget.spent).length > 0;
+	const budgetReserved = budget !== null && !budgetSpent && reservedOut(budget).length > 0;
 	const finish = (ranking: Candidate[]): RoutingDecision => {
 		const failedFilters = [...new Set(failures.map((f) => f.filter))];
 		const best = ranking[0];
@@ -228,6 +229,9 @@ export const route = (input: RoutingInput): RoutingDecision => {
 		if (overBudget(agent, policy)) { fail(agent.id, null, "budget"); continue; }
 		// The actual spend has reached the budget: a priced agent does not start. A subscription agent has no price, so no budget applies to it.
 		if (budgetSpent && isPriced(agent.capabilities)) { fail(agent.id, null, "run_budget"); continue; }
+		// What is left of the budget is all reserved by live priced runs of the tree (their allowances): none is spent yet, so this is a wait (a run that
+		// ends frees its reservation or replaces it by its spend), not the pause of an exhausted budget.
+		if (budgetReserved && isPriced(agent.capabilities)) { fail(agent.id, null, "run_budget_reserved"); continue; }
 		if (role === "reviewer" && input.allowedAgents !== null && !input.allowedAgents.includes(agent.id)) { fail(agent.id, null, "allowed_agents"); continue; }
 		if (role === "reviewer" && agent.provider !== null && input.implementerProviders.includes(agent.provider)) { fail(agent.id, null, "provider_differs"); continue; }
 		const agentActive = input.load.agentActive[agent.id] ?? 0;

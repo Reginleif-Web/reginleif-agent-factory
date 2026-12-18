@@ -73,6 +73,8 @@ interface MachineIO {
 	InspectWorkspace: { in: { worktreePath: string }; out: { clean: boolean; head: string } };
 }
 type MachineName = keyof MachineIO;
+/** A run watched on its allowance (temporal.md "Run budgets"): the watch sets `usage` when the machine answers `over_budget`. */
+interface RunCut { readonly allowance: BudgetLimits; usage: UsageFigures | null }
 
 export type LifecycleControl = Pick<ControlActivities,
 	"PrepareTask" | "ResolveDependencies" | "SelectAgent" | "NotifyUser" | "RequestReview" | "RecordRun" | "RecordReview" | "AskQuestionGate" | "ReadBlockFacts" | "ChooseBlockHandler" | "CreateChildTasks">;
@@ -150,6 +152,11 @@ export const BASE_CHECK_PATCH = "base-check";
  * "A wake during the check"): a history recorded before read it after the answer, so a wake that arrived during the check was swallowed.
  */
 export const WAKE_BEFORE_CHECK_PATCH = "wake-before-check";
+/**
+ * The planner's run is watched on the allowance its selection granted and is stopped, the task paused, when it reaches it (temporal.md "Run budgets"; an
+ * added branch on a live path: a history recorded before kept only the chosen agent of the selection and watched the planner on no allowance).
+ */
+export const PLAN_BUDGET_PATCH = "plan-budget";
 /**
  * The wait doubles from one pace up to this many paces. Source: a measured failed PersistTaskEvent round writes 6 history events (workflow
  * task, timer start and fire, local activity markers; tests/task-infra-outage-unbounded.test.ts), on a baseline of 41, so a fixed pace spends
@@ -489,14 +496,16 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	 * the run (`alive` turning false) abandons the activity at once and asks the machine to stop it. Machine failures propagate.
 	 */
 	const runOnMachine = async (
-		machineId: string, executionId: string, worktreePath: string, role: RunRole, agentId: string, alive: (s: TaskState) => boolean,
+		machineId: string, executionId: string, worktreePath: string, role: RunRole, agentId: string, alive: (s: TaskState) => boolean, cut?: RunCut,
 	): Promise<{ stopped: true; confirmed: boolean } | { stopped: false; value: CollectOutcome }> => {
 		const raced = await raceStop(alive, async (): Promise<CollectOutcome> => {
 			await call("StartAgentExecution", machineId, { executionId, worktreePath, role, agentId });
 			let logOffset = 0;
 			for (;;) {
-				const monitored = await call("MonitorExecution", machineId, { executionId, logOffset });
+				const monitored = await call("MonitorExecution", machineId, { executionId, logOffset, ...(cut === undefined ? {} : { budget: cut.allowance }) });
 				logOffset = monitored.logOffset;
+				// The run reached its allowance: the caller reads `cut.usage` and stops the run and pauses the task (`cutForBudget`); the outcome returned here is not read.
+				if (monitored.state === "over_budget" && cut !== undefined) { cut.usage = monitored.usage; return { status: "died", reason: "over budget" }; }
 				if (monitored.state === "lost") return { status: "died", reason: "execution lost" };
 				if (monitored.state === "exited") return call("CollectResults", machineId, { executionId });
 			}
@@ -832,20 +841,29 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	 * task is told to stop the run and then pause (`stopping`, `afterStop` ASSIGNED, `pauseRequested`: the ordinary stop path lands it in PAUSED with
 	 * `resumeTo` ASSIGNED), the owner gets the notice, and the stop is carried out. The run row ends `cancelled` once the machine confirms the end.
 	 */
-	const stopForBudget = async (s: TaskState, usage: UsageFigures): Promise<boolean> => {
-		const executionId = s.executionId as string;
-		const machineId = s.machineId as string;
-		const row = { taskId, executionId, role: "implementer" as const, agentId: s.agentId, workerId: machineId, attemptNumber: s.attempt };
-		const allowance = { tokens: s.runAllowance?.tokens ?? null, cost: s.runAllowance?.cost ?? null };
+	const cutForBudget = async (
+		cut: { row: Omit<Parameters<LifecycleControl["RecordRun"]>[0], "status" | "errorCode" | "usage">; guard: (cur: TaskState) => boolean; afterStop: TaskStatus; where: string; allowance: BudgetLimits; policyId: string | null },
+		usage: UsageFigures,
+	): Promise<boolean> => {
+		const { row, allowance } = cut;
 		await control.RecordRun({ ...row, status: "cancelling", errorCode: "budget_exceeded", usage });
 		const stopping = await host.commit(
-			sameRun(executionId), (cur) => ({ ...cur, pauseRequested: true, stopping: true, afterStop: "ASSIGNED" }),
-			note("run_budget_exhausted", { where: "run", executionId, allowance, crossed: runCrossed(allowance, usage), usage: { tokensIn: usage.tokensIn ?? null, tokensOut: usage.tokensOut ?? null, costEstimate: usage.costEstimate ?? null } }),
+			cut.guard, (cur) => ({ ...cur, pauseRequested: true, stopping: true, afterStop: cut.afterStop }),
+			note("run_budget_exhausted", { where: cut.where, executionId: row.executionId, allowance, crossed: runCrossed(allowance, usage), usage: { tokensIn: usage.tokensIn ?? null, tokensOut: usage.tokensOut ?? null, costEstimate: usage.costEstimate ?? null } }),
 		);
 		if (!stopping) return true;
-		await noticeBudget(s.runAllowance?.policyId ?? null);
+		await noticeBudget(cut.policyId);
 		if (await stopRun(host.state())) await control.RecordRun({ ...row, status: "cancelled", errorCode: "budget_exceeded" });
 		return true;
+	};
+
+	const stopForBudget = async (s: TaskState, usage: UsageFigures): Promise<boolean> => {
+		const executionId = s.executionId as string;
+		return cutForBudget({
+			row: { taskId, executionId, role: "implementer" as const, agentId: s.agentId, workerId: s.machineId as string, attemptNumber: s.attempt },
+			guard: sameRun(executionId), afterStop: "ASSIGNED", where: "run",
+			allowance: { tokens: s.runAllowance?.tokens ?? null, cost: s.runAllowance?.cost ?? null }, policyId: s.runAllowance?.policyId ?? null,
+		}, usage);
 	};
 
 	const monitorRun = async (s: TaskState): Promise<boolean> => {
@@ -1006,9 +1024,14 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		}
 		const repo = task.repositoryUrl;
 		let chosen;
+		let allowance: BudgetLimits | undefined;
+		let policyId: string | null = null;
 		const wakesAtCheck = host.wakes(); // before the check, as in `assign`: a wake during SelectAgent must still end the wait it parks
 		try {
-			chosen = (await control.SelectAgent({ taskId, attempt: -(s.planSelectionSeq + 1) })).chosen;
+			const selected = await control.SelectAgent({ taskId, attempt: -(s.planSelectionSeq + 1) });
+			chosen = selected.chosen;
+			allowance = selected.allowance;
+			policyId = selected.budget?.policyId ?? null;
 		} catch (error) {
 			// The task's budget is spent: the planner does not start either (a revision of the requirements sends a task back to PLANNING).
 			if (failureType(error) === RUN_BUDGET_EXHAUSTED) {
@@ -1036,6 +1059,9 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		if (!registered) return true;
 		const row = { taskId, executionId, role: "planner" as const, agentId, workerId: machineId, attemptNumber: null };
 		const release = (): Promise<boolean> => host.commit(() => true, (cur) => withoutSideRun(cur, executionId), note("side_run_ended", { executionId, role: "plan" }));
+		// A priced planner run is watched on the allowance its selection granted (what is left of the tree's budget, less what the live runs of the tree reserve).
+		const cut: RunCut | undefined = allowance !== undefined && (allowance.tokens !== null || allowance.cost !== null) && patchGate.isNew(PLAN_BUDGET_PATCH)
+			? { allowance: { tokens: allowance.tokens, cost: allowance.cost }, usage: null } : undefined;
 		let raced;
 		try {
 			await control.RecordRun({ ...row, status: "starting" });
@@ -1045,7 +1071,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			}
 			raced = prepared.stopped
 				? { stopped: true as const, confirmed: await stopOnMachine(machineId, executionId) }
-				: await runOnMachine(machineId, executionId, prepared.value.worktreePath, "plan", agentId, planning);
+				: await runOnMachine(machineId, executionId, prepared.value.worktreePath, "plan", agentId, planning, cut);
 		} catch (error) {
 			await control.RecordRun({ ...row, status: "failed", errorCode: "machine_failure" });
 			await release();
@@ -1057,6 +1083,10 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			// A stop the machine did not confirm stays in the state: the stop of the task asks it again.
 			if (raced.confirmed || !host.state().stopping) await release();
 			return true;
+		}
+		// The run reached its allowance: it is stopped by the ordinary stop path (a side run of the task) and the task pauses in PLANNING, like an implementer's.
+		if (cut !== undefined && cut.usage !== null) {
+			return cutForBudget({ row, guard: planning, afterStop: "PLANNING", where: "plan-run", allowance: cut.allowance, policyId }, cut.usage);
 		}
 		const outcome = raced.value;
 		await control.RecordRun({ ...row, ...endRow(outcome, limitOf(settings, LIMIT_MAX_WAIT_KEY)) });

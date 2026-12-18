@@ -379,20 +379,41 @@ never BLOCKED and never FAILED, so the chief engineer does not handle it. Code: 
   agent-adapters.md) is counted at that figure by the adapter and arrives as a reported figure.
 - **Before a start.** `SelectAgent` (the implementer's selection and the planner's) reads the budget under the routing lock and
   filters every priced agent with `run_budget` when the spend has reached a limit (`spent >= limit`, the comparison of D19); a
-  subscription agent passes it. The decision stores the `budget` it was made under. When every agent that failed failed on
+  subscription agent passes it. The decision stores the `budget` it was made under (the limits, the spend, and the `reserved`
+  tokens and cost, below). The reviewer's and the settler's start is no routed start: the budget is not read for it (their spend is
+  recorded and counted at the next start of a priced run).
+- **Reservations.** The budget bounds the whole tree, so the allowance a run is granted accounts for what the other live priced runs
+  of the tree may still spend: the limit less the spend less the **reservations**, never below 0 (`allowanceOf`). A granted
+  allowance is a reservation: `SelectAgent` writes it with the capacity claim of the decision (`capacity_claims.reserved_tokens`,
+  `reserved_cost`; database.md "Capacity claims"), in the transaction that holds the routing lock, and reads the reservations of
+  the tree's other live claims together with the spend in one statement. N sibling tasks that start priced runs together therefore
+  see each other's grants and together are granted at most what is left; a priced run granted the whole remainder reserves all of it.
+  The reservation lasts as long as the claim: the end of the run (or the task leaving the places it holds) releases it, and the run's
+  actual spend, as `RecordRun` stored it, counts from then on; a run that reported no figure is unknown, never zero. A start whose
+  every priced agent is refused because the whole remainder is reserved and none of it is spent fails with the filter
+  `run_budget_reserved` (`NoEligibleAgent`: the task stays ASSIGNED or PLANNING and waits like one refused by a capacity limit). The
+  end of a run wakes the waiters of its project, so it asks again and gets what that run did not spend, or is paused when the run
+  spent it all (`run_budget`). A subscription agent has no price: it reserves nothing and is never refused by a reservation. A stored
+  decision that is claimed again (a retry whose claim was released meanwhile) is granted again under the reservations of that
+  moment, never with the allowance it was stored with. When every agent that failed failed on
   `run_budget`, `SelectAgent` fails non-retryably with `RunBudgetExhausted` (the decision is stored first, like `NoEligibleAgent`),
   and the workflow pauses the task from ASSIGNED or PLANNING (`resume_to` is the state it was in), commits the event
   `run_budget_exhausted` and raises the notice. The workflow counts the selection, so the resume selects afresh: a resume without
   more budget is checked again, paused again and not announced a second time; a resume after the policy was raised starts the run.
-- **During a run.** The chosen priced agent's decision carries an `allowance` (the limit less the spend, never below 0; null where
+- **During a run.** The chosen priced agent's decision carries an `allowance` (the limit less the spend and the reservations, never below 0; null where
   there is no limit), kept in the workflow state. `MonitorExecution` takes it as the optional `budget` of its input (absent when
   neither limit is set, so a machine of the previous release keeps working until the owner sets a budget), compares the usage the
   adapter reports on every status read (`getStatus`) with it, and returns `state: over_budget` with that `usage` at the look that
   crosses, without waiting for the end of the run. A figure the run has not reported crosses nothing. The workflow then records the
   run (`cancelling`, error code `budget_exceeded`, the usage), sets `stopping` with `afterStop` ASSIGNED and `pauseRequested`, and
   the ordinary stop path (`StopExecution`, every stop reaches every live run) ends the run and lands the task in PAUSED with
-  `resumeTo` ASSIGNED; the run row ends `cancelled`. The planner's and the reviewers' runs are not cut mid-run (their spend is
-  recorded and counted at the next start, and a pause of a side run has no resume point of its own).
+  `resumeTo` ASSIGNED; the run row ends `cancelled`. A priced planner's run is cut the same way on the allowance of its own
+  selection (patch `plan-budget`): the machine is given it as the `budget` of `MonitorExecution`, and a run that reaches it is
+  recorded (`cancelling`, `budget_exceeded`, the usage), stopped as a side run of the task, and the task lands in PAUSED with
+  `resumeTo` PLANNING (the event `run_budget_exhausted` names `where: plan-run`); the owner's resume plans again, and a start the
+  spend now refuses is paused as before the run. The reviewers' and the settlers' runs are not cut mid-run (they are no routed start
+  and have no allowance; their spend is recorded and counted at the next start, and a pause of a side run of a task that waits for
+  its verdict has no resume point of its own).
 - **Exactly one notice.** The notice id is made of the task and the dedupe key `budget_exceeded:<task>:<policy id>` (one crossing
   is one task under one policy version), and `NotifyUser` returns the stored row for a repeated id and bumps nothing, so a retried
   activity, a replayed workflow task, a second pause by a resume with no new budget and a Control Worker restart raise it once.

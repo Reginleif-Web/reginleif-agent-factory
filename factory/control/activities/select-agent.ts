@@ -12,11 +12,16 @@
 // then on, database.md "Occupancy"); it is released by a trigger when the task leaves the states that hold an agent (migration 0022) or its run
 // ends (migration 0027), or replaced by this task's next decision. A retry whose claim was released meanwhile claims the stored pair again when
 // it still fits; when it no longer fits, the task is refused (`NoEligibleAgent`) and routes afresh at its next attempt.
+//
+// The same claim reserves the run's token and cost allowance against the task tree's budget (temporal.md "Run budgets"; migration 0028): the allowance is
+// computed under the same lock, from the spend and from the reservations of the tree's live claims, and written with the claim, so concurrent routings of one
+// tree see each other's grants and together never grant more than is left. A claimed-again decision is granted again, under the budget as it is now.
 import { randomUUID } from "node:crypto";
 import { ApplicationFailure } from "@temporalio/activity";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { exclusiveKey, isMachineExclusive } from "../../adapters/machine-exclusive.ts";
-import { capacityClaimRepo } from "../../db/repo/capacity-claims.ts";
+import { allowanceOf, crossedBy, isPriced, reservedOut, type RunBudgetState } from "../../contracts/run-budget.ts";
+import { capacityClaimRepo, type CapacityClaim } from "../../db/repo/capacity-claims.ts";
 import { createRepo } from "../../db/repo/index.ts";
 import { routingReadRepo } from "../../db/repo/routing-reads.ts";
 import { stableId } from "../../workflows/stable-id.ts";
@@ -51,6 +56,27 @@ const refused = (stored: RoutingDecision, filter: FilterName): RoutingDecision =
 	reason: `the stored decision no longer fits: ${filter}`,
 });
 
+/**
+ * The decision with the allowance its live claim reserves: the claim is the grant (a re-claim of a stored decision grants again, so the stored
+ * allowance may be older than what the claim reserves). A claim that reserves nothing (no budget then, or no price) leaves the decision as stored.
+ */
+const grantedBy = (stored: RoutingDecision, claim: Pick<CapacityClaim, "reservedTokens" | "reservedCost">): RoutingDecision =>
+	claim.reservedTokens === null && claim.reservedCost === null ? stored : { ...stored, allowance: { tokens: claim.reservedTokens, cost: claim.reservedCost } };
+
+/**
+ * A stored decision claimed again under the budget as it is now (`budget` null: none applies, or the agent has no price): its allowance is the
+ * current one, or the decision no longer fits when the budget is spent (`run_budget`) or all reserved by live runs of the tree (`run_budget_reserved`).
+ */
+const regrant = (stored: RoutingDecision, budget: RunBudgetState | null): RoutingDecision => {
+	if (budget === null) {
+		const { allowance: _allowance, ...rest } = stored;
+		return rest;
+	}
+	if (crossedBy(budget.limits, budget.spent).length > 0) return { ...refused(stored, "run_budget"), budget };
+	if (reservedOut(budget).length > 0) return { ...refused(stored, "run_budget_reserved"), budget };
+	return { ...stored, budget, allowance: allowanceOf(budget) };
+};
+
 export const SelectAgent = async (db: PostgresJsDatabase<any>, { taskId, attempt }: SelectAgentInput) => {
 	const dedupeKey = selectAgentKey(taskId, attempt);
 	const decision = await db.transaction(async (tx): Promise<RoutingDecision> => {
@@ -67,14 +93,23 @@ export const SelectAgent = async (db: PostgresJsDatabase<any>, { taskId, attempt
 		if (stored) {
 			const payload = stored.payload as RoutingDecision;
 			if (payload.chosen === null) return payload;
-			if ((await claims.liveOf(taskId))?.decisionKey === dedupeKey) return payload;
+			const live = await claims.liveOf(taskId);
+			if (live?.decisionKey === dedupeKey) return grantedBy(payload, live);
 			const [agent, worker, policy] = await Promise.all([repo.agents.get(payload.chosen.agentId), repo.workers.get(payload.chosen.workerId), repo.policies.effective(projectId)]);
 			if (!agent || !worker) return refused(payload, "no_agents");
 			const full = capacityFilter(agent, worker, policy ?? null, load);
 			if (full !== null) return refused(payload, full);
+			// The claim is made again, so its allowance is granted again: under the reservations of the routings that committed since, not the ones the
+			// stored decision saw (the lock is held, so the read is current). A priced agent only; a subscription agent has no price.
+			const budget = await readRunBudget(tx, taskId, policy);
+			const regranted = regrant(payload, isPriced(agent.capabilities) ? budget : null);
+			if (regranted.chosen === null) return regranted;
 			await claims.release(taskId, "replaced");
-			await claims.insert({ id: randomUUID(), decisionKey: dedupeKey, taskId, projectId, agentId: agent.id, workerId: worker.id, exclusiveKey: isMachineExclusive(agent.adapterType) ? exclusiveKey(agent.adapterType!, worker.id) : null });
-			return payload;
+			await claims.insert({
+				id: randomUUID(), decisionKey: dedupeKey, taskId, projectId, agentId: agent.id, workerId: worker.id, exclusiveKey: isMachineExclusive(agent.adapterType) ? exclusiveKey(agent.adapterType!, worker.id) : null,
+				reservedTokens: regranted.allowance?.tokens ?? null, reservedCost: regranted.allowance?.cost ?? null,
+			});
+			return regranted;
 		}
 		const revision = task.currentRevision === null ? undefined : await repo.tasks.getRevision(taskId, task.currentRevision);
 		const [agents, workers, policy, projectRules, globalRules, implementerProviders, pastSuccesses, allowedAgents] = await Promise.all([
@@ -103,6 +138,8 @@ export const SelectAgent = async (db: PostgresJsDatabase<any>, { taskId, attempt
 			await claims.insert({
 				id: randomUUID(), decisionKey: dedupeKey, taskId, projectId, agentId: agent.id, workerId: decided.chosen.workerId,
 				exclusiveKey: isMachineExclusive(agent.adapterType) ? exclusiveKey(agent.adapterType!, decided.chosen.workerId) : null,
+				// The allowance the run is granted is reserved against the tree from this commit (under the routing lock) until the run ends.
+				reservedTokens: decided.allowance?.tokens ?? null, reservedCost: decided.allowance?.cost ?? null,
 			});
 		}
 		return decided;
