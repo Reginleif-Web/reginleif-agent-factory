@@ -111,7 +111,10 @@ test("Bash with a restricted profile: only the listed command prefixes, every pa
 	await withPlace(async (place) => {
 		const profile = implementer(place);
 		for (const ok of ["npm test", "npm test -- --watch=false", "git status", "git status && npm test", "FOO=bar npm test", "git add -A; git commit -m 'work'"]) assert.equal(verdict(profile, bash(place, ok)), "allow", ok);
-		for (const refused of ["npm testx", "npm install", "rm -rf .", "ls", "npm test && rm -rf .", "git status | tee out.txt && curl https://registry.npmjs.org/x"]) assert.equal(verdict(profile, bash(place, refused)), "deny", refused);
+		// Not covered by the profile and refused by no guard: never allowed by the profile, the server's check decides (one decision point).
+		for (const other of ["npm testx", "npm install", "rm -rf .", "ls", "npm test && rm -rf .", "git status | tee out.txt && curl https://registry.npmjs.org/x"]) assert.equal(verdict(profile, bash(place, other)), "unsettled", other);
+		// A part a guard refuses is refused, whatever the other parts are and whatever the server would say.
+		for (const refused of ["ls && git push", "npm install && cat .git/config > .git/hooks/x", "ls; curl https://example.com/x"]) assert.equal(verdict(profile, bash(place, refused)), "deny", refused);
 	});
 });
 
@@ -202,7 +205,8 @@ test("WebFetch: only allowlisted hosts, and only when the profile holds it", asy
 		assert.equal(verdict(profile, call(place, "WebFetch", { url: "https://example.com/" })), "deny");
 		assert.equal(verdict(profile, call(place, "WebFetch", { url: "not a url" })), "deny");
 		assert.equal(verdict(profile, call(place, "WebFetch", {})), "deny");
-		assert.equal(verdict(implementer(place), call(place, "WebFetch", { url: "https://github.com/org/repo" })), "deny", "not in this profile");
+		assert.equal(verdict(implementer(place), call(place, "WebFetch", { url: "https://github.com/org/repo" })), "unsettled", "not in this profile: the server's check decides");
+		assert.equal(verdict(implementer(place), call(place, "WebFetch", { url: "https://example.com/" })), "deny", "off the allowlist whatever the server says");
 	});
 });
 
@@ -248,8 +252,10 @@ test("buildProfile: a call, or a right with a condition no Claude rule carries, 
 		const baseline = buildProfile({ role: "implement", rights: [], worktreePath: place.worktree, taskDir: place.taskDir, protectedText: [] }).profile;
 		assert.deepEqual(built.profile.networkHosts, baseline.networkHosts, "a host right with a condition adds no host");
 		const profile = built.profile;
-		for (const command of ["git status", "rm -rf build", "git status --short"]) assert.equal(verdict(profile, bash(place, command)), "deny", command);
-		assert.equal(verdict(profile, call(place, "Edit", { file_path: "src/a.ts", old_string: "a", new_string: "b" })), "deny");
+		// Never allowed by the profile: the server's check decides each call by the grant's width (one decision point).
+		for (const command of ["git status", "rm -rf build", "git status --short"]) assert.equal(verdict(profile, bash(place, command)), "unsettled", command);
+		assert.equal(verdict(profile, call(place, "Edit", { file_path: "src/a.ts", old_string: "a", new_string: "b" })), "unsettled");
+		assert.equal(verdict(profile, call(place, "Edit", { file_path: ".git/config", old_string: "a", new_string: "b" })), "deny", "a guard is never asked");
 		// The plain rights beside them are expressed as before.
 		const mixed = buildProfile({ role: "implement", rights: [...calls, tool("Edit"), tool("Bash", { commands: ["git status"] })], worktreePath: place.worktree, taskDir: place.taskDir, protectedText: [] });
 		assert.deepEqual([...mixed.profile.allowedTools], ["Read", "Glob", "Grep", "Edit", "Bash(git status:*)"]);
@@ -260,20 +266,79 @@ test("the hook program: an unreadable profile, an unreadable call or a crash is 
 	await withPlace(async (place) => {
 		const profile = implementer(place);
 		const text = JSON.stringify(profile);
-		const ok = runHook(JSON.stringify(call(place, "Read", { file_path: "a.ts" })), text);
+		const ok = await runHook(JSON.stringify(call(place, "Read", { file_path: "a.ts" })), text);
 		assert.equal(ok.exitCode, 0);
 		assert.equal((JSON.parse(ok.stdout) as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision, "allow");
-		const no = runHook(JSON.stringify(bash(place, "git push")), text);
+		const no = await runHook(JSON.stringify(bash(place, "git push")), text);
 		assert.equal(no.exitCode, 2);
 		assert.equal((JSON.parse(no.stdout) as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision, "deny");
 		assert.ok(no.stderr.length > 0, "Claude Code shows stderr to the agent when a call is blocked");
 		for (const [stdin, profileText] of [[JSON.stringify(call(place, "Read", { file_path: "a.ts" })), null], [JSON.stringify(call(place, "Read", { file_path: "a.ts" })), "{ not json"], [JSON.stringify(call(place, "Read", { file_path: "a.ts" })), JSON.stringify({ ...profile, version: 2 })], ["garbage", text], ["[1]", text], ["", text]] as const) {
-			const result = runHook(stdin, profileText);
+			const result = await runHook(stdin, profileText);
 			assert.equal(result.exitCode, 2, `${stdin} / ${profileText}`);
 			assert.equal((JSON.parse(result.stdout) as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision, "deny");
 		}
 		assert.equal(parseProfile(text)?.role, "implement");
 		assert.equal(parseProfile("{}"), null);
+	});
+});
+
+// One decision point (governance.md "Rights"): a call the profile does not settle goes to the server's check of the run, with the run's own
+// registry file; without it, or with any answer that is not a clear "allowed", it is denied (a factory run has no prompt).
+test("the hook program: a call the profile does not settle is asked of the server, and every doubt is a denial", async () => {
+	await withPlace(async (place) => {
+		const text = JSON.stringify(implementer(place));
+		const stdin = JSON.stringify(bash(place, "ls src"));
+		const decisionOf = (outcome: { stdout: string }) => (JSON.parse(outcome.stdout) as { hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string } }).hookSpecificOutput;
+		const noWay = await runHook(stdin, text);
+		assert.equal(noWay.exitCode, 2);
+		assert.match(decisionOf(noWay).permissionDecisionReason, /no way to ask the factory/u);
+		for (const registryText of [null, "{", JSON.stringify({ apiUrl: "ftp://x", token: "t", runId: "r" }), JSON.stringify({ apiUrl: "https://f.invalid", token: "", runId: "r" })]) {
+			const bad = await runHook(stdin, text, registryText);
+			assert.equal(bad.exitCode, 2, String(registryText));
+			assert.match(decisionOf(bad).permissionDecisionReason, /registry credential cannot be read/u);
+		}
+		const registry = JSON.stringify({ apiUrl: "https://factory.invalid/api/", token: "run-token", runId: "run-1" });
+		let now = 0;
+		const sent: { url: string; auth: string; body: unknown }[] = [];
+		const scripted = (answers: Array<{ status: number; body: unknown } | "refused">) => ({
+			transport: async (url: string, init: RequestInit) => {
+				sent.push({ url, auth: String((init.headers as Record<string, string>).Authorization), body: init.body === undefined ? undefined : JSON.parse(String(init.body)) });
+				const next = answers.shift() ?? { status: 200, body: { state: "open" } };
+				if (next === "refused") throw new TypeError("fetch failed: ECONNREFUSED");
+				return Response.json(next.body, { status: next.status });
+			},
+			clock: { now: () => now },
+			sleep: async (ms: number) => { now += ms; },
+		});
+		const allowed = await runHook(stdin, text, registry, scripted([{ status: 200, body: { allowed: true, source: "grant", ref: "g" } }]));
+		assert.equal(allowed.exitCode, 0);
+		assert.equal(sent[0]!.url, "https://factory.invalid/api/rights/check");
+		assert.equal(sent[0]!.auth, "Bearer run-token");
+		assert.deepEqual(sent[0]!.body, { run_id: "run-1", action: "tool", target: { target: "Bash", conditions: { tool_input: { command: "ls src" } } } });
+		const guarded = await runHook(JSON.stringify(bash(place, "git push")), text, registry, scripted([{ status: 200, body: { allowed: true, source: "grant" } }]));
+		assert.equal(guarded.exitCode, 2, "a guard is never asked: the server's grant cannot lift it");
+		assert.equal(sent.length, 1, "no request was sent for the guarded call");
+		const cases: Array<[Array<{ status: number; body: unknown } | "refused">, RegExp]> = [
+			[["refused"], /unreachable/u],
+			[[{ status: 503, body: {} }], /unavailable/u],
+			[[{ status: 403, body: { code: "forbidden" } }], /cannot be read/u],
+			[[{ status: 200, body: { allowed: true, source: "owner-said-so" } }], /without a role, record or grant/u],
+			[[{ status: 200, body: { allowed: false, source: "refused", reason: "denied" } }], /Refused by the Factory: denied/u],
+			[[{ status: 200, body: { allowed: false, source: "none" } }, { status: 202, body: { id: "req-1" } }, { status: 200, body: { state: "call_owner" } }], /handed request req-1 to the owner/u],
+			[[{ status: 200, body: { allowed: false, source: "none" } }, { status: 202, body: { id: "req-2" } }], /still waiting \(request req-2\)/u],
+		];
+		for (const [answers, reason] of cases) {
+			now = 0;
+			const outcome = await runHook(stdin, text, registry, scripted(answers));
+			assert.equal(outcome.exitCode, 2, String(reason));
+			assert.match(decisionOf(outcome).permissionDecisionReason, reason);
+		}
+		assert.ok(now < 60_000, "the wait ends before the hook's own limit");
+		now = 0;
+		const granted = await runHook(stdin, text, registry, scripted([{ status: 200, body: { allowed: false, source: "none" } }, { status: 202, body: { id: "req-3" } }, { status: 200, body: { state: "open" } }, { status: 200, body: { state: "granted" } }]));
+		assert.equal(granted.exitCode, 0);
+		assert.match(decisionOf(granted).permissionDecisionReason, /answer to the right request/u);
 	});
 });
 

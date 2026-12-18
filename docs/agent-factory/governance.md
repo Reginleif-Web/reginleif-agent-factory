@@ -236,6 +236,16 @@ and the agent asks for the answer by the number of the request; a second request
 only on `call_owner`, or when the registry itself is off or unreachable (G1). It never fails to "allow". It is installed and switched on by the
 owner at the PC, never from a chat message.
 
+**Factory runs: one decision point.** A Claude factory run is decided by the same check. Its profile is only a shortcut:
+the run's own hook allows outright what the profile certainly covers (never wider than the stored rights) and refuses
+outright what a guard refuses (the role's ceiling, the directories, protected paths and texts, the network allowlist, Git
+remotes and configuration, a command it cannot read completely); a grant never lifts a guard. Every other call goes to
+the check with the run's own `registry` token, and the exchange is the one above, except that a factory run has no prompt:
+`call_owner`, an unreachable or unreadable factory and a request still waiting at the hook's limit are all "deny". A grant
+of every width is therefore used by the next call of the run that asked for it, and only the check applies its width and
+path bound. A Codex run has no per-call hook and cannot ask: no grant of a call reaches a running Codex job (the snapshot
+rule below).
+
 **The width of a grant.** A grant is made from the request itself, and the chief engineer chooses how wide it is, so the same kind of call does
 not cost a new request, a new run and a new payment each time (the owner's product decision: the chief engineer decides, the owner sees the grant
 and revokes it). The answer `grant` carries an optional `scope`: `exact` (the default), `command` or `tool`. Code confirms it and stores the
@@ -336,6 +346,9 @@ has no per-call hook: its profile is a snapshot taken at the start of the run an
 process. A profile for such a run holds only role rights and grants that are not single-use and not narrower than the
 sandbox can express; a `once` record and any right narrower than the sandbox never enter it. Such an action is done by
 the worker or the control component as a step of its own, checked and consumed at that moment, or needs a new attempt.
+A grant of the chief engineer is always a call (`{ tool_input }`), narrower than any sandbox mode, so no grant ever
+enters a Codex profile, and a Codex agent cannot file a right request during its run either: a stated limit of the
+provider, not a mechanism of the factory (agent-adapters.md, What an adapter cannot do).
 Each run stores the rights its profile was built from (`task_runs.profile_rights`). When a grant ends, a permission
 record is revoked, a regulation version is replaced, a role assignment ends, or the agent is suspended, the control
 component stops by process identity every live run whose stored profile contains that right, in the same transaction as

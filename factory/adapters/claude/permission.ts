@@ -1,17 +1,21 @@
-// The decision of the permission hook (governance.md, "Rights": the Claude hook; "A Factory run has no prompt to fall back
-// to"). A pure function of the profile file and one tool call: no network, no registry, no clock. Whatever the profile does
-// not allow is denied; whatever it cannot read completely does not match (governance.md: "A call the parser cannot read
-// completely does not match"). It never answers "ask": a factory run has no one to ask.
+// What the profile of a factory run says of one tool call (governance.md, "Rights": the Claude hook; "A Factory run has no prompt
+// to fall back to"). A pure function of the profile file and one tool call: no network, no registry, no clock. Three answers:
+//  - `deny`: a guard refuses it, whatever any right says: the role's ceiling, the directories, the protected paths and texts, the
+//    network allowlist, Git remotes and configuration, a command that cannot be read completely ("A call the parser cannot read
+//    completely does not match"). No grant lifts a guard, so the server is never asked about it;
+//  - `allow`: a right of the profile certainly covers it (the profile is never wider than the stored rights);
+//  - `unsettled`: no guard refuses it and the profile does not cover it. The one decision point decides it: the server's check of
+//    the run (`POST /rights/check`, rights/check.ts), which knows the live grants of every width (permission-hook.ts asks it).
+// It never answers "ask": a factory run has no one to ask.
 //
 // Limits, stated here and in the report: the hook sees the call, not the program. A program the profile allows (`npm`, `node`,
 // `git fetch`) can open a socket or read a file the command line does not name. File tools and shell redirects are confined
-// to the directories; other path arguments of a shell command are not. The registry (chief engineer) is not asked from here:
-// the profile is the whole answer until that wiring lands, and an unreadable profile denies.
+// to the directories; other path arguments of a shell command are not.
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { allowedByBrief, globCouldBeProtected, isProtectedPath, PROTECTED_PATH_RIGHT } from "../../lib/protected-paths.ts";
-import type { ClaudeProfile } from "./profile.ts";
+import { ROLE_CEILING, type ClaudeProfile } from "./profile.ts";
 import { hostAllowed, hostOfReference, hostsInText } from "./network.ts";
 
 export interface HookCall {
@@ -20,13 +24,18 @@ export interface HookCall {
 	readonly cwd?: unknown;
 }
 
+/** What the hook answers Claude Code: never "ask". */
 export interface Decision {
 	readonly decision: "allow" | "deny";
 	readonly reason: string;
 }
 
-const allow = (reason: string): Decision => ({ decision: "allow", reason });
-const deny = (reason: string): Decision => ({ decision: "deny", reason });
+/** What the profile says of a call: `unsettled` goes to the server's check (see the head of this file). */
+export type Verdict = Decision | { readonly decision: "unsettled"; readonly reason: string };
+
+const allow = (reason: string): Verdict => ({ decision: "allow", reason });
+const deny = (reason: string): Verdict => ({ decision: "deny", reason });
+const unsettled = (reason: string): Verdict => ({ decision: "unsettled", reason });
 
 const WIN = process.platform === "win32";
 const norm = (value: string): string => (WIN ? value.toLowerCase() : value);
@@ -83,21 +92,23 @@ export function protectedWriteReason(profile: ClaudeProfile, target: string): st
 
 const stringOf = (value: unknown): string | null => (typeof value === "string" && value.length > 0 ? value : null);
 
-function fileDecision(profile: ClaudeProfile, tool: string, input: Record<string, unknown>, cwd: string): Decision {
+/** The guards of a file tool first (directories, protected paths); then the profile's tool rule, or the server's check when the profile has none. */
+function fileDecision(profile: ClaudeProfile, tool: string, input: Record<string, unknown>, cwd: string, inProfile: boolean): Verdict {
+	const covered = (reason: string): Verdict => (inProfile ? allow(reason) : unsettled(`${tool} is not in the profile`));
 	const raw = stringOf(input.file_path) ?? stringOf(input.notebook_path) ?? stringOf(input.path);
 	const writing = FILE_TOOLS_WRITE.has(tool);
 	if (raw === null) {
 		// Glob and Grep may omit the folder: they search the working directory, which is the worktree.
-		return !writing && tool !== "Read" ? allow(`${tool} searches the worktree`) : deny(`${tool} names no path, so it cannot be checked`);
+		return !writing && tool !== "Read" ? covered(`${tool} searches the worktree`) : deny(`${tool} names no path, so it cannot be checked`);
 	}
 	const target = path.resolve(cwd, raw);
 	if (writing) {
 		if (!insideAny(profile.writeDirs, target)) return deny(`${tool} outside the directories this run may change`);
 		const protectedReason = protectedWriteReason(profile, target);
 		if (protectedReason !== null) return deny(`${tool}: ${protectedReason}`);
-		return allow(`${tool} inside the worktree`);
+		return covered(`${tool} inside the worktree`);
 	}
-	return insideAny(profile.readDirs, target) ? allow(`${tool} inside the run's directories`) : deny(`${tool} outside the directories this run may read`);
+	return insideAny(profile.readDirs, target) ? covered(`${tool} inside the run's directories`) : deny(`${tool} outside the directories this run may read`);
 }
 
 // ---------------------------------------------------------------- shell commands
@@ -292,7 +303,7 @@ function directoryAfter(words: readonly string[], here: string): string {
 }
 
 /** The arguments of a program that writes files: none may name, or expand to, a protected path (the same rule as an Edit and a redirect). */
-function writeArgumentsDecision(profile: ClaudeProfile, args: readonly string[], cwd: string): Decision | null {
+function writeArgumentsDecision(profile: ClaudeProfile, args: readonly string[], cwd: string): Verdict | null {
 	for (const word of args) {
 		const value = pathOfWord(word);
 		if (value === null) continue;
@@ -304,7 +315,8 @@ function writeArgumentsDecision(profile: ClaudeProfile, args: readonly string[],
 	return null;
 }
 
-function segmentDecision(profile: ClaudeProfile, segment: Segment, cwd: string): Decision | null {
+/** The guards of one segment of a command line: a refusal, or null when no guard refuses it (whether a right covers it is decided after). */
+function segmentDecision(profile: ClaudeProfile, segment: Segment, cwd: string): Verdict | null {
 	const ownerReason = protectedOwnerCommandReason(segment.words);
 	if (ownerReason !== null) return deny(ownerReason);
 	const words = unwrap(segment.words);
@@ -357,7 +369,8 @@ function segmentDecision(profile: ClaudeProfile, segment: Segment, cwd: string):
 
 const normalizeSpaces = (value: string): string => value.replace(/\s+/gu, " ").trim();
 
-function bashDecision(profile: ClaudeProfile, input: Record<string, unknown>, cwd: string): Decision {
+/** Every guard of every segment first, so a refused part is refused even when another part is not covered; then the profile's rules. */
+function bashDecision(profile: ClaudeProfile, input: Record<string, unknown>, cwd: string): Verdict {
 	const command = stringOf(input.command);
 	if (command === null) return deny("Bash without a command");
 	const slashed = command.replace(/\\/gu, "/").toLowerCase();
@@ -367,7 +380,7 @@ function bashDecision(profile: ClaudeProfile, input: Record<string, unknown>, cw
 	const segments = parseCommand(command);
 	if (segments === null) return deny("the command cannot be read completely (substitution, here-document or open quote)");
 	const bashRules = rulesOf(profile.allowedTools, "Bash");
-	if (bashRules.length === 0) return deny("Bash is not in the profile");
+	let notCovered: string | null = bashRules.length === 0 ? "Bash is not in the profile" : null;
 	let here = cwd;
 	for (const segment of segments) {
 		const refused = segmentDecision(profile, segment, here);
@@ -378,34 +391,39 @@ function bashDecision(profile: ClaudeProfile, input: Record<string, unknown>, cw
 			const prefix = rule?.replace(/:\*$/u, "");
 			if (prefix !== undefined && prefix !== null && (text === prefix || text.startsWith(`${prefix} `))) return deny(`the profile forbids ${prefix}`);
 		}
-		if (!bashRules.includes(null)) {
+		if (notCovered === null && !bashRules.includes(null)) {
 			const matched = bashRules.some((rule) => {
 				const prefix = (rule ?? "").replace(/:\*$/u, "");
 				return text === prefix || text.startsWith(`${prefix} `);
 			});
-			if (!matched) return deny("the command is not one the profile allows");
+			if (!matched) notCovered = "the command is not one the profile allows";
 		}
 	}
-	return allow("every part of the command is allowed");
+	return notCovered === null ? allow("every part of the command is allowed") : unsettled(notCovered);
 }
 
-function webDecision(profile: ClaudeProfile, input: Record<string, unknown>): Decision {
+function webDecision(profile: ClaudeProfile, input: Record<string, unknown>): Verdict {
 	const url = stringOf(input.url);
 	const host = url === null ? null : hostOfReference(url);
 	if (host === null) return deny("WebFetch without a readable address");
 	if (!hostAllowed(host, profile.networkHosts)) return deny(`host ${host} is not on the network allowlist`);
-	return rulesOf(profile.allowedTools, "WebFetch").includes(`domain:${host}`) ? allow(`WebFetch to ${host}`) : deny("WebFetch is not in the profile for this host");
+	return rulesOf(profile.allowedTools, "WebFetch").includes(`domain:${host}`) ? allow(`WebFetch to ${host}`) : unsettled("WebFetch is not in the profile for this host");
 }
 
-/** The whole decision for one call. Anything unexpected is a denial. */
-export function decide(profile: ClaudeProfile, call: HookCall): Decision {
+/**
+ * What the profile says of one call. Anything unexpected is a denial. A tool above the role's ceiling (profile.ts ROLE_CEILING), or one the hook
+ * does not know, is refused outright: no grant gives a role more than its ceiling. A tool within the ceiling that the profile does not hold is
+ * `unsettled` once every guard of the call has passed.
+ */
+export function decide(profile: ClaudeProfile, call: HookCall): Verdict {
 	const tool = stringOf(call.tool_name);
 	if (tool === null) return deny("the call names no tool");
 	const input = typeof call.tool_input === "object" && call.tool_input !== null && !Array.isArray(call.tool_input) ? (call.tool_input as Record<string, unknown>) : {};
 	const cwd = stringOf(call.cwd) ?? profile.writeDirs[0] ?? profile.readDirs[0] ?? process.cwd();
 	if (profile.disallowedTools.includes(tool)) return deny(`${tool} is refused by the profile`);
-	if (!profile.allowedTools.some((rule) => parseRule(rule).name === tool)) return deny(`${tool} is not in the profile`);
-	if (FILE_TOOLS_READ.has(tool) || FILE_TOOLS_WRITE.has(tool)) return fileDecision(profile, tool, input, cwd);
+	const inProfile = profile.allowedTools.some((rule) => parseRule(rule).name === tool);
+	if (!inProfile && !(ROLE_CEILING[profile.role] ?? []).includes(tool)) return deny(`${tool} is not in the profile`);
+	if (FILE_TOOLS_READ.has(tool) || FILE_TOOLS_WRITE.has(tool)) return fileDecision(profile, tool, input, cwd, inProfile);
 	if (tool === "Bash") return bashDecision(profile, input, cwd);
 	if (tool === "WebFetch") return webDecision(profile, input);
 	return deny(`${tool} is not a tool the hook knows`);

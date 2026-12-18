@@ -5,9 +5,53 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+
 import { RUN_ROLES } from "../contracts/run-roles.ts";
-import { SETTING_SOURCES } from "../adapters/claude/launch.ts";
+import { claudeFiles, SETTING_SOURCES } from "../adapters/claude/launch.ts";
+import { decide } from "../adapters/claude/permission.ts";
 import { makeWorld, startInput } from "./adapters-claude-helpers.ts";
+
+// The run's registry token (the way its hook asks the server's check, governance.md "Factory runs: one decision point") reaches the hook only:
+// a file beside the adapter's folder that the settings name, never the agent's environment, the command line, the run record or a folder the
+// agent's file tools may read; cleanup removes it.
+test("the run's registry credential goes to the hook only, and cleanup removes it", async () => {
+	const world = await makeWorld();
+	try {
+		const secret = "afk_runprefix_registry-canary-secret";
+		await world.adapter.start(startInput(world, { registry: { apiUrl: "http://127.0.0.1:9/api", token: secret, runId: "run-1" } }));
+		const store = world.store("exec-1");
+		const files = claudeFiles(store.dir);
+		assert.deepEqual(JSON.parse(await fs.readFile(files.registry, "utf8")), { apiUrl: "http://127.0.0.1:9/api", token: secret, runId: "run-1" });
+		const settings = JSON.parse(await fs.readFile(files.settings, "utf8")) as { hooks: { PreToolUse: Array<{ hooks: Array<{ command: string; timeout: number }> }> } };
+		const hook = settings.hooks.PreToolUse[0]!.hooks[0]!;
+		assert.ok(hook.command.endsWith(`"${files.registry.replace(/\\/gu, "/")}"`), hook.command);
+		assert.equal(hook.timeout, 60);
+		const spec = store.spec!;
+		assert.ok(!JSON.stringify(spec).includes(secret), "not in the command line or the agent's environment");
+		for (const name of await fs.readdir(files.folder)) assert.ok(!(await fs.readFile(path.join(files.folder, name), "utf8")).includes(secret), `${name} holds no secret`);
+		const profile = JSON.parse(await fs.readFile(files.profile, "utf8"));
+		assert.equal(decide(profile, { tool_name: "Read", tool_input: { file_path: files.registry }, cwd: world.worktree }).decision, "deny", "the agent cannot read it");
+		await world.adapter.cleanup("exec-1");
+		await assert.rejects(fs.stat(files.hookFolder), { code: "ENOENT" });
+	} finally {
+		await world.dispose();
+	}
+});
+
+test("a run started without a registry credential names none: the hook then denies what its profile does not settle", async () => {
+	const world = await makeWorld();
+	try {
+		await world.adapter.start(startInput(world));
+		const files = claudeFiles(world.store("exec-1").dir);
+		await assert.rejects(fs.stat(files.hookFolder), { code: "ENOENT" });
+		const settings = await fs.readFile(files.settings, "utf8");
+		assert.ok(!settings.includes("registry.json"), settings);
+	} finally {
+		await world.dispose();
+	}
+});
 
 test("every role of every run starts with the user settings source only, next to the factory's own settings file", async () => {
 	assert.equal(SETTING_SOURCES, "user");

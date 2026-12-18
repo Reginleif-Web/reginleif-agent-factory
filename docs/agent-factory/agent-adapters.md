@@ -23,15 +23,26 @@ operation takes an `executionId` created on the server; the adapter keeps its fa
 | `cleanup` | Removes provider leftovers (temp, caches, supervisor job folder after upload). Never touches a worktree. |
 
 **Rights at start (G7, G13-G17, D31, governance.md "Rights").** `start` receives a profile that the server computes from
-the participant's role, its active `permission` records and its live grants; the adapter never decides a right. Claude
-runs also get the permission hook (installed by the owner at the PC) that asks the rights check during the run. Codex has
+the participant's role, its active `permission` records and its live grants; the adapter never decides a right. A Claude
+run has one decision point: its own permission hook (`F/adapters/claude/permission-hook.ts`, named in the run's settings
+file) allows outright only what the profile certainly covers, refuses outright what a guard refuses (the role's ceiling,
+the directories, protected paths and texts, the network allowlist, Git remotes and configuration, a command it cannot
+read completely; no grant lifts a guard), and asks `POST /rights/check` for every other call, with the run's own
+`registry` token and run id, the same check and request exchange as an ordinary session's hook: `none` files a request
+and waits for the answer until shortly before the hook's own limit, then answers "deny, request still waiting"; an
+unreachable factory, a 5xx, an answer it cannot read and `call_owner` are denials (a factory run has no prompt). The
+worker gets that token from `POST /runs/{execution_id}/registry-token` right before it starts the run, and the adapter
+writes it to a file beside its own folder that only the hook reads: never into the agent's environment, the run record
+or a folder the agent may read. So a grant of every width works in the run that asked for it: the check applies the
+width and the run's worktree as the path bound. Codex has
 no per-call hook, so its sandbox is a snapshot (the snapshot rule, governance.md, Rights): the profile holds only role
 rights and grants that are not single-use and not narrower than the sandbox can express; a `once` record and any
 narrower right never enter it, and such an action is done as a step of its own by the worker or the control component,
 checked and consumed at that moment, or needs a new attempt of the same participant, which keeps its grants. A right is
-never expressed wider than what it says: a grant enters the profile as what its stored width covers (rights/run-profile.ts):
-an exact grant, a `command` width and a `tool` width of a shell tool stay the request's own call (`{ tool_input }`), and a
-`tool` width of a file tool is the tool. An adapter drops, with its reason, every right whose conditions it cannot express
+never expressed wider than what it says: a grant of every width enters the profile as the request's own call
+(`{ tool_input }`, rights/run-profile.ts); even a `tool` width of a file tool is not the bare tool, because it covers a
+path only inside the run's worktree and never a secret or a write-configuration path (`.env`, `.vscode`), which no Claude
+rule can say. An adapter drops, with its reason, every right whose conditions it cannot express
 (a call's whole input, a command allowlist, any condition but a Claude `commands` prefix list); such a call is covered call
 by call by the server's check (governance.md "The width of a grant"), never by a rule for the whole tool. The adapter
 stores the rights the profile was built from on the run (`task_runs.profile_rights`). A right of a running Codex job
@@ -49,7 +60,7 @@ What an adapter cannot do (fixed limits of the providers, from the audit):
 | Adapter | Cannot do |
 |---|---|
 | Claude (`claude -p`, stream JSON, fixed session id, inside `raf exec`) | Pause a running turn; survive the 50-run limit of `raf exec` (the runner copies the result into the execution folder at once and the run record is not relied on after that); cancel is `raf exec stop` with 5 s grace, then kill of the job (Windows kill-on-close). Exact usage fields of the result event: to be checked (audit task S3). |
-| Codex (supervisor, job folder `~/.claude/codex-jobs/`) | Report usage as a stable schema (events are unversioned); detect a usage limit before it hits (detection is reactive, status `limit`); `cancel` safely without pid-and-creation-time identity (this is added); the launcher's own restarts and orphan limit must be switched off, the factory owns attempts. Statuses mapped: done, question, blocked, malformed, cancelled, orphaned, limit. |
+| Codex (supervisor, job folder `~/.claude/codex-jobs/`) | Ask the rights check per call: there is no per-call hook, so a running Codex job never consults the server, and a grant of the chief engineer (always a call, `{ tool_input }`, of any width) is dropped from its sandbox profile and cannot be used by any Codex run; a Codex agent also has no way to file a right request during the run. The sandbox mode is the whole of its rights, fixed at start (the snapshot rule). Report usage as a stable schema (events are unversioned); detect a usage limit before it hits (detection is reactive, status `limit`); `cancel` safely without pid-and-creation-time identity (this is added); the launcher's own restarts and orphan limit must be switched off, the factory owns attempts. Statuses mapped: done, question, blocked, malformed, cancelled, orphaned, limit. |
 | OpenAI API | Run tools in a worktree (only text and file outputs through our code); resume a lost request: an unanswered request is recorded as `unclear`, its retry counts against the budget. Streaming of partial output is an option of the call, not a given. |
 | ComfyUI (HTTP and WebSocket: queue, watch, cancel, fetch) | Edit code or files in a worktree; cancel a node that is already inside a long GPU kernel before it ends; give a model-specific quality verdict. |
 | LM Studio | The audit confirms the `lms` command line only. Chat endpoint, model loading and unloading by API, token usage, cancel of a request: to be checked. Until then the adapter is marked `experimental` and routing never selects it (call; it is lifted when the interface is checked, phase 5). |

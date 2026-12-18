@@ -3,7 +3,6 @@ import type { Repo } from '../db/repo/index.ts';
 import { maskSecretsIn } from '../lib/secret-scan.ts';
 import { roleForParticipant, profileRights } from './roles.ts';
 import type { Right } from './check.ts';
-import { SHELL_TOOLS, toolCallOf, WIDE_TOOLS } from './grant-scope.ts';
 
 // The rights a run starts with (agent-adapters.md "Rights at start", governance.md "Rights" and the snapshot rule): the server
 // computes them from the participant's role, the active permission records that reach the run and the live grants, and the
@@ -43,16 +42,11 @@ function briefRight(value: unknown): BriefRight | undefined {
 
 const asRight = (right: BriefRight): Right => ({ action: right.action, target: right.target, conditions: right.conditions });
 
-// A grant enters a profile as what it covers, never wider (governance.md "The width of a grant"). Its right is the request's own call
-// (`{ tool_input }`): an exact grant, a command width and a tool width of a shell tool stay that call, which no adapter widens (an adapter
-// drops a right whose conditions it cannot express); the server's check covers their calls one by one. A tool width of a file tool is
-// the tool for the rest of the task, inside the worktree, which is what a tool right in a profile is (the profile confines file tools to
-// the run's directories): it enters as the tool.
-const FILE_TOOL_WIDTHS: ReadonlySet<string> = new Set([...WIDE_TOOLS].filter(tool => !SHELL_TOOLS.has(tool)));
-function grantRight(right: Right, scope: string | null | undefined, scopeKey: string | null | undefined): Right {
-  if (scope !== 'tool' || typeof scopeKey !== 'string' || !FILE_TOOL_WIDTHS.has(scopeKey) || toolCallOf(right)?.tool !== scopeKey) return right;
-  return { action: 'tool', target: scopeKey, conditions: {} };
-}
+// A grant enters a profile as its stored right, the request's own call (`{ tool_input }`), whatever its width (governance.md "The width of a
+// grant"; one decision point, "Rights"). No width is a tool rule: a tool width of a file tool covers a path only inside the run's worktree and
+// never a secret or a dangerous path (rights/grant-scope.ts), which is narrower than the tool inside the run's directories. So every grant is
+// dropped by an adapter that cannot express its call (adapters/claude/profile.ts), and the server's check, which applies the width and the path
+// bound, covers its calls one by one through the run's permission hook.
 
 /** A right of a run's profile with where it came from: `role`, or the id of the permission record or the grant (database.md, `task_runs.profile_rights`). */
 export type ProfileRight = BriefRight & { source: string };
@@ -77,7 +71,7 @@ export async function runProfile(tx: Store, subject: RunRightsSubject): Promise<
   const grantRows = subject.participant ? await tx.rightGrants.list({ taskId: subject.taskId, participant: subject.participant, state: 'live' }) : [];
   const grants = grantRows.filter(row => row.endedAt === null && row.taskId === subject.taskId && row.participant === subject.participant)
     // A grant is stored redacted; one an earlier version stored with a secret in it is masked before it reaches `task_runs.profile_rights` and the profile file.
-    .flatMap(row => { const right = briefRight(maskSecretsIn(row.right)); return right ? [{ id: row.id, right: grantRight(asRight(right), row.scope, row.scopeKey) }] : []; });
+    .flatMap(row => { const right = briefRight(maskSecretsIn(row.right)); return right ? [{ id: row.id, right: asRight(right) }] : []; });
 
   // `profileRights` is the one rule that drops a single-use right of a role or a grant; the adapter judges what its sandbox can
   // express, so every right is expressible here.

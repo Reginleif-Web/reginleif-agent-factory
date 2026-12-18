@@ -38,12 +38,16 @@ test('an exact, command or shell-tool grant stays the call in the profile, and n
   assert.deepEqual(codex.profile.rights, []);
 });
 
-test('a tool width of a file tool enters the profile as the tool; a tool key that is not the call\'s own tool does not', async () => {
+// The tool width of a file tool covers a path only inside the run's worktree and never a secret or dangerous path (rights/grant-scope.ts): a
+// bare `Edit` rule would let the run write `.env` inside its worktree. It stays the call, so the run's hook asks the server's check, which applies
+// the bound (one decision point, governance.md "Rights").
+test('a tool width of a file tool stays the call in the profile: no adapter writes the bare tool for it', async () => {
   const edit = { id: 'tool-edit', right: call('Edit', { file_path: 'src/a.ts', old_string: 'a', new_string: 'b' }), scope: 'tool', scopeKey: 'Edit' };
+  const write = { id: 'tool-write', right: call('Write', { file_path: 'src/b.ts', content: 'x' }), scope: 'tool', scopeKey: 'Write' };
   const forged = { id: 'tool-forged', right: call('Read', { file_path: 'src/a.ts' }), scope: 'tool', scopeKey: 'Write' };
-  const rights = await profileOf([edit, forged]);
-  assert.deepEqual(rights, [{ action: 'tool', target: 'Edit', conditions: {} }, forged.right]);
-  assert.deepEqual([...claudeRules(rights)], ['Read', 'Glob', 'Grep', 'Edit']);
+  const rights = await profileOf([edit, write, forged]);
+  assert.deepEqual(rights, [edit.right, write.right, forged.right]);
+  assert.deepEqual([...claudeRules(rights)], ['Read', 'Glob', 'Grep'], 'Claude: no Edit or Write rule');
 });
 
 test('Codex: a call-shaped right, even for the sandbox action, is dropped; only a plain sandbox right selects a mode', () => {

@@ -82,16 +82,16 @@ const strings = (value: unknown): string[] | null => (Array.isArray(value) && va
 
 // The conditions a Claude rule can carry, per kind of right: a `tool` right may name its command prefixes, nothing else may hold a condition.
 // A right with any other condition is narrower than every rule the profile could write for it, so it is dropped, never written as the
-// rule without its condition (that rule would be wider than the right). A grant of the chief engineer is the request's own call,
-// `{ tool_input }` (modules.md, the permission hook): one call, which no Claude rule names exactly (a rule reads a command prefix or a
-// path pattern, never the whole input), so an exact grant and a command width, whose allowlist no rule can carry either, stay with the
-// permission hook and the check of the server (rights/check.ts). A tool width of a file tool reaches the profile as the tool itself
-// (rights/run-profile.ts).
+// rule without its condition (that rule would be wider than the right). A grant of the chief engineer, of every width, is the request's own
+// call, `{ tool_input }` (modules.md, the permission hook; rights/run-profile.ts): one call, which no Claude rule names exactly (a rule reads
+// a command prefix or a path pattern, never the whole input), and whose width (a command allowlist, a tool bounded by the worktree and the
+// danger rule) no rule can carry either. It is dropped here; the run's permission hook asks the server's check for its calls
+// (permission-hook.ts, rights/check.ts): one decision point.
 const READABLE_CONDITIONS: Readonly<Record<string, readonly string[]>> = { tool: ["commands"] };
 
 function conditionProblem(action: string, conditions: unknown): string | undefined {
 	const keys = Object.keys(asObject(conditions));
-	if (keys.includes("tool_input")) return "one call: no Claude rule names exactly this call, so the permission hook judges it";
+	if (keys.includes("tool_input")) return "one call: no Claude rule names exactly this call, so the server's check decides it through the permission hook";
 	const readable = READABLE_CONDITIONS[action] ?? [];
 	const extra = keys.find((key) => !readable.includes(key));
 	return extra === undefined ? undefined : `the condition ${extra} is narrower than a Claude rule can express`;
