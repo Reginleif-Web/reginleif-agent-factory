@@ -49,7 +49,7 @@ Main path by state (all moves follow the architecture's table; each arrow is one
    (`no_eligible_agent`, key `no_eligible_agent:<task>:plan`) until `wake`. The planner's selection attempt numbers are
    negative so they never meet the implementer's.
 3. READY: `ResolveDependencies`; open dependencies go to WAITING_DEPENDENCIES, none go on to ASSIGNED.
-4. WAITING_DEPENDENCIES: waits for the Signal `wake`; each wake re-runs `ResolveDependencies` (a read of PostgreSQL). A
+4. WAITING_DEPENDENCIES: waits for the Signal `wake` (written by the database when a dependency settles, see "Wake-ups"); each wake re-runs `ResolveDependencies` (a read of PostgreSQL). A
    dependency that ended in a final state other than ACCEPTED goes to BLOCKED `dependency` (D15).
 5. ASSIGNED: `SelectAgent`, `PrepareWorkspace`, `StartAgentExecution`. No machine or no eligible agent: stays ASSIGNED,
    `NotifyUser` once, as a notice to the chief engineer with the failed filters (the owner sees it only by the
@@ -127,9 +127,10 @@ invents an outcome fails at the boundary, not inside the workflow.
 **The usage-limit gate.** A run that ends `limit` makes `RecordRun` set `agents.configuration.gateBlocked` and `gateResetAt` in the same
 call, whether the task waits or blocks: one UPDATE merges the two keys (the other configuration keys survive), and an earlier
 reset time never shortens a later one, so a retried activity cannot lift the gate. `gateResetAt` is now plus the output's
-`waitSeconds`; when the output carried none it is now plus `limit.maxWait`, so the gate always ends. Nothing clears the
-row at the reset: routing and the chief-engineer availability check read the gate with the clock (`now` is an input) and
-ignore one whose `gateResetAt` is past. The block `usage_limit` is therefore decided with the agent still gated and the
+`waitSeconds`; when the output carried none it is now plus `limit.maxWait`, so the gate always ends. Routing and the
+chief-engineer availability check read the gate with the clock (`now` is an input) and ignore one whose `gateResetAt` is
+past, so the gate is over for them at the reset; the Control Worker's gate sweep (`control/gate-sweep.ts`, every 30 s) then lifts it
+in the row (`gateBlocked` false, the other keys kept), because a task parked on the gate needs a write to wake it ("Wake-ups"). The block `usage_limit` is therefore decided with the agent still gated and the
 chief engineer's retry finds it free after the reset. The owner is not notified by the gate; the notice rule of `usage_limit`
 (only when no enabled agent of any provider can run) is unchanged.
 
@@ -479,7 +480,7 @@ All operations are Updates delivered by the outbox relay; the Update id is the d
 `resolve_block`, `force_close`, `allow_agent`. They are exactly the decision kinds of `task_decisions` (database.md) except `physical_decision` (D34): the chief
 engineer's routine physical decision is applied at insert on the standing or physical task, is never an Update and has
 no outbox row or handler.
-Signals exist only for wake-ups carrying no decision: `wake` (dependency ended, machine back, agent or rule changed).
+Signals exist only for wake-ups carrying no decision: `wake` (dependency ended, capacity freed, machine back, agent, policy or repository changed; every cause and the writer of its row are in "Wake-ups" below).
 
 **Rule of recording.** A mutation is recorded, never applied, until the workflow answers. Every press is recorded,
 refused ones included; the outcome is `applied` or `refused` with a reason code written by `RecordDecisionOutcome`. A
@@ -601,6 +602,39 @@ least one path that needs no unavailable actor, and a state that waits for the o
 AWAITING_APPROVAL and PAUSED wait for the owner by design; BLOCKED waits for its handler, the chief engineer first and
 the owner when `blockHandler = owner`, and the owner can always resolve it; the owner's cancel is always possible, so
 none is a dead end. CANCELLING waits for the machine and has `force_close` for a machine that never returns.
+
+## Wake-ups
+
+A task that waits has no timer and no poll: WAITING_DEPENDENCIES, and ASSIGNED or PLANNING after `NoEligibleAgent`, end only on the
+Signal `wake` (or a decision Update). The Signal is the outbox kind `wake`, and **the database writes the row, not the code that makes
+the change**: a trigger on every write that can free a wait inserts a `wake` row for the waiting tasks it can free, in the same
+transaction as the change (migration 0023; database.md "Wake rows"). A caller cannot make such a change and forget the wake, a change
+that is rolled back leaves no row, and the row survives a crash of the relay or of Temporal like any outbox row. The relay delivers it
+with the Signal; the workflow re-reads PostgreSQL (`ResolveDependencies`, a new `SelectAgent` under a new attempt number), so a wake is
+idempotent: a repeat, or a wake of a task that is not waiting (any other state, or a workflow that is closed or not started: `done`
+at once), changes nothing.
+
+| Cause (a write of) | Wakes |
+|---|---|
+| a task reaches ACCEPTED, REJECTED, CANCELLED or FAILED; a dependency edge gets `removed_at` | its dependents in READY or WAITING_DEPENDENCIES (the dependents of that task, no others) |
+| a capacity claim is released (database.md "Capacity claims": the task left PLANNING, ASSIGNED, RUNNING or VERIFYING or was deleted, or its next decision replaced the claim) | the tasks in ASSIGNED or PLANNING of the claim's project, other than its own task; of every project when the claim was on an agent or machine with a `concurrency_limit` or on a machine-exclusive adapter (those limits are counted over all projects) |
+| a run leaves `created`, `starting`, `running` or `cancelling`, no live claim of its task is on that machine, and the machine has a `concurrency_limit` or the run is of a machine-exclusive adapter (a reviewer's run, say) | the tasks in ASSIGNED or PLANNING of every project (a machine is shared) |
+| a machine is added online, comes back online, or changes capabilities, platform or limit while online | the same, every project |
+| an enabled agent is added, enabled or restored, or changes adapter, provider, capabilities or limit; its gate is lifted or its reset time moves earlier | the same, every project |
+| a new `execution_policies` row | the same, of its project (every project for the global policy) |
+| a project gets its `repository_url` | the same, of that project |
+
+Not causes: a gate that is set or moves later, a machine or an agent that goes away, and a change that does not move a column the router
+reads make the choice no wider and write nothing; a routing rule only ranks the agents that already passed the filters; an
+`allow_agent` decision reaches the workflow as its Update. The time-based cause, a gate that has run out, has no write of its own, so the
+gate sweep lifts it (above) and the lifting is the write. A task that is about to park is covered too: it is in ASSIGNED or PLANNING
+(or READY) in PostgreSQL before it reads, so a cause committed after its read finds it and the Signal reaches it in a later workflow
+task than the one that parked it.
+
+One row per task and transaction: the row's id is derived from the transaction id and the task, so several causes of one transaction
+(or a repeat of one) write one row. A row that is behind an older pending row of the same task waits for it ("Delivery order").
+The cost of a wake is one selection of the task, bounded by the number of waiting tasks of the scope; tasks parked for a reason the cause
+does not touch (no online machine, say) look again, fail the same way and park again without a second notice (the notice key is stable).
 
 ## Delivery order
 
