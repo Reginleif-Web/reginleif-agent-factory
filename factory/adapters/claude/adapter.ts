@@ -33,7 +33,7 @@ import {
 import { OwnedFolder } from "../../deploy/owned-write.ts";
 import { commonChecks } from "../common-checks.ts";
 import type { ExecutionStore, ProcessKiller, RunnerLauncher } from "../runner-boundary.ts";
-import { buildLaunchSpec, claudeFiles, settingsDocument, taskDocument } from "./launch.ts";
+import { buildLaunchSpec, claudeFiles, HOOK_SUBDIR, settingsDocument, taskDocument } from "./launch.ts";
 import { isValidHost } from "./network.ts";
 import { mapOutcome } from "./outcome.ts";
 import { buildProfile } from "./profile.ts";
@@ -306,7 +306,9 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		if (protectedPaths.some((protectedPath) => isInside(protectedPath, worktree))) {
 			throw new AdapterError("PermissionDenied", "the worktree is inside a protected folder");
 		}
-		const built = buildProfile({ role: input.role, rights: input.rights, worktreePath: worktree, taskDir: files.folder, protectedText: protectedPaths, extraNetworkHosts: input.extraNetworkHosts });
+		// The text a shell command may not name: the protected folders by their absolute path, and the name of the hook folder, which a relative path
+		// (`../../<execution>/claude-hook/registry.json`) reaches without ever naming the executions root.
+		const built = buildProfile({ role: input.role, rights: input.rights, worktreePath: worktree, taskDir: files.folder, protectedText: [...protectedPaths, HOOK_SUBDIR], extraNetworkHosts: input.extraNetworkHosts });
 		const spec = buildLaunchSpec(settings, { executionId: input.executionId, worktreePath: worktree, model: input.model, maxSeconds: input.maxSeconds, extraNetworkHosts: input.extraNetworkHosts }, built.profile, files);
 		if (built.profile.allowedTools.some((rule) => rule.startsWith("-"))) throw new AdapterError("BadInput", "a tool rule would be read as an option");
 
