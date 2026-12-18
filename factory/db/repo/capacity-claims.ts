@@ -11,6 +11,8 @@ import { capacityClaims } from "../schema/capacity-claims.ts";
 export const HOLDING_STATUSES = ["PLANNING", "ASSIGNED", "RUNNING", "VERIFYING"] as const;
 /** Run statuses in which a run occupies its machine. */
 export const OCCUPYING_RUN_STATUSES = ["created", "starting", "running", "cancelling"] as const;
+// The same statuses as a SQL list of bound parameters (constants, never input; no string-built SQL in the repo).
+const OCCUPYING_RUNS = sql.join(OCCUPYING_RUN_STATUSES.map((status) => sql`${status}`), sql`, `);
 
 /**
  * One lock for every routing, taken before the load is read. The scopes of a limit (project, agent, machine) overlap in every decision (a
@@ -48,7 +50,7 @@ export const capacityClaimRepo = (db: PostgresJsDatabase<any>) => ({
 				exists (select 1 from capacity_claims c where c.task_id = r.task_id and c.task_id <> ${exceptTaskId} and c.released_at is null and c.worker_id = r.worker_id) as "workerClaimed",
 				exists (select 1 from capacity_claims c where c.task_id = r.task_id and c.task_id <> ${exceptTaskId} and c.released_at is null and c.exclusive_key = a.adapter_type || '@' || r.worker_id::text) as "exclusiveClaimed"
 			from task_runs r left join agents a on a.id = r.agent_id
-			where r.worker_id is not null and r.status in (${sql.join(OCCUPYING_RUN_STATUSES.map((status) => sql`${status}`), sql`, `)})`);
+			where r.worker_id is not null and r.status in (${OCCUPYING_RUNS})`);
 		const load = { projectActive: 0, projectAgentActive: {} as Record<string, number>, agentActive: {} as Record<string, number>, workerActive: {} as Record<string, number>, exclusiveActive: {} as Record<string, number> };
 		for (const claim of claims) {
 			bump(load.agentActive, claim.agentId);
@@ -61,7 +63,7 @@ export const capacityClaimRepo = (db: PostgresJsDatabase<any>) => ({
 		}
 		for (const run of runs) {
 			if (!run.workerClaimed) bump(load.workerActive, run.workerId);
-			if (!run.exclusiveClaimed && isMachineExclusive(run.adapterType)) bump(load.exclusiveActive, `${run.adapterType}@${run.workerId}`);
+			if (!run.exclusiveClaimed && isMachineExclusive(run.adapterType)) bump(load.exclusiveActive, [run.adapterType, run.workerId].join("@"));
 		}
 		return load;
 	},
