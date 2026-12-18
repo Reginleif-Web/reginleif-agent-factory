@@ -149,6 +149,20 @@ Never in PostgreSQL, events, logs or `state.json`. Proof: `secret-canary`, and `
 old token is refused; after a revoke and a proxy start the revoked certificate is refused, the new ones work). A leak is
 handled by revoking first, then rotating.
 
+### The model API key
+
+The OpenAI key is the credential `openai-key` in the machine's credential store, never a setting. The settings and the request
+file name it; they never hold it. The `api-call` program reads it by name at the moment of the one request and holds it in
+memory only: it is not in the environment of the runner or of any agent (the launch spec has an empty environment), not in
+the launch spec, an event, a log line, an outcome, a check detail or any file of the execution folder. The error text of the
+credential store is not copied anywhere. A provider that echoes the key in an error text has it cut out of the answer file
+before the file is written, and the adapter masks and shortens the provider's text again before it reaches an outcome. The key
+is in `knownSecretValues`, so an artifact that holds it is masked. What leaves the machine is scanned first: a secret pattern
+in the task text or the diff of a review refuses the send (`BadInput`) and is never masked, because a masked secret still
+tells the provider that one existed; `api-call` scans the request file again just before sending and refuses if the payload
+holds the key's own value. No redirect is followed, so the key is sent to the configured endpoint only. A model with no
+tools cannot write a path: its answer is data, and nothing it names is opened (`api-no-tools`).
+
 ### Revoking a worker certificate
 
 There is no certificate revocation list and no Temporal authorizer. The proxy accepts a worker certificate only when it is

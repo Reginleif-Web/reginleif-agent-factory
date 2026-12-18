@@ -30,6 +30,11 @@ export const CREDENTIAL_OWNER_TOKEN = "owner-token-pending";
 export const CREDENTIAL_API_TOKEN = "worker-token";
 export const CREDENTIAL_CERTIFICATE = "worker-certificate";
 export const CREDENTIAL_KEY = "worker-key";
+/**
+ * The OpenAI API key (security.md "The model API key"). Read by name by the `api-call` program for every call it makes, so a rotated key
+ * is used by the next call without a restart; never in the environment of any process, a database, a log, an event or an artifact.
+ */
+export const CREDENTIAL_OPENAI_KEY = "openai-key";
 export const gitCredentialName = (host: string): string => `git:${host.toLowerCase()}`;
 
 /**
@@ -117,7 +122,7 @@ export function windowsCredentials(options: { readonly prefix: string; readonly 
  */
 export async function knownSecretValues(store: CredentialStore, remoteUrls: readonly string[], env: Readonly<Record<string, string | undefined>>): Promise<string[]> {
 	const out: string[] = [];
-	for (const name of [CREDENTIAL_OWNER_TOKEN, CREDENTIAL_API_TOKEN, CREDENTIAL_CERTIFICATE, CREDENTIAL_KEY]) {
+	for (const name of [CREDENTIAL_OWNER_TOKEN, CREDENTIAL_API_TOKEN, CREDENTIAL_CERTIFICATE, CREDENTIAL_KEY, CREDENTIAL_OPENAI_KEY]) {
 		const value = await store.read(name);
 		if (value !== null) out.push(value);
 	}

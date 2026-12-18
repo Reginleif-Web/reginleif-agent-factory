@@ -131,6 +131,12 @@ export const StartInputSchema = z.object({
 	 * call is denied (a factory run has no prompt).
 	 */
 	registry: z.object({ apiUrl: z.url(), token: z.string().min(1), runId: z.string().min(1) }).optional(),
+	/**
+	 * What this run may still spend (the run budget's allowance, contracts/run-budget.ts `allowanceOf`; null in a field: no limit). An adapter
+	 * that pays per call (a model API) checks its worst case against it in `start` and refuses with `BudgetExceeded` when it does not fit; an
+	 * adapter that does not pay per call ignores it. Absent: the run has no budget.
+	 */
+	allowance: z.object({ tokens: z.number().int().nonnegative().nullable(), cost: z.number().nonnegative().nullable() }).optional(),
 });
 export type StartInput = z.input<typeof StartInputSchema>;
 export type RunRegistry = NonNullable<z.output<typeof StartInputSchema>["registry"]>;
@@ -162,11 +168,13 @@ export interface AgentAdapter {
 /** The nine operations by name, for tests and wiring. */
 export const AGENT_ADAPTER_OPERATIONS = ["getCapabilities", "validateEnvironment", "start", "attach", "getStatus", "streamOutput", "cancel", "collectResult", "cleanup"] as const;
 
-export type AdapterErrorCode = "BadInput" | "PermissionDenied" | "EnvironmentFailed" | "Busy" | "Unclear";
+export type AdapterErrorCode = "BadInput" | "PermissionDenied" | "EnvironmentFailed" | "Busy" | "Unclear" | "BudgetExceeded";
 
 const ACTIVITY_KIND_OF: Record<AdapterErrorCode, ActivityErrorKind | null> = {
 	BadInput: "BadInput",
 	PermissionDenied: "PermissionDenied",
+	// The run's worst case does not fit its allowance: the task's own limit, never a fault of the machine (the contract lists it for StartAgentExecution).
+	BudgetExceeded: "BudgetExceeded",
 	EnvironmentFailed: "ValidationError",
 	// A start refused for now, because the machine holds a job of an adapter that allows one at a time: no input and no environment is wrong, the
 	// job ends by itself. The worker decides, as for `Unclear`: a retried kind (temporal.md "Retry classes", a transient cause is never a non-retryable kind).

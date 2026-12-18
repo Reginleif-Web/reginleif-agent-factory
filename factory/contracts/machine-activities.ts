@@ -233,7 +233,9 @@ export const MACHINE_CONTRACTS = {
 		remember: null,
 	}),
 	StartAgentExecution: contract({
-		input: z.strictObject({ contractVersion: version, executionId: ref, worktreePath: ref, role: z.enum(MACHINE_RUN_ROLES), agentId: ref }),
+		// `budget` is what the run may still spend, as in MonitorExecution; the workflow passes it only when a limit applies. An adapter that pays per
+		// call (a model API) refuses the start with `BudgetExceeded` when its worst case does not fit; the others ignore it.
+		input: z.strictObject({ contractVersion: version, executionId: ref, worktreePath: ref, role: z.enum(MACHINE_RUN_ROLES), agentId: ref, budget: z.strictObject({ tokens: nonNegInt.nullable(), cost: z.number().nonnegative().nullable() }).optional() }),
 		output: z.strictObject({ launchId: ref }),
 		heartbeat: null,
 		errors: ["HeartbeatTimeout", "ValidationError", "PermissionDenied", "BudgetExceeded", "BadInput"],

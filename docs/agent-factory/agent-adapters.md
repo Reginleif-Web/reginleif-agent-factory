@@ -174,8 +174,9 @@ looked at (contract `RunUsage`); until a provider's output format is verified in
   no reset time gets `gateResetAt` = now + `limit.maxWait`, so no gate stays set forever. Routing treats the gate as
   cleared once `gateResetAt` is in the past (the clock is an input); nothing rewrites the row at the reset. The owner can
   clear it earlier by removing the two keys.
-- OpenAI: the `usage` object of each response; cost from the price-table setting; a lost request is recorded with
-  `source: unknown` and counted at the largest plausible cost against the budget.
+- OpenAI: the `usage` object of each response, recorded as reported figures; cost from the price-table setting; a lost
+  request (sent marker, no answer) is counted at the worst case, which is the allowance the run was given (see "The
+  API-model adapter core"). The worker still labels every figure `estimated` in `RunUsage` until the live lane.
 - ComfyUI: GPU seconds (queue start to end), wait time in the GPU queue, count and size of outputs, model names.
 - LM Studio: wall time only; tokens and loaded-model data to be checked.
 Budgets (spec 17: token, cost, time limits) are compared in `SelectAgent` before a start and in `MonitorExecution` on
@@ -185,6 +186,59 @@ every status read; exceeding stops the run, pauses the task and notifies the own
 adapter did not report stays out of the row and is unknown for the budget, never zero. A subscription agent has no price:
 no cost is stored or shown for it, no token or cost budget applies to it, and only its wall time (`run.maxSeconds`) and
 number of runs (`attempt.max`) bound it.
+
+## The API-model adapter core (`factory/adapters/api-model/`, `factory/adapters/openai/`)
+
+A model reached over HTTP (OpenAI now; LM Studio reuses the core) is one more `AgentAdapter`, with the nine operations and
+no tools channel. The core holds everything the providers share; a provider module is a thin file with only what differs:
+endpoint and paths, auth (a credential NAME), the usage parsing, the price table, the error mapping.
+
+- Roles: `plan`, `review`, `generate`. `implement` (and `settle`, or any other) is refused in `start` with
+  `PermissionDenied` before anything is written or launched: layer 2 of the role ceiling, behind the routing filter.
+- Prompt and answer: the prompt is `StartInput.prompt`; the answer is the role's schema, asked for and read through the same
+  `answerInstructions` / `fromFinalMessage` as the Claude and Codex adapters. The model's answer is data only: a report that
+  claims changed files, commits, artifacts or checks it ran is a `schemaFinding`; nothing it names is ever opened as a path.
+- Review input: the diff is made by our code (`worker/review-diff.ts`) in the detached review worktree, through the hardened
+  read-only Git layer (no external diff, no text conversion, the config guard), against the base ref named in the prompt
+  section "Base ref (data)". Over `maxDiffBytes` it is refused as `BadInput`, never cut.
+- Secrets: the outgoing text (task, diff) is scanned with `lib/secret-scan.ts`; a hit refuses the start with `BadInput` that
+  names the pattern, and nothing is masked or sent. `api-call` scans the request file again just before sending.
+- The call: `start` writes `api-model/request.json` (URL, body, the credential's NAME, never a header with it) into the
+  execution folder and launches the small `api-call` program through the runner (`raf exec`), so the request survives a
+  restart of the worker and ends at `run.maxSeconds`. `api-call` reads the key from the credential store by name for this one
+  call (a rotated key is used by the next call, no restart), never follows a redirect, and leaves
+  `api-response.json`. A refusal before the request leaves `api-failure.json`.
+- Never sent twice: `api-call` creates `api-sent.json` exclusively and flushes it just before the request. A run with no
+  marker and no answer is `died` and safe to retry (a new execution id). A run with a marker and no answer is `unclear`:
+  the request may have been served; it is not sent again by itself and costs the worst case. A refused connection
+  (ECONNREFUSED, ENOTFOUND, EAI_AGAIN) is proof that nothing was sent: `died`, nothing spent.
+- Pre-flight in `start`: the model must have a row in the price table (none: `EnvironmentFailed`, an unknown price is never
+  zero); the estimated input (bytes / `bytesPerToken`) must fit the model's window (else `BadInput`); the worst case, the
+  input plus the largest answer at the table's prices, must fit the allowance passed in `StartInput.allowance` (else
+  `BudgetExceeded`, an invalid kind). The answer limit sent to the provider (`max_completion_tokens`) is derived from the
+  allowance (tighter of the tokens and the cost left) and the model's own cap, never a constant, and an answer must have at
+  least `minOutputTokens`. The workflow supplies the allowance in the optional `budget` of `StartAgentExecution`; without it
+  the model's own cap is the limit.
+- Price table: config data in the machine settings (`openai.prices`), every row with its `source` and the table with a
+  `version` that goes to `usage.priceTableVersion`. The code holds no model name and no price.
+
+| What the provider answers | Outcome | Spend |
+|---|---|---|
+| 2xx with a valid answer | the role's report | the response's `usage`, reported |
+| 2xx, no usage | the report | the worst case |
+| 2xx, outside the schema, cut at the limit, empty, a refusal | `schemaFinding` | as the usage says, else the worst case |
+| 429 with `Retry-After` or reset headers | `limit` with `waitSeconds` (the later wait; none given: `rateLimitWaitSeconds`) | none |
+| 429 with `insufficient_quota` | `limit`, `waitSeconds` null | none |
+| 401, 403, 404 | `died`, `EnvironmentFailed` (retried) | none |
+| 400 context too long, other 400, 422 | `died`, `BadInput` | none |
+| 5xx, 408, 409, any other status | `died`, a retried kind | unknown, no figure invented |
+| sent marker, no answer | `unclear` | the worst case |
+| no marker, no answer | `died` | none |
+
+The status codes and error codes of OpenAI in this table are the documented ones and are UNVERIFIED until the live lane has
+run them. Limits of this stage: the worker's `RunUsage.source` stays the literal `estimated`; the launcher needs the
+`claude.rigPath` of the machine settings (the same `raf` as the other adapters); a `random_token` false positive in a diff
+refuses a review, which is the safe direction.
 
 ## Routing inputs (spec 6.5)
 
