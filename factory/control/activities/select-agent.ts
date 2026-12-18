@@ -2,6 +2,8 @@
 // that key before anything else uses it, so a retry (also after a crash between the two steps) returns the stored one
 // and never routes again on changed load. No eligible agent: the decision is stored too, then the activity fails
 // non-retryably ("no agent allowed by profile"); the workflow leaves the task ASSIGNED and notifies (`no_eligible_agent`).
+// When the only thing that refused the agents is the task's spent token or cost budget (filter `run_budget`), the failure is
+// `RunBudgetExhausted` instead, and the workflow pauses the task for the owner (temporal.md "Run budgets").
 //
 // The capacity limits are enforced by an atomic claim (database.md "Capacity claims"): one transaction takes the routing lock, reads the load
 // other tasks hold, decides, stores the decision and writes the task's claim (project, agent, machine, and the machine-exclusive adapter's
@@ -18,6 +20,7 @@ import { createRepo } from "../../db/repo/index.ts";
 import { routingReadRepo } from "../../db/repo/routing-reads.ts";
 import { stableId } from "../../workflows/stable-id.ts";
 import { capacityFilter, route, type FilterName, type RoutingDecision } from "../routing.ts";
+import { readRunBudget } from "../run-budget.ts";
 
 export const NO_ELIGIBLE_AGENT = "NoEligibleAgent";
 export const NO_AGENT_MESSAGE = "no agent allowed by profile";
@@ -27,7 +30,16 @@ export interface SelectAgentInput { taskId: string; attempt: number }
 
 export const selectAgentKey = (taskId: string, attempt: number): string => `select-agent:${taskId}:${attempt}`;
 
+/** The failure of a selection that only the spent budget refused (temporal.md "Run budgets"): the task is paused for the owner, not made to wait. Its detail is the budget. */
+export const RUN_BUDGET_EXHAUSTED = "RunBudgetExhausted";
+export const RUN_BUDGET_MESSAGE = "the task's token or cost budget is spent";
+
+/** Every agent that was refused was refused by the budget: nothing but the owner's decision (more budget, or none) changes that. */
+const refusedByBudgetOnly = (decision: RoutingDecision): boolean =>
+	decision.budget !== undefined && decision.failures.length > 0 && decision.failures.every((failure) => failure.filter === "run_budget");
+
 const settle = (decision: RoutingDecision): RoutingDecision & { chosen: NonNullable<RoutingDecision["chosen"]> } => {
+	if (decision.chosen === null && refusedByBudgetOnly(decision)) throw ApplicationFailure.nonRetryable(RUN_BUDGET_MESSAGE, RUN_BUDGET_EXHAUSTED, decision.budget, decision.reason);
 	if (decision.chosen === null) throw ApplicationFailure.nonRetryable(NO_AGENT_MESSAGE, NO_ELIGIBLE_AGENT, decision.failedFilters, decision.reason);
 	return decision as RoutingDecision & { chosen: NonNullable<RoutingDecision["chosen"]> };
 };
@@ -69,10 +81,12 @@ export const SelectAgent = async (db: PostgresJsDatabase<any>, { taskId, attempt
 			projectId ? repo.routingRules.list(projectId) : Promise.resolve([]), repo.routingRules.list(null),
 			reads.implementerProviders(taskId), reads.pastSuccesses(), reads.allowedAgents(taskId),
 		]);
+		// The budget is read under the lock like the load, so the spend a decision is made on is the spend the runs before it recorded; null (no query) when no limit is set.
+		const budget = await readRunBudget(tx, taskId, policy);
 		const routed = route({
 			task: { id: taskId, priority: task.priority, constraints: revision?.constraints ?? null },
 			agents, workers, policy: policy ?? null, rules: [...projectRules, ...globalRules],
-			load, allowedAgents, implementerProviders, pastSuccesses, now: new Date(),
+			load, allowedAgents, implementerProviders, pastSuccesses, now: new Date(), budget,
 		});
 		// persist is idempotent on (task, dedupe key); the lock leaves no concurrent twin, and a row that is there anyway is the decision.
 		const row = await repo.taskEvents.persist({

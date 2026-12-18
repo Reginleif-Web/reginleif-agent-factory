@@ -4,6 +4,7 @@
 // is dead and verified before Git is called in its worktree) and the recomputation of changed files and commits from Git.
 import { AdapterError, type AgentAdapter, type UsageReport } from "../../adapters/api.ts";
 import { ActivityError, AgentReport, MACHINE_CONTRACTS, type ActivityHeartbeat, type RunUsageValue } from "../../contracts/machine-activities.ts";
+import { runCrossed } from "../../contracts/run-budget.ts";
 import { PROTECTED_PATH_RIGHT } from "../../lib/protected-paths.ts";
 import { decide } from "../recovery.ts";
 import { stopRun } from "../stop-run.ts";
@@ -110,6 +111,7 @@ export function executionActivities(deps: MachineDeps): {
 			const runtime = deps.runtime();
 			const parsedPrevious = MACHINE_CONTRACTS.MonitorExecution.heartbeat.safeParse(runtime.previousDetails());
 			let offset = Math.max(input.logOffset, parsedPrevious.success ? parsedPrevious.data.logOffset : 0);
+			const allowance = input.budget ?? null;
 			for (;;) {
 				if (runtime.signal?.aborted === true) throw runtime.signal.reason ?? new Error("cancelled");
 				let status;
@@ -126,6 +128,12 @@ export function executionActivities(deps: MachineDeps): {
 				runtime.heartbeat(beat);
 				await syncAgentRecord(deps.open(input.executionId).folder, deps.table).catch(() => undefined);
 				if (status.state === "exited" || status.state === "lost") return { state: status.state, logOffset: offset };
+				// The run is going: it has what it spent so far, and a figure it has not reported crosses nothing (unknown is not zero). A run that has
+				// ended is not cut: its work is collected, and the spend is counted at the next start (temporal.md "Run budgets").
+				if (allowance !== null) {
+					const usage = estimatedUsage(status.usage);
+					if (runCrossed(allowance, usage).length > 0) return { state: "over_budget", logOffset: offset, usage };
+				}
 				await deps.clock.sleep(deps.settings.monitorPollMs);
 			}
 		}),

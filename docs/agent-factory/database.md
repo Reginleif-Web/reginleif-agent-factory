@@ -603,7 +603,7 @@ Names in the other documents map to one place:
 | Setting name (temporal.md, adapters) | Where it lives |
 |---|---|
 | `attempt.max`, `autoFix.max`, `rework.maxRounds`, `run.maxSeconds`, `child.maxDepth`, `child.maxPerParent` | Policy columns `max_attempts`, `max_auto_fixes`, `max_rework_rounds`, `max_run_seconds`, `max_child_depth`, `max_children_per_task` |
-| Budgets (tokens, cost) | Policy columns `max_tokens`, `max_cost` |
+| Budgets (tokens, cost) | Policy columns `max_tokens`, `max_cost`; unset is no limit. Counted over the root task's tree from `task_runs.usage_metrics` (`tokens_in + tokens_out`, `cost_estimate` of priced agents only); a run that lacks a figure makes that figure unknown, never zero (temporal.md "Run budgets") |
 | `retry.*`, `act.*`, `liveness.intervalSeconds`, `liveness.silenceSeconds`, `limit.maxWait`, `gpu.maxSeconds`, `history.maxEvents`, `disk.minFreeGb`, `clock.maxSkew`, `confirm.windowSeconds`, `stop.orderSeconds`, `token.overlapSeconds`, `rate.*`, `page.*`, `notice.repeatHours` | Table `settings`, global |
 | `history.maxEntryBytes` (history.md rule (c); not the Temporal `history.maxEvents` above) | Table `settings`, global; the size cap of one history row or chronicle entry in bytes, default 8192 in code while unset |
 | `artifacts.root`, `artifacts.maxBytes` | Table `settings`, global; the folder of the artifact files (an absolute path) and the size limit of one artifact in bytes (a positive whole number). Neither has a default: while either is unset or invalid the upload routes answer `503 unavailable` and store nothing (api.md "Worker and artifact endpoints") |
@@ -641,7 +641,8 @@ opposite order to the release trigger.
   inside the project; an agent's own `concurrency_limit` those of the agent over all projects; a machine's `concurrency_limit` the
   claims and uncovered runs on it; the adapter rule "one job at a time on a machine" the live claims with the same `exclusive_key`
   and the uncovered runs of such an adapter. A refused task gets the filter that refused it (`project_limit`, `agent_task_limit`,
-  `agent_concurrency`, `worker_concurrency`, `adapter_exclusive`) and waits like any task with no eligible agent.
+  `agent_concurrency`, `worker_concurrency`, `adapter_exclusive`) and waits like any task with no eligible agent. (A task whose
+  budget is spent is refused by `run_budget` and is PAUSED, not made to wait: temporal.md "Run budgets".)
 - **Release.** A trigger on `tasks` releases the claim in the same transaction as the status write that takes the task out of
   PLANNING, ASSIGNED, RUNNING and VERIFYING (the states in which it holds an agent: a run's end, a failure that blocks, a pause, a
   stop, a cancel, a final state, a deletion), so no caller can end a task and forget its place. A new decision for the same task
@@ -678,7 +679,7 @@ event as a worker going offline (`worker_offline`: the worker is the machine's p
 | `infrastructure_unavailable` | an infra failure class exhausts its retries (PostgreSQL, API, network); also a task whose write the data refuses for good (`StaleProjection`, `DedupeKeyConflict`) after the wait ramp, dedup key `data_conflict:<task>:<type>:<event seq>`; also the chief engineer's adapter refusing to start for a reason that repeating will not change (environment checks failed, a path or the model not accepted), dedup key `infrastructure_unavailable:chief-engineer-adapter`, no task, one notice for the whole outage, resolved by the first start that works | spec 16.2; architecture; temporal.md "Retry classes and limits" |
 | `backup_failed` | a backup or a restore check fails | spec 16.2 |
 | `retry_limit_exceeded` | attempts, auto fixes or rework rounds reach the policy limit; also an outbox row that ran out of delivery attempts (dedup key `outbox-failed:<outbox id>`, `task_id` of the row), and one whose unbroken streak of never-counted transient failures reached `3 x relay.maxAttempts` (dedup key `outbox-transient:<outbox id>`, the row keeps being retried) | spec 16.2; temporal.md "Delivery order" |
-| `budget_exceeded` | a token, cost or time limit stops a run | spec 16.2; F12 |
+| `budget_exceeded` | a run exhausts the token or cost budget of its task, or a task whose budget is spent is refused its start: the task is PAUSED, one notice per task and policy version, dedup key `budget_exceeded:<task>:<policy id>` (temporal.md "Run budgets") | spec 16.2, 17; F12 |
 | `no_machine_available` | a task waits in ASSIGNED with no machine to start on | architecture (ASSIGNED to RUNNING) |
 | `no_eligible_agent` | `SelectAgent` finds no agent that passes the hard filters | agent-adapters.md; temporal.md |
 | `usage_limit_wait` | a provider's usage limit holds a run or a reviewer until its reset (D20) | architecture; temporal.md |
