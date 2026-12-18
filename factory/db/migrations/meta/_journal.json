@@ -169,6 +169,13 @@
       "when": 1797700100000,
       "tag": "0024_approval_exits",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797800000000,
+      "tag": "0025_review_same_subject",
+      "breakpoints": true
     }
   ]
 }
