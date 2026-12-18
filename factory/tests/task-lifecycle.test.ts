@@ -9,7 +9,6 @@ import { ApplicationFailure, Context } from "@temporalio/activity";
 import { Worker } from "@temporalio/worker";
 import type { TestWorkflowEnvironment } from "@temporalio/testing";
 import type { WorkflowHandle } from "@temporalio/client";
-import { allTimeoutKeys } from "../control/activity-catalog.ts";
 import { createControlActivities, type ControlActivities } from "../control/activities/index.ts";
 import { CONTROL_QUEUE, taskWorkflowId } from "../control/workflow-client.ts";
 import { migrate } from "../db/migrate.ts";
@@ -25,6 +24,7 @@ import { createMachineFakes, type MachineFakes } from "./fakes/machine-activitie
 import { collected, reviewPass } from "./fakes/outcomes.ts";
 import { scriptPlannerRun } from "./fakes/planner.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
+import { TEST_WORKFLOW_TASK_TIMEOUT_SECONDS, seedTestTimeouts } from "./temporal/timeouts.ts";
 import { controlBundle, sendUpdate } from "./temporal/task-stub.ts";
 import { MACHINE_WORKER_ID, insertMachineWorker } from "./fakes/machine-worker.ts";
 
@@ -41,8 +41,7 @@ const owner = ids(1);
 const project = ids(2);
 const agent = ids(3);
 const reviewer = ids(4);
-const MACHINE = MACHINE_WORKER_ID;
-let counter = 100;
+const MACHINE = MACHINE_WORKER_ID;let counter = 100;
 const nextId = (): string => ids(counter++);
 
 type Handle = WorkflowHandle;
@@ -170,7 +169,7 @@ const withWorkers = async <T>(h: Harness, body: () => Promise<T>): Promise<T> =>
 };
 
 const startLifecycle = async (h: Harness): Promise<Handle> => {
-	h.handle = await env.client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(h.taskId), args: [{ taskId: h.taskId }] });
+	h.handle = await env.client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(h.taskId), args: [{ taskId: h.taskId }], workflowTaskTimeout: `${TEST_WORKFLOW_TASK_TIMEOUT_SECONDS} seconds` });
 	return h.handle;
 };
 
@@ -184,7 +183,7 @@ const until = async (handle: Handle, label: string, done: (state: TaskState) => 
 		if (done(last)) return last;
 		await new Promise<void>((resolve) => setImmediate(resolve));
 	}
-	assert.fail(`${label}: not reached, the last state was ${last?.status} (${JSON.stringify({ stopping: last?.stopping, pause: last?.pauseRequested, block: last?.blockKind })})`);
+	assert.fail(`${label}: not reached, the last state was ${last?.status} (${JSON.stringify({ stopping: last?.stopping, pause: last?.pauseRequested, block: last?.blockKind, why: last?.blockReason })})`);
 };
 
 /** The implementer run and then the reviewer run of VERIFYING both end at once: a report, then a review that passes. */
@@ -218,8 +217,8 @@ before(async () => {
 	// `enabled` has no default (database.md): an agent that may act is inserted enabled.
 	await migratorClient`INSERT INTO agents (id, provider, enabled) VALUES (${agent}, 'implementer-provider', true), (${reviewer}, 'reviewer-provider', true)`;
 	await migratorRepo.projects.create({ id: project, name: "lifecycle-test", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
-	// Every timeout 7 s (below the 10 s workflow task timeout); the limits fail closed at 0, so they are set: 3 runs a round, 2 rounds.
-	for (const key of allTimeoutKeys()) await migratorRepo.settings.set(key, 7, null);
+	// Timeouts that no load reaches (tests/temporal/timeouts.ts); the limits fail closed at 0, so they are set: 3 runs a round, 2 rounds.
+	await seedTestTimeouts(migratorRepo.settings);
 	await migratorRepo.settings.set("attempt.max", 3, null);
 	await migratorRepo.settings.set("rework.maxRounds", 2, null);
 	await migratorRepo.settings.set("autoFix.max", 0, null);

@@ -16,7 +16,6 @@ import { ApplicationFailure, Context } from "@temporalio/activity";
 import { Worker } from "@temporalio/worker";
 import type { TestWorkflowEnvironment } from "@temporalio/testing";
 import type { WorkflowHandle } from "@temporalio/client";
-import { allTimeoutKeys } from "../control/activity-catalog.ts";
 import { createControlActivities, type ControlActivities } from "../control/activities/index.ts";
 import { ChooseBlockHandler, type ChooseBlockHandlerInput } from "../control/activities/block-handler.ts";
 import { CHIEF_ENGINEER_AGENT_KEY, ReadBlockFacts } from "../control/activities/run-outcomes.ts";
@@ -33,6 +32,7 @@ import { createMachineFakes, type MachineFakes } from "./fakes/machine-activitie
 import { scriptPlannerRun } from "./fakes/planner.ts";
 import { collected, died, planned, reviewPass } from "./fakes/outcomes.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
+import { TEST_WORKFLOW_TASK_TIMEOUT_SECONDS, seedTestTimeouts } from "./temporal/timeouts.ts";
 import { controlBundle } from "./temporal/task-stub.ts";
 import { MACHINE_WORKER_ID, insertMachineWorker } from "./fakes/machine-worker.ts";
 
@@ -162,7 +162,7 @@ const withWorkers = async <T>(h: Harness, body: () => Promise<T>): Promise<T> =>
 };
 
 const startLifecycle = async (h: Harness): Promise<Handle> => {
-	h.handle = await env.client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(h.taskId), args: [{ taskId: h.taskId }] });
+	h.handle = await env.client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(h.taskId), args: [{ taskId: h.taskId }], workflowTaskTimeout: `${TEST_WORKFLOW_TASK_TIMEOUT_SECONDS} seconds` });
 	return h.handle;
 };
 
@@ -232,9 +232,9 @@ before(async () => {
 	await migratorClient`INSERT INTO workers (id, name, platform, status, capabilities) VALUES (${engineerWorker}, 'engineer-machine', 'linux', 'online', ${JSON.stringify({ adapters: ["cli"] })}::jsonb)`;
 	await migratorRepo.projects.create({ id: defaultProject, name: "planning-default", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
 	await migratorRepo.policies.create({ id: nextId(), projectId: defaultProject, allowedCommands: ["node"], autoAcceptLowRisk: false, ...ROOMY, maxAttempts: 3, maxReworkRounds: 2, maxAutoFixes: 0 });
-	// Same bench settings as task-outcomes.test.ts: every timeout 7 s (below the 10 s workflow task timeout), the lifecycle limits the
+	// Same bench settings as task-outcomes.test.ts: timeouts that no load reaches (tests/temporal/timeouts.ts), the lifecycle limits the
 	// start check requires, the placeholder setting that names the chief engineer.
-	for (const key of allTimeoutKeys()) await migratorRepo.settings.set(key, 7, null);
+	await seedTestTimeouts(migratorRepo.settings);
 	await migratorRepo.settings.set("attempt.max", 3, null);
 	await migratorRepo.settings.set("rework.maxRounds", 2, null);
 	await migratorRepo.settings.set("autoFix.max", 0, null);
