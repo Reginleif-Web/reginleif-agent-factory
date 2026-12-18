@@ -21,6 +21,8 @@ const fileCall = (tool: string, file: string): Right => call(tool, {
 	NotebookEdit: { notebook_path: file, new_source: "x" }, LS: { path: file }, Grep: { pattern: "x", path: file }, Glob: { pattern: "*.ts", path: file },
 }[tool] ?? {});
 const FILE_TOOLS = ["Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "LS", "Grep", "Glob"];
+/** Grep reads the content of every file below its path, hidden and credential files too: it is wide only for one provable file (see its own describe). */
+const NAME_ONLY_FILE_TOOLS = FILE_TOOLS.filter(tool => tool !== "Grep");
 
 describe("a command line is read as a program and its arguments, or not at all", () => {
 	const keys: readonly (readonly [string, string])[] = [
@@ -63,11 +65,11 @@ describe("the shell allowlist: a wide width only for a program, subcommand and f
 		"git log --author=someone --since=2.weeks", "git show HEAD", "git show HEAD~1 --stat", "git show HEAD:src/a.ts", "git rev-parse HEAD", "git rev-parse --abbrev-ref HEAD", "git ls-files", "git blame src/a.ts",
 		"git grep -n todo", "git grep -e todo -- src", "git merge-base HEAD main", "git rev-list --count HEAD", "git cat-file -p HEAD", "git shortlog -sn",
 		"ls", "ls -la src", "ls -la", "pwd", "cat README.md", "cat src/a.ts docs/b.md", "head -n 5 a.txt", "head -5 a.txt", "tail -n 20 log.txt", "wc -l a.txt",
-		"grep -n todo src/a.ts", "grep -in 'a b' src/a.ts", "rg todo src", "rg -n -i todo", "rg -g '*.ts' todo src", "rg --files src", "find src -name '*.ts'", "find . -type f -maxdepth 2",
-		"echo hello", "diff a.txt b.txt", "diff -u a.txt b.txt",
+		"grep -n todo src/a.ts", "grep -in 'a b' src/a.ts", "rg --files src", "rg --files -g '*.ts' src", "rg --type-list", "find src -name '*.ts'", "find . -type f -maxdepth 2",
+		"echo hello",
 	];
 	for (const line of bashSafe) it(`Bash ${JSON.stringify(line)} may be wide`, () => assert.equal(exactOnlyBecause(bash(line), {}), undefined, line));
-	const psSafe = ["git status", "git diff --stat", "Get-ChildItem -Recurse src", "gci src -Filter *.ts", "ls", "dir src", "Get-Content README.md", "type README.md", "gc a.txt -TotalCount 5", "Select-String -Pattern todo -Path src/a.ts", "sls todo a.txt", "pwd", "Get-Location", "Test-Path src", "rg todo src", "echo hello"];
+	const psSafe = ["git status", "git diff --stat", "Get-ChildItem -Recurse src", "gci src -Filter *.ts", "ls", "dir src", "Get-Content README.md", "type README.md", "gc a.txt -TotalCount 5", "Select-String -Pattern todo -Path src/a.ts", "sls todo a.txt", "pwd", "Get-Location", "Test-Path src", "rg --files src", "echo hello"];
 	for (const line of psSafe) it(`PowerShell ${JSON.stringify(line)} may be wide`, () => assert.equal(exactOnlyBecause(ps(line), {}), undefined, line));
 
 	// Every call the final review traced as passing a denylist, and the families around them: none is on the allowlist.
@@ -117,11 +119,10 @@ describe("the shell allowlist: a wide width only for a program, subcommand and f
 describe("file tools: a wide width only for a path inside the task's worktree, never a secret or a configuration path", () => {
 	it("a relative path inside the worktree is wide, without and with the worktree known", () => {
 		for (const bound of [{}, WIN, POSIX]) {
-			for (const tool of FILE_TOOLS) assert.ok(wide(fileCall(tool, "src/a.ts"), bound), `${tool} ${JSON.stringify(bound)}`);
+			for (const tool of NAME_ONLY_FILE_TOOLS) assert.ok(wide(fileCall(tool, "src/a.ts"), bound), `${tool} ${JSON.stringify(bound)}`);
 			assert.ok(wide(call("Read", { file_path: "src/a.ts", offset: 3, limit: 10 }), bound));
 			assert.ok(wide(call("Edit", { file_path: "src/a.ts", old_string: "a", new_string: "b" }), bound));
 			assert.ok(wide(call("Write", { file_path: "docs/new.md", content: "x" }), bound));
-			assert.ok(wide(call("Grep", { pattern: "todo", path: "src", glob: "*.ts", "-n": true }), bound));
 			assert.ok(wide(call("Glob", { pattern: "**/*.ts" }), bound));
 			assert.ok(wide(call("LS", { path: "src" }), bound));
 		}
@@ -131,7 +132,6 @@ describe("file tools: a wide width only for a path inside the task's worktree, n
 		assert.ok(wide(call("Read", { file_path: "C:/work/wt/src/a.ts" }), WIN));
 		assert.ok(wide(call("Read", { file_path: "c:\\work\\wt\\src\\a.ts" }), WIN), "the drive letter has no case");
 		assert.ok(wide(call("Edit", { file_path: "/srv/work/wt/src/a.ts", old_string: "a", new_string: "b" }), POSIX));
-		assert.ok(wide(call("Grep", { pattern: "x", path: "C:\\work\\wt" }), WIN));
 		assert.equal(wide(call("Read", { file_path: "C:\\work\\wt\\src\\a.ts" }), {}), false, "no worktree known: an absolute path is exact");
 		assert.equal(wide(call("Read", { file_path: "/srv/work/wt/src/a.ts" }), WIN), false, "another path style");
 	});
@@ -177,7 +177,7 @@ describe("file tools: a wide width only for a path inside the task's worktree, n
 		assert.equal(wide(call("Read", { file_path: 5 }), WIN), false);
 		assert.equal(wide(call("Read", {}), WIN), false);
 		assert.equal(wide(call("Edit", { old_string: "a", new_string: "b" }), WIN), false);
-		assert.ok(wide(call("Grep", { pattern: "x" }), WIN), "Grep without a path searches the worktree");
+		assert.equal(wide(call("Grep", { pattern: "x" }), WIN), false, "Grep without a path searches the whole worktree, hidden files included");
 	});
 
 	describe("a link out of the worktree is followed where the worktree is on this machine", () => {

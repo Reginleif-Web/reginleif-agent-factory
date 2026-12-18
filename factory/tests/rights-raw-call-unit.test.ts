@@ -62,6 +62,22 @@ test('every command word of the three attacks stays visible in the masked form',
 	assert.equal(commandOf(redactRight(bash(`git clone https://u:${PASSWORD}@host.invalid/r`))), 'git clone https://u:[redacted]@host.invalid/r');
 });
 
+test('between the key markers a path stays readable and only key material is masked', () => {
+	const paths = ['C:/Windows/System32/x', 'C:\\Windows\\System32\\Cfg9\\x.dll', '/Users/Dev1/Work2/x', '~/Docs1/Notes2/a.txt', './Build2/Out3/a.bin', '../Tmp4/Run5'];
+	for (const path of paths) {
+		const masked = commandOf(redactRight(bash(`${BEGIN}\ncp ${path} ${KEY_LINE}\n${END}`)));
+		assert.ok(masked.includes(`cp ${path} ${REDACTED}\n`), `${path} stays in ${JSON.stringify(masked)}`);
+		assert.equal(masked.includes(KEY_LINE), false, 'the key material of the line is masked');
+	}
+	// a key line that starts with a slash is not a path: no segment of it is short, so it is masked whole
+	const slashLine = `/${KEY_LINE}/${KEY_LINE}`;
+	assert.equal(commandOf(redactRight(bash(`${BEGIN}\n${slashLine}\n${END}`))).includes(KEY_LINE), false);
+	// the mask still replaces only token spans: the syntax around a path is the syntax of the raw call
+	const raw = `printf '${BEGIN}\\nC:/Windows/System32/x ${KEY_LINE}\\n' > k;rm\${IFS}-rf\${IFS}~`;
+	assert.equal(syntaxOf(commandOf(redactRight(bash(raw))).replaceAll(REDACTED, '')), syntaxOf(raw));
+	assert.ok(commandOf(redactRight(bash(raw))).includes('C:/Windows/System32/x'));
+});
+
 test('the three review scenarios: a grant of the first call never allows the second', async () => {
 	for (const { name, granted, attack } of SCENARIOS) {
 		assert.deepEqual(await ask(bash(granted), [grantOf(bash(granted))]), { allowed: true, source: 'grant', ref: 'g' }, `${name}: the granted call itself`);
