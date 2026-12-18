@@ -330,7 +330,7 @@ broken harness.
 | Claude and Codex receive tasks | adapter integration with fakes; `live` smoke; S3 | live marked |
 | GPT through a separate adapter | OpenAI adapter against a fake endpoint; one `live` call | live marked |
 | Dependencies | unit and workflow: transition table, cycle rejection, BLOCKED on a failed dependency with the chief engineer as first handler (D15; `block-owner-load`) | automated |
-| Parallel executors | integration: two machines (gateway declared, D28), two fake agents, no shared worktree | automated; a real second machine waits for the gateway |
+| Parallel executors | integration: two machines (gateway declared, D28), two fake agents, no shared worktree | automated; a real second machine waits for the gateway; on one machine, with the real stack, `tests/parallel-acceptance.test.ts` (a Claude-type and a Codex-type implementer at once, the machine's one Codex job), `tests/authority-separation.test.ts` (refusals of every role's out-of-role action while both run) and `tests/dependency-and-limit.test.ts` (a project limit of one, a dependency) |
 | Results stored and checked | worker-run checks stored with command, exit code and log; an agent claim does not count | automated |
 | History of all attempts | integration: attempt rows after F1, F7, REQUEST_CHANGES | automated |
 | Survives PC restart | F1, F2 automated part, plus the recorded real restart | partly recorded |
