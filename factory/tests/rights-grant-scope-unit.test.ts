@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
+import { makeGitFixture, type GitFixture } from "./git-fixture.ts";
 import { exactOnlyBecause, grantCovers, readShell, resolveScope, SHELL_ALLOWLIST, type PathBound } from "../rights/grant-scope.ts";
 import type { Right } from "../rights/check.ts";
 
@@ -61,9 +62,9 @@ describe("a command line is read as a program and its arguments, or not at all",
 describe("the shell allowlist: a wide width only for a program, subcommand and flags on it", () => {
 	// The common calls of a builder: they keep the width.
 	const bashSafe = [
-		"git status", "git status --short -b", "git diff", "git diff --stat main", "git diff HEAD~2 -- src/a.ts", "git diff --cached --name-only", "git log --oneline -5", "git log -n 3 --format=%h",
-		"git log --author=someone --since=2.weeks", "git show HEAD", "git show HEAD~1 --stat", "git show HEAD:src/a.ts", "git rev-parse HEAD", "git rev-parse --abbrev-ref HEAD", "git ls-files", "git blame src/a.ts",
-		"git grep -n todo", "git grep -e todo -- src", "git merge-base HEAD main", "git rev-list --count HEAD", "git cat-file -p HEAD", "git shortlog -sn",
+		"git status", "git status --short -b", "git diff --stat main", "git diff --cached --name-only", "git log --oneline -5", "git log -n 3 --format=%h",
+		"git log --author=someone --since=2.weeks", "git show HEAD:src/a.ts", "git rev-parse HEAD", "git rev-parse --abbrev-ref HEAD", "git ls-files", "git blame src/a.ts",
+		"git merge-base HEAD main", "git rev-list --count HEAD", "git shortlog -sn",
 		"ls", "ls -la src", "ls -la", "pwd", "cat README.md", "cat src/a.ts docs/b.md", "head -n 5 a.txt", "head -5 a.txt", "tail -n 20 log.txt", "wc -l a.txt",
 		"grep -n todo src/a.ts", "grep -in 'a b' src/a.ts", "rg --files src", "rg --files -g '*.ts' src", "rg --type-list", "find src -name '*.ts'", "find . -type f -maxdepth 2",
 		"echo hello",
@@ -71,6 +72,29 @@ describe("the shell allowlist: a wide width only for a program, subcommand and f
 	for (const line of bashSafe) it(`Bash ${JSON.stringify(line)} may be wide`, () => assert.equal(exactOnlyBecause(bash(line), {}), undefined, line));
 	const psSafe = ["git status", "git diff --stat", "Get-ChildItem -Recurse src", "gci src -Filter *.ts", "ls", "dir src", "Get-Content README.md", "type README.md", "gc a.txt -TotalCount 5", "Select-String -Pattern todo -Path src/a.ts", "sls todo a.txt", "pwd", "Get-Location", "Test-Path src", "rg --files src", "echo hello"];
 	for (const line of psSafe) it(`PowerShell ${JSON.stringify(line)} may be wide`, () => assert.equal(exactOnlyBecause(ps(line), {}), undefined, line));
+
+	// The calls that print file content are wide only where git says they cannot print a secret (rights-git-secrets-unit.test.ts): in a real
+	// repository without one they keep their width, and with no worktree to ask they are exact.
+	describe("calls that print file content", () => {
+		let repo: GitFixture;
+		before(async () => {
+			repo = await makeGitFixture("af-scope-git-");
+			repo.put("src/a.ts", "export const a = 1;\n");
+			repo.commit("one");
+			repo.put("src/a.ts", "export const a = 2;\n");
+			repo.commit("two");
+			repo.put("src/a.ts", "export const a = 3;\n");
+			repo.commit("three");
+			repo.put("src/a.ts", "export const a = 4;\n");
+		});
+		after(async () => { await repo.dispose(); });
+		const contentLines = ["git diff", "git diff HEAD~2 -- src/a.ts", "git show HEAD", "git show HEAD~1 --stat", "git grep -n todo", "git grep -e todo -- src", "git cat-file -p HEAD", "git log -p", "git diff-tree -p HEAD"];
+		for (const line of contentLines) it(`${JSON.stringify(line)} is wide in a repository without a secret, exact with no worktree to ask`, () => {
+			assert.equal(exactOnlyBecause(bash(line), { worktree: repo.root }), undefined, line);
+			assert.equal(exactOnlyBecause(ps(line), { worktree: repo.root }), undefined, `PowerShell ${line}`);
+			assert.ok(exactOnlyBecause(bash(line), {}), `${line}, no worktree known`);
+		});
+	});
 
 	// Every call the final review traced as passing a denylist, and the families around them: none is on the allowlist.
 	const bashReview = [
@@ -263,8 +287,8 @@ describe("what a stored width covers: the same allowlist and bound, again on eve
 	const cover = (scope: string, scopeKey: string | null, right: Right, asked: Right, bound: PathBound = {}) => grantCovers({ right, scope, scopeKey }, asked, bound);
 
 	it("command: the same program and subcommand with allowed arguments; another program, subcommand or shell tool is not covered", () => {
-		assert.equal(cover("command", "git diff", bash("git diff --stat"), bash("git diff HEAD~1 -- src/a.ts")), true);
-		assert.equal(cover("command", "git diff", bash("git diff --stat"), bash("GIT.exe  diff")), true);
+		assert.equal(cover("command", "git diff", bash("git diff --stat"), bash("git diff --stat HEAD~1 -- src/a.ts")), true);
+		assert.equal(cover("command", "git diff", bash("git diff --stat"), bash("GIT.exe  diff --name-only")), true);
 		assert.equal(cover("command", "git diff", bash("git diff --stat"), bash("git status")), false);
 		assert.equal(cover("command", "git diff", bash("git diff --stat"), bash("git difftool")), false);
 		assert.equal(cover("command", "ls", bash("ls docs"), bash("ls -la src")), true);

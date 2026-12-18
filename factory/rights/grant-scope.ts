@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { GRANT_SCOPES, type GrantScope } from '../contracts/grant-scopes.ts';
 import { isSecretName, isWriteConfigPath } from '../lib/secret-names.ts';
 import type { Right } from './check.ts';
+import { gitReadProblem, newGitParsed, type GitFlagSets, type GitParsed } from './git-reads.ts';
 
 // How wide a grant of the chief engineer is (governance.md "Rights", "The width of a grant"; the owner's product decision: the chief
 // engineer chooses, so the same kind of call does not cost a new paid request each time). Three widths:
@@ -309,6 +310,21 @@ const GIT_REVS = '--all --branches --tags --remotes --first-parent --merges --no
 const GIT_DIFF = '-p -u --patch --no-patch -s --raw --stat?=word --shortstat --numstat --dirstat?=word --compact-summary --summary --name-only --name-status --patch-with-stat --patch-with-raw -z --color?=word --no-color --word-diff?=word --color-words?=word --color-moved?=word --no-renames -M?=word --find-renames?=word -C?=word --find-copies?=word -B?=word --break-rewrites?=word -D --irreversible-delete -l=number -U=number --unified=number --minimal --patience --histogram --diff-algorithm=word --indent-heuristic --no-indent-heuristic -w --ignore-all-space -b --ignore-space-change --ignore-space-at-eol --ignore-blank-lines --ignore-cr-at-eol --ignore-submodules?=word --no-ext-diff --no-textconv --abbrev?=number --full-index --binary --no-prefix --src-prefix=word --dst-prefix=word --relative?=word --exit-code --quiet --check --diff-filter=word -S=word -G=word --pickaxe-all --pickaxe-regex -R -a --text -W --function-context --inter-hunk-context=number --cached --staged --merge-base';
 const GIT_FORMAT = '--oneline --graph --decorate?=word --no-decorate --abbrev-commit --no-abbrev-commit --format=word --pretty?=word --date=word --relative-date --source --log-size --use-mailmap --no-mailmap --mailmap --no-notes -m -c --cc --combined-all-paths --root --follow -t -r --full-diff';
 
+// What the git subcommands that print file content need to know about their flags (rights/git-reads.ts): which flags only choose what is
+// read, which cannot make a call print content, which choose a names-only output. A flag of the allowlist outside the second set (`-p`, `-U`,
+// `-S`, `--check`, `-c`, `--word-diff`...) makes the call a content reader, so a flag added to the lists above is judged content until named here.
+const namesOf = (spec: string): string[] => Object.keys(flagsOf(spec));
+const GIT_NAMES_FORMAT = ['--no-patch', '-s', '--raw', '--stat', '--shortstat', '--numstat', '--dirstat', '--compact-summary', '--summary', '--name-only', '--name-status'];
+const GIT_FLAG_SETS: GitFlagSets = {
+  keep: new Set([...namesOf(GIT_REVS), '--cached', '--staged', '--merge-base', '--root']),
+  namesFormat: new Set(GIT_NAMES_FORMAT),
+  namesOk: new Set([
+    ...namesOf(GIT_REVS), ...namesOf(GIT_FORMAT).filter(name => !['-c', '--cc', '--combined-all-paths'].includes(name)), ...GIT_NAMES_FORMAT,
+    '-z', '--color', '--no-color', '--no-renames', '-M', '--find-renames', '-C', '--find-copies', '-B', '--break-rewrites', '-D', '--irreversible-delete', '-l', '--abbrev', '--full-index',
+    '--diff-filter', '--no-ext-diff', '--no-textconv', '--ignore-submodules', '--cached', '--staged', '--merge-base', '--exit-code', '--quiet', '--no-commit-id',
+  ]),
+};
+
 const GIT: ProgramRule = rule('git', 'none', '', {
   subcommands: {
     status: rule('git status', 'git', '-s --short -b --branch --porcelain?=word --long -v --verbose -u?=word --untracked-files?=word --ignored?=word -z --show-stash --ahead-behind --no-ahead-behind --renames --no-renames --find-renames?=word', { clusters: 'sbvz' }),
@@ -445,14 +461,16 @@ function operandsProblem(rule: ProgramRule, operands: readonly Word[], patternGi
   return undefined;
 }
 
-function argsProblem(rule: ProgramRule, args: readonly Word[], shell: ShellTool, bound: PathBound): string | undefined {
+/** `sink` (git only): the flags with the words each took and the operands, as the code read them, for rights/git-reads.ts. */
+function argsProblem(rule: ProgramRule, args: readonly Word[], shell: ShellTool, bound: PathBound, sink?: GitParsed): string | undefined {
   const parameters = rule.parameters === true;
   const operands: Word[] = [];
   let patternGiven = false, namesOnly = false, flagsEnded = false;
+  const note = (name: string, ...words: Word[]): void => { sink?.flags.push({ name, words: words.map(word => word.text) }); };
   for (let index = 0; index < args.length; index += 1) {
     const word = args[index]!;
     const text = word.text;
-    if (!flagsEnded && !parameters && text === '--' && !word.quoted) { flagsEnded = true; continue; }
+    if (!flagsEnded && !parameters && text === '--' && !word.quoted) { flagsEnded = true; if (sink) sink.separatorAt = operands.length; continue; }
     const looksLikeFlag = !flagsEnded && ((text.startsWith('-') && text !== '-') || (!word.quoted && Object.hasOwn(rule.flags, text)));
     if (!looksLikeFlag) { operands.push(word); continue; }
     // A quoted `-Name` is a positional string to PowerShell, not a parameter: what it means depends on the cmdlet.
@@ -463,32 +481,44 @@ function argsProblem(rule: ProgramRule, args: readonly Word[], shell: ShellTool,
     const lookup = parameters ? name.toLowerCase() : name;
     let flag = Object.hasOwn(rule.flags, lookup) ? rule.flags[lookup] : undefined;
     if (!flag && !parameters && !text.startsWith('--')) {
-      if (rule.countShort && /^-\d+$/u.test(text)) continue;
+      if (rule.countShort && /^-\d+$/u.test(text)) { note(text, word); continue; }
       const head = text.slice(0, 2);
       const headFlag = Object.hasOwn(rule.flags, head) ? rule.flags[head] : undefined;
       if (headFlag && headFlag.value !== null && text.length > 2) { flag = headFlag; name = head; attached = text.slice(2); }
-      else if (rule.clusters && text.length > 1 && [...text.slice(1)].every(letter => rule.clusters!.includes(letter))) continue;
+      else if (rule.clusters && text.length > 1 && [...text.slice(1)].every(letter => rule.clusters!.includes(letter))) { note(text, word); continue; }
     }
     if (!flag) return `${name}: not on the allowlist of ${rule.key}`;
     if (flag.givesPattern) patternGiven = true;
     if (flag.namesOnly) namesOnly = true;
     if (flag.value === null) {
       if (attached !== undefined) return `${name} takes no value`;
+      note(name, word);
       continue;
     }
     if (attached !== undefined) {
       const problem = valueProblem(flag.value, { ...word, text: attached }, true, shell, bound);
       if (problem) return `${name}: ${problem}`;
+      note(name, word);
       continue;
     }
-    if (flag.optional) continue;
+    if (flag.optional) { note(name, word); continue; }
     const value = args[index + 1];
     if (!value) return `${name} has no value`;
     index += 1;
     const problem = valueProblem(flag.value, value, false, shell, bound);
     if (problem) return `${name}: ${problem}`;
+    note(name, word, value);
   }
-  return operandsProblem(rule, operands, patternGiven, namesOnly, shell, bound);
+  const problem = operandsProblem(rule, operands, patternGiven, namesOnly, shell, bound);
+  if (problem === undefined && sink) {
+    // The pattern of `git grep` (the first operand when no `-e` gave one) is not an operand of the file or revision kind.
+    const patternTaken = (rule.operands === 'pattern-paths' || rule.operands === 'git-pattern') && !patternGiven && operands.length > 0;
+    sink.operands = operands.slice(patternTaken ? 1 : 0).map(word => word.text);
+    const separatorAt = sink.separatorAt === null ? null : sink.separatorAt - (patternTaken ? 1 : 0);
+    sink.separatorAt = separatorAt;
+    sink.unreadable = separatorAt !== null && separatorAt < 0;
+  }
+  return problem;
 }
 
 function shellCallProblem(shell: ShellTool, command: unknown, bound: PathBound): string | undefined {
@@ -501,7 +531,16 @@ function shellCallProblem(shell: ShellTool, command: unknown, bound: PathBound):
   }
   const sub = rule.subcommands && line.subcommand !== null ? (Object.hasOwn(rule.subcommands, line.subcommand) ? rule.subcommands[line.subcommand] : undefined) : rule;
   if (!sub) return `${line.key} is not on the allowlist of the wide widths`;
-  return argsProblem(sub, line.args, shell, bound);
+  if (line.program !== 'git' || line.subcommand === null) return argsProblem(sub, line.args, shell, bound);
+  const parsed = newGitParsed();
+  return argsProblem(sub, line.args, shell, bound, parsed) ?? gitReadProblem(line.subcommand, parsed, visibleWorktree(bound), GIT_FLAG_SETS);
+}
+
+/** The worktree as a folder git can be asked in, or undefined where it is not on this machine (the same visibility as `linkProblem` and `isRegularFile`). */
+function visibleWorktree(bound: PathBound): string | undefined {
+  const root = rootOf(bound);
+  if (!root || (root.style === 'win') !== (process.platform === 'win32')) return undefined;
+  try { return fs.statSync(root.text).isDirectory() ? root.text : undefined; } catch { return undefined; }
 }
 
 const SHELL_INPUT_FIELDS = new Set(['command', 'description', 'timeout', 'run_in_background']);
@@ -548,9 +587,9 @@ export function grantCovers(grant: { right: Right; scope: string | null | undefi
   if (grant.scope !== 'command' && grant.scope !== 'tool') return false;
   const held = toolCallOf(grant.right), asked = toolCallOf(call);
   if (!held || !asked || held.tool !== asked.tool || grant.scopeKey == null) return false;
-  if (exactOnlyBecause(call, bound) !== undefined) return false;
-  if (grant.scope === 'tool') return grant.scopeKey === asked.tool;
+  // The width is compared first: judging a call may ask git (rights/git-reads.ts), which a grant of another tool or program never needs.
+  if (grant.scope === 'tool') return grant.scopeKey === asked.tool && exactOnlyBecause(call, bound) === undefined;
   if (!isShellTool(asked.tool)) return false;
   const line = readShell(asked.input.command, asked.tool);
-  return line.ok && line.key === grant.scopeKey;
+  return line.ok && line.key === grant.scopeKey && exactOnlyBecause(call, bound) === undefined;
 }

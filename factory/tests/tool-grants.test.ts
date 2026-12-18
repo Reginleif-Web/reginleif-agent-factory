@@ -293,8 +293,10 @@ describe("the width of a grant: the engineer chooses, the code confirms, the che
 		await grantedAs("Bash", { command: "git diff --stat" }, "command");
 		assert.deepEqual(await widths(), [["command", "git diff"]]);
 		assert.deepEqual((await liveGrants())[0]!.right, { action: "tool", target: "Bash", conditions: { tool_input: { command: "git diff --stat" } } }, "the right is the request's own call");
-		await coveredAtOnce("Bash", { command: "git diff HEAD~2 -- src/a.ts" });
-		await coveredAtOnce("Bash", { command: "git diff" });
+		// With no worktree known to the check, a diff that prints content is exact (rights/git-reads.ts); one that prints names is wide.
+		await coveredAtOnce("Bash", { command: "git diff --stat HEAD~2 -- src/a.ts" });
+		await coveredAtOnce("Bash", { command: "git diff --name-only" });
+		await asksAgain("Bash", { command: "git diff" });
 		await asksAgain("Bash", { command: "git status --short" });
 		await asksAgain("Bash", { command: "ls -la /var/probe1" });
 		await asksAgain("PowerShell", { command: "git diff --probe2" });
@@ -385,9 +387,9 @@ describe("the width of a grant: the engineer chooses, the code confirms, the che
 	});
 
 	it("the owner sees the width in the grant list and revokes the grant: every call it covered asks again", async () => {
-		await grantedAs("Bash", { command: "git show HEAD" }, "command");
+		await grantedAs("Bash", { command: "git show HEAD:src/a.ts" }, "command");
 		await grantedAs("Read", { file_path: "revoke-a.ts" }, "tool", clauseAnyTool);
-		await coveredAtOnce("Bash", { command: "git show HEAD~1 --stat" });
+		await coveredAtOnce("Bash", { command: "git show HEAD:docs/b.md --stat" });
 		await coveredAtOnce("Read", { file_path: "revoke-zzz.ts" });
 		const identity = { id: registryToken, role: "owner", ownerId: owner };
 		const list = await handlers.get("GET /rights/grants")!({ identity, params: {}, request: { url: "/rights/grants?state=live" }, now: new Date() });

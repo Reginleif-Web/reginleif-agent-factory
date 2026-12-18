@@ -274,7 +274,23 @@ the reason the owner reads; the decision is the allowlist.
   credential files too, and `rg`'s own include glob (`-g .env`) switches its hidden-file filter off, so it is wide only when every operand is
   provably one existing file of the worktree (the code stats it where the worktree is on its machine) or the call only lists names (`rg --files`);
   with no operand, a folder, or a path it cannot stat, it is exact. The Grep tool runs `rg --hidden`, so it is wide only for a `path` that is one
-  provable file, never with no path. Glob, LS, `ls`, `find` and `Get-ChildItem` list names, not content, and stay wide. PowerShell: `Get-ChildItem`, `Get-Content`, `Select-String`, `Get-Location`, `Test-Path`, `Write-Output`
+  provable file, never with no path. Glob, LS, `ls`, `find` and `Get-ChildItem` list names, not content, and stay wide. The git subcommands
+  that print file content (`diff`, `show`, `log` and `diff-tree` with a patch, `grep`, `blame`, `cat-file -p`) read tracked files and history,
+  so a secret-named file that is tracked now or was once (an `.env`, a key) would be printed by a command-width `git show`; they follow the
+  same rule: wide only when the call provably cannot print a file with a secret name (`F/rights/git-reads.ts`). The code asks git itself,
+  names only, in the task's worktree (hidden process, the worker's inert git configuration, a time and size bound): for a diff-family call
+  the paths the same call lists with `--name-only --no-renames` (same revisions, same pathspecs, renames not folded so the old name of a
+  renamed secret counts); for `git grep` the files `git ls-files` (no tree named) or `git ls-tree -r` (each named tree, whole) lists. Wide
+  when no listed path has a secret name in any segment; so `git show HEAD` is wide when HEAD touched no secret file, `git grep KEY -- src` is
+  wide in a repository that tracks an `.env` elsewhere, and `git log -p` is exact once any commit it walks touched one. An object operand
+  that is not the kind the call needs (a commit for `show`, `log` and `cat-file`, a commit or tree for `diff` and `grep`) is exact: a blob
+  named by its hash is printed whole by `show`, `cat-file -p` and a blob-to-blob `diff`, whatever its name. A `revision:path` operand of a
+  diff is exact; of `show` and `cat-file` it is as wide as the path is not a secret by name, with no worktree needed. A pathspec with magic (a leading `:`), `--follow` with a patch, `status -v`, a call git
+  cannot answer (an unknown revision, a timeout, an output over the bound) and a worktree that is not on the checking machine are exact.
+  Calls that print names and metadata only stay wide with no worktree: `status`, `log` and `show` without a patch (`--stat`, `--name-only`,
+  `--name-status`, `--raw`, `--numstat`, `--summary`, `-s`), `ls-files`, `ls-tree`, `rev-parse`, `show-ref`, `describe`, `shortlog`,
+  `rev-list`, `merge-base`, `cat-file -t/-s/-e`, `diff --stat/--name-only`; a flag of the allowlist not named as names-only is judged a
+  content flag. `blame` prints the lines of the file named, which are not a secret by name. PowerShell: `Get-ChildItem`, `Get-Content`, `Select-String`, `Get-Location`, `Test-Path`, `Write-Output`
   with their aliases, and `git` and `rg` as above. Each program and git subcommand lists its flags and the kind of each value (a number, a word,
   a pattern, a path); a flag not on the list (`--output`, `--ext-diff`, `--textconv`, `--no-index`, `-O`, `--pre`, `--hidden`, `-u`, `-L`,
   `-Stream`), a PowerShell parameter written in any form but its full name, or a value of the wrong kind makes the call exact. No program that
