@@ -60,7 +60,7 @@ const scene = async (specs: AgentSpec[], over: { workerLimit?: number | null; pr
 	for (const spec of specs) {
 		const id = randomUUID();
 		agents[spec.name] = id;
-		await admin`INSERT INTO agents (id, name, provider, adapter_type, enabled, concurrency_limit, capabilities) VALUES (${id}, ${`${spec.name}-${id}`}, ${spec.provider}, ${spec.adapter ?? "cli"}, true, ${spec.limit ?? null}, ${jsonb({ roles: spec.roles ?? ["reviewer"], verified: spec.verified ?? [], tools: [], cost: 1 })}::text::jsonb)`;
+		await admin`INSERT INTO agents (id, name, provider, adapter_type, enabled, concurrency_limit, capabilities) VALUES (${id}, ${`${spec.name}-${id}`}, ${spec.provider}, ${spec.adapter ?? "cli"}, true, ${spec.limit ?? null}, ${jsonb({ roles: spec.roles ?? ["implementer", "reviewer"], verified: spec.verified ?? [], tools: [], cost: 1 })}::text::jsonb)`;
 	}
 	return { projectId, worker, agents };
 };
