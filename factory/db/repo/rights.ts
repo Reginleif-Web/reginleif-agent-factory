@@ -6,8 +6,8 @@ import { rightAnswers, rightGrants, rightRequests, rightsSuspensions, roleAssign
 import { taskRuns } from "../schema/runs.ts";
 import { tasks } from "../schema/tasks.ts";
 
-// The states with no way out as a SQL list (constants, never input): a request of a task in one of them is not waited on, its answer can no longer be used.
-const FINAL_TASKS = sql.raw(finalTaskStates.map((state) => `'${state}'`).join(", "));
+// The states with no way out as a SQL list of bound parameters (constants, never input; no string-built SQL in the repo): a request of a task in one of them is not waited on, its answer can no longer be used.
+const FINAL_TASKS = sql.join(finalTaskStates.map((state) => sql`${state}`), sql`, `);
 
 type RoleInsert = typeof roles.$inferInsert;
 type Role = typeof roles.$inferSelect;
