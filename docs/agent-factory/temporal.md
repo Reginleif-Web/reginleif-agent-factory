@@ -185,6 +185,12 @@ chief-engineer block with no available engineer is `waiting`. Review findings re
   Codex job of another task that lasts hours costs the waiting task hours of waiting, never BLOCKED. The settling run of a dispute
   (D25) takes its place the same way before it starts (`RequestReview` with `settle`, key `settle:<task>:<round>`, the only
   candidate being the reviewer that raised the dispute, so the same reviewer settles) and waits in RUNNING (patch `review-capacity`).
+  Both waits are parked points of the driver (patch `review-wait-parked`), like the waits of `assign` and `plan`: each wake costs
+  history (signal, workflow task, `RequestReview`), and a wait with no timeout has no bound on wakes, so the run continues as new
+  while it waits. After the roll-over the step is asked again from the carried state (the checks run again, the notice has a
+  stable key, a collected dispute is collected again) and the wait is re-entered with a fresh nudge count. A wake that finds the
+  roll-over due does not start a `RequestReview` call: the roll-over is taken with no activity in flight
+  (`tests/task-review-wait-rollover.test.ts`; the old, unparked history is `tests/replay/recorded/review-wait-unparked.json`).
   The adapter's own refusal (`Busy`, retried as above) remains for what no claim covers (a job the factory does not know of, a run
   whose row ended before its process did); it is bounded by the start's schedule-to-close and `retry.infra.maxAttempts` like any
   retried machine error. The chief engineer's runs are outside this rule on purpose: they run on the control side, in an empty
