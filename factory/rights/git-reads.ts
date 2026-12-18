@@ -2,6 +2,7 @@ import type { ExecFileOptions } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { inertGitArgs } from '../lib/git-inert.ts';
 import { isSecretName } from '../lib/secret-names.ts';
+import { verdictOf, type GitFlagVerdicts } from './git-flags.ts';
 import { execFileHidden } from '../process-hygiene/hidden-process.ts';
 
 // "A secret inside the worktree is never covered by a wide grant" (governance.md "The width of a grant"), for the git subcommands that print
@@ -22,15 +23,10 @@ import { execFileHidden } from '../process-hygiene/hidden-process.ts';
 export type GitParsed = { flags: { name: string; words: string[] }[]; operands: string[]; separatorAt: number | null; unreadable: boolean };
 export const newGitParsed = (): GitParsed => ({ flags: [], operands: [], separatorAt: null, unreadable: false });
 
-/** The sets of flag names the allowlist of grant-scope.ts knows, passed in so that the two files do not import each other. */
-export type GitFlagSets = {
-  /** Flags that only choose which commits, trees or files a call reads (`--cached`, `--all`, `-n 3`, `--since=...`): kept when the call is asked again. */
-  keep: ReadonlySet<string>;
-  /** Flags that cannot make a call print file content; a flag outside it (`-p`, `-U`, `-S`, `--check`...) makes a diff-family call a content reader. */
-  namesOk: ReadonlySet<string>;
-  /** Flags that choose a names-only output format; `git diff` and `git show` print a patch unless one is given. */
-  namesFormat: ReadonlySet<string>;
-};
+// A call is wide only when the replay lists EVERY file whose content the real call can print, so each flag of a diff-family call needs a verdict
+// (rights/git-flags.ts): the replay is asked with the `replay` flags and with no other; a flag with no verdict, or `exact`, makes a content
+// reader exact-only. The verdicts are passed in so that this file and grant-scope.ts do not import each other.
+
 
 const TIMEOUT_MS = 10_000;
 const MAX_BUFFER = 32 * 1024 * 1024;
@@ -123,8 +119,9 @@ async function operandProblem(run: GitRunner, worktree: string, text: string, ki
 const beforeSeparator = (parsed: GitParsed): string[] => parsed.operands.slice(0, parsed.separatorAt ?? parsed.operands.length);
 
 /** The same call, asked for names only: what a diff-family call can print is the content of exactly these paths (old and new names both, renames not folded). */
-function changedPaths(run: GitRunner, worktree: string, sub: string, parsed: GitParsed, sets: GitFlagSets): Promise<GitRun> {
-  const kept = parsed.flags.filter(flag => sets.keep.has(flag.name) || /^-\d+$/u.test(flag.name)).flatMap(flag => flag.words);
+function changedPaths(run: GitRunner, worktree: string, sub: string, parsed: GitParsed, verdicts: GitFlagVerdicts): Promise<GitRun> {
+  // Only the flags that choose what is read go on (`--all`, `-n 3`, `--cached`, `--full-diff`...): the others print the same files or fewer.
+  const kept = parsed.flags.filter(flag => verdictOf(verdicts, flag.name) === 'replay').flatMap(flag => flag.words);
   const head = sub === 'diff' ? ['diff', '--name-only'] : sub === 'diff-tree' ? ['diff-tree', '-r', '--name-only', '-m', '--no-commit-id'] : [sub, '--name-only', '-m', '--format='];
   // A `revision:path` operand of `show` is a blob, printed whole: it is judged by its name, and asked with names it would print the blob.
   const before = beforeSeparator(parsed).filter(text => sub !== 'show' || !text.includes(':'));
@@ -162,7 +159,7 @@ const SELECTS_NO_CONTENT = new Set(['shortlog', 'rev-list', 'rev-parse', 'ls-fil
  * print a secret file. `worktree` is the folder git is asked in, or undefined where the worktree is not on this machine. Asynchronous end to
  * end: git runs as a child process that the event loop does not wait for (`createGitRunner`).
  */
-export async function gitReadProblem(sub: string, parsed: GitParsed, worktree: string | undefined, sets: GitFlagSets, run: GitRunner = defaultRunner): Promise<string | undefined> {
+export async function gitReadProblem(sub: string, parsed: GitParsed, worktree: string | undefined, verdicts: GitFlagVerdicts, run: GitRunner = defaultRunner): Promise<string | undefined> {
   const flags = parsed.flags.map(flag => flag.name);
   if (SELECTS_NO_CONTENT.has(sub)) return undefined;
   if (parsed.unreadable) return `git ${sub}: its operands cannot be read`;
@@ -188,7 +185,11 @@ export async function gitReadProblem(sub: string, parsed: GitParsed, worktree: s
   }
   if (sub !== 'diff' && sub !== 'log' && sub !== 'show' && sub !== 'diff-tree') return `git ${sub} is not known to be free of file content`;
 
-  const patch = flags.some(name => !sets.namesOk.has(name) && !/^-\d+$/u.test(name)) || ((sub === 'diff' || sub === 'show') && !flags.some(name => sets.namesFormat.has(name)));
+  // A flag nobody has proven is exact-only, whatever else the call is: the replay cannot be trusted to list what it changes.
+  const unproven = flags.find(name => verdictOf(verdicts, name) === undefined);
+  if (unproven !== undefined) return `git ${sub} ${unproven}: no verdict says that the call lists every file it prints`;
+  const verdictsOf = flags.map(name => verdictOf(verdicts, name));
+  const patch = verdictsOf.includes('patch') || ((sub === 'diff' || sub === 'show') && !verdictsOf.includes('names-format'));
   if (sub === 'show') {
     // `git show` of a blob prints the blob whatever the format flags say: its operands are checked even when it prints names only.
     const problem = await objectOperands(run, sub, operands, worktree, 'commit', whereIsGit);
@@ -197,7 +198,9 @@ export async function gitReadProblem(sub: string, parsed: GitParsed, worktree: s
     if (parsed.separatorAt === null && operands.length > 0 && operands.every(colon)) return undefined;
   } else if (!patch) return undefined;
   if (worktree === undefined) return whereIsGit;
-  if (flags.includes('--follow')) return `git ${sub} --follow prints the history of a file under its earlier names`;
+  // A flag the replay cannot follow (`--follow`, copy detection): the real call may print a file that no names-only call of the same flags lists.
+  const exact = flags.find(name => verdictOf(verdicts, name) === 'exact');
+  if (exact !== undefined) return `git ${sub} ${exact}: ${verdicts.get(exact)!.why}`;
   // A pathspec with magic (`:!x`, `:/x`, `:(...)`) is git's own to read, and the asking below does read it; it is still not wide: the code does not
   // parse a form it does not know, and a setting of the worker's own environment (GIT_LITERAL_PATHSPECS...) could read it otherwise.
   const magic = (sub === 'show' ? parsed.operands.slice(parsed.separatorAt ?? parsed.operands.length) : parsed.operands).find(text => text.startsWith(':'));
@@ -208,7 +211,7 @@ export async function gitReadProblem(sub: string, parsed: GitParsed, worktree: s
       if (problem !== undefined) return `git ${sub}: ${problem}`;
     }
   }
-  const paths = await changedPaths(run, worktree, sub, parsed, sets);
+  const paths = await changedPaths(run, worktree, sub, parsed, verdicts);
   if (!paths.ok) return `git ${sub}: git could not list the files the call prints`;
   const secret = secretAmong(paths.lines);
   return secret === undefined ? undefined : `git ${sub} would print ${secret}, a secret by name`;

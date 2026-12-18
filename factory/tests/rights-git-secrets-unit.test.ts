@@ -15,8 +15,8 @@ const ps = (command: string): Right => call("PowerShell", { command });
 const CANARY = "canary";
 const LINES = [`API_KEY=${CANARY}-env`, `OTHER=${CANARY}-more`, `THIRD=${CANARY}-third`].join("\n") + "\n";
 
-let tracked: GitFixture, clean: GitFixture, deleted: GitFixture, dirty: GitFixture, renamed: GitFixture;
-let boundTracked: PathBound, boundClean: PathBound, boundDeleted: PathBound, boundDirty: PathBound, boundRenamed: PathBound;
+let tracked: GitFixture, clean: GitFixture, deleted: GitFixture, dirty: GitFixture, renamed: GitFixture, widened: GitFixture;
+let boundTracked: PathBound, boundClean: PathBound, boundDeleted: PathBound, boundDirty: PathBound, boundRenamed: PathBound, boundWidened: PathBound;
 
 before(async () => {
 	// tracked: the base, a change to src/a.ts, then the commit that adds `.env`; docs/b.md is modified and not committed.
@@ -71,9 +71,23 @@ before(async () => {
 	renamed.put("notes.txt", `${LINES}extra line\n`);
 	renamed.commit("rename");
 	boundRenamed = { worktree: renamed.root };
+
+	// widened: README.md changes in the same commit that adds `.env` (a pathspec on README.md does not say that `.env` is not printed with
+	// --full-diff), and a later commit adds copy.txt, a copy of `.env` that is itself left unchanged (a repeated -C prints `.env` as its source).
+	const shared = Array.from({ length: 20 }, (_, index) => `SHARED_SETTING_NUMBER_${index}=ordinary-value`).join("\n") + "\n";
+	widened = await makeGitFixture("af-git-widened-");
+	widened.put("README.md", "one\n");
+	widened.put("src/a.ts", "export const a = 1;\n");
+	widened.commit("base");
+	widened.put("README.md", "one\ntwo\n");
+	widened.put(".env", `${shared}API_KEY=${CANARY}-widened\n`);
+	widened.commit("readme and env");
+	widened.put("copy.txt", `${shared}a public note\n`);
+	widened.commit("copy of env");
+	boundWidened = { worktree: widened.root };
 });
 after(async () => {
-	await Promise.all([tracked, clean, deleted, dirty, renamed].map(fixture => fixture?.dispose()));
+	await Promise.all([tracked, clean, deleted, dirty, renamed, widened].map(fixture => fixture?.dispose()));
 });
 
 const why = (right: Right, bound: PathBound): Promise<string | undefined> => exactOnlyBecause(right, bound);
@@ -179,6 +193,36 @@ describe("a rename is not folded: the old name is a secret", () => {
 	const bound = (): PathBound => boundRenamed;
 	eachExact(["git diff HEAD~1 HEAD", "git show HEAD", "git log -p", "git log -p -M HEAD~1..HEAD", "git diff -M HEAD~1 HEAD"], bound);
 	eachWide(["git log -p -- notes.txt", "git log --stat", "git diff HEAD~1 HEAD --stat", "git log --name-status -M"], bound);
+});
+
+describe("a flag that widens what git prints is not format-only (--full-diff, copy detection)", () => {
+	const bound = (): PathBound => boundWidened;
+	it("the premise: with real git these calls print `.env` although their pathspec or their plain form names another file", () => {
+		assert.doesNotMatch(widened.git("log", "-p", "--", "README.md"), /canary/u, "the plain call does not");
+		assert.doesNotMatch(widened.git("diff", "HEAD~1", "HEAD"), /canary/u, "the plain call does not");
+		for (const args of [["log", "-p", "--full-diff", "--", "README.md"], ["show", "--full-diff", "HEAD~1", "--", "README.md"], ["diff", "--full-diff", "HEAD~2", "HEAD~1", "--", "README.md"], ["diff-tree", "-p", "--full-diff", "HEAD~1", "--", "README.md"]]) {
+			assert.match(widened.git(...args), /canary-widened/u, args.join(" "));
+		}
+		for (const args of [["diff", "-C", "-C", "HEAD~1", "HEAD"], ["show", "-C", "-C", "HEAD"], ["log", "-p", "-C", "-C", "--all"], ["diff", "--find-copies", "--find-copies", "HEAD~1", "HEAD"], ["diff-tree", "-p", "-C", "-C", "HEAD"]]) {
+			assert.match(widened.git(...args), /canary-widened/u, args.join(" "));
+		}
+	});
+	eachExact([
+		"git log -p --full-diff -- README.md", "git show --full-diff HEAD~1 -- README.md", "git diff --full-diff HEAD~2 HEAD~1 -- README.md", "git diff-tree -p --full-diff HEAD~1 -- README.md",
+		"git diff -C -C HEAD~1 HEAD", "git diff --find-copies --find-copies HEAD~1 HEAD", "git diff -C --find-copies HEAD~1 HEAD", "git show -C -C HEAD", "git log -p -C -C --all", "git log -p -C -C HEAD~1..HEAD",
+		"git diff-tree -p -C -C HEAD",
+		// One -C is exact too: a repository setting (diff.renames=copies) makes it the second.
+		"git diff -C HEAD~1 HEAD", "git show --find-copies HEAD", "git log -p -C HEAD~1..HEAD",
+	], bound);
+	eachWide([
+		"git log -p -- README.md", "git show HEAD~1 -- README.md", "git diff HEAD~2 HEAD~1 -- README.md", "git diff-tree -p HEAD~1 -- README.md", "git diff HEAD~1 HEAD", "git show HEAD", "git diff -M HEAD~1 HEAD",
+		// Without a patch the call prints names and counts only, whatever the flag widens.
+		"git log --stat --full-diff -- README.md", "git show --name-only --full-diff HEAD~1 -- README.md", "git diff --stat -C -C HEAD~1 HEAD", "git log --name-status -C -C",
+	], bound);
+	it("the reason names the flag", async () => {
+		assert.match(await why(bash("git diff -C -C HEAD~1 HEAD"), boundWidened) ?? "", /-C/u);
+		assert.match(await why(bash("git log -p --full-diff -- README.md"), boundWidened) ?? "", /\.env/u, "the replay now lists the secret");
+	});
 });
 
 describe("where the worktree cannot be asked", () => {

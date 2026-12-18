@@ -287,12 +287,23 @@ the reason the owner reads; the decision is the allowlist.
   wide in a repository that tracks an `.env` elsewhere, and `git log -p` is exact once any commit it walks touched one. An object operand
   that is not the kind the call needs (a commit for `show`, `log` and `cat-file`, a commit or tree for `diff` and `grep`) is exact: a blob
   named by its hash is printed whole by `show`, `cat-file -p` and a blob-to-blob `diff`, whatever its name. A `revision:path` operand of a
-  diff is exact; of `show` and `cat-file` it is as wide as the path is not a secret by name, with no worktree needed. A pathspec with magic (a leading `:`), `--follow` with a patch, `status -v`, a call git
+  diff is exact; of `show` and `cat-file` it is as wide as the path is not a secret by name, with no worktree needed. A pathspec with magic (a leading `:`), `status -v`, a call git
   cannot answer (an unknown revision, a timeout, an output over the bound) and a worktree that is not on the checking machine are exact.
   Calls that print names and metadata only stay wide with no worktree: `status`, `log` and `show` without a patch (`--stat`, `--name-only`,
   `--name-status`, `--raw`, `--numstat`, `--summary`, `-s`), `ls-files`, `ls-tree`, `rev-parse`, `show-ref`, `describe`, `shortlog`,
   `rev-list`, `merge-base`, `cat-file -t/-s/-e`, `diff --stat/--name-only`; a flag of the allowlist not named as names-only is judged a
-  content flag. `blame` prints the lines of the file named, which are not a secret by name. PowerShell: `Get-ChildItem`, `Get-Content`, `Select-String`, `Get-Location`, `Test-Path`, `Write-Output`
+  content flag.
+  *The flag rule.* A content-reading `log`, `show`, `diff` or `diff-tree` is wide only when the replay lists every file whose content or diff
+  lines the real call can print. Every flag the allowlist admits on such a call therefore has a verdict (`F/rights/git-flags.ts`, one reason
+  per flag, proven with real git): `replay` (it chooses commits, trees or files, so the replay is asked with it: `--all`, `-n`, `--cached`,
+  `--root`, `--full-diff`, which makes git print every file of a commit that touches the pathspec, a tracked `.env` included), `names` or
+  `names-format` (it prints no content and no file the replay does not list), `patch` (it makes the call print content, and only of files the
+  replay lists: `-p`, `-U`, `-W`, `-S`, `--word-diff`, `-c`), or `exact`. The replay is asked with the `replay` flags and no other. A flag
+  that can make git print a file the names-only replay does not list is `exact`, and a content reader that carries one is exact-only:
+  `--follow` (earlier names) and `-C` / `--find-copies` in any count (a second `-C`, or the setting `diff.renames=copies`, takes every
+  unchanged file as a copy source and prints `copy from .env` with its lines). A flag with no verdict is exact-only whatever else the call is;
+  the allowlist does not load while a flag of it has no verdict, and `F/tests/rights-git-flag-oracle.test.ts` runs real git over every flag.
+  `blame` prints the lines of the file named, which are not a secret by name. PowerShell: `Get-ChildItem`, `Get-Content`, `Select-String`, `Get-Location`, `Test-Path`, `Write-Output`
   with their aliases, and `git` and `rg` as above. Each program and git subcommand lists its flags and the kind of each value (a number, a word,
   a pattern, a path); a flag not on the list (`--output`, `--ext-diff`, `--textconv`, `--no-index`, `-O`, `--pre`, `--hidden`, `-u`, `-L`,
   `-Stream`), a PowerShell parameter written in any form but its full name, or a value of the wrong kind makes the call exact. No program that
