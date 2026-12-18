@@ -162,6 +162,13 @@
       "when": 1797700000000,
       "tag": "0023_wake_waiting_tasks",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797700100000,
+      "tag": "0024_approval_exits",
+      "breakpoints": true
     }
   ]
 }

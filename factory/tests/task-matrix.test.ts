@@ -101,7 +101,7 @@ describe("operation matrix", () => {
 			const exits = operationExits(sample(status)).filter((to) => to !== status);
 			assert.ok(exits.length > 0, `${status} has no operation that leaves it`);
 		}
-		assert.deepEqual(FORWARD_EXITS.AWAITING_APPROVAL, []);
+		assert.deepEqual(FORWARD_EXITS.AWAITING_APPROVAL, ["BLOCKED"], "only the base check at the approval leaves it by itself");
 		assert.deepEqual(FORWARD_EXITS.BLOCKED, []);
 		assert.deepEqual(FORWARD_EXITS.PAUSED, []);
 	});

@@ -218,9 +218,23 @@ work over itself, and the owner never merges by hand. Nothing is overwritten: no
   fresh reviewer run, `round = rework + 1`). The pass of the first review was for a commit that is no longer the head; the merge
   the implementer made is new work and is read by a new review. The check runs again after that pass, so a base that moved again
   sends the task to rework again, within the limit.
-- **What it does not cover.** The owner's approval can come long after the check, and ACCEPTED is final, so a target that
-  moves between the check and the publication is not found by the lifecycle: the publication pushes without force and opens
-  the pull request, which shows the conflict. Open (a decision of the owner: a check at the approval itself).
+- **At the approval** (patch `approval-base-check`). The owner's approval can come hours after the check, while other tasks publish,
+  and ACCEPTED is final, so the same check runs again before the task becomes ACCEPTED. The `approve` Update (an Update with no
+  lifecycle, `decisionsOnly`, keeps the old immediate effect) is applied as an `approval_pending` effect: the event `decision_approve`
+  is written with `from` and `to` AWAITING_APPROVAL, the decision's outcome is `applied`, and the memory holds the decision id in
+  `pendingApproval` (a second `approve` meanwhile is refused `not_allowed_in_state`; any move out of AWAITING_APPROVAL, such as a
+  reject, a request for changes or a pause, clears it). The driver then runs `CheckBaseMerge` as before the owner:
+  - clean, or nothing to check (no machine, no repository): event `approval_confirmed {decisionId}`, ACCEPTED, then the publication;
+  - conflict: the approval does not take effect. The same event `base_changed` (`from` AWAITING_APPROVAL), the same rework round and
+    limit as before the owner, the same brief section; at the limit BLOCKED `rework_limit`. The owner gets one `decision_refused` notice
+    (dedup key `decision-refused:<decision id>`, the existing notice of a decision that did not take effect), written after the move;
+  - a target that cannot be read: the retried class of "Result kinds"; exhausted, BLOCKED `execution` (reason "approval base check: ..."),
+    which spends the approval. After the block is resolved the task follows the exit of `execution` and the owner approves again; an
+    approval is never taken silently (no `approval_confirmed`, the block is the record).
+
+  AWAITING_APPROVAL therefore has the exit BLOCKED (migration 0024; the table `task_transitions` is immutable otherwise). Nothing
+  after ACCEPTED can find a conflict except a target that moves between the second check and the push, a window of one call; the
+  publication pushes without force and the pull request would show it.
 - **Measure.** `act.CheckBaseMerge.S`, `.Q` and `.C` are settings like every machine activity's; the measurement program times the
   call (measure/machine-cases.ts) and the Control Worker does not start without them.
 
@@ -645,7 +659,7 @@ X; `flag` sets a flag, no move; `stop` stops a live run first (rule L). `*` see 
 | ASSIGNED | R | R | R | L | P | clears flag, else R | note, taken at start | note | applies | R | R | allows the agent, re-runs `SelectAgent` |
 | RUNNING | R | R | R | ->CANCELLING | flag | clears flag, else R | stop, then ->ASSIGNED | note | note, next attempt | R | R | R |
 | VERIFYING | R | R | R | L | P | clears flag, else R | stop, ->REWORK_REQUIRED | note | note | R | R | R |
-| AWAITING_APPROVAL | ->ACCEPTED | ->REJECTED | ->REWORK_REQUIRED | ->CANCELLED | ->PAUSED | R | ->REWORK_REQUIRED | note | note | R | R | R |
+| AWAITING_APPROVAL | ->ACCEPTED (after the base check, "The base moved") | ->REJECTED | ->REWORK_REQUIRED | ->CANCELLED | ->PAUSED | R | ->REWORK_REQUIRED | note | note | R | R | R |
 | REWORK_REQUIRED | R | R | R | ->CANCELLED | ->PAUSED | R | note, taken by the next attempt | note | note | R | R | R |
 | BLOCKED | R | R | R | L | ->PAUSED, kind kept | R | * | note | note | the exit of its kind | R | R |
 | PAUSED | R | R | R | L | R | ->`resumeTo`, or the held move | note, `resume` goes to PLANNING * | note | R | R | R | R |
@@ -687,7 +701,7 @@ started.
 | ASSIGNED | RUNNING, BLOCKED (the run could not be prepared), FAILED (a non-retryable preparation error) | `allow_agent`, pause, revise (stored) | cancel |
 | RUNNING | VERIFYING, ASSIGNED (died), BLOCKED, FAILED | pause (held), revise | cancel (CANCELLING) |
 | VERIFYING | AWAITING_APPROVAL, REWORK_REQUIRED, BLOCKED, FAILED | pause (held), revise | cancel |
-| AWAITING_APPROVAL | none; waits for the owner | approve, reject, request_changes, revise, pause | cancel |
+| AWAITING_APPROVAL | BLOCKED (only the base check of an approval, "The base moved"); otherwise waits for the owner | approve, reject, request_changes, revise, pause | cancel |
 | REWORK_REQUIRED | ASSIGNED | pause, revise | cancel |
 | BLOCKED | `resolve_block` by the chief engineer when `blockHandler = chief_engineer`; otherwise waits for the owner (`quarantine`: the owner; `physical_unknown`: the chief engineer) | `resolve_block`, revise, pause | cancel |
 | PAUSED | none; waits for the owner | resume, revise | cancel |
@@ -704,7 +718,7 @@ none is a dead end. CANCELLING waits for the machine and has `force_close` for a
 A task that waits has no timer and no poll: WAITING_DEPENDENCIES, and ASSIGNED or PLANNING after `NoEligibleAgent`, end only on the
 Signal `wake` (or a decision Update). The Signal is the outbox kind `wake`, and **the database writes the row, not the code that makes
 the change**: a trigger on every write that can free a wait inserts a `wake` row for the waiting tasks it can free, in the same
-transaction as the change (migration 0023; database.md "Wake rows"). A caller cannot make such a change and forget the wake, a change
+transaction as the change (migration 0024; database.md "Wake rows"). A caller cannot make such a change and forget the wake, a change
 that is rolled back leaves no row, and the row survives a crash of the relay or of Temporal like any outbox row. The relay delivers it
 with the Signal; the workflow re-reads PostgreSQL (`ResolveDependencies`, a new `SelectAgent` under a new attempt number), so a wake is
 idempotent: a repeat, or a wake of a task that is not waiting (any other state, or a workflow that is closed or not started: `done`
@@ -963,8 +977,8 @@ continuation`.
   Live patch ids are the list `PATCHES` in `factory/workflows/patch-gate.ts`. Now: `decision-durable-outcome` (the
   durable decision handler above), `infra-backoff` (the wait schedule and the data-conflict notice of "An exhausted
   activity never ends the workflow"), `infra-stretch` (the history-pressure stretch of that wait) and `base-check` (the
-  `CheckBaseMerge` step of "The base moved": a history recorded before it passes from the review to AWAITING_APPROVAL without it) and
-  `wake-before-check` (the wake count of a no-agent wait is read before `SelectAgent`, "Wake-ups"). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
+  `CheckBaseMerge` step of "The base moved": a history recorded before it passes from the review to AWAITING_APPROVAL without it), `wake-before-check` (the wake count of a no-agent wait is read before `SelectAgent`, "Wake-ups") and
+  `approval-base-check` (the check at the approval: a history recorded before it accepts in the `approve` Update itself). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
   drop the id from the list after the histories that carry it have closed.
 - Replay of saved histories (one per state path, from integration tests) runs against new code by hand before a release
   (there is no CI, see testing.md); a failed replay stops the release.

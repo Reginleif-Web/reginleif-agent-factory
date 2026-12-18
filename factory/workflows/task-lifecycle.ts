@@ -567,7 +567,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	 * was overtaken), false when it may go on to the owner. A target that cannot be read is a failure of the activity, retried by Temporal and, when
 	 * exhausted, handled by the caller like any machine failure: never a conflict.
 	 */
-	const baseMoved = async (s: TaskState, still: (cur: TaskState) => boolean, round: number): Promise<boolean> => {
+	const baseMoved = async (s: TaskState, still: (cur: TaskState) => boolean, round: number, approval?: string): Promise<boolean> => {
 		if (!patchGate.isNew(BASE_CHECK_PATCH) || s.machineId === null) return false;
 		const task = await control.PrepareTask({ taskId, revision: host.state().revision });
 		if (task.repositoryUrl === null) return false;
@@ -575,11 +575,38 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		const checked = await call("CheckBaseMerge", s.machineId, { branch: taskBranch(taskId), target });
 		if (checked.status === "clean") return false;
 		const detail = { round, target, tip: checked.tip, paths: checked.paths };
+		// The owner's approval met the conflict: it does not take effect, and the owner is told once (the notice of a refused decision, one per decision).
+		const superseded = async (): Promise<void> => {
+			if (approval === undefined) return;
+			const dedupKey = `decision-refused:${approval}`;
+			await durably(() => control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "decision_refused", dedupKey, taskId }));
+		};
 		if (s.rework >= reworkMax) {
-			await raiseBlock(still, (cur) => ({ ...cur, autoFix: 0 }), "rework_limit", `rework.maxRounds ${reworkMax} reached: the base ${target} changed (conflicts: ${checked.paths.join(", ")})`, note("base_changed", { ...detail, limit: true }));
+			const blocked = await raiseBlock(still, (cur) => ({ ...cur, autoFix: 0 }), "rework_limit", `rework.maxRounds ${reworkMax} reached: the base ${target} changed (conflicts: ${checked.paths.join(", ")})`, note("base_changed", { ...detail, limit: true }));
+			if (blocked) await superseded();
 			return true;
 		}
-		await host.commit(still, (cur) => ({ ...landing(cur, "REWORK_REQUIRED"), rework: cur.rework + 1, autoFix: 0 }), note("base_changed", { ...detail, limit: false }));
+		const moved = await host.commit(still, (cur) => ({ ...landing(cur, "REWORK_REQUIRED"), rework: cur.rework + 1, autoFix: 0 }), note("base_changed", { ...detail, limit: false }));
+		if (moved) await superseded();
+		return true;
+	};
+
+	/**
+	 * The owner approved: the base is checked again, because the target may have moved since the check before the owner was asked, and ACCEPTED is
+	 * final (temporal.md "The base moved", "At the approval"). Clean (or nothing to check) accepts; a conflict is the same rework round as before the
+	 * owner, with the notice that the approval did not take effect; a target that stays unreadable ends in BLOCKED `execution` like any machine
+	 * failure, which spends the approval (the owner approves again after the block is resolved).
+	 */
+	const confirmApproval = async (s: TaskState): Promise<boolean> => {
+		const decisionId = s.pendingApproval as string;
+		const still = (cur: TaskState): boolean => cur.status === "AWAITING_APPROVAL" && cur.pendingApproval === decisionId;
+		try {
+			if (await baseMoved(s, still, s.rework + 1, decisionId)) return true;
+		} catch (error) {
+			if (!(error instanceof ActivityFailure)) throw error;
+			return onMachineFailure(s, error, "approval base check");
+		}
+		await host.commit(still, (cur) => moveTo(cur, "ACCEPTED"), note("approval_confirmed", { decisionId }));
 		return true;
 	};
 
@@ -1114,8 +1141,11 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			case "REWORK_REQUIRED":
 				await host.commit((cur) => cur.status === "REWORK_REQUIRED", (cur) => ({ ...moveTo(cur, "ASSIGNED"), attemptsInRound: 0 }), note("rework_assigned", { rework: s.rework }));
 				return true;
+			case "AWAITING_APPROVAL":
+				// An approval waits for its base check; with none, the owner's decision moves the task on.
+				return s.pendingApproval !== null && !s.stopping ? confirmApproval(s) : false;
 			default:
-				// AWAITING_APPROVAL, BLOCKED, PAUSED: the owner or a decision moves the task on.
+				// BLOCKED, PAUSED: the owner or a decision moves the task on.
 				return false;
 		}
 	};
