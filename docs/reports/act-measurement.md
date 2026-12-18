@@ -6,7 +6,7 @@ Owner decision of 2 Dec (source `owner:2026-12-02`): registry.gateTimeoutMs 5000
 
 Machine: 24 logical CPUs (13th Gen Intel(R) Core(TM) i7-13700KF), 64 GiB, win32. Node v24.16.0. PostgreSQL 16, the real Temporal server on wall-clock time (namespace `af-measure`), the real API, the real executor as its own process with real Git over a disposable repository of 2,000 files and a local bare remote, the stand-in agent under the real runner.
 
-Status counts: measured 34, derived 40, owner 12.
+Status counts: measured 35, derived 42, owner 12 (CheckBaseMerge.S, .Q and .C added by the re-measurement of phase 5a, section below).
 
 Regimes: `idle` is the run without added load; `busy` adds two processes that spin on one CPU core each and a third that writes to the stack's PostgreSQL as fast as it can. The rules use the busy figures; idle ones are recorded below. Both regimes ran under the machine's normal working load (section Machine load during the run): the figures, and every value derived from them, include it.
 
@@ -18,7 +18,7 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `act.PrepareTask.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
 | `act.ResolveDependencies.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.045533; clamp(ceil(5 x 0.045533 = 0.227667), 2, 9) = 2 |
 | `act.ResolveDependencies.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.SelectAgent.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.034445; clamp(ceil(5 x 0.034445 = 0.172223), 2, 9) = 2 |
+| `act.SelectAgent.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.031624; clamp(ceil(5 x 0.031624 = 0.158121), 2, 9) = 2 |
 | `act.SelectAgent.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
 | `act.ReadDecision.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.007532; clamp(ceil(5 x 0.007532 = 0.037659), 2, 9) = 2 |
 | `act.ReadDecision.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
@@ -30,7 +30,7 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `act.NotifyUser.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
 | `act.CreateChildTasks.S` | `2` | measured | R-S-local | 100 | p99 of 100 | busy | p99 of 100 = 0.117828; clamp(ceil(5 x 0.117828 = 0.589142), 2, 9) = 2 |
 | `act.CreateChildTasks.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.RequestReview.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.00608; clamp(ceil(5 x 0.00608 = 0.030402), 2, 9) = 2 |
+| `act.RequestReview.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.022604; clamp(ceil(5 x 0.022604 = 0.113019), 2, 9) = 2 |
 | `act.RequestReview.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
 | `act.RecordRun.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.049711; clamp(ceil(5 x 0.049711 = 0.248557), 2, 9) = 2 |
 | `act.RecordRun.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
@@ -75,6 +75,9 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 | `act.PublishArtifacts.S` | `262` | measured | R-S-machine | 50 | max of 50 | busy | max of 50 = 52.22122; max(10, ceil(5 x 52.22122 = 261.106099)) = 262 |
 | `act.PublishArtifacts.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
 | `act.PublishArtifacts.C` | `1106` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 262 = 1106 |
+| `act.CheckBaseMerge.S` | `10` | measured | R-S-machine | 50 | max of 50 | busy | max of 50 = 0.880761; max(10, ceil(5 x 0.880761 = 4.403805)) = 10 |
+| `act.CheckBaseMerge.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
+| `act.CheckBaseMerge.C` | `350` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 10 = 350 |
 | `act.CleanupWorkspace.S` | `44` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 8.707673; max(10, ceil(5 x 8.707673 = 43.538363)) = 44 |
 | `act.CleanupWorkspace.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
 | `act.SweepExecutionFolders.S` | `10` | measured | R-S-machine | 15 | max of 15 | busy | max of 15 = 0.933917; max(10, ceil(5 x 0.933917 = 4.669586)) = 10 |
@@ -113,13 +116,13 @@ Seconds, taken inside the window of the case that measures the activity (the set
 |---|---|---|
 | PrepareTask S | n 200; median 0.004 s; p95 0.005 s; p99 0.006 s; max 0.029 s | n 200; median 0.003 s; p95 0.004 s; p99 0.005 s; max 0.007 s |
 | ResolveDependencies S | n 200; median 0.010 s; p95 0.014 s; p99 0.029 s; max 0.051 s | n 200; median 0.009 s; p95 0.015 s; p99 0.046 s; max 0.068 s |
-| SelectAgent S | n 200; median 0.011 s; p95 0.017 s; p99 0.048 s; max 6.620 s | n 200; median 0.010 s; p95 0.017 s; p99 0.034 s; max 0.066 s |
+| SelectAgent S | n 200; median 0.020 s; p95 0.025 s; p99 0.030 s; max 0.149 s | n 200; median 0.020 s; p95 0.026 s; p99 0.032 s; max 0.035 s |
 | ReadDecision S | n 200; median 0.005 s; p95 0.007 s; p99 0.008 s; max 0.014 s | n 200; median 0.004 s; p95 0.005 s; p99 0.008 s; max 0.016 s |
 | RecordDecisionOutcome S | n 200; median 0.002 s; p95 0.003 s; p99 0.010 s; max 2.855 s | n 200; median 0.002 s; p95 0.003 s; p99 0.012 s; max 1.856 s |
 | PersistTaskEvent S | n 200; median 0.006 s; p95 0.008 s; p99 0.022 s; max 0.280 s | n 200; median 0.005 s; p95 0.007 s; p99 0.065 s; max 3.014 s |
 | NotifyUser S | n 200; median 0.003 s; p95 0.004 s; p99 0.009 s; max 1.068 s | n 200; median 0.003 s; p95 0.004 s; p99 0.007 s; max 0.058 s |
 | CreateChildTasks S | n 100; median 0.051 s; p95 0.065 s; p99 0.111 s; max 0.528 s | n 100; median 0.052 s; p95 0.063 s; p99 0.118 s; max 4.103 s |
-| RequestReview S | n 200; median 0.004 s; p95 0.004 s; p99 0.017 s; max 0.047 s | n 200; median 0.004 s; p95 0.005 s; p99 0.006 s; max 0.009 s |
+| RequestReview S | n 200; median 0.017 s; p95 0.020 s; p99 0.024 s; max 0.064 s | n 200; median 0.017 s; p95 0.020 s; p99 0.023 s; max 0.026 s |
 | RecordRun S | n 200; median 0.018 s; p95 0.022 s; p99 0.040 s; max 0.069 s | n 200; median 0.018 s; p95 0.021 s; p99 0.050 s; max 0.980 s |
 | RecordReview S | n 200; median 0.005 s; p95 0.006 s; p99 0.011 s; max 0.025 s | n 200; median 0.005 s; p95 0.007 s; p99 0.083 s; max 1.730 s |
 | LoadSettings S | n 200; median 0.002 s; p95 0.008 s; p99 0.010 s; max 0.050 s | n 200; median 0.002 s; p95 0.008 s; p99 0.010 s; max 0.014 s |
@@ -136,6 +139,7 @@ Seconds, taken inside the window of the case that measures the activity (the set
 | StopExecution S | n 100; median 0.731 s; p95 0.800 s; p99 0.850 s; max 1.009 s | n 100; median 0.747 s; p95 0.830 s; p99 1.213 s; max 3.008 s |
 | UploadResults S | n 100; median 0.213 s; p95 1.631 s; p99 1.763 s; max 1.767 s | n 100; median 0.056 s; p95 0.450 s; p99 0.641 s; max 1.037 s |
 | PublishArtifacts S | n 50; median 1.994 s; p95 2.201 s; p99 17.507 s; max 17.507 s | n 50; median 2.214 s; p95 3.807 s; p99 52.221 s; max 52.221 s |
+| CheckBaseMerge S | n 50; median 0.515 s; p95 0.635 s; p99 0.947 s; max 0.947 s | n 50; median 0.644 s; p95 0.756 s; p99 0.881 s; max 0.881 s |
 | CleanupWorkspace S | n 100; median 2.299 s; p95 3.126 s; p99 3.262 s; max 3.369 s | n 100; median 2.919 s; p95 4.185 s; p99 8.708 s; max 16.606 s |
 | SweepExecutionFolders S | n 15; median 0.678 s; p95 0.786 s; p99 0.786 s; max 0.786 s | n 15; median 0.769 s; p95 0.934 s; p99 0.934 s; max 0.934 s |
 | ReconcileMachine S | n 25; median 0.010 s; p95 0.019 s; p99 0.036 s; max 0.036 s | n 25; median 0.010 s; p95 0.013 s; p99 0.016 s; max 0.016 s |
@@ -168,8 +172,8 @@ Per case: the machine's CPU use over the case (mean and the highest 2-second rea
 | PrepareTask | busy | 31% | 37% | 19.6% | vmmemWSL 7.3%, blender.exe 4.2%, MsMpEng.exe 2.0%, python.exe 1.8%, com.docker.backend.exe 1.3% |
 | ResolveDependencies | idle | 36% | 40% | 34.4% | blender.exe 29.8%, python.exe 1.5%, vmmemWSL 1.4%, com.docker.backend.exe 0.3%, MsMpEng.exe 0.2% |
 | ResolveDependencies | busy | 38% | 43% | 33.9% | blender.exe 25.9%, vmmemWSL 3.8%, python.exe 1.2%, com.docker.backend.exe 1.1%, MsMpEng.exe 0.3% |
-| SelectAgent | idle | 35% | 38% | 33.9% | blender.exe 29.3%, python.exe 1.3%, vmmemWSL 1.1%, MsMpEng.exe 0.4%, com.docker.backend.exe 0.3% |
-| SelectAgent | busy | 39% | 41% | 33.6% | blender.exe 26.7%, vmmemWSL 4.3%, com.docker.backend.exe 1.0%, System 0.2%, MsMpEng.exe 0.2% |
+| SelectAgent | idle | 18% | 20% | 14.0% | vmmemWSL 4.9%, python3.13.exe 3.7%, python.exe 1.3%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.7% |
+| SelectAgent | busy | 36% | 42% | 23.6% | vmmemWSL 6.4%, MsMpEng.exe 4.5%, python3.13.exe 3.3%, com.docker.backend.exe 1.7%, python.exe 1.4% |
 | ReadDecision | idle | 33% | 41% | 31.8% | blender.exe 22.7%, vmmemWSL 2.2%, python.exe 1.9%, Memory Compression 1.4%, MsMpEng.exe 0.9% |
 | ReadDecision | busy | 36% | 40% | 22.3% | vmmemWSL 7.5%, Memory Compression 4.9%, python.exe 4.3%, MsMpEng.exe 1.5%, com.docker.backend.exe 1.4% |
 | RecordDecisionOutcome | idle | 35% | 39% | 33.5% | blender.exe 28.2%, python.exe 1.6%, vmmemWSL 1.3%, MsMpEng.exe 0.4%, com.docker.backend.exe 0.4% |
@@ -180,8 +184,8 @@ Per case: the machine's CPU use over the case (mean and the highest 2-second rea
 | NotifyUser | busy | 39% | 43% | 35.0% | blender.exe 27.1%, vmmemWSL 4.5%, python.exe 1.2%, com.docker.backend.exe 0.7%, MsMpEng.exe 0.2% |
 | CreateChildTasks | idle | 35% | 38% | 34.0% | blender.exe 29.5%, python.exe 1.3%, vmmemWSL 1.3%, com.docker.backend.exe 0.6%, svchost.exe 0.2% |
 | CreateChildTasks | busy | 38% | 43% | 33.7% | blender.exe 26.2%, vmmemWSL 3.5%, python.exe 1.2%, com.docker.backend.exe 1.0%, MsMpEng.exe 0.4% |
-| RequestReview | idle | 35% | 38% | 34.0% | blender.exe 29.9%, python.exe 1.4%, vmmemWSL 1.0%, com.docker.backend.exe 0.2%, MsMpEng.exe 0.2% |
-| RequestReview | busy | 39% | 46% | 34.3% | blender.exe 27.3%, vmmemWSL 4.6%, com.docker.backend.exe 0.6%, MsMpEng.exe 0.3%, System 0.2% |
+| RequestReview | idle | 17% | 19% | 12.7% | python3.13.exe 3.7%, vmmemWSL 3.6%, MsMpEng.exe 1.6%, com.docker.backend.exe 1.0%, codex.exe 0.6% |
+| RequestReview | busy | 29% | 30% | 16.7% | vmmemWSL 8.2%, python3.13.exe 4.0%, com.docker.backend.exe 1.2%, MsMpEng.exe 1.2%, svchost.exe 0.5% |
 | RecordRun | idle | 35% | 38% | 33.6% | blender.exe 28.6%, python.exe 1.2%, vmmemWSL 1.1%, MsMpEng.exe 0.6%, python.exe 0.3% |
 | RecordRun | busy | 39% | 51% | 35.4% | blender.exe 26.9%, vmmemWSL 4.6%, python.exe 1.8%, com.docker.backend.exe 0.7%, MsMpEng.exe 0.2% |
 | RecordReview | idle | 35% | 39% | 34.2% | blender.exe 29.5%, python.exe 2.0%, vmmemWSL 1.0%, com.docker.backend.exe 0.3%, svchost.exe 0.2% |
@@ -214,6 +218,8 @@ Per case: the machine's CPU use over the case (mean and the highest 2-second rea
 | UploadResults | busy | 31% | 50% | 14.9% | vmmemWSL 4.0%, blender.exe 1.6%, com.docker.backend.exe 1.5%, System 1.4%, MsMpEng.exe 1.4% |
 | PublishArtifacts | idle | 16% | 42% | 10.8% | MsMpEng.exe 3.5%, blender.exe 2.9%, vmmemWSL 0.7%, System 0.6%, ChatGPT.exe 0.3% |
 | PublishArtifacts | busy | 31% | 45% | 18.8% | blender.exe 8.5%, vmmemWSL 4.1%, MsMpEng.exe 2.9%, com.docker.backend.exe 0.7%, System 0.5% |
+| CheckBaseMerge | idle | 16% | 34% | 9.0% | MsMpEng.exe 4.9%, blender.exe 0.8%, vmmemWSL 0.7%, System 0.4%, com.docker.backend.exe 0.3% |
+| CheckBaseMerge | busy | 28% | 41% | 14.1% | MsMpEng.exe 5.4%, vmmemWSL 4.4%, python3.13.exe 1.0%, com.docker.backend.exe 0.6%, System 0.6% |
 | CleanupWorkspace | idle | 19% | 34% | 10.7% | blender.exe 3.8%, MsMpEng.exe 3.7%, vmmemWSL 0.6%, System 0.5%, com.docker.backend.exe 0.3% |
 | CleanupWorkspace | busy | 33% | 53% | 14.1% | vmmemWSL 3.8%, blender.exe 3.5%, MsMpEng.exe 3.3%, com.docker.backend.exe 0.8%, System 0.7% |
 | SweepExecutionFolders | idle | 25% | 30% | 19.6% | MsMpEng.exe 7.3%, python.exe 4.0%, blender.exe 4.0%, System 1.9%, vmmemWSL 0.7% |
@@ -233,8 +239,7 @@ Cases with a large spread (slowest sample more than 3 times the median):
 - PrepareTask S, idle: max 0.029 s against median 0.004 s (7.8 times). Load of the case: CPU mean 17%, max 18%; busiest outside the run: vmmemWSL 4.9%, python.exe 3.5%, MsMpEng.exe 1.7%, com.docker.backend.exe 0.6%, svchost.exe 0.4%.
 - ResolveDependencies S, idle: max 0.051 s against median 0.010 s (5.4 times). Load of the case: CPU mean 36%, max 40%; busiest outside the run: blender.exe 29.8%, python.exe 1.5%, vmmemWSL 1.4%, com.docker.backend.exe 0.3%, MsMpEng.exe 0.2%.
 - ResolveDependencies S, busy: max 0.068 s against median 0.009 s (7.6 times). Load of the case: CPU mean 38%, max 43%; busiest outside the run: blender.exe 25.9%, vmmemWSL 3.8%, python.exe 1.2%, com.docker.backend.exe 1.1%, MsMpEng.exe 0.3%.
-- SelectAgent S, idle: max 6.620 s against median 0.011 s (601.3 times). Load of the case: CPU mean 35%, max 38%; busiest outside the run: blender.exe 29.3%, python.exe 1.3%, vmmemWSL 1.1%, MsMpEng.exe 0.4%, com.docker.backend.exe 0.3%.
-- SelectAgent S, busy: max 0.066 s against median 0.010 s (6.3 times). Load of the case: CPU mean 39%, max 41%; busiest outside the run: blender.exe 26.7%, vmmemWSL 4.3%, com.docker.backend.exe 1.0%, System 0.2%, MsMpEng.exe 0.2%.
+- SelectAgent S, idle: max 0.149 s against median 0.020 s (7.4 times). Load of the case: CPU mean 18%, max 20%; busiest outside the run: vmmemWSL 4.9%, python3.13.exe 3.7%, python.exe 1.3%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.7%.
 - ReadDecision S, busy: max 0.016 s against median 0.004 s (3.6 times). Load of the case: CPU mean 36%, max 40%; busiest outside the run: vmmemWSL 7.5%, Memory Compression 4.9%, python.exe 4.3%, MsMpEng.exe 1.5%, com.docker.backend.exe 1.4%.
 - RecordDecisionOutcome S, idle: max 2.855 s against median 0.002 s (1358.8 times). Load of the case: CPU mean 35%, max 39%; busiest outside the run: blender.exe 28.2%, python.exe 1.6%, vmmemWSL 1.3%, MsMpEng.exe 0.4%, com.docker.backend.exe 0.4%.
 - RecordDecisionOutcome S, busy: max 1.856 s against median 0.002 s (949.5 times). Load of the case: CPU mean 39%, max 42%; busiest outside the run: blender.exe 27.1%, vmmemWSL 4.4%, python.exe 1.1%, com.docker.backend.exe 0.6%, MsMpEng.exe 0.3%.
@@ -244,7 +249,7 @@ Cases with a large spread (slowest sample more than 3 times the median):
 - NotifyUser S, busy: max 0.058 s against median 0.003 s (19.3 times). Load of the case: CPU mean 39%, max 43%; busiest outside the run: blender.exe 27.1%, vmmemWSL 4.5%, python.exe 1.2%, com.docker.backend.exe 0.7%, MsMpEng.exe 0.2%.
 - CreateChildTasks S, idle: max 0.528 s against median 0.051 s (10.3 times). Load of the case: CPU mean 35%, max 38%; busiest outside the run: blender.exe 29.5%, python.exe 1.3%, vmmemWSL 1.3%, com.docker.backend.exe 0.6%, svchost.exe 0.2%.
 - CreateChildTasks S, busy: max 4.103 s against median 0.052 s (78.5 times). Load of the case: CPU mean 38%, max 43%; busiest outside the run: blender.exe 26.2%, vmmemWSL 3.5%, python.exe 1.2%, com.docker.backend.exe 1.0%, MsMpEng.exe 0.4%.
-- RequestReview S, idle: max 0.047 s against median 0.004 s (12.1 times). Load of the case: CPU mean 35%, max 38%; busiest outside the run: blender.exe 29.9%, python.exe 1.4%, vmmemWSL 1.0%, com.docker.backend.exe 0.2%, MsMpEng.exe 0.2%.
+- RequestReview S, idle: max 0.064 s against median 0.017 s (3.8 times). Load of the case: CPU mean 17%, max 19%; busiest outside the run: python3.13.exe 3.7%, vmmemWSL 3.6%, MsMpEng.exe 1.6%, com.docker.backend.exe 1.0%, codex.exe 0.6%.
 - RecordRun S, idle: max 0.069 s against median 0.018 s (3.9 times). Load of the case: CPU mean 35%, max 38%; busiest outside the run: blender.exe 28.6%, python.exe 1.2%, vmmemWSL 1.1%, MsMpEng.exe 0.6%, python.exe 0.3%.
 - RecordRun S, busy: max 0.980 s against median 0.018 s (55.5 times). Load of the case: CPU mean 39%, max 51%; busiest outside the run: blender.exe 26.9%, vmmemWSL 4.6%, python.exe 1.8%, com.docker.backend.exe 0.7%, MsMpEng.exe 0.2%.
 - RecordReview S, idle: max 0.025 s against median 0.005 s (4.9 times). Load of the case: CPU mean 35%, max 39%; busiest outside the run: blender.exe 29.5%, python.exe 2.0%, vmmemWSL 1.0%, com.docker.backend.exe 0.3%, svchost.exe 0.2%.
@@ -331,6 +336,26 @@ What each key was timed over, and what the worker's activity does:
 | `act.StartAgentExecution.S` | `adapter.start` only (live driver) | ledger lookup, brief and run token from the API, recovery decision, worktree lock, adapter start | the whole activity with the stand-in agent (p99 0.051 s) plus the live real-adapter start (max 5.972 s, 8 runs): 19 s; a single sample of the real Claude start through the activity needs paid runs and was not made |
 
 The other keys of the live driver (AskChiefEngineer, AnswerBlock, chiefEngineer.maxSeconds) call the real activity functions, and every machine key of the test program calls the activity through Temporal in the real executor, so none of them timed a sub-call.
+
+## Re-measurement after phase 5a (report id `act-measurement-p5a`)
+
+Phase 5a added the machine activity `CheckBaseMerge` (fetch of the target and an in-memory merge of the task branch, real Git in the sealed shell repository) and changed two local activities: `RequestReview` (the reviewer's place is an atomic capacity claim under the routing lock) and `SelectAgent` (the same claim, plus the read of the task's budget). Only these three cases were measured, with the same sample counts and both regimes as the rest of the report: `node measure/main.ts --phases local,machine --cases SelectAgent,RequestReview,CheckBaseMerge` (SelectAgent and RequestReview 200 samples per regime, CheckBaseMerge 50 per regime; the whole activity through the real executor for CheckBaseMerge, the activity function against PostgreSQL for the other two), the real Temporal server, the real executor, real Git on the 2,000-file repository with a local bare remote. The values of every other key above are unchanged; no model was called.
+
+| Key | Before | Now | Rule |
+|---|---|---|---|
+| `act.CheckBaseMerge.S` | none | `10` (busy max of 50 = 0.880761 s; idle max 0.947 s) | R-S-machine (floor 10 s) |
+| `act.CheckBaseMerge.Q` | none | `320` | R-Q, liveness.silenceSeconds 160 and restart-to-first-poll max of the first run, both unchanged |
+| `act.CheckBaseMerge.C` | none | `350` | R-C, Q 320 + 3 x S 10 |
+| `act.SelectAgent.S` | `2` (busy p99 0.034445 s, median 0.010 s) | `2` (busy p99 0.031624 s, median 0.020 s) | R-S-local, clamp floor 2 s |
+| `act.RequestReview.S` | `2` (busy p99 0.00608 s, median 0.004 s) | `2` (busy p99 0.022604 s, median 0.017 s) | R-S-local, clamp floor 2 s |
+
+Why the two local figures moved. The medians of both activities are 2 to 4 times the first run's, and RequestReview's busy p99 is 3.7 times. This is the cost of what the activities now do, not noise: each call takes the routing lock, reads the claims every other task holds (project, agent, machine, machine-exclusive key), decides, stores the decision and writes the claim in one transaction (SelectAgent also reads the task's budget); the first run had none of the lock, the claim read and the claim write. The spread inside a run is small (busy max 0.035 s and 0.026 s). The 5 x p99 of either activity stays far under the 2 s floor, so S does not change. The fixture of the case also holds more rows than before (each routed task keeps its claim for the whole run, up to about 480 per case), which is a little more than a production table holds, so the figures lean to the safe side.
+
+Fixture defect found and fixed by this run: the limits of the local cases (50 concurrent tasks per project, 10 per agent and 100 per machine) were fine while routing wrote no claim; with the atomic claim SelectAgent was refused from its 51st call ("no agent allowed by profile"). The limits now derive from the number of calls the two claiming cases make (`CLAIM_ROOM` in measure/local-cases.ts), with a test that routes every call of both regimes (tests/measure-local-cases.test.ts). `--cases` also filters the local cases now (it filtered machine cases only), and a name no phase knows stops the run.
+
+Load: the pre-flight at start (2026-12-18T11:54Z) saw 24 logical CPUs, CPU mean 25.2 percent, peak 63; blender.exe (pid 16240, pid 31748) open; busiest: a python script (`fit2.py`, one core fully), MsMpEng 22 percent, WmiPrvSE, OpenConsole, bun and claude 5 percent each. The run itself started at 11:57Z with samples 2, 4, 0, 1, 2 percent (mean 1.8, peak 4) and took about 10 minutes. The machine was not idle and nothing was stopped or waited for. Per-case load (CPU mean of the whole machine, the run's own processes included): SelectAgent idle 18 percent, busy 36; RequestReview idle 17, busy 29; CheckBaseMerge idle 16, busy 28 (rows in the tables of this report). The load at start was the Blender windows and the python fit; the pre-flight lists no other generation job.
+
+Where the values live: this report is the repository's record (the sample files of the run were under `.tmp/act-measure-p5` and are not kept). The settings table of a database gets them by the settings writer (`measure/settings-writer.ts`, source `measure:act-measurement-p5a` for the three new keys); nothing in the repository writes the production database, so the three `act.CheckBaseMerge.*` values reach production only when the owner's deploy step writes them (until then the Control Worker refuses to start and names the missing keys).
 
 ## Stand-ins and limits of this run
 
