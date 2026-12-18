@@ -7,6 +7,7 @@ import type { ProcessControl, ProcessTable } from "../../runner/identity.ts";
 import type { ExecutionFolder } from "../../runner/execution-folder.ts";
 import type { WorkerApi } from "../client.ts";
 import type { GatedGit, GitGate } from "../git-gate.ts";
+import type { GpuService } from "../gpu.ts";
 import type { PullRequests } from "../pull-requests.ts";
 import type { RecoveryPorts } from "../recovery.ts";
 import type { FactoryLayout, WorkerSettings } from "../settings.ts";
@@ -59,6 +60,8 @@ export interface MachineDeps {
 	/** Where `branchUrlOf` points a published branch (the remote's own address). */
 	readonly branchUrl: (repoUrl: string, branch: string) => string;
 	readonly version: string;
+	/** The generators of this machine (ComfyUI); undefined when `generators` of worker.json names none, and `RunGpuJob` then answers that the machine has none. */
+	readonly gpu?: GpuService;
 	/** Every secret value this machine holds (its tokens, credentials, the environment's secrets): cut out of a text artifact before upload (security.md T12). */
 	readonly knownSecrets?: () => Promise<readonly string[]>;
 }

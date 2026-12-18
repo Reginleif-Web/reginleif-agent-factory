@@ -199,6 +199,20 @@ export async function runExecutor(options: ExecutorOptions, ports: ExecutorPorts
 			for (const worker of workers) try { worker.shutdown(); } catch { /* already shutting down */ }
 		});
 	}, settings.stopPollMs);
+	// A ComfyUI this worker started goes down after its idle period (owner decision); one the owner started is never touched (adapters/comfyui/process.ts).
+	const gpu = machine.deps.gpu;
+	const idleTimer =
+		gpu === undefined
+			? null
+			: setInterval(() => {
+					gpu.stopIfIdle().then(
+						(outcome) => {
+							if (outcome === "stopped") log("comfyui-stopped", { reason: "idle" });
+						},
+						(error: unknown) => log("comfyui-idle-check-failed", { error: error instanceof Error ? error.message : String(error) }),
+					);
+				}, gpu.idleCheckMs);
+	idleTimer?.unref();
 	try {
 		if (workers.length === 0) {
 			// An outdated machine serves nothing; it waits for its stop (the owner upgrades it) and keeps its heartbeat.
@@ -210,6 +224,7 @@ export async function runExecutor(options: ExecutorOptions, ports: ExecutorPorts
 	} finally {
 		clearInterval(beatTimer);
 		clearInterval(stopTimer);
+		if (idleTimer !== null) clearInterval(idleTimer);
 		await connected?.close().catch(() => undefined);
 	}
 	log("stopped", { reason });

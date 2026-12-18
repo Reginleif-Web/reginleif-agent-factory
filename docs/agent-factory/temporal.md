@@ -287,6 +287,7 @@ is a server setting, the remotes are the machine's: Git layer `RemoteMissing`). 
 | `usageLimit` | no; workflow sleeps until the reset time when known (`limit.maxWait`), a durable timer, then runs again | outcome `limit` | BLOCKED `usage_limit` |
 | `invalid` | no | `ValidationError`, `PermissionDenied`, `BudgetExceeded`, `BadInput` (non-retryable) | FAILED when no attempt can make the input valid (only in PLANNING, RUNNING and VERIFYING); otherwise BLOCKED `execution` (permission, budget) or `scope` |
 | `external` | only after checking the target by idempotency key | `PublishFailed` | BLOCKED `execution` |
+| `resource` | yes, on the same queue, later; the activity looks the job up first and the retry uses a new generator job id. It is not an agent attempt: `attempt.max` counts workflow loops, and a retried activity is not one | `ResourceExhausted` (a generator out of GPU memory: ComfyUI's `OutOfMemoryError`, `RunGpuJob` only) | BLOCKED `execution` when the activity's schedule-to-close or `retry.infra.maxAttempts` runs out, with ComfyUI's own message as the reason |
 | `physical` (D34) | **never**: maximum attempts 1, no activity or workflow retry | a command to a robot, a stop request, a lease change | an unknown outcome is BLOCKED `physical_unknown`; a refusal by the runtime is a typed result, not an error |
 
 **A transient cause is never a non-retryable kind.** A worker raises a retried kind (`infra` or `workerLost`) for what
@@ -626,7 +627,7 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
 | `CheckBaseMerge` | machine (credentials stay with the worker) | none (not remembered: the target moves, the answer is for the tip it names) | S Q C | workerLost for a transient cause (a remote that cannot be read, a target branch it does not have); `conflict` is an answer, not an error | `invalid` (no worktree holds the branch) | BLOCKED `execution` |
 | `CleanupWorkspace` | machine | worktree path | S Q | workerLost | unpublished changes | stays, notice |
 | `SweepExecutionFolders` | machine | none (not remembered) | S Q | workerLost | none: a folder it cannot remove is answered `kept` | asked again at the next sweep |
-| `RunGpuJob` (input: job key, execution id, preset id, whitelisted `params` of scalars, `count`, `maxSeconds`; output: `succeeded`, `failed` or `died`, the `outputs` with name, sha256, size, mime, width, height and seed, and the usage in `gpuSeconds` and `waitSeconds`) | `machine-<id>-gpu`, one slot | job key in the generator's queue | S Q H | workerLost | `invalid` | BLOCKED `execution` |
+| `RunGpuJob` (input: job key, execution id, preset id, whitelisted `params` of scalars, `count`, `maxSeconds`; output: `succeeded`, `failed` or `died`, the `outputs` with name, sha256, size, mime, width, height and seed, and the usage in `gpuSeconds` and `waitSeconds`; a `failed` or `died` answer carries `reason`, the machine's words for the owner) | `machine-<id>-gpu`, one slot | job key in the generator's queue; each prompt's id is derived from the execution id, so a repeat looks the prompt up before it sends anything | S Q H | workerLost; `resource` for a generator out of GPU memory | `invalid` (a parameter outside the preset's whitelist, an unknown preset) | BLOCKED `execution` |
 | `ReconcileMachine` | machine, at worker start before polling | none, read mostly | S | infra | none | machine not registered |
 | `LoadSettings` | local | read only | S | infra | none | none |
 | `RecordPersonnelFact` | local; phase 5 | event key | S C | infra | none | none; a lost write is repeated by its key. Written by the server from a recorded run, check or review, never from an agent's report |
@@ -636,7 +637,8 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
 | `IssuePhysicalCommand` | local, through the API to the robot gateway; D34 | `command_id` (the runtime deduplicates by it) | S | physical | stale or ended lease, configuration or qualification; a lease that is not the active one; a gate-3 reference that is not exactly one of qualification and admission | no retry: an unknown outcome is BLOCKED `physical_unknown` and ends the lease in the same transaction, recalling the commands not yet fetched; the next action is formed after `ObservePhysicalState`, under a new lease issued only as Table 1 of robotics.md allows (`lease_ending` otherwise), and gets a new `command_id` |
 | `RecordPrecedent` | local; writes through `RegistryService` | task id + run id + case (settled dispute, resolved block, answered question) | S C | infra | none | none; a lost write is repeated by its key. Writes only an agent `precedent` or a `draft`, never an active owner record |
 
-Heartbeat details of `MonitorExecution` and `RunGpuJob` are the log offset and the execution id, so a retry attaches. The
+Heartbeat details of `MonitorExecution` and `RunGpuJob` are the log offset and the execution id (`RunGpuJob` adds the generator's own
+`promptId` of the job it watches), so a retry attaches. The
 SDK throttles heartbeats to the smaller of 0.8 x heartbeat timeout and 60 s; `act.*.H` is set above that. Cancellation of
 an activity reaches it only on a heartbeat, so the workflow never relies on it for stopping an agent: it calls
 `StopExecution`, which acts on the runner directly.
