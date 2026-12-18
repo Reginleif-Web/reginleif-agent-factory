@@ -25,5 +25,19 @@ export const ROLE_INPUTS: Readonly<Record<(typeof runBriefRoles)[number], readon
 /** One labelled data section of the prompt. */
 export const inputSection = (input: RunInput, body: string): string => `## ${RUN_INPUTS[input]} (data)\n${body.trim()}`;
 
+/**
+ * The body of the section of `input` in a prompt, or null when the prompt has none: from the line `## <heading> (data)` to the next line that
+ * starts with `## ` (or the end). For an adapter that must act on the material itself (a model API has no tools to read the base ref with).
+ */
+export const sectionBody = (prompt: string, input: RunInput): string | null => {
+  const lines = prompt.split(/\r?\n/u);
+  const start = lines.indexOf(`## ${RUN_INPUTS[input]} (data)`);
+  if (start < 0) return null;
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex(line => line.startsWith('## '));
+  const body = (end < 0 ? rest : rest.slice(0, end)).join('\n').trim();
+  return body === '' ? null : body;
+};
+
 /** The headings an instruction text names (`section "<heading>"`), in order. */
 export const sectionsNamedIn = (text: string): string[] => [...text.matchAll(/section "([^"]+)"/gu)].map(match => match[1]!);

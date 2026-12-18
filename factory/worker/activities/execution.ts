@@ -82,6 +82,7 @@ export function executionActivities(deps: MachineDeps): {
 						extraNetworkHosts: brief.extraNetworkHosts,
 						// The worker's own record of the task's repository: what an adapter decides with (visibility), never read from the worktree.
 						repositoryUrl: entry.repoUrl,
+						...(input.budget === undefined ? {} : { allowance: input.budget }),
 						...(registry === undefined ? {} : { registry: { apiUrl: deps.settings.api.baseUrl, token: registry.token, runId: registry.runId } }),
 					});
 					return { launchId: started.launchId };
