@@ -26,6 +26,7 @@ import type { AskChiefEngineerWiring } from "./activities/engineer-run.ts";
 import { createControlActivities, createEngineerSteps, loadEngineerStepBounds } from "./activities/index.ts";
 import type { DeadlineTimer } from "./step-deadline.ts";
 import { createBlockAnswerLoop } from "./block-answer-loop.ts";
+import { createGateSweep } from "./gate-sweep.ts";
 import { createRightsRequestLoop } from "./rights-request-loop.ts";
 import { loadEngineerWiring, readOwnMachineId } from "./engineer-wiring.ts";
 import { connectControl, controlPassword } from "./index.ts";
@@ -221,6 +222,9 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 		})
 		: undefined;
 
+	// The end of a usage-limit gate is a change that nobody writes: this loop writes it, and the wake rows of the tasks parked on the gate come with it.
+	const gateSweep = createGateSweep({ repo: options.repo, ...(options.timers !== undefined ? { timers: options.timers } : {}), log });
+
 	const abort = new AbortController();
 	let failure: Error | undefined;
 	const halt = (): void => {
@@ -239,6 +243,7 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 		part("the outbox relay", () => relay.run(abort.signal, options.relayIdleMs)),
 		part("the block answer loop", () => blockLoop.run(abort.signal, options.blockIdleMs)),
 		part("the rights request loop", () => rightsLoop.run(abort.signal, options.rightsIdleMs)),
+		part("the gate sweep", () => gateSweep.run(abort.signal)),
 		...(retentionLoop === undefined ? [] : [part("the retention sweep", () => retentionLoop.run(abort.signal))]),
 	]).then(() => { if (failure) throw failure; });
 	// The caller learns of a failure through `done`; this keeps one that comes before it is awaited from being an unhandled rejection.

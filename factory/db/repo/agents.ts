@@ -1,4 +1,4 @@
-import { and, eq, ilike, isNull, type SQL } from "drizzle-orm";
+import { and, eq, ilike, isNull, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agents } from "../schema/agents.ts";
 import { versionedUpdate } from "./errors.ts";
@@ -19,6 +19,11 @@ export const agentRepo = (db: PostgresJsDatabase<any>) => ({
 	get: async (id: string, { includeDeleted = false }: { includeDeleted?: boolean } = {}): Promise<Agent | undefined> =>
 		(await db.select().from(agents).where(and(eq(agents.id, id), ...(includeDeleted ? [] : [isNull(agents.deletedAt)]))).limit(1))[0],
 	create: async (input: AgentInsert): Promise<Agent> => (await db.insert(agents).values(input).returning())[0]!,
+	/**
+	 * Lifts the usage-limit gate of every agent whose reset time has passed (migration 0023, af_0023_settle_expired_gates) and returns how many it
+	 * lifted. The lifting is a write to `agents`, so the wake rows of the tasks that wait for an agent come with it (temporal.md "Wake-ups").
+	 */
+	settleExpiredGates: async (): Promise<number> => (await db.execute<{ lifted: number }>(sql`select af_0023_settle_expired_gates() as lifted`))[0]!.lifted,
 	update: async (id: string, expectedVersion: bigint, patch: AgentPatch): Promise<Agent | null> => versionedUpdate({
 		subject: ["agent", id].join(" "), expectedVersion,
 		update: async () => (await db.update(agents).set({ ...patch, updatedAt: new Date(), rowVersion: expectedVersion + 1n }).where(and(eq(agents.id, id), eq(agents.rowVersion, expectedVersion), isNull(agents.deletedAt))).returning())[0],
