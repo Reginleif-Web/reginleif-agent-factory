@@ -138,6 +138,7 @@ const entries: Input[] = [
   { method: 'GET', path: '/notifications', roles: readers },
   { method: 'POST', path: '/notifications/{id}/ack', roles: ['owner', 'relay'] },
   { method: 'GET', path: '/runs/{execution_id}/brief', roles: ['worker'], errors: { 409: ['brief_incomplete'], 422: ['secret_detected'] } },
+  { method: 'POST', path: '/runs/{execution_id}/registry-token', roles: ['worker'], errors: { 403: ['forbidden'], 409: ['brief_incomplete'] } },
   { method: 'POST', path: '/runs/{run_id}/artifacts', roles: workers, request: artifactUploadRequestSchema, idempotent: true, errors: { 409: ['idempotency_conflict'], 413: ['payload_too_large'], 422: ['secret_detected'] } },
   { method: 'PUT', path: '/artifacts/{id}/content', roles: workers, request: 'binary', idempotent: true, parameters: [{ name: 'Content-Length', in: 'header', required: true }, { name: 'Content-Range', in: 'header' }], errors: { 413: ['payload_too_large'], 422: ['checksum_mismatch', 'secret_detected'] } },
   { method: 'HEAD', path: '/artifacts/{id}/content', roles: workers, responses: { 200: 'none' } },
@@ -338,7 +339,7 @@ list('/workers',R.Worker); get('/workers/{id}',R.Worker); action('PATCH','/worke
 action('POST','/workers/register',200,Q.WorkerRegistered,Q.WorkerRegister); action('POST','/workers/join',201,Q.WorkerJoined,Q.WorkerJoin); action('POST','/workers/{id}/heartbeat',200,Q.HeartbeatAnswer,Q.Heartbeat);
 list('/tokens',R.Token); action('POST','/tokens',201,Q.TokenSecret,Q.TokenCreate); action('POST','/tokens/{id}/rotate',201,Q.TokenSecret); action('DELETE','/tokens/{id}',200,R.Token);
 stream('/notifications',R.Notification); action('POST','/notifications/{id}/ack',200,R.Notification);
-get('/runs/{execution_id}/brief',runBriefSchema);
+get('/runs/{execution_id}/brief',runBriefSchema); action('POST','/runs/{execution_id}/registry-token',201,Q.RunRegistryToken);
 shape('POST /runs/{run_id}/artifacts',{200:R.ArtifactUploadAnswer,201:R.ArtifactUploadAnswer},artifactUploadRequestSchema);
 shape('PUT /artifacts/{id}/content',{200:Q.ArtifactContent},'binary'); action('POST','/runs/{run_id}/proposals',201,R.TaskProposal,childTaskProposalRequestSchema);
 action('POST','/devices',201,Q.DeviceCode,Q.DeviceCreate); action('POST','/devices/enroll',201,Q.DeviceSessionSecret,Q.Enroll);
@@ -380,7 +381,7 @@ function toRoute(entry: Input): Route {
   const earlierOwnerRoute = /^\/(projects|tasks|decisions|agents|workers|notifications)(\/|$)/.test(entry.path) && entry.path !== '/tasks/{id}/participants';
   const roles = earlierOwnerRoute && entry.roles.includes('owner') ? [...entry.roles, 'device'] : entry.roles;
   const keyedMutation = !isRead && !entry.path.startsWith('/hub/') && entry.path !== '/devices/enroll' && entry.path !== '/workers/join' &&
-    !(entry.path === '/workers/register' || entry.path === '/workers/{id}/heartbeat' || entry.path === '/runs/{run_id}/artifacts' || (entry.path === '/artifacts/{id}/content' && entry.method === 'PUT'));
+    !(entry.path === '/workers/register' || entry.path === '/workers/{id}/heartbeat' || entry.path === '/runs/{run_id}/artifacts' || entry.path === '/runs/{execution_id}/registry-token' || (entry.path === '/artifacts/{id}/content' && entry.method === 'PUT'));
   const parameters = [...(entry.parameters ?? [])];
   if (entry.method === 'GET') {
     const names = [...(queryParameters[entry.path] ?? [])];
