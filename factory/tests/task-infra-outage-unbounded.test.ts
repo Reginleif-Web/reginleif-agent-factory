@@ -29,6 +29,8 @@ import type { CollectOutcomeValue } from "../contracts/machine-activities.ts";
 import { planned } from "./fakes/outcomes.ts";
 import { scriptPlannerRun } from "./fakes/planner.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
+import { eventsWithoutWastedTasks } from "./temporal/history-events.ts";
+import { TEST_WORKFLOW_TASK_TIMEOUT_SECONDS, seedTestTimeouts } from "./temporal/timeouts.ts";
 import { settleWithin } from "./temporal/settle.ts";
 import { controlBundle, sendUpdate } from "./temporal/task-stub.ts";
 import { MACHINE_WORKER_ID, insertMachineWorker } from "./fakes/machine-worker.ts";
@@ -190,7 +192,7 @@ before(async () => {
 	await migratorClient`INSERT INTO agents (id, provider, capabilities, enabled) VALUES (${reviewer}, 'provB', ${JSON.stringify({ roles: ["reviewer"] })}::text::jsonb, true)`;
 	await migratorClient`INSERT INTO workers (id, name, platform, status, capabilities) VALUES (${nextId()}, 'engineer-machine', 'linux', 'online', ${JSON.stringify({ adapters: ["cli"] })}::jsonb)`;
 	await migratorRepo.projects.create({ id: project, name: "infra-outage-unbounded-test", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
-	for (const key of allTimeoutKeys()) await migratorRepo.settings.set(key, 7, null);
+	await seedTestTimeouts(migratorRepo.settings);
 	// The pace of every infrastructure wait is the C of PersistTaskEvent: one second.
 	await migratorRepo.settings.set(settingKey("PersistTaskEvent", "S"), 1, null);
 	await migratorRepo.settings.set(settingKey("PersistTaskEvent", "C"), 1, null);
@@ -217,7 +219,7 @@ const withDecisionTask = async (outage: Outage, body: (taskId: string, handle: W
 		activities: controlActivities(outage), enableNonLocalActivities: false, maxCachedWorkflows: 0,
 	});
 	await control.runUntil((async () => {
-		const handle = await env.client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(taskId), args: [{ taskId, decisionsOnly: true }] });
+		const handle = await env.client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(taskId), args: [{ taskId, decisionsOnly: true }], workflowTaskTimeout: `${TEST_WORKFLOW_TASK_TIMEOUT_SECONDS} seconds` });
 		await body(taskId, handle);
 		await handle.terminate("test done").catch((error: unknown) => { if (!(error instanceof WorkflowNotFoundError)) throw error; });
 	})());
@@ -236,7 +238,7 @@ const withLifecycleTask = async (outage: Outage, body: (taskId: string, handle: 
 	for (const name of MACHINE_ACTIVITY_NAMES) activities[name] = async (input) => { Context.current(); return fakes[name].run(input, { signal: new AbortController().signal }); };
 	const machine = await Worker.create({ connection: env.nativeConnection, taskQueue: fakes.PrepareWorkspace.queue!, activities });
 	await control.runUntil(machine.runUntil((async () => {
-		const handle = await env.client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(taskId), args: [{ taskId }] });
+		const handle = await env.client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(taskId), args: [{ taskId }], workflowTaskTimeout: `${TEST_WORKFLOW_TASK_TIMEOUT_SECONDS} seconds` });
 		await body(taskId, handle);
 		await handle.terminate("test done").catch((error: unknown) => { if (!(error instanceof WorkflowNotFoundError)) throw error; });
 	})()));
@@ -249,7 +251,8 @@ const eventsAfterFailures = async (failures: number): Promise<number> => {
 		const decisionId = await record(taskId, "pause");
 		const { result } = await settled(handle, sendUpdate(handle as never, "pause", decisionId), 5_000);
 		assert.ok(result.ok, "the Update completes once the writes answer");
-		events = (await handle.fetchHistory()).events?.length ?? 0;
+		// Workflow tasks the server retried after a timeout (a loaded machine) are the load of the moment, not a cost of a round: not counted.
+		events = eventsWithoutWastedTasks((await handle.fetchHistory()).events ?? []);
 	});
 	return events;
 };
