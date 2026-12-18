@@ -251,6 +251,7 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 		const host: LifecycleHost = {
 			taskId: state.taskId, state: () => state, wakes: () => wakes, nudges: () => nudges, commit,
 			parked: (flag) => { parkedFlag = flag; },
+			rollingOver: () => historyPressed(maxEvents),
 			settings: state.settings as Readonly<Record<string, unknown>>, catalog: catalog as unknown as Catalog, control: control as unknown as LifecycleControl,
 		};
 		try {

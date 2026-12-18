@@ -99,6 +99,8 @@ export interface LifecycleHost {
 	readonly commit: (guard: (s: TaskState) => boolean, change: ((s: TaskState) => TaskState) | null, event: LifecycleEvent) => Promise<boolean>;
 	/** The driver waits for a nudge (true) or is working (false): Continue-As-New is taken only at a wait. */
 	readonly parked: (flag: boolean) => void;
+	/** The history is long enough that TaskWorkflow continues as new at the next quiet point (the driver parked, no handler running). */
+	readonly rollingOver: () => boolean;
 	readonly settings: Readonly<Record<string, unknown>>;
 	readonly catalog: ActivityCatalog;
 	readonly control: LifecycleControl;
@@ -141,6 +143,11 @@ export const REVIEW_WORKSPACE_PATCH = "review-workspace";
  * answer `wait` exists only in new histories.
  */
 export const REVIEW_CAPACITY_PATCH = "review-capacity";
+/**
+ * The wait for a reviewer's or settler's place is a parked point of the driver, so the run continues as new while it waits (a history recorded before
+ * waited unparked: a roll-over there would add a command the recording does not have).
+ */
+export const REVIEW_WAIT_PARKED_PATCH = "review-wait-parked";
 /** The block handler choice is pure and takes its facts from ReadBlockFacts; a history recorded before has the one impure ChooseBlockHandler call and no read. */
 export const BLOCK_FACTS_PATCH = "block-facts-read";
 /** The base check between a passed review and AWAITING_APPROVAL (temporal.md "The base moved"; an added step on a live path: histories recorded before it replay without it). */
@@ -525,7 +532,19 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				const dedupKey = `no_eligible_agent:${taskId}:${input.settle === undefined ? "review" : "settle"}`;
 				await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "no_eligible_agent", dedupKey, taskId });
 			}
-			await condition(() => host.nudges() !== seen || !still(host.state()));
+			// Parked, so the run may continue as new while it waits: every wake costs history, and a wait with no timeout has no bound on the
+			// wakes (task.ts rolls over only when the driver is parked). The step is asked again from the state after a roll-over (the checks
+			// run again, the notice has a stable key, the settler's run is collected again), and the count above is taken afresh for it.
+			const parked = patchGate.isNew(REVIEW_WAIT_PARKED_PATCH);
+			if (parked) host.parked(true);
+			try {
+				await condition(() => host.nudges() !== seen || !still(host.state()));
+				// A wake that finds the roll-over due (it may be what the server's refusal of a roll-over, with this very wake pending, delivered) must not
+				// start a RequestReview call: the roll-over is taken with no activity in flight. The wait goes on until the roll-over happens or the stop.
+				if (parked && still(host.state()) && host.rollingOver()) await condition(() => !still(host.state()));
+			} finally {
+				if (parked) host.parked(false);
+			}
 			if (!still(host.state())) return { kind: "stopped" };
 		}
 	};
