@@ -244,7 +244,7 @@ describe("TaskWorkflow lifecycle", () => {
 			assert.ok(parked.executionId === null || typeof parked.executionId === "string");
 
 			const approve = await seedDecision(h.taskId, "approve", { revisionNumber: 1 });
-			assert.equal((await sendUpdate(handle as never, "approve", approve)).status, "ACCEPTED");
+			assert.equal((await sendUpdate(handle as never, "approve", approve)).status, "AWAITING_APPROVAL");
 			const done = await until(handle, "accepted", (s) => s.status === "ACCEPTED");
 			await assertRowFollows(h.taskId, done);
 			assert.equal((await dbRow(h.taskId)).status, "ACCEPTED");
@@ -262,6 +262,8 @@ describe("TaskWorkflow lifecycle", () => {
 			["StartAgentExecution", "VERIFYING"], ["MonitorExecution", "VERIFYING"], ["CollectResults", "VERIFYING"],
 			// The review passed: the base check asks whether the result still merges onto the target before the owner is asked (temporal.md "The base moved").
 			["CheckBaseMerge", "VERIFYING"],
+			// The owner approved: the same check runs again before the task becomes ACCEPTED (temporal.md "The base moved", "At the approval").
+			["CheckBaseMerge", "AWAITING_APPROVAL"],
 			["PublishArtifacts", "ACCEPTED"],
 		];
 		assert.deepEqual(h.seen.filter((s) => s.name !== "SelectAgent").map((s) => [s.name, s.db]), expected);
@@ -303,7 +305,7 @@ describe("TaskWorkflow lifecycle", () => {
 			const handle = await startLifecycle(h);
 			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
 			const approve = await seedDecision(h.taskId, "approve", { revisionNumber: 1 });
-			assert.equal((await sendUpdate(handle as never, "approve", approve)).status, "ACCEPTED");
+			assert.equal((await sendUpdate(handle as never, "approve", approve)).status, "AWAITING_APPROVAL");
 			await handle.result();
 		});
 	};
@@ -455,13 +457,13 @@ describe("TaskWorkflow lifecycle", () => {
 			assert.equal(replayed.status, "AWAITING_APPROVAL");
 			await assertRowFollows(h.taskId, replayed);
 			const approve = await seedDecision(h.taskId, "approve", { revisionNumber: 1 });
-			assert.equal((await sendUpdate(handle as never, "approve", approve)).status, "ACCEPTED");
+			assert.equal((await sendUpdate(handle as never, "approve", approve)).status, "AWAITING_APPROVAL");
 			const done = await until(handle, "accepted", (s) => s.status === "ACCEPTED");
 			await assertRowFollows(h.taskId, done);
 		});
 		const after = Object.fromEntries(MACHINE_ACTIVITY_NAMES.map((name) => [name, h.fakes[name].executed()]));
 		for (const name of MACHINE_ACTIVITY_NAMES) {
-			assert.equal(after[name], name === "PublishArtifacts" ? 1 : before[name], `${name} after the restart`);
+			assert.equal(after[name], name === "PublishArtifacts" || name === "CheckBaseMerge" ? before[name]! + 1 : before[name], `${name} after the restart (the approval runs the base check once, the accepted task publishes once)`);
 		}
 	});
 

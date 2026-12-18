@@ -227,12 +227,12 @@ describe("a conflict with the moved base sends the task to rework before the own
 				decision: { id: decisionId, taskId: h.taskId, kind: "approve", actorId: owner, channel: "client", idempotencyKey: `key-${decisionId}`, requestHash: "h", deliveryState: "recorded", outboxId, revisionNumber: 1, payload: {} },
 				outbox: { id: outboxId, kind: "deliver_decision", taskId: h.taskId, decisionId, payload: { decision_id: decisionId }, state: "pending", attempts: 0 },
 			});
-			assert.equal((await sendUpdate(handle as never, "approve", decisionId)).status, "ACCEPTED");
+			assert.equal((await sendUpdate(handle as never, "approve", decisionId)).status, "AWAITING_APPROVAL", "the approval waits for its base check");
 			await handle.result();
 		});
 		assert.equal(h.fakes.PublishArtifacts.calls().length, 1);
 		assert.ok(!(await typesOf(h.taskId)).includes("base_changed"));
-		assert.equal(h.fakes.CheckBaseMerge.calls().length, 1);
+		assert.equal(h.fakes.CheckBaseMerge.calls().length, 2, "before the owner and at the approval");
 	});
 
 	test("a target that cannot be read is retried and is not a conflict: the second try finds it clean and the task goes on without a rework round", async () => {
@@ -281,6 +281,122 @@ describe("a conflict with the moved base sends the task to rework before the own
 		assert.match(row.block_reason ?? "", /rework\.maxRounds 2 reached: the base main changed.*a\.txt, b\.txt/u);
 		const log = await events(h.taskId);
 		assert.deepEqual(log.filter((e) => e.type === "base_changed").map((e) => [e.payload.limit, e.payload.tip]), [[false, "tip-1"], [false, "tip-1"], [true, "tip-3"]]);
+	});
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// The owner's approval can come hours after the check (temporal.md "The base moved": "At the approval"): the same check runs again before the
+// task becomes ACCEPTED, because ACCEPTED is final and a conflict found after it would be left to the owner's hands.
+
+const approve = async (h: Harness, handle: Handle): Promise<string> => {
+	const decisionId = nextId();
+	const outboxId = nextId();
+	await migratorRepo.decisions.record({
+		decision: { id: decisionId, taskId: h.taskId, kind: "approve", actorId: owner, channel: "client", idempotencyKey: `key-${decisionId}`, requestHash: "h", deliveryState: "recorded", outboxId, revisionNumber: 1, payload: {} },
+		outbox: { id: outboxId, kind: "deliver_decision", taskId: h.taskId, decisionId, payload: { decision_id: decisionId }, state: "pending", attempts: 0 },
+	});
+	await sendUpdate(handle as never, "approve", decisionId);
+	return decisionId;
+};
+
+const refusedNotices = async (taskId: string): Promise<{ dedup_key: string }[]> =>
+	migratorClient<{ dedup_key: string }[]>`SELECT dedup_key FROM notifications WHERE task_id = ${taskId} AND event_type = 'decision_refused'`;
+
+describe("the approval checks the base again", () => {
+	test("a base that moved after the review and conflicts: the approval does not take effect, the task goes to rework with the same event and the owner gets one notice", async () => {
+		const h = await harness();
+		rounds(h, 2);
+		// 1: after the first review (clean), 2: at the approval (the target moved meanwhile), 3: after the review of the carried-over work.
+		h.fakes.CheckBaseMerge.script(clean("tip-1"), conflict(["src/a.ts"], "tip-moved"), clean("tip-moved"));
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+			const decisionId = await approve(h, handle);
+			const again = await until(handle, "reworked and back with the owner", (s) => s.status === "AWAITING_APPROVAL" && s.rework === 1 && s.pendingApproval === null);
+			assert.equal(again.rework, 1, "the superseded approval is a rework round");
+			assert.equal(h.fakes.PublishArtifacts.calls().length, 0, "nothing was published");
+			assert.deepEqual((await refusedNotices(h.taskId)).map((n) => n.dedup_key), [`decision-refused:${decisionId}`], "one notice, keyed by the decision");
+		});
+		const log = await events(h.taskId);
+		const types = log.map((e) => e.type);
+		assert.ok(!types.includes("approval_confirmed"), "the approval never took effect");
+		const changed = log.find((e) => e.type === "base_changed");
+		assert.deepEqual(changed?.payload, { round: 1, target: "main", tip: "tip-moved", paths: ["src/a.ts"], limit: false, from: "AWAITING_APPROVAL", to: "REWORK_REQUIRED" });
+		assert.equal(h.fakes.CheckBaseMerge.calls().length, 3);
+		assert.equal((await dbRow(h.taskId)).status, "AWAITING_APPROVAL");
+	});
+
+	test("a base that is still clean at the approval: the task is ACCEPTED and published", async () => {
+		const h = await harness();
+		rounds(h, 1);
+		h.fakes.CheckBaseMerge.script(clean("tip-1"), clean("tip-2"));
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+			await approve(h, handle);
+			await handle.result();
+		});
+		assert.equal(h.fakes.CheckBaseMerge.calls().length, 2, "once before the owner, once at the approval");
+		assert.equal(h.fakes.PublishArtifacts.calls().length, 1);
+		assert.equal((await dbRow(h.taskId)).status, "ACCEPTED");
+		const types = await typesOf(h.taskId);
+		assert.ok(types.includes("approval_confirmed") && !types.includes("base_changed"));
+		assert.equal((await refusedNotices(h.taskId)).length, 0);
+	});
+
+	test("a target that cannot be read at the approval is retried; the retry that finds it clean accepts", async () => {
+		const h = await harness();
+		rounds(h, 1);
+		h.fakes.CheckBaseMerge.script(clean(), { outcome: { kind: "fail", error: "HeartbeatTimeout", message: "git fetch failed (128): could not read from the remote repository" } }, clean("tip-2"));
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+			await approve(h, handle);
+			await handle.result();
+		});
+		assert.equal(h.fakes.CheckBaseMerge.calls().length, 3, "asked again after the failure");
+		assert.equal((await dbRow(h.taskId)).status, "ACCEPTED");
+	});
+
+	test("a target that stays unreadable at the approval blocks the task (execution): the approval is not taken, nothing is published", async () => {
+		const h = await harness();
+		rounds(h, 1);
+		const down = { outcome: { kind: "fail", error: "HeartbeatTimeout", message: "git fetch failed (128): could not read from the remote repository" } } as const;
+		h.fakes.CheckBaseMerge.script(clean(), down, down);
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+			await approve(h, handle);
+			const state = await until(handle, "blocked", (s) => s.status === "BLOCKED");
+			assert.equal(state.blockKind, "execution");
+			assert.equal(state.pendingApproval, null, "the approval is spent: after the block is resolved the owner approves again");
+		});
+		const row = await dbRow(h.taskId);
+		assert.equal(row.block_kind, "execution");
+		assert.match(row.block_reason ?? "", /approval.*could not read from the remote repository/u);
+		assert.equal(h.fakes.PublishArtifacts.calls().length, 0);
+		const types = await typesOf(h.taskId);
+		assert.ok(!types.includes("approval_confirmed") && !types.includes("base_changed"));
+	});
+
+	test("a conflict at the approval after the rework rounds are spent is BLOCKED rework_limit, and the owner is told the approval did not take effect", async () => {
+		const h = await harness();
+		rounds(h, 3);
+		h.fakes.CheckBaseMerge.script(conflict(["a.txt"]), conflict(["a.txt"]), clean("tip-3"), conflict(["a.txt", "b.txt"], "tip-4"));
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			const waiting = await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+			assert.equal(waiting.rework, 2);
+			const decisionId = await approve(h, handle);
+			const state = await until(handle, "blocked", (s) => s.status === "BLOCKED");
+			assert.equal(state.blockKind, "rework_limit");
+			assert.deepEqual((await refusedNotices(h.taskId)).map((n) => n.dedup_key), [`decision-refused:${decisionId}`]);
+		});
+		const row = await dbRow(h.taskId);
+		assert.match(row.block_reason ?? "", /rework\.maxRounds 2 reached: the base main changed.*a\.txt, b\.txt/u);
+		const log = await events(h.taskId);
+		assert.deepEqual(log.filter((e) => e.type === "base_changed").map((e) => [e.payload.limit, e.payload.from]), [[false, "VERIFYING"], [false, "VERIFYING"], [true, "AWAITING_APPROVAL"]]);
+		assert.equal(h.fakes.PublishArtifacts.calls().length, 0);
 	});
 });
 

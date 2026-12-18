@@ -73,7 +73,7 @@ export type ExecutorReportStatus = (typeof executorReportStatuses)[number];
 export const proposalKinds = ['decomposition', 'agent_proposal'] as const;
 export type ProposalKind = (typeof proposalKinds)[number];
 
-export type MigrationKey = '0002' | '0011' | 'robotics';
+export type MigrationKey = '0002' | '0011' | '0024' | 'robotics';
 
 export type TransitionRow = {
   readonly from_status: TaskState;
@@ -154,6 +154,8 @@ export const taskTransitions = [
   // 0011: ASSIGNED had no exit but RUNNING, so a run that could not be prepared had nowhere to go (state-exit rule).
   { from_status: 'ASSIGNED', to_status: 'BLOCKED', introducedBy: '0011' },
   { from_status: 'ASSIGNED', to_status: 'FAILED', introducedBy: '0011' },
+  // 0024: the base check at the owner's approval can block the task (unreadable target, conflict at the rework limit).
+  { from_status: 'AWAITING_APPROVAL', to_status: 'BLOCKED', introducedBy: '0024' },
 ] as const satisfies readonly TransitionRow[];
 
 export type BlockTargetRule = {

@@ -50,6 +50,8 @@ export const MATRIX: Readonly<Record<TaskStatus, Readonly<Record<UpdateKind, Cel
 /** The cell a decision meets in this state; `unflag` with no flag set is a refusal (the table's "clears flag, else R"). */
 export const resolveCell = (state: TaskState, kind: UpdateKind): Cell => {
 	const cell = MATRIX[state.status][kind];
+	// An approval already waits for its base check: a second one adds nothing.
+	if (kind === "approve" && state.pendingApproval !== null) return "R";
 	return cell === "unflag" && !state.pauseRequested ? "R" : cell;
 };
 
@@ -62,7 +64,7 @@ export const FORWARD_EXITS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> 
 	ASSIGNED: ["RUNNING", "BLOCKED", "FAILED"],
 	RUNNING: ["VERIFYING", "ASSIGNED", "BLOCKED", "FAILED"],
 	VERIFYING: ["AWAITING_APPROVAL", "REWORK_REQUIRED", "BLOCKED", "FAILED"],
-	AWAITING_APPROVAL: [],
+	AWAITING_APPROVAL: ["BLOCKED"],
 	REWORK_REQUIRED: ["ASSIGNED"],
 	BLOCKED: [],
 	PAUSED: [],
@@ -83,6 +85,7 @@ const holdsBlock = (state: TaskState): boolean => state.status === "BLOCKED" || 
 export const moveTo = (state: TaskState, to: TaskStatus): TaskState => {
 	const from = state.status;
 	let next: TaskState = { ...state, status: to };
+	if (to !== from && state.pendingApproval !== null) next = { ...next, pendingApproval: null };
 	if (holdsBlock(state) && to !== "BLOCKED" && to !== "PAUSED") next = { ...next, ...BLOCK_CLEARED };
 	if (from === "PAUSED" && to !== "PAUSED") next = { ...next, resumeTo: null };
 	if (to === "PAUSED") next = { ...next, resumeTo: from === "PAUSED" ? state.resumeTo : from, pauseRequested: false };

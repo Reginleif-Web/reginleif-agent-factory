@@ -36,6 +36,8 @@ const NON_RETRYABLE = ["DecisionNotFoundError", TASK_CLOSED, "UnknownTask", DEPE
 const KIND_MISMATCH = "DecisionKindMismatch";
 // Patch id of the durable decision handler (memory follows the committed event at once, activities wait out an outage); see patch-gate.ts.
 const DECISION_DURABLE_PATCH = "decision-durable-outcome";
+// Patch id of the base check at the owner's approval (temporal.md "The base moved"): a history recorded before it made the task ACCEPTED in the Update itself.
+const APPROVAL_CHECK_PATCH = "approval-base-check";
 // An applied decision whose stored event disagrees with what the memory now gives: the memory moved between the first run and this one.
 const DIVERGED = "DecisionReplayDiverged";
 
@@ -170,7 +172,9 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 					const refusalReason = outcome.refusal as string;
 					await durable(() => RecordDecisionOutcome({ decisionId, outcome: "refused", refusalReason }));
 				} else {
-					const applied = applyCell(state, kind, cell, read.payload);
+					// An approval waits for the lifecycle's base check before it makes the task ACCEPTED (final); with no lifecycle (`decisionsOnly`) it takes effect at once.
+					const checked = kind === "approve" && !decisionsOnly && patchGate.isNew(APPROVAL_CHECK_PATCH);
+					const applied = checked ? { state: { ...state, pendingApproval: decisionId }, effect: "approval_pending" } : applyCell(state, kind, cell, read.payload);
 					next = applied.state;
 					if (replayed !== null && next.status !== replayed.to) throw ApplicationFailure.nonRetryable(`decision ${decisionId} was applied to ${replayed.to}, this state gives ${next.status}`, DIVERGED);
 					outcome = { outcome: "applied", refusal: null, status: next.status };
