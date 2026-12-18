@@ -65,6 +65,8 @@ interface Context {
 	setRegime(regime: Regime): void;
 	load: Load | undefined;
 	extra: Record<string, unknown>;
+	/** Every case of the phases built so far, to check `--cases` names against. */
+	readonly known: { readonly name: string }[];
 	/** The run folder and what the watchdog dump reads (evidence.ts). */
 	evidence: { readonly folder: RunFolder; readonly watch: ChildWatch; calls: number; pending?: () => Promise<unknown> };
 }
@@ -157,12 +159,27 @@ const runBothRegimes = async (context: Context, cases: readonly { name: string; 
 	}
 };
 
+/** The cases a `--cases` list names (all of them when it is absent): one filter for the local and the machine phase, so a re-measurement names any activity. */
+export const pickCases = <T extends { readonly name: string }>(items: readonly T[], wanted: readonly string[] | undefined): T[] => items.filter((item) => wanted === undefined || wanted.includes(item.name));
+/** Names of `wanted` that no case in `items` has: a typo must stop the run, not measure nothing. */
+export const unknownCases = (items: readonly { readonly name: string }[], wanted: readonly string[] | undefined): string[] => (wanted ?? []).filter((name) => !items.some((item) => item.name === name));
+
+/** A `--cases` name no case of the phases built so far has stops the run before it measures anything else. */
+const rejectUnknownCases = (context: Context): void => {
+	const missing = unknownCases(context.known, context.options.cases);
+	if (missing.length > 0) throw new Error(`--cases: no case named ${missing.join(", ")}`);
+};
+
 const localPhase = async (context: Context): Promise<void> => {
 	const sql = postgres(context.stack.urls.control, { max: 4 });
 	context.stack.cleanups.add(() => sql.end());
 	const db = drizzle(sql);
 	const repo = createRepo(db);
-	const cases: LocalCase[] = localCases({ admin: context.stack.admin, repo, db });
+	const everyLocal: LocalCase[] = localCases({ admin: context.stack.admin, repo, db });
+	context.known.push(...everyLocal);
+	// With the machine phase to follow, a machine case's name is checked there, against both lists.
+	if (!context.options.phases.includes("machine")) rejectUnknownCases(context);
+	const cases = pickCases(everyLocal, context.options.cases);
 	const activities = { ...createControlActivities(repo, db) } as Record<string, (input: never) => Promise<unknown>>;
 	// The local activities are served by the driver's worker; the machine phases do not need them, so this phase builds its own.
 	context.workers = await createMeasureWorkers(context.stack, activities, context.sink, regimeFromFile(context.files.regime));
@@ -177,8 +194,10 @@ const machinePhase = async (context: Context): Promise<void> => {
 	context.world.startExecutor();
 	await guarded(context, "first poll of the executor", context.world.firstPollSeconds(monotonicSeconds()));
 	const wanted = context.options.cases;
-	const cases: MachineCase[] = machineCases(context.world, context.workers, { scale: context.options.scale }).filter((item) => wanted === undefined || wanted.includes(item.name));
-	for (const name of wanted ?? []) if (!cases.some((item) => item.name === name)) throw new Error(`--cases: no machine case named ${name}`);
+	const everyMachine: MachineCase[] = machineCases(context.world, context.workers, { scale: context.options.scale });
+	context.known.push(...everyMachine);
+	rejectUnknownCases(context);
+	const cases = pickCases(everyMachine, wanted);
 	await runBothRegimes(context, cases);
 	if (wanted === undefined) await concurrentPrepareProbe(context);
 };
@@ -404,7 +423,7 @@ export const runProgram = async (options: ProgramOptions, ownPids: ReadonlySet<n
 	const stack = await startMeasureStack();
 	// This run's own evidence folder (a resume opens another one): nothing a later run does replaces what is in it.
 	const folder = openRunFolder(out);
-	const context = { options, files, sink, stack, progress: { phase: "start", item: "" }, load: undefined, extra: {} } as unknown as Context;
+	const context = { options, files, sink, stack, progress: { phase: "start", item: "" }, load: undefined, extra: {}, known: [] } as unknown as Context;
 	const watch = createChildWatch({ folder, onFinding: (line) => finding(context, line) });
 	context.evidence = { folder, watch, calls: 0, pending: () => pendingWorkflowsOf(stack.connection.workflowService as unknown as WorkflowServiceLike, stack.namespace) };
 	log(context, `run folder ${folder.dir}`);
