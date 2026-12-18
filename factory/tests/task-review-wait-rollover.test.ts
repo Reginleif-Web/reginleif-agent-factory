@@ -131,7 +131,7 @@ const machineActivities = (h: Harness): Record<string, (input: unknown) => Promi
 						if (h.dispute !== null && h.implementStarts === 2) h.disputeRun = executionId;
 					}
 					const codex = (await migratorClient`SELECT 1 FROM agents WHERE id = ${agentId} AND adapter_type = 'codex'`).length > 0;
-					const live = codex ? await migratorClient`SELECT r.execution_id FROM task_runs r JOIN agents a ON a.id = r.agent_id WHERE a.adapter_type = 'codex' AND r.worker_id = ${MACHINE} AND r.status IN ('created', 'starting', 'running', 'cancelling') AND r.execution_id <> ${executionId}` : [];
+					const live = codex ? await migratorClient`SELECT r.execution_id FROM task_runs r JOIN agents a ON a.id = r.agent_id WHERE a.adapter_type = 'codex' AND r.worker_id = ${MACHINE} AND r.status NOT IN ('finished', 'failed', 'died', 'cancelled') AND r.execution_id <> ${executionId}` : [];
 					if (live.length > 0) throw new ActivityError("HeartbeatTimeout", `codex busy: ${String(live[0]!.execution_id)} has not ended`);
 				}
 				// A run that already ended answers the same again: the workflow asks after each restart (Continue-As-New) and a script would be spent.

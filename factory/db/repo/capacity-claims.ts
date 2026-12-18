@@ -10,8 +10,8 @@ import { capacityWaits } from "../schema/capacity-waits.ts";
 
 /** Task statuses in which a task holds capacity (the trigger of migration 0022 releases the claim when a task leaves them). */
 export const HOLDING_STATUSES = ["PLANNING", "ASSIGNED", "RUNNING", "VERIFYING"] as const;
-/** Run statuses in which a run occupies its machine (and its agent, and its project's places). The triggers of migrations 0023 and 0027 name the same list. */
-export const OCCUPYING_RUN_STATUSES = ["created", "starting", "running", "cancelling"] as const;
+import { OCCUPYING_RUN_STATUSES } from "../run-statuses.ts";
+export { OCCUPYING_RUN_STATUSES };
 // The same statuses as a SQL list of bound parameters (constants, never input; no string-built SQL in the repo).
 const OCCUPYING_RUNS = sql.join(OCCUPYING_RUN_STATUSES.map((status) => sql`${status}`), sql`, `);
 
