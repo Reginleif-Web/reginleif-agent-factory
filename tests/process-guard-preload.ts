@@ -6,6 +6,7 @@
 //     process-exit sweep alone would only fire at the very end);
 //   - at the end of the run (also when it is aborted), closes everything that is left and removes the ledger.
 import { plugin } from "bun";
+import { afterAll } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,10 +32,18 @@ const FILE_END_SWEEP = `\nimport { afterAll as __rigAfterAll } from "bun:test";\
 
 const ledgerDirectory = mkdtempSync(join(tmpdir(), "rig-ledger-"));
 const run = beginGuardedRun(join(ledgerDirectory, "processes.jsonl"), LIMITS);
-process.once("exit", () => {
+let ended = false;
+const endRun = (): void => {
+	if (ended) return;
+	ended = true;
 	run.end();
 	rmSync(ledgerDirectory, { recursive: true, force: true });
-});
+};
+// `bun test` (1.4.5, measured) never emits the process "exit" event when the run finishes, so a handler on it alone left the ledger folder
+// behind in every run and never closed what the run had left. An afterAll of the preload runs once after the last test file; the "exit"
+// handler stays for an exit through process.exit (the guard's abort).
+afterAll(endRun);
+process.once("exit", endRun);
 
 plugin({
 	name: "process-hygiene-file-end",
