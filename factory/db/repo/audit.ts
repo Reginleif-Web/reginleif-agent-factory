@@ -1,5 +1,6 @@
-import { and, asc, eq, gt, gte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { requestScope } from "../../lib/request-scope.ts";
 import { refuseSecrets } from "../../lib/secret-scan.ts";
 import { auditLog } from "../schema/audit-log.ts";
 
@@ -22,15 +23,14 @@ export const auditRepo = (db: PostgresJsDatabase<any>) => ({
 	// columns are ids, enumerations and a hash); a secret in it refuses the write whole.
 	append: async ({ principal, ...input }: AuditInput): Promise<AuditRow> => {
 		refuseSecrets(input, AUDIT_FREE_TEXT);
-		return (await db.insert(auditLog).values({
+		const row = (await db.insert(auditLog).values({
 			...input, tokenId: principal?.kind === "token" ? principal.id : null, deviceSessionId: principal?.kind === "device_session" ? principal.id : null,
 		}).returning())[0]!;
+		// A handler that audits its own refusal is not audited a second time by the server: the mark lives in the request's own scope
+		// (lib/request-scope.ts), so no client value or clock decides it, and no handler can forget it.
+		if (input.outcome === "denied") { const scope = requestScope.getStore(); if (scope) scope.deniedRowWritten = true; }
+		return row;
 	},
-	// Whether a `denied` row of this request exists that was written at or after `since` (the request's start): a handler that audits its
-	// own refusal (with its own action name) is not audited a second time by the server. The time bound keeps a client-chosen
-	// X-Request-Id from borrowing an older request's row.
-	deniedSince: async (requestId: string, since: Date): Promise<boolean> =>
-		(await db.select({ id: auditLog.id }).from(auditLog).where(and(eq(auditLog.requestId, requestId), eq(auditLog.outcome, "denied"), gte(auditLog.createdAt, since))).limit(1)).length > 0,
 	// xids are cluster-wide: an open transaction in another database holds this value down, so it is read per call, not fixed.
 	snapshotXmin: async (): Promise<string> => (await db.execute<{ xmin: string }>(sql`SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS xmin`))[0]!.xmin,
 	list: async ({ actorId, action, targetId, limit, after, below }: AuditFilter): Promise<AuditRow[]> => {

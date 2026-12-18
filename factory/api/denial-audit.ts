@@ -11,8 +11,8 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // The row names the principal (token or device session id; none for an unknown credential), the route, the target when the path or the
 // body names one, the status, the code, the reason and the kind of credential presented. No token text, no body: only a hash of the request.
 export function denialAuditSink(repo: Pick<Repo, 'audit'>): DenialSink {
-  return async ({ context, status, code, reason, credential, startedAt }) => {
-    if (await repo.audit.deniedSince(context.requestId, new Date(startedAt - 2000))) return;
+  return async ({ context, status, code, reason, credential, ownRowWritten }) => {
+    if (ownRowWritten()) return;
     const route = context.route;
     const body = context.body && typeof context.body === 'object' ? context.body as Record<string, unknown> : {};
     const target = [...Object.values(context.params), body.run_id].find((value): value is string => typeof value === 'string' && uuid.test(value));

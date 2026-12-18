@@ -135,6 +135,31 @@ describe("every refusal of authority writes one denied audit row", () => {
 		assert.equal(answer.rows[0]!.action, "run.brief");
 	});
 
+	// Whether a row is written never depends on the client's X-Request-Id: a fixed id repeated in a loop (inside the old 2 s window) is one row per denial.
+	it("one fixed X-Request-Id over many denied calls: one row per call, for the server's own refusals (403 and 401)", async () => {
+		const fixed = randomUUID();
+		const total = 5;
+		for (let i = 0; i < total; i++) {
+			assert.equal((await call(tokenA, "GET", "/system/audit", undefined, { "x-request-id": fixed })).status, 403);
+			assert.equal((await call(undefined, "GET", "/system/audit", undefined, { "x-request-id": fixed })).status, 401);
+		}
+		const rows = await rowsOf(fixed);
+		assert.equal(rows.length, total * 2);
+		assert.equal(rows.filter((row) => row.outcome === "denied").length, total * 2);
+	});
+
+	it("one fixed X-Request-Id over many refusals a route audits itself: still exactly one row per call", async () => {
+		const fixed = randomUUID();
+		const headers = { "x-factory-contract": String(CONTRACT_VERSION), "x-request-id": fixed };
+		const total = 4;
+		for (let i = 0; i < total; i++) {
+			assert.equal((await call(`afk_${workerPrefix}_${workerSecret}`, "GET", `/runs/${randomUUID()}/brief`, undefined, headers)).status, 403);
+		}
+		const rows = await rowsOf(fixed);
+		assert.equal(rows.length, total);
+		assert.deepEqual([...new Set(rows.map((row) => row.action))], ["run.brief"]);
+	});
+
 	it("an allowed call writes no denied row", async () => {
 		const answer = await call(tokenA, "POST", "/rights/check", checkBody(runA!));
 		assert.equal(answer.status, 200);

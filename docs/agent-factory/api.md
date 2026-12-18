@@ -824,7 +824,11 @@ Every error is `application/problem+json` with `type`, `title`, `status`, `code`
   `credential_revoked`, `credential_expired`, `role_not_allowed`, `worker_scope`, `scope_refused`, or the handler's own, such as
   `not_assigned`); `credential` is the kind of what was presented (`none`, `malformed`, `unknown`, or the role of the token found),
   never its text. A request with no credential has no actor: the row has none. The code is one place (`api/denial-audit.ts`,
-  called from the server's one refusal path), so a new route cannot forget it. Other refusals (`409`, `422`, `429`) are not
+  called from the server's one refusal path), so a new route cannot forget it. "Not audited twice" is decided by server-side
+  state of the request alone: the audit repository marks the request's own scope when a `denied` row is appended inside it, and
+  the server skips its row when the mark is set. Nothing the client sends (`X-Request-Id` is for correlation only, a client may
+  repeat one id on any number of requests) and no clock comparison between hosts decides whether a row is written: N denied
+  requests are N rows. Other refusals (`409`, `422`, `429`) are not
   refusals of authority; the `409` and `422` of task mutations keep their `failed` row. A caller that sends many unauthenticated
   requests is bounded only by the failed-authentication rate limit (`429` writes no row); no further flood limit is specified.
 

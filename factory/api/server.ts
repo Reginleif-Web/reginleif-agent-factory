@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { routes, type Route } from '../contracts/routes.ts';
 import { databaseUnavailable, RepositoryNotFoundError, StaleVersionError } from '../db/repo/errors.ts';
 import { createLogger, type Logger } from '../lib/log.ts';
+import { requestScope } from '../lib/request-scope.ts';
 import { SecretRefusedError } from '../lib/secret-scan.ts';
 import { BadCursorError } from './cursor.ts';
 import { ConfirmationSettingError } from './second-press.ts';
@@ -28,8 +29,9 @@ export type Handler = (context: HandlerContext) => Promise<{ status: number; bod
 type Registration = { authorizeScope?: AuthorizeScope; onProblem?: (context: HandlerContext, status: number, code: string) => Promise<void> };
 // A refusal of authority (401 or 403), whichever check made it: the server's own (credential, role, worker scope, scope grant) or a
 // handler's. `credential` is the kind of what was presented ('none', 'unknown', or the role of the token found), never its text.
-// `startedAt` lets the sink see the rows the handler itself wrote for this request, so one refusal is one row.
-export type Denial = { context: HandlerContext; status: 401 | 403; code: string; reason: string; credential: string; startedAt: number };
+// `ownRowWritten` tells whether the handler already wrote a `denied` row inside this request (server-side request state, never the
+// client's X-Request-Id), so one refusal is one row.
+export type Denial = { context: HandlerContext; status: 401 | 403; code: string; reason: string; credential: string; ownRowWritten: () => boolean };
 export type DenialSink = (denial: Denial) => Promise<void>;
 
 const uuid = z.string().uuid();
@@ -52,20 +54,20 @@ export function createApiServer(deps: Dependencies) {
   let failedAuthSettings: (() => Promise<FailedAuthenticationLimit>) | undefined;
   let denialSink: DenialSink | undefined;
   const failedAuth = new Map<string, { remaining: number; checkedAt: number }>();
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => void requestScope.run({ deniedRowWritten: false }, async () => {
+    const scope = requestScope.getStore()!;
     const suppliedId = req.headers['x-request-id'];
     const requestId = typeof suppliedId === 'string' && uuid.safeParse(suppliedId).success ? suppliedId : randomUUID();
     const log = logger.child({ correlation_id: requestId });
     res.setHeader('X-Request-Id', requestId);
     let context: HandlerContext | undefined;
     let registered: (Registration & { handler: Handler }) | undefined;
-    const startedAt = Date.now();
     let credential = 'none';
     let reason: string | undefined;
     const problem = async (status: number, code: string, detail: string, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) => {
       // The one place every refusal of authority passes (api.md "Audit"): no route can refuse without the row.
       if (context && denialSink && (status === 401 || status === 403)) {
-        try { await denialSink({ context, status, code, reason: reason ?? code, credential, startedAt }); }
+        try { await denialSink({ context, status, code, reason: reason ?? code, credential, ownRowWritten: () => scope.deniedRowWritten }); }
         catch { log.info('API denial audit failed'); }
       }
       if (context && registered?.onProblem && status !== 503) {
@@ -225,7 +227,7 @@ export function createApiServer(deps: Dependencies) {
       else if (databaseUnavailable(error)) await problem(503, 'unavailable', 'Database unavailable', { retry_after: 1 }, { 'Retry-After': '1' });
       else await problem(500, 'internal', 'Request failed');
     }
-  });
+  }));
   return {
     useDeviceAuthentication(auth: DeviceAuth) { deviceAuth = auth; },
     useFailedAuthenticationLimit(settings: () => Promise<FailedAuthenticationLimit>) { failedAuthSettings = settings; },
