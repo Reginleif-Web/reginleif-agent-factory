@@ -129,8 +129,7 @@ class Base(unittest.TestCase):
             HARD_TIMEOUT_SECONDS=600, GLOBAL_RULES=str(self.tmp / "global-rules.md"))
         patcher.start()
         self.addCleanup(patcher.stop)
-        env = mock.patch.dict(os.environ, {"FAKE_SCENARIO": str(self.scenario), "FAKE_LOG": str(self.log),
-                                           "FAKE_REFRESH_DIR": str(self.tmp)})
+        env = mock.patch.dict(os.environ, {"FAKE_SCENARIO": str(self.scenario), "FAKE_LOG": str(self.log)})
         env.start()
         self.addCleanup(env.stop)
         # the internet is "up" unless a test says otherwise; create=True keeps the older tests meaningful
@@ -653,24 +652,42 @@ class ModelsCacheTests(Base):
     def payload(self, *ids):
         data = {"checked_at": stamp(), "models": [{"id": i, "agent": "full", "latency_s": 1.0} for i in ids],
                 "rejected": []}
-        (self.tmp / "refresh-payload.json").write_text(json.dumps(data), encoding="utf-8")
+        (self.jobs / "refresh-payload.json").write_text(json.dumps(data), encoding="utf-8")
 
     def test_missing_cache_refreshes_synchronously(self):
         self.payload("openrouter/fresh")
         cache = vr.ensure_models()
-        self.assertTrue((self.tmp / "refresh-ran").exists())
+        self.assertTrue((self.jobs / "refresh-ran").exists())
         self.assertEqual(cache["models"][0]["id"], "openrouter/fresh")
-        self.assertIn("--proxy-url", (self.tmp / "refresh-ran").read_text())
+        self.assertIn("--proxy-url", (self.jobs / "refresh-ran").read_text())
 
     def test_fresh_cache_is_not_refreshed(self):
         self.models("openrouter/a")
         self.payload("openrouter/fresh")
-        cache = vr.ensure_models()
-        time.sleep(1)
-        self.assertFalse((self.tmp / "refresh-ran").exists())
+        with mock.patch.object(vr, "spawn_detached") as spawn:
+            cache = vr.ensure_models()
+        spawn.assert_not_called()
+        self.assertFalse((self.jobs / "refresh-ran").exists())
         self.assertEqual(cache["models"][0]["id"], "openrouter/a")
 
     def test_stale_cache_is_used_now_and_refreshed_in_background(self):
+        self.check_stale_cache_refreshes_in_background()
+
+    @unittest.skipUnless(os.name == "nt", "the WMI fallback is Windows only")
+    def test_the_background_refresh_also_works_when_breakaway_from_the_job_is_refused(self):
+        # A caller whose Job object forbids breakaway gets the refresh through WMI: a process with no inherited
+        # environment and a handle that cannot report an exit code. The refresh must still complete.
+        real_popen = vr.process_spawn.popen
+
+        def refuse_breakaway(cmd, **kwargs):
+            if kwargs.get("creationflags", 0) & vr.CREATE_BREAKAWAY_FROM_JOB:
+                raise OSError(5, "breakaway refused")
+            return real_popen(cmd, **kwargs)
+
+        with mock.patch.object(vr.process_spawn, "popen", refuse_breakaway):
+            self.check_stale_cache_refreshes_in_background()
+
+    def check_stale_cache_refreshes_in_background(self):
         data = {"checked_at": stamp(timedelta(days=STALE_DAYS)),
                 "models": [{"id": "openrouter/old", "agent": "full", "latency_s": 1.0}], "rejected": []}
         (self.jobs / "models.json").write_text(json.dumps(data), encoding="utf-8")
@@ -696,15 +713,14 @@ class ModelsCacheTests(Base):
             cache = vr.ensure_models()
         self.assertEqual(cache["models"][0]["id"], "openrouter/old")
         self.assertEqual(len(spawned), 1)
+        # The wait is on the process ending (an event); WAIT_SECONDS only bounds a hung child. A WMI handle has no
+        # exit code, so success is judged by what the refresh left behind, which is written before it exits.
         try:
-            self.assertEqual(spawned[0].wait(timeout=WAIT_SECONDS), 0, "background refresh failed")
+            spawned[0].wait(timeout=WAIT_SECONDS)
         except subprocess.TimeoutExpired:
             self.fail("background refresh did not finish")
-        deadline = time.time() + WAIT_SECONDS
-        while not (self.tmp / "refresh-ran").exists() and time.time() < deadline:
-            time.sleep(0.2)
-        self.assertTrue((self.tmp / "refresh-ran").exists(), "background refresh never ran")
-        time.sleep(0.5)
+        log = (self.jobs / "refresh.log").read_text(errors="replace") if (self.jobs / "refresh.log").exists() else ""
+        self.assertTrue((self.jobs / "refresh-ran").exists(), "background refresh never ran: " + log)
         self.assertEqual(vr.read_json(self.jobs / "models.json")["models"][0]["id"], "openrouter/fresh")
 
     def test_missing_cache_and_failed_refresh_raises(self):
