@@ -25,7 +25,10 @@ import { connectBench, createDatabaseBench } from "./database-bench.ts";
 import { ActivityError, MACHINE_ACTIVITY_NAMES, type ActivityOutput, type CollectOutcomeValue } from "../contracts/machine-activities.ts";
 import { baseRefOf, checkBaseMerge, createWorktree, publishBranch, type GitLayerPaths } from "../worker/git/index.ts";
 import { GitLayerError } from "../worker/git/hardening.ts";
-import { createMachineFakes, type MachineFakes } from "./fakes/machine-activities.ts";
+import { createMachineActivities } from "../worker/activities/index.ts";
+import { asTemporalFailure } from "../worker/activities/wrap.ts";
+import { makeWorld } from "./worker-helpers.ts";
+import { createMachineFakes,type MachineFakes } from "./fakes/machine-activities.ts";
 import { scriptPlannerRun } from "./fakes/planner.ts";
 import { collected, reviewPass } from "./fakes/outcomes.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
@@ -264,6 +267,31 @@ describe("a conflict with the moved base sends the task to rework before the own
 		assert.equal(row.block_kind, "execution");
 		assert.match(row.block_reason ?? "", /could not read from the remote repository/u);
 		assert.ok(!(await typesOf(h.taskId)).includes("base_changed"));
+	});
+
+	// A worktree that is gone from the machine is a machine condition, not the task's fault: after a passing review the task is BLOCKED
+	// (execution), never FAILED. The REAL activity and its error mapping answer here (an invalid kind ended the task FAILED).
+	test("a worktree gone from the machine at the base check is a block of the machine (execution), not FAILED, after a passing review", async (t) => {
+		const h = await harness();
+		rounds(h, 1);
+		const world = await makeWorld(t);
+		const real = createMachineActivities(world.machine().deps).CheckBaseMerge;
+		h.overrides.CheckBaseMerge = async (input) => {
+			try {
+				return await real(input);
+			} catch (error) {
+				throw asTemporalFailure(error);
+			}
+		};
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			const state = await until(handle, "blocked or failed", (s) => s.status === "BLOCKED" || s.status === "FAILED");
+			assert.equal(state.status, "BLOCKED");
+			assert.equal(state.blockKind, "execution");
+		});
+		const row = await dbRow(h.taskId);
+		assert.equal(row.status, "BLOCKED");
+		assert.match(row.block_reason ?? "", /no worktree of this machine holds the branch/u);
 	});
 
 	test("conflicts that never end are bounded by rework.maxRounds: the task is BLOCKED rework_limit and the reason names the base", async () => {

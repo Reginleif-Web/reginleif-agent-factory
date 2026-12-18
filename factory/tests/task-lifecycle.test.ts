@@ -248,7 +248,7 @@ describe("TaskWorkflow lifecycle", () => {
 			const done = await until(handle, "accepted", (s) => s.status === "ACCEPTED");
 			await assertRowFollows(h.taskId, done);
 			assert.equal((await dbRow(h.taskId)).status, "ACCEPTED");
-			// The commit of ACCEPTED wrote the acceptance row, naming the review of the latest round that passed (migration 0028).
+			// The commit of ACCEPTED wrote the acceptance row, naming the review of the latest round that passed (migration 0029).
 			const approvals = await migratorClient`SELECT review_id, decision_id, actor_id, decision FROM task_approvals WHERE task_id = ${h.taskId}`;
 			const passing = await migratorClient`SELECT id FROM task_reviews WHERE task_id = ${h.taskId} AND verdict = 'pass' ORDER BY round DESC LIMIT 1`;
 			assert.deepEqual(approvals.map((row) => ({ ...row })), [{ review_id: passing[0]?.id, decision_id: approve, actor_id: owner, decision: "accept" }]);

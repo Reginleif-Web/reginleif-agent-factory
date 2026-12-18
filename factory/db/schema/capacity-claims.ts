@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { index, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { doublePrecision, index, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { agents } from "./agents.ts";
 import { workers } from "./workers.ts";
 
@@ -17,6 +17,13 @@ export const capacityClaims = pgTable("capacity_claims", {
 	workerId: uuid("worker_id").notNull().references(() => workers.id, { onDelete: "restrict" }),
 	/** `<adapter type>@<worker id>` when the agent's adapter allows one job per machine; null otherwise. */
 	exclusiveKey: text("exclusive_key"),
+	/**
+	 * What the run this claim stands for may still spend under the task tree's token and cost budget (the allowance of its routing decision; null: no
+	 * limit of that figure applies, or the agent has no price). Counted against the tree while the claim is live, so the allowances granted together
+	 * never exceed the budget; the end of the run releases the claim and its actual spend (`task_runs.usage_metrics`) replaces it (temporal.md "Run budgets").
+	 */
+	reservedTokens: doublePrecision("reserved_tokens"),
+	reservedCost: doublePrecision("reserved_cost"),
 	createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 	releasedAt: timestamp("released_at", { withTimezone: true }),
 	releaseReason: text("release_reason"),

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentAdapter, RunStatus, UsageReport } from "../adapters/api.ts";
 import { CONTRACT_VERSION, MACHINE_CONTRACTS, SAMPLE_USAGE, type RunUsageValue } from "../contracts/machine-activities.ts";
-import { allowanceOf, crossedBy, isPriced, limitsOfPolicy, runCrossed, usageMetricsOf, type RunBudgetState } from "../contracts/run-budget.ts";
+import { allowanceOf, crossedBy, isPriced, limitsOfPolicy, reservedOut, runCrossed, usageMetricsOf, type RunBudgetState } from "../contracts/run-budget.ts";
 import { route, type RoutingAgent, type RoutingInput, type RoutingLoad, type RoutingWorker } from "../control/routing.ts";
 import { executionActivities } from "../worker/activities/execution.ts";
 import type { MachineDeps } from "../worker/activities/deps.ts";
@@ -96,6 +96,44 @@ test("an unknown spend does not stop a start, and is reported as unknown", () =>
 	const decision = route(base({ agents: [agent("priced", { cost: 1 })], budget: unknown }));
 	assert.equal(decision.chosen?.agentId, "priced", "a spend nobody measured is not a spend that is proven");
 	assert.equal(decision.budget?.spent.tokensUnknown, true);
+});
+
+const reserving = (over: { tokens?: number | null; cost?: number | null; spentTokens?: number; spentCost?: number; reservedTokens?: number; reservedCost?: number }): RunBudgetState =>
+	({ ...state(over), reserved: { tokens: over.reservedTokens ?? 0, cost: over.reservedCost ?? 0 } });
+
+test("the allowance is the limit less the spend and less what the live priced runs of the tree have reserved; a state with no reservation reads as before", () => {
+	assert.deepEqual(allowanceOf(reserving({ tokens: 1000, cost: 4, spentTokens: 300, spentCost: 1.5, reservedTokens: 200, reservedCost: 1 })), { tokens: 500, cost: 1.5 });
+	assert.deepEqual(allowanceOf(reserving({ tokens: 1000, cost: null, spentTokens: 300, reservedTokens: 5000, reservedCost: 9 })), { tokens: 0, cost: null }, "never below zero; no limit, no allowance");
+	assert.deepEqual(allowanceOf(state({ tokens: 1000, spentTokens: 300 })), { tokens: 700, cost: null }, "a decision stored before reservations existed has none");
+});
+
+test("a budget that is reserved but not spent is told from one that is spent", () => {
+	assert.deepEqual(reservedOut(reserving({ tokens: 1000, spentTokens: 300, reservedTokens: 700 })), ["tokens"]);
+	assert.deepEqual(reservedOut(reserving({ tokens: 1000, spentTokens: 300, reservedTokens: 699 })), []);
+	assert.deepEqual(reservedOut(reserving({ tokens: 1000, cost: 2, spentTokens: 1000, reservedTokens: 5 })), [], "a spent budget is a crossing (crossedBy), not a reservation");
+	assert.deepEqual(reservedOut(reserving({ tokens: null, cost: 2, spentCost: 0.5, reservedCost: 1.5 })), ["cost"]);
+	assert.deepEqual(reservedOut(state({ tokens: 1000 })), [], "no reservation");
+});
+
+test("a priced agent waits while the whole remaining budget is reserved by live runs of the tree, and a subscription agent still starts", () => {
+	const budget = reserving({ tokens: 1000, spentTokens: 300, reservedTokens: 700 });
+	const only = route(base({ agents: [agent("priced", { cost: 1 })], budget }));
+	assert.equal(only.chosen, null);
+	assert.deepEqual(only.failedFilters, ["run_budget_reserved"], "not run_budget: nothing is exhausted, a run that ends frees it");
+	const mixed = route(base({ agents: [agent("priced", { cost: 1 }), agent("subscription", {})], budget }));
+	assert.equal(mixed.chosen?.agentId, "subscription");
+	assert.equal(mixed.allowance, undefined);
+	assert.deepEqual(budget, mixed.budget, "the decision stores the reservation it was made under");
+});
+
+test("the allowance of the chosen priced agent leaves out what is reserved", () => {
+	const decision = route(base({ agents: [agent("priced", { cost: 1 })], budget: reserving({ tokens: 1000, cost: 2, spentTokens: 400, spentCost: 0.5, reservedTokens: 100, reservedCost: 0.25 }) }));
+	assert.deepEqual(decision.allowance, { tokens: 500, cost: 1.25 });
+});
+
+test("a spent budget is run_budget whatever is reserved", () => {
+	const decision = route(base({ agents: [agent("priced", { cost: 1 })], budget: reserving({ tokens: 1000, spentTokens: 1000, reservedTokens: 3 }) }));
+	assert.deepEqual(decision.failedFilters, ["run_budget"]);
 });
 
 test("a task with no budget is routed as before: no filter, no allowance, no budget in the decision", () => {

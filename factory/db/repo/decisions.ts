@@ -191,7 +191,7 @@ export interface ProjectionWrite {
 export type TransitionEffect =
 	| { readonly kind: "pullRequest"; readonly branch: string; readonly url: string }
 	// The acceptance of the owner's decision `decisionId`: the `task_approvals` row naming the latest review of the task, written before the
-	// projection in the same transaction, because the status change to ACCEPTED is refused without it (migration 0028, tasks_review_evidence).
+	// projection in the same transaction, because the status change to ACCEPTED is refused without it (migration 0029, tasks_review_evidence).
 	| { readonly kind: "approval"; readonly decisionId: string };
 
 /**
@@ -233,14 +233,14 @@ const pgCode = (error: unknown): string | undefined => [error, (error as { cause
 const pgMessage = (error: unknown): string => String((error as { cause?: { message?: string } } | null)?.cause?.message ?? (error as Error).message);
 
 // The acceptance row of an owner's `approve` decision: it names the review of the task's latest round (the database's own definition,
-// af_0028_latest_review) and the same function judges it at the insert and again at the status change. A repeat finds the row and writes nothing.
+// af_0029_latest_review) and the same function judges it at the insert and again at the status change. A repeat finds the row and writes nothing.
 // A raise of the database (no review, one that does not count) becomes ApprovalEvidenceMissing, not an infrastructure failure.
 const applyApproval = async (tx: PostgresJsDatabase<any>, taskId: string, decisionId: string): Promise<void> => {
 	const existing = await tx.select({ id: taskApprovals.id }).from(taskApprovals).where(and(eq(taskApprovals.taskId, taskId), eq(taskApprovals.decisionId, decisionId))).limit(1);
 	if (existing.length > 0) return;
 	const decision = (await tx.select().from(taskDecisions).where(eq(taskDecisions.id, decisionId)).limit(1))[0];
 	if (!decision || decision.taskId !== taskId || decision.kind !== "approve") throw new ApprovalEvidenceMissing(taskId, ["decision", decisionId, "is not an approval of the task"].join(" "));
-	const latest = (await tx.execute<{ id: string | null }>(sql`select af_0028_latest_review(${taskId}::uuid) as id`))[0]?.id ?? null;
+	const latest = (await tx.execute<{ id: string | null }>(sql`select af_0029_latest_review(${taskId}::uuid) as id`))[0]?.id ?? null;
 	if (latest === null) throw new ApprovalEvidenceMissing(taskId, "the task has no review");
 	try {
 		await tx.insert(taskApprovals).values({

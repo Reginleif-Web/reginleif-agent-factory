@@ -78,9 +78,10 @@ const seedDecision = async (taskId: string, kind: "resume" | "pause" | "cancel")
 
 interface Harness { taskId: string; handle: Handle | null; fakes: MachineFakes; aborts: Set<AbortController>; noticeFailsOnce: boolean }
 
-const harness = async (s: Scenario, plannerOutcome: CollectOutcomeValue = withUsage(planned(), SAMPLE_USAGE)): Promise<Harness> => {
+const harness = async (s: Scenario, plannerOutcome: CollectOutcomeValue | null = withUsage(planned(), SAMPLE_USAGE)): Promise<Harness> => {
 	const fakes = createMachineFakes(MACHINE);
-	scriptPlannerRun(fakes, plannerOutcome);
+	// null: the test scripts the planner's run itself.
+	if (plannerOutcome !== null) scriptPlannerRun(fakes, plannerOutcome);
 	return { taskId: s.taskId, handle: null, fakes, aborts: new Set(), noticeFailsOnce: false };
 };
 
@@ -163,6 +164,7 @@ const lifecycleEvents = async (taskId: string, type: string): Promise<{ payload:
 	[...(await migratorClient<{ payload: Record<string, unknown> }[]>`SELECT payload FROM task_events WHERE task_id = ${taskId} AND event_type = ${`lifecycle_${type}`} ORDER BY seq`)];
 const runRows = async (taskId: string): Promise<{ role: string; status: string; error_code: string | null; usage_metrics: Record<string, number> | null; agent_id: string }[]> =>
 	[...(await migratorClient<{ role: string; status: string; error_code: string | null; usage_metrics: Record<string, number> | null; agent_id: string }[]>`SELECT role, status, error_code, usage_metrics, agent_id FROM task_runs WHERE task_id = ${taskId} ORDER BY created_at, role`)];
+const sideRunsOf = async (handle: Handle): Promise<number> => Object.keys((await handle.query(stateQuery)).sideRuns).length;
 const monitorBudgets = (h: Harness): unknown[] => h.fakes.MonitorExecution.calls().map((call) => (call as { budget?: unknown }).budget);
 const routedDecisions = async (taskId: string): Promise<{ chosen: unknown; failedFilters: string[]; budget?: { spent: { tokens: number; tokensUnknown: boolean; cost: number; costUnknown: boolean } }; allowance?: unknown }[]> =>
 	(await migratorClient<{ payload: never }[]>`SELECT payload FROM task_events WHERE task_id = ${taskId} AND event_type = 'agent_routed' ORDER BY seq`).map((r) => r.payload);
@@ -217,9 +219,9 @@ describe("a run that crosses the budget is stopped, the task is paused, the owne
 		assert.equal(paused!.resumeTo, "ASSIGNED", "the owner's resume starts the run again");
 		assert.deepEqual(await dbRow(h.taskId), { status: "PAUSED", resume_to: "ASSIGNED" });
 		// The machine was given what is left of the budget after the planner's run: 5000 less its 1200 tokens.
-		// Both calls (the failed one and its retry) carry it; the planner's run is watched without one.
+		// Both calls (the failed one and its retry) carry it; the planner's run was watched on the whole budget, which was still all there.
 		const allowance = { tokens: 5000 - PLANNER_TOKENS, cost: null };
-		assert.deepEqual(monitorBudgets(h), [undefined, allowance, allowance]);
+		assert.deepEqual(monitorBudgets(h), [{ tokens: 5000, cost: null }, allowance, allowance]);
 		assert.equal(h.fakes.StopExecution.executed(), 1, "the run is stopped by the ordinary stop path");
 		assert.equal(h.fakes.CollectResults.executed(), 1, "only the planner's run was collected: the stopped one is not");
 		const impl = (await runRows(h.taskId)).find((r) => r.role === "implementer")!;
@@ -241,12 +243,45 @@ describe("a run that crosses the budget is stopped, the task is paused, the owne
 			await until(handle, "paused", (state) => state.status === "PAUSED");
 		});
 		// The planner reported no cost: its cost is unknown, never zero, so the whole 2.5 is the allowance of the run (a lower bound of the spend).
-		assert.deepEqual(monitorBudgets(h).filter((b) => b !== undefined), [{ tokens: null, cost: 2.5 }]);
+		assert.deepEqual(monitorBudgets(h).filter((b) => b !== undefined), [{ tokens: null, cost: 2.5 }, { tokens: null, cost: 2.5 }], "the planner's run and the implementer's");
 		assert.deepEqual(await dbRow(h.taskId), { status: "PAUSED", resume_to: "ASSIGNED" });
 		const impl = (await runRows(h.taskId)).find((r) => r.role === "implementer")!;
 		assert.equal(impl.usage_metrics?.cost_estimate, 3);
 		assert.equal((await notices(h.taskId)).length, 1);
 		assert.equal(h.fakes.StopExecution.executed(), 1);
+	});
+
+	test("a priced planner run is cut at its allowance too: the run is stopped, the task is paused in PLANNING, one notice; a resume with no more budget is refused before a run", async () => {
+		const s = await scenario({ maxTokens: 5000 }, priced);
+		const h = await harness(s, null);
+		h.fakes.PrepareWorkspace.script({ outcome: { kind: "succeed", output: { worktreePath: "/work/plan", baseCommit: "abc123" } } });
+		h.fakes.StartAgentExecution.script({ outcome: { kind: "succeed", output: { launchId: "launch-plan" } } });
+		h.fakes.MonitorExecution.script(overBudget(usageOf({ tokensIn: 4800, tokensOut: 400 })));
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			const paused = await until(handle, "paused", (state) => state.status === "PAUSED");
+			assert.equal(paused.resumeTo, "PLANNING", "the owner's resume plans again");
+			assert.deepEqual(await dbRow(h.taskId), { status: "PAUSED", resume_to: "PLANNING" });
+			assert.deepEqual(monitorBudgets(h), [{ tokens: 5000, cost: null }], "the planner's run was watched on the whole budget it was granted");
+			assert.ok(h.fakes.StopExecution.executed() >= 1, "the planner's run is stopped by the ordinary stop path");
+			assert.equal(h.fakes.CollectResults.executed(), 0, "the stopped run is not collected");
+			const planner = (await runRows(h.taskId)).find((r) => r.role === "planner")!;
+			assert.equal(planner.status, "cancelled");
+			assert.equal(planner.error_code, "budget_exceeded");
+			assert.deepEqual(planner.usage_metrics, { tokens_in: 4800, tokens_out: 400, wall_seconds: 60 }, "the spend the stop was decided on is recorded");
+			assert.deepEqual((await notices(h.taskId)).map((n) => [n.dedup_key, n.occurrences]), [[`budget_exceeded:${h.taskId}:${s.policyId}`, 1]]);
+			const events = await lifecycleEvents(h.taskId, "run_budget_exhausted");
+			assert.deepEqual(events.map((e) => e.payload.where), ["plan-run"]);
+			assert.equal(await sideRunsOf(handle), 0, "the stopped planner run left the workflow state");
+
+			// Resumed with the budget as it was: the 5200 tokens the run spent exhaust it, so the start is refused and the owner is not told again.
+			await sendUpdate(handle as never, "resume", await seedDecision(h.taskId, "resume"));
+			for (let round = 0; round < 20000 && (await lifecycleEvents(h.taskId, "run_budget_exhausted")).length < 2; round += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+			assert.deepEqual((await lifecycleEvents(h.taskId, "run_budget_exhausted")).map((e) => e.payload.where), ["plan-run", "plan"]);
+			await until(handle, "paused again", (state) => state.status === "PAUSED");
+			assert.equal((await notices(h.taskId)).length, 1);
+			assert.equal(h.fakes.StartAgentExecution.executed(), 1, "no second planner run");
+		});
 	});
 
 	test("a task whose budget is already spent does not start: it is paused before the run, with one notice; the owner resumes", async () => {
@@ -329,7 +364,7 @@ describe("agents that report no price or no figure", () => {
 		const implementer = decisions.find((d) => d.chosen !== null && d.budget !== undefined && d.budget.spent.tokensUnknown)!;
 		assert.ok(implementer, "the decision reports the spend as unknown");
 		assert.equal(implementer.budget!.spent.tokens, 0);
-		assert.deepEqual(monitorBudgets(h).filter((b) => b !== undefined), [{ tokens: 100, cost: null }], "the machine still cuts on what the run itself reports");
+		assert.deepEqual(monitorBudgets(h).filter((b) => b !== undefined), [{ tokens: 100, cost: null }, { tokens: 100, cost: null }], "the machine still cuts on what the run itself reports (the planner's run and the implementer's)");
 	});
 });
 

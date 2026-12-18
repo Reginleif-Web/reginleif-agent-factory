@@ -78,7 +78,7 @@ async function review(taskId: string, { round = 1, verdict = 'fail', findings = 
   return id;
 }
 
-// An outcome is the answer of a run to a review (migration 0025, 0028): an answer comes from an implementer run of the task, a settling from the
+// An outcome is the answer of a run to a review (migration 0025, 0029): an answer comes from an implementer run of the task, a settling from the
 // reviewer run of a settling review of that review. The run is the task's own implementer run, or a new one when it has none.
 async function outcome(reviewId: string, key: string, kind: string, reason: string) {
   const taskId = (await sql`SELECT task_id FROM task_reviews WHERE id = ${reviewId}`)[0]!.task_id as string;

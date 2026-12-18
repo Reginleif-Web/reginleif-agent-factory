@@ -2,19 +2,19 @@
 -- (database.md "One rule for every review a decision relies on"; architecture.md: VERIFYING -> AWAITING_APPROVAL "checks and review pass",
 -- AWAITING_APPROVAL -> ACCEPTED "owner's ACCEPT"). 0025 guarded the rows that hold a review id; it protected nothing on the production path:
 -- no code wrote an acceptance row, the trigger took any older passing review of the task, and an outcome with no run skipped every check.
--- 1. af_0028_latest_review(task): the review of the task's latest round (round, then insert time). The one definition: the production
+-- 1. af_0029_latest_review(task): the review of the task's latest round (round, then insert time). The one definition: the production
 --    acceptance write takes the review it relies on from it, and the guards below judge against it.
--- 2. af_0028_review_gap(task, review): why a review does not support a decision of the task (NULL when it does): of the same task, verdict
+-- 2. af_0029_review_gap(task, review): why a review does not support a decision of the task (NULL when it does): of the same task, verdict
 --    pass, a review of the work (not the settling of a dispute), independent of every implementer run, and the latest of the task.
 -- 3. task_approvals_review (0025) now calls it, so an older passing review no longer supports an acceptance after a later round.
 -- 4. tasks_review_evidence: a task moves to ACCEPTED only while its newest `accept` row names a review that still passes the check, and
 --    from VERIFYING to AWAITING_APPROVAL only while the latest review of the task passes it.
 -- 5. review_finding_outcomes_review (0025) refuses an outcome that names no review or no run: an outcome is the answer of a run to a review
 --    (database.md: `run_id` is the implementer's or the settling reviewer's run), so a NULL is never a case to let through.
-CREATE FUNCTION af_0028_latest_review(p_task uuid) RETURNS uuid LANGUAGE sql STABLE AS $$
+CREATE FUNCTION af_0029_latest_review(p_task uuid) RETURNS uuid LANGUAGE sql STABLE AS $$
  SELECT id FROM task_reviews WHERE task_id = p_task ORDER BY coalesce(round, 0) DESC, created_at DESC, id DESC LIMIT 1
 $$;--> statement-breakpoint
-CREATE FUNCTION af_0028_review_gap(p_task uuid, p_review uuid) RETURNS text LANGUAGE plpgsql STABLE AS $$
+CREATE FUNCTION af_0029_review_gap(p_task uuid, p_review uuid) RETURNS text LANGUAGE plpgsql STABLE AS $$
 DECLARE review task_reviews%ROWTYPE;
 BEGIN
  IF p_review IS NULL THEN RETURN 'a decision must rely on a review of the task'; END IF;
@@ -36,26 +36,26 @@ CREATE OR REPLACE FUNCTION af_0025_approval_review() RETURNS trigger LANGUAGE pl
 DECLARE gap text;
 BEGIN
  IF NEW.review_id IS NULL THEN RETURN NEW; END IF;
- gap := af_0028_review_gap(NEW.task_id, NEW.review_id);
+ gap := af_0029_review_gap(NEW.task_id, NEW.review_id);
  IF gap IS NOT NULL THEN RAISE EXCEPTION '%', gap; END IF;
  RETURN NEW;
 END $$;--> statement-breakpoint
-CREATE FUNCTION af_0028_review_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION af_0029_review_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE approval task_approvals%ROWTYPE; gap text;
 BEGIN
  IF NEW.status = 'ACCEPTED' THEN
   SELECT * INTO approval FROM task_approvals WHERE task_id = NEW.id AND decision = 'accept' ORDER BY created_at DESC, id DESC LIMIT 1;
   IF NOT FOUND THEN RAISE EXCEPTION 'a task is accepted only with an acceptance row that names the review it relies on'; END IF;
-  gap := af_0028_review_gap(NEW.id, approval.review_id);
+  gap := af_0029_review_gap(NEW.id, approval.review_id);
  ELSE
-  gap := af_0028_review_gap(NEW.id, af_0028_latest_review(NEW.id));
+  gap := af_0029_review_gap(NEW.id, af_0029_latest_review(NEW.id));
  END IF;
  IF gap IS NOT NULL THEN RAISE EXCEPTION '%', gap; END IF;
  RETURN NEW;
 END $$;--> statement-breakpoint
 CREATE TRIGGER tasks_review_evidence BEFORE UPDATE OF status ON tasks FOR EACH ROW
  WHEN (OLD.status IS DISTINCT FROM NEW.status AND (NEW.status = 'ACCEPTED' OR (NEW.status = 'AWAITING_APPROVAL' AND OLD.status = 'VERIFYING')))
- EXECUTE FUNCTION af_0028_review_evidence();--> statement-breakpoint
+ EXECUTE FUNCTION af_0029_review_evidence();--> statement-breakpoint
 CREATE OR REPLACE FUNCTION af_0025_outcome_review() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE review task_reviews%ROWTYPE; run task_runs%ROWTYPE;
 BEGIN
