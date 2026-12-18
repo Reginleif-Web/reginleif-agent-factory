@@ -265,7 +265,11 @@ export const MACHINE_CONTRACTS = {
 		input: z.strictObject({ contractVersion: version, branch: ref, target: ref }),
 		output: z.strictObject({ url: ref, created: z.boolean() }),
 		heartbeat: null,
-		errors: ["PublishFailed", "ValidationError"],
+		// `HeartbeatTimeout` (workerLost) carries every transient cause: a refusal of the Git gate ("Git waits"), a Git failure that is not
+		// the caller's, an unclear adapter or an unreachable server. Without a retried kind in this list the wrapper had nothing to say it
+		// with and fell back to `PublishFailed`, which the lifecycle never retries. A repeat is safe: the remote branch and the pull request
+		// are looked up by key before anything is written (temporal.md "Duplicated events" (4)).
+		errors: ["HeartbeatTimeout", "PublishFailed", "ValidationError"],
 		// The worker adds the head commit of the branch to this key (worker/activities/workspace.ts, `stamp`): an answer is for one head, so a
 		// re-publish after new commits is a new key and pushes them.
 		key: (i) => `${i.branch}@${i.target}`,

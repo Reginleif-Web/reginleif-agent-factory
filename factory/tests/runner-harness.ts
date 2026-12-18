@@ -85,6 +85,12 @@ export class ManualScheduler implements Scheduler {
 export class FakeTable implements ProcessTable {
   private readonly entries = new Map<number, string>();
   unreadable = false;
+  /** The reason a read that cannot be answered gives. */
+  unreadableError = 'fake table unreadable';
+  /** The next this many reads cannot be answered (a transient failure), then the table answers again. */
+  unreadableReads = 0;
+  /** Reads asked so far, answered or not. */
+  reads = 0;
   everyPidAlive = false;
 
   set(pid: number, createdAt: string): void {
@@ -96,7 +102,12 @@ export class FakeTable implements ProcessTable {
   }
 
   async creationTime(pid: number): Promise<CreationTime> {
-    if (this.unreadable) return { kind: 'unreadable', error: 'fake table unreadable' };
+    this.reads++;
+    if (this.unreadableReads > 0) {
+      this.unreadableReads--;
+      return { kind: 'unreadable', error: this.unreadableError };
+    }
+    if (this.unreadable) return { kind: 'unreadable', error: this.unreadableError };
     const known = this.entries.get(pid);
     if (known !== undefined) return { kind: 'ok', createdAt: known };
     return this.everyPidAlive ? { kind: 'ok', createdAt: `fake:${pid}` } : { kind: 'gone' };

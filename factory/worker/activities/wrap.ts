@@ -13,7 +13,10 @@ import type { ResultStore } from "../state.ts";
 
 type Intent = "invalid" | "retry" | "external";
 
-/** The kind of the contract's list that says what happened; when the list has none of that class, the nearest one that is retried. */
+/**
+ * The kind of the contract's list that says what happened; when the list has none of that class, the nearest one that is retried
+ * (`infra` or `workerLost`, never `external`: the lifecycle does not retry that one, so a transient cause must not land on it).
+ */
 export function fitKind(name: MachineActivityName, intent: Intent, preferred?: ActivityErrorKind): ActivityErrorKind {
 	const listed = contractOf(name).errors;
 	if (preferred !== undefined && listed.includes(preferred)) return preferred;
@@ -27,7 +30,7 @@ export function fitKind(name: MachineActivityName, intent: Intent, preferred?: A
 		if (external !== undefined) return external;
 	}
 	// A failure the contract has no special kind for is retried like any lost worker (the first step of a retry is a lookup).
-	return of((kind) => ERROR_CLASS_OF[kind] !== "invalid") ?? listed[0] ?? "HeartbeatTimeout";
+	return of((kind) => ERROR_CLASS_OF[kind] === "infra" || ERROR_CLASS_OF[kind] === "workerLost") ?? listed[0] ?? "HeartbeatTimeout";
 }
 
 /** Maps what a layer threw to the activity error of the contract; an error of no known layer is rethrown as it is. */

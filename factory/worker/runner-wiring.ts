@@ -11,7 +11,7 @@ import { questionEnv } from "../adapters/node-ports.ts";
 import { errorTail } from "../lib/process-output.ts";
 import type { ExecutionState, ExecutionStore, LaunchSpec, ProcessIdentity, ProcessKiller, RunnerLauncher, StreamName } from "../adapters/runner-boundary.ts";
 import { ExecutionFolder } from "../runner/execution-folder.ts";
-import { killIdentity, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
+import { killReading, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const posix = (value: string): string => value.replace(/\\/gu, "/");
@@ -61,9 +61,9 @@ export function openExecutionStore(executionsRoot: string, executionId: string, 
 export function createProcessKiller(table: ProcessTable, control: ProcessControl): ProcessKiller {
 	return {
 		async killTree(identity: ProcessIdentity): Promise<void> {
-			const outcome = await killIdentity(table, control, identity);
+			const reading = await killReading(table, control, identity);
 			// "not running" and "recycled" are both the wanted end (the process of this identity is gone); only a blind table is a failure.
-			if (outcome === "unreadable") throw new Error("the process table cannot be read: the kill could not be checked");
+			if (reading.outcome === "unreadable") throw new Error(`the process table cannot be read: the kill could not be checked: ${reading.error}`);
 		},
 	};
 }

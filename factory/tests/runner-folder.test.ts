@@ -190,7 +190,10 @@ test('classify: no exit file and an unreadable table is unclear; no exit file an
   await writeFile(folder.markerPath, marker());
   const table = new FakeTable();
   table.unreadable = true;
-  assert.equal((await folder.classify(table)).state, 'unclear');
+  table.unreadableError = 'powershell exit 3221225794: the application failed to initialize';
+  const unclear = await folder.classify(table);
+  assert.equal(unclear.state, 'unclear');
+  assert.ok(unclear.state === 'unclear' && unclear.reason.includes('powershell exit 3221225794'), 'the reason keeps the underlying error');
   table.unreadable = false;
   assert.equal((await folder.classify(table)).state, 'died');
 });

@@ -32,6 +32,8 @@ interface Gate {
 	readonly setProbe: (value: { launchId: string; alive: boolean } | null | "throws") => void;
 	readonly register: (id: string, worktree?: string) => Promise<WorktreeEntry>;
 	killRemoves: boolean;
+	/** After a kill, the next this many reads of the process table cannot be answered (the process is still going down). */
+	unreadableAfterKill: number;
 	dispose(): Promise<void>;
 }
 
@@ -54,6 +56,7 @@ async function gateWorld(): Promise<Gate> {
 		table,
 		events,
 		killRemoves: true,
+		unreadableAfterKill: 0,
 		folderOf: (id) => new ExecutionFolder(executions, id),
 		gate: undefined as never,
 		git: undefined as never,
@@ -70,6 +73,7 @@ async function gateWorld(): Promise<Gate> {
 		killTree: async (pid) => {
 			events.push(`kill:${pid}`);
 			if (world.killRemoves) table.remove(pid);
+			table.unreadableReads = world.unreadableAfterKill;
 		},
 	};
 	const recovery = { open: (id: string) => openExecutionStore(executions, id, table), launcher, table, control };
@@ -145,6 +149,41 @@ describe("git after kill", () => {
 		world.table.unreadable = true;
 		await assert.rejects(world.git.baseline(entry.worktreePath), GitGateRefused);
 		assert.deepEqual(world.events.filter((event) => event.startsWith("git:")), []);
+	});
+
+	test("a refusal for an unreadable process table says why the table could not be read", async (t) => {
+		const world = await gateWorld();
+		t.after(() => world.dispose());
+		const entry = await world.register("e1");
+		await runState(world, "e1", "finished");
+		world.table.set(LEADER.pid, LEADER.created);
+		world.table.unreadable = true;
+		world.table.unreadableError = "powershell timed out after 20000 ms and was ended (SIGTERM)";
+		await assert.rejects(world.git.baseline(entry.worktreePath), (error: unknown) => error instanceof GitGateRefused && error.refusal === "unverified" && error.message.includes("powershell timed out after 20000 ms"));
+		assert.ok(world.table.reads > 1 && world.table.reads < 100, `the read is repeated within a bound: ${world.table.reads} reads`);
+		assert.deepEqual(world.events.filter((event) => event.startsWith("git:")), []);
+	});
+
+	test("a read that cannot be answered once, before the kill, is asked again: the kill and Git go on", async (t) => {
+		const world = await gateWorld();
+		t.after(() => world.dispose());
+		const entry = await world.register("e1");
+		await runState(world, "e1", "finished");
+		world.table.set(LEADER.pid, LEADER.created);
+		world.table.unreadableReads = 2;
+		await world.git.baseline(entry.worktreePath);
+		assert.deepEqual(world.events, [`kill:${LEADER.pid}`, "git:baseline"]);
+	});
+
+	test("a read right after the kill that cannot be answered (the process is still going down) is asked again, not a refusal", async (t) => {
+		const world = await gateWorld();
+		t.after(() => world.dispose());
+		const entry = await world.register("e1");
+		await runState(world, "e1", "finished");
+		world.table.set(LEADER.pid, LEADER.created);
+		world.unreadableAfterKill = 2;
+		await world.git.baseline(entry.worktreePath);
+		assert.deepEqual(world.events, [`kill:${LEADER.pid}`, "git:baseline"]);
 	});
 
 	test("a unit file that cannot be read refuses the call", async (t) => {

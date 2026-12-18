@@ -32,6 +32,10 @@ const REPO_URL = "https://example.invalid/e2e/repo.git";
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "e2e", GIT_AUTHOR_EMAIL: "e2e@example.invalid", GIT_COMMITTER_NAME: "e2e", GIT_COMMITTER_EMAIL: "e2e@example.invalid" };
 const fwd = (path: string): string => path.replaceAll("\\", "/");
 const git = (cwd: string, ...args: string[]): string => execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8", windowsHide: true }).trim();
+/** The test's own timeout: several times the 181 s the lifecycle took in the full suite under load (the one that ends a stuck test). */
+const LIFECYCLE_TEST_TIMEOUT_MS = 600_000;
+/** What is left of the timeout when the wait ends, for reading the events and failing with them: two reads of the database and an assertion. */
+const DIAGNOSE_MARGIN_MS = 30_000;
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
 let scratch: OwnedDir;
@@ -104,7 +108,8 @@ after(async () => {
 });
 
 describe("the lifecycle of one task through the real composition", () => {
-	test("create, plan, implement, review with a dispute, settle, review again, approve, publish", { timeout: 600_000 }, async () => {
+	test("create, plan, implement, review with a dispute, settle, review again, approve, publish", { timeout: LIFECYCLE_TEST_TIMEOUT_MS }, async () => {
+		const testStart = Date.now();
 		const sql = stack.admin;
 		const created = await createTaskPlannedOnStandin(stack, seeded, acceptanceTaskBody(seeded.base.projectId, "Add multiply(a, b) to calc.js."));
 		assert.equal(created.status, 201, JSON.stringify(created.json));
@@ -112,8 +117,10 @@ describe("the lifecycle of one task through the real composition", () => {
 
 		let approved = false;
 		let status = "";
-		// A whole run takes about a minute; a task that waits longer than this is stuck on a defect, and the test says where.
-		const deadline = Date.now() + 150_000;
+		// The wait ends just before the test's own timeout, so a task stuck on a defect is reported with its events (below), never as a bare
+			// timeout. It is derived from that timeout, not a number of its own: the lifecycle takes 85 s alone and 181 s inside the full suite
+			// on the owner's machine, which runs under heavy sustained load as its normal condition; a fixed 150 s ran out in the suite.
+		const deadline = testStart + LIFECYCLE_TEST_TIMEOUT_MS - DIAGNOSE_MARGIN_MS;
 		for (;;) {
 			status = String((await sql`SELECT status FROM tasks WHERE id = ${taskId}`)[0]?.status);
 			if (["FAILED", "CANCELLED", "BLOCKED", "REJECTED"].includes(status)) {
