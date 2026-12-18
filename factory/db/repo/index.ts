@@ -5,6 +5,7 @@ import { auditRepo } from "./audit.ts";
 import { blockAnswerRepo } from "./block-answers.ts";
 import { confirmationRepo, decisionRepo, idempotencyKeyRepo, outboxRepo, taskEventRepo } from "./decisions.ts";
 import { conversationRepo, deviceRepo, deviceSessionRepo, messageRepo, notificationRepo, pollAnswerRequestRepo, pollRepo } from "./client.ts";
+import { gpuLeaseRepo } from "./gpu-leases.ts";
 import { historyRepo } from "./history.ts";
 import { ownerRepo } from "./owners.ts";
 import { policyRepo } from "./policies.ts";
@@ -52,6 +53,7 @@ type RepoParts = {
 	blockAnswers: ReturnType<typeof blockAnswerRepo>;
 	rightsSuspensions: ReturnType<typeof rightsSuspensionRepo>;
 	history: ReturnType<typeof historyRepo>;
+	gpuLeases: ReturnType<typeof gpuLeaseRepo>;
 };
 
 export type Repo = RepoParts & { transaction<T>(operation: (transactionRepo: RepoParts) => Promise<T>): Promise<T> };
@@ -90,6 +92,7 @@ export const createRepo = (db: PostgresJsDatabase<any>): Repo => ({
 	blockAnswers: blockAnswerRepo(db),
 	rightsSuspensions: rightsSuspensionRepo(db),
 	history: historyRepo(db),
+	gpuLeases: gpuLeaseRepo(db),
 	transaction: <T>(operation: (transactionRepo: RepoParts) => Promise<T>): Promise<T> =>
 		db.transaction((tx) => operation(createRepo(tx))),
 });
