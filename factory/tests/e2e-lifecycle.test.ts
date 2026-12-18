@@ -65,6 +65,9 @@ before(async () => {
 	git(repo, "commit", "-q", "-m", "seed");
 	git(root, "init", "-q", "--bare", "-b", "main", origin);
 	git(repo, "remote", "add", "origin", fwd(origin));
+	// A project's remote always holds its default branch (the base of the pull request, and what the base check fetches: temporal.md "The base moved");
+	// a target the remote lacks is a retried Git failure there, never "nothing to merge onto". The fixture's remote is the project's, so it has `main`.
+	git(repo, "push", "-q", "origin", "main");
 
 	stack = await startMeasureStack("af-e2e");
 	const checks = [{ checkId: "unit", command: process.execPath.replaceAll("\\", "/"), args: ["--test"], timeoutSeconds: 120 }];
