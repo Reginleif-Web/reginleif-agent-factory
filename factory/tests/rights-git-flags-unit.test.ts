@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { GIT_CONFIG_VERDICTS, REPLAY_PINS } from "../rights/git-config.ts";
 import { GIT_FLAG_VERDICTS, verdictGaps, verdictOf, type GitFlagVerdicts } from "../rights/git-flags.ts";
 import { gitReadProblem, newGitParsed, type GitParsed, type GitRun, type GitRunner } from "../rights/git-reads.ts";
 import { SHELL_ALLOWLIST } from "../rights/grant-scope.ts";
@@ -23,7 +24,7 @@ const recording = (): { run: GitRunner; asked: string[][] } => {
 	const asked: string[][] = [];
 	return { asked, run: async (_worktree, args): Promise<GitRun> => { asked.push([...args]); return { ok: true, lines: [] }; } };
 };
-const names = (asked: readonly string[][]): string[] => asked.find((args) => args.includes("--name-only"))!;
+const names = (asked: readonly string[][]): string[] => asked.find((args) => args.includes("--raw"))!;
 
 describe("the table of verdicts", () => {
 	it("every flag the allowlist admits on log, show, diff and diff-tree has a verdict, and no verdict names a flag that is not admitted", () => {
@@ -33,6 +34,18 @@ describe("the table of verdicts", () => {
 		for (const [flag, { why }] of GIT_FLAG_VERDICTS) assert.ok(why.length > 8, flag);
 	});
 	it("a count (-5) is a replayed flag, like -n 5", () => assert.equal(verdictOf(GIT_FLAG_VERDICTS, "-5"), "replay"));
+	it("every git configuration key that can change which files a content reader prints has a verdict with its reason, and a pinned or state verdict names its mechanism", () => {
+		for (const row of GIT_CONFIG_VERDICTS) {
+			assert.ok(row.keys.length > 0 && row.why.length > 40, row.keys.join(","));
+			if (row.verdict === "pinned") assert.match(row.why, /REPLAY_PINS/u, row.keys.join(","));
+		}
+		const keys = GIT_CONFIG_VERDICTS.flatMap((row) => [...row.keys]);
+		assert.equal(new Set(keys).size, keys.length, "a key has one verdict");
+		for (const key of ["log.diffMerges", "diff.submodule", "diff.renames", "log.follow", "diff.external", "diff.<driver>.textconv", "core.useReplaceRefs", "log.showRoot", "alias.<name>"]) assert.ok(keys.includes(key), key);
+		const pinned = (key: string): string | undefined => GIT_CONFIG_VERDICTS.find((row) => row.keys.includes(key))?.verdict;
+		assert.deepEqual(["log.diffMerges", "diff.renames", "log.showRoot"].map(pinned), ["pinned", "pinned", "pinned"]);
+		assert.deepEqual(["diff.submodule", "log.follow", "core.useReplaceRefs"].map(pinned), ["state", "state", "state"]);
+	});
 	it("the flags that widen what git prints are replayed or exact, never plain format flags", () => {
 		assert.equal(verdictOf(GIT_FLAG_VERDICTS, "--full-diff"), "replay");
 		for (const flag of ["-C", "--find-copies", "--follow"]) assert.equal(verdictOf(GIT_FLAG_VERDICTS, flag), "exact", flag);
@@ -42,13 +55,60 @@ describe("the table of verdicts", () => {
 
 describe("the replay is built from the verdicts", () => {
 	it("--full-diff is asked again with the call, so the replay lists every file of the commits the pathspec matches", async () => {
-		for (const sub of ["log", "show", "diff-tree"]) {
+		// A `log` of one pathspec is replayed with none (log.follow, rights/git-config.ts), so its pathspec is the second one of two here.
+		for (const [sub, operands] of [["log", ["README.md", "src"]], ["show", ["README.md"]], ["diff-tree", ["README.md"]]] as const) {
 			const { run, asked } = recording();
-			assert.equal(await gitReadProblem(sub, parsedOf(["-p", "--full-diff"], ["README.md"], 0), "W", GIT_FLAG_VERDICTS, run), undefined, sub);
+			assert.equal(await gitReadProblem(sub, parsedOf(["-p", "--full-diff"], [...operands], 0), "W", GIT_FLAG_VERDICTS, run), undefined, sub);
 			const replay = names(asked);
 			assert.ok(replay.includes("--full-diff"), `${sub}: ${replay.join(" ")}`);
-			assert.deepEqual(replay.slice(-2), ["--", "README.md"], "the pathspec stays last");
+			assert.deepEqual(replay.slice(-operands.length - 1), ["--", ...operands], "the pathspec stays last");
 		}
+	});
+	it("a log of exactly one pathspec is replayed with no pathspec and no count limit, since log.follow would follow the file under earlier names", async () => {
+		for (const [operands, separatorAt] of [[["README.md"], 0], [["HEAD", "README.md"], 1]] as const) {
+			const { run, asked } = recording();
+			await gitReadProblem("log", parsedOf(["-p", ["-n", "3"], "--all"], [...operands], separatorAt), "W", GIT_FLAG_VERDICTS, run);
+			const replay = names(asked);
+			assert.ok(!replay.includes("--") && !replay.includes("README.md"), replay.join(" "));
+			assert.ok(!replay.includes("-n") && !replay.includes("3"), `a count limit counts commits of a pruned history: ${replay.join(" ")}`);
+			assert.ok(replay.includes("--all"));
+		}
+		for (const [sub, operands, separatorAt] of [["show", ["HEAD", "README.md"], 1], ["diff-tree", ["HEAD", "README.md"], 1], ["diff", ["README.md"], 0]] as const) {
+			const { run, asked } = recording();
+			await gitReadProblem(sub, parsedOf(["-p", ["-n", "3"]], [...operands], separatorAt), "W", GIT_FLAG_VERDICTS, run);
+			assert.deepEqual(names(asked).slice(-2), ["--", "README.md"], `${sub}: git follows a file only in log, so the pathspec stays`);
+		}
+	});
+	it("the replay carries the pins of rights/git-config.ts, whatever the call, so that no configuration changes what it lists", async () => {
+		for (const [sub, operands] of [["log", ["HEAD"]], ["show", ["HEAD"]], ["diff-tree", ["HEAD"]], ["diff", []]] as const) {
+			const { run, asked } = recording();
+			await gitReadProblem(sub, parsedOf(["-p"], [...operands]), "W", GIT_FLAG_VERDICTS, run);
+			const replay = names(asked);
+			const pins = [...REPLAY_PINS.format, ...REPLAY_PINS.renames, ...REPLAY_PINS.submodules, ...REPLAY_PINS.programs, ...(sub === "diff" ? [] : [...REPLAY_PINS.merges, ...REPLAY_PINS.root])];
+			for (const pin of pins) assert.ok(replay.includes(pin), `${sub} lacks ${pin}: ${replay.join(" ")}`);
+			assert.ok(!replay.includes("-m"), "-m follows log.diffMerges; the replay names the mode");
+		}
+	});
+	it("a gitlink in the listing, on either side of the change, makes the call exact-only, and an unreadable record does too", async () => {
+		const listed = (...words: string[]): GitRunner => async (_worktree, args): Promise<GitRun> => ({ ok: true, lines: args[0] === "for-each-ref" ? [] : words });
+		const header = (oldMode: string, newMode: string): string => `:${oldMode} ${newMode} 0000000 a7d580d M`;
+		for (const [oldMode, newMode] of [["160000", "160000"], ["000000", "160000"], ["160000", "000000"], ["100644", "160000"]] as const) {
+			const reason = await gitReadProblem("diff", parsedOf(["-p"], []), "W", GIT_FLAG_VERDICTS, listed(header(oldMode, newMode), "sub", header("100644", "100644"), "README.md"));
+			assert.match(reason ?? "", /submodule sub/u, `${oldMode} ${newMode}`);
+		}
+		assert.equal(await gitReadProblem("diff", parsedOf(["-p"], []), "W", GIT_FLAG_VERDICTS, listed(header("100644", "100644"), "README.md")), undefined);
+		// The word after a header is its path, whatever it looks like: a file named like a header cannot hide the next record.
+		assert.match(await gitReadProblem("diff", parsedOf(["-p"], []), "W", GIT_FLAG_VERDICTS, listed(header("100644", "100644"), header("100644", "100644"), header("160000", "160000"), "sub")) ?? "", /submodule sub/u);
+		assert.match(await gitReadProblem("diff", parsedOf(["-p"], []), "W", GIT_FLAG_VERDICTS, listed(":not a record", "README.md")) ?? "", /not a file record/u);
+	});
+	it("a replaced object makes a content reader exact-only, asked only when nothing else refused the call", async () => {
+		const asked: string[][] = [];
+		const run: GitRunner = async (_worktree, args): Promise<GitRun> => { asked.push([...args]); return { ok: true, lines: args[0] === "for-each-ref" ? ["refs/replace/abc"] : ["src/a.ts"] }; };
+		assert.match(await gitReadProblem("diff", parsedOf(["-p"], []), "W", GIT_FLAG_VERDICTS, run) ?? "", /replaces objects/u);
+		asked.length = 0;
+		const secret: GitRunner = async (_worktree, args): Promise<GitRun> => { asked.push([...args]); return { ok: true, lines: ["config/.env"] }; };
+		assert.match(await gitReadProblem("diff", parsedOf(["-p"], []), "W", GIT_FLAG_VERDICTS, secret) ?? "", /\.env, a secret by name/u);
+		assert.equal(asked.some((args) => args[0] === "for-each-ref"), false);
 	});
 	it("a flag that is not replayed is left out of the asking: only what chooses the files goes on", async () => {
 		const { run, asked } = recording();

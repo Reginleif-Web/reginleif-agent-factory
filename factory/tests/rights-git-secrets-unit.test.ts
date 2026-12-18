@@ -128,10 +128,12 @@ describe("a repository with a tracked .env (the commit that adds it is HEAD)", (
 		"git grep API_KEY", "git grep -n API_KEY HEAD", "git grep API_KEY -- .", "git grep API_KEY -- '*'", "git grep API_KEY -- ':!src'", "git diff HEAD~2", "git diff HEAD~1 HEAD",
 		"git diff HEAD~2 -- '*'", "git diff HEAD~2 -- ':!docs'", "git diff-tree -p HEAD", "git diff-tree -r -p HEAD", "git status -v", "git status --verbose", "git blame .env", "git cat-file -p HEAD:.env",
 		"git show HEAD~1:.env", "git log -p -- .env",
+		// A log of one pathspec may follow the file under its earlier names (log.follow, whatever configuration the call's git reads): it is as wide as the whole walk.
+		"git log -p -- src/a.ts", "git log -p -- docs",
 	], bound);
 	eachWide([
 		"git show HEAD~1", "git show HEAD~1 --stat", "git show --stat HEAD", "git show --name-only HEAD", "git show HEAD:src/a.ts", "git show HEAD~2 HEAD~1", "git log -p -1 HEAD~1", "git log -p -n 1 HEAD~1",
-		"git log -p HEAD~2..HEAD~1", "git log -p -- src/a.ts", "git log -p -- src docs", "git log -p --author=t -n 1 HEAD~1", "git grep API_KEY -- src docs", "git grep -e API_KEY -- src/a.ts",
+		"git log -p HEAD~2..HEAD~1", "git log -p -- src docs", "git log -p -- src/a.ts docs/b.md", "git log -p -1 HEAD~1 -- src/a.ts", "git log -p --author=t -n 1 HEAD~1", "git grep API_KEY -- src docs", "git grep -e API_KEY -- src/a.ts",
 		"git grep API_KEY HEAD~1", "git grep API_KEY HEAD~1 -- src", "git diff", "git diff --cached", "git diff -- docs", "git diff HEAD~2 HEAD~1", "git diff HEAD~2..HEAD~1 -- src", "git diff-tree -p HEAD~1",
 		"git blame src/a.ts", "git cat-file -p HEAD~1", "git cat-file -p HEAD:src/a.ts", "git cat-file -t HEAD", "git cat-file -s HEAD:src/a.ts",
 	], bound);
@@ -162,7 +164,7 @@ describe("a repository without a secret: the calls keep their width", () => {
 	eachWide([
 		"git diff", "git diff --cached", "git diff HEAD~1", "git diff HEAD~2 HEAD", "git diff HEAD~2 -- src/a.ts", "git show", "git show HEAD", "git show HEAD~1 --stat", "git show HEAD~2 HEAD", "git log -p", "git log -p -3 --stat",
 		"git log -S export", "git log -G export", "git log --oneline", "git grep export", "git grep -n export HEAD", "git grep -e export -- src", "git cat-file -p HEAD", "git cat-file -p HEAD~1",
-		"git diff-tree -p HEAD", "git blame src/a.ts", "git status",
+		"git diff-tree -p HEAD", "git blame src/a.ts", "git status", "git log -p -- src/a.ts", "git log -p -n 1 -- docs",
 	], bound);
 	it("a call whose revision git does not know, or that fails, is exact", async () => {
 		for (const line of ["git show nosuchrev", "git log -p nosuch..HEAD", "git diff nosuchrev", "git diff HEAD..--version", "git blame", "git diff HEAD~9"]) assert.ok(await why(bash(line), boundClean), line);
@@ -179,8 +181,8 @@ describe("a repository without a secret: the calls keep their width", () => {
 
 describe("a secret that is in history only", () => {
 	const bound = (): PathBound => boundDeleted;
-	eachExact(["git log -p", "git log -p --all", "git show HEAD", "git show HEAD~1", "git grep API_KEY HEAD~1", "git diff HEAD~1", "git diff HEAD~1 HEAD", "git diff-tree -p HEAD", "git log -p -- ."], bound);
-	eachWide(["git log -p -- src/a.ts", "git grep a", "git grep a -- src", "git diff", "git diff -- src", "git log --oneline", "git log --stat -1"], bound);
+	eachExact(["git log -p", "git log -p --all", "git show HEAD", "git show HEAD~1", "git grep API_KEY HEAD~1", "git diff HEAD~1", "git diff HEAD~1 HEAD", "git diff-tree -p HEAD", "git log -p -- .", "git log -p -- src/a.ts"], bound);
+	eachWide(["git log -p -- src/a.ts docs", "git grep a", "git grep a -- src", "git diff", "git diff -- src", "git log --oneline", "git log --stat -1"], bound);
 });
 
 describe("a tracked secret that is changed in the working tree", () => {
@@ -191,8 +193,9 @@ describe("a tracked secret that is changed in the working tree", () => {
 
 describe("a rename is not folded: the old name is a secret", () => {
 	const bound = (): PathBound => boundRenamed;
-	eachExact(["git diff HEAD~1 HEAD", "git show HEAD", "git log -p", "git log -p -M HEAD~1..HEAD", "git diff -M HEAD~1 HEAD"], bound);
-	eachWide(["git log -p -- notes.txt", "git log --stat", "git diff HEAD~1 HEAD --stat", "git log --name-status -M"], bound);
+	// `git log -p -- notes.txt` follows the file to `.env` when log.follow is set (the replay of a log of one pathspec lists the whole walk).
+	eachExact(["git diff HEAD~1 HEAD", "git show HEAD", "git log -p", "git log -p -M HEAD~1..HEAD", "git diff -M HEAD~1 HEAD", "git log -p -- notes.txt"], bound);
+	eachWide(["git log -p -- notes.txt src", "git log --stat", "git diff HEAD~1 HEAD --stat", "git log --name-status -M"], bound);
 });
 
 describe("a flag that widens what git prints is not format-only (--full-diff, copy detection)", () => {
@@ -211,11 +214,13 @@ describe("a flag that widens what git prints is not format-only (--full-diff, co
 		"git log -p --full-diff -- README.md", "git show --full-diff HEAD~1 -- README.md", "git diff --full-diff HEAD~2 HEAD~1 -- README.md", "git diff-tree -p --full-diff HEAD~1 -- README.md",
 		"git diff -C -C HEAD~1 HEAD", "git diff --find-copies --find-copies HEAD~1 HEAD", "git diff -C --find-copies HEAD~1 HEAD", "git show -C -C HEAD", "git log -p -C -C --all", "git log -p -C -C HEAD~1..HEAD",
 		"git diff-tree -p -C -C HEAD",
-		// One -C is exact too: a repository setting (diff.renames=copies) makes it the second.
+		// One -C is exact too: the flag is exact in any count (rights/git-flags.ts); the setting diff.renames=copies is not a second -C (probed, rights/git-config.ts).
 		"git diff -C HEAD~1 HEAD", "git show --find-copies HEAD", "git log -p -C HEAD~1..HEAD",
+		// A log of one pathspec is as wide as its whole walk (log.follow).
+		"git log -p -- README.md",
 	], bound);
 	eachWide([
-		"git log -p -- README.md", "git show HEAD~1 -- README.md", "git diff HEAD~2 HEAD~1 -- README.md", "git diff-tree -p HEAD~1 -- README.md", "git diff HEAD~1 HEAD", "git show HEAD", "git diff -M HEAD~1 HEAD",
+		"git log -p -- README.md src", "git show HEAD~1 -- README.md", "git diff HEAD~2 HEAD~1 -- README.md", "git diff-tree -p HEAD~1 -- README.md", "git diff HEAD~1 HEAD", "git show HEAD", "git diff -M HEAD~1 HEAD",
 		// Without a patch the call prints names and counts only, whatever the flag widens.
 		"git log --stat --full-diff -- README.md", "git show --name-only --full-diff HEAD~1 -- README.md", "git diff --stat -C -C HEAD~1 HEAD", "git log --name-status -C -C",
 	], bound);
