@@ -107,7 +107,22 @@ describe("the lookup table", () => {
 		t.after(() => w.dispose());
 		await w.marker();
 		w.table.unreadable = true;
-		assert.equal((await decide(w.ports, "e1")).action, "unclear");
+		w.table.unreadableError = "powershell timed out after 20000 ms";
+		const verdict = await decide(w.ports, "e1");
+		assert.equal(verdict.action, "unclear");
+		assert.ok(verdict.evidence.some((line) => line.includes("powershell timed out after 20000 ms")), `the evidence keeps the underlying error: ${verdict.evidence.join("; ")}`);
+	});
+
+	test("an unclear folder whose runner table read fails: the evidence names the error of that read", async (t) => {
+		const w = await world();
+		t.after(() => w.dispose());
+		await w.marker();
+		await w.mkdirAt(w.folder.exitPath);
+		w.table.unreadable = true;
+		w.table.unreadableError = "powershell exit 3221225794";
+		const verdict = await decide(w.ports, "e1");
+		assert.equal(verdict.action, "unclear");
+		assert.ok(verdict.evidence.includes("runner process: unreadable: powershell exit 3221225794"), verdict.evidence.join("; "));
 	});
 
 	test("the records of raf exec cannot be read and there is no marker: unclear, not start", async (t) => {

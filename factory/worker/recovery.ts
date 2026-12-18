@@ -12,10 +12,9 @@
 // `ensureUnitDead` ends whatever is left of a run that is over and says so only when it checked (the rule of the Git gate,
 // git-gate.ts), and `inspectUnclear` is the read-only inspection of an unclear state, which settles it or hands it on.
 import type { AgentAdapter } from "../adapters/api.ts";
-import { identityState, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
+import { identityReading, killReading, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
 import type { ExecutionState, ExecutionStore, RunnerLauncher } from "../adapters/runner-boundary.ts";
 import type { ExecutionFolder } from "../runner/execution-folder.ts";
-import { killIdentity } from "../runner/identity.ts";
 
 export type RecoveryAction = "collect" | "attach" | "died" | "start" | "unclear";
 
@@ -64,8 +63,9 @@ export async function inspectUnclear(ports: RecoveryPorts, executionId: string, 
 	if (probed === "alive") return { action: "attach", state: { state: "unclear", reason }, evidence };
 
 	if (marker.kind === "ok") {
-		const identity = await identityState(ports.table, { pid: marker.value.pid, createdAt: marker.value.createdAt });
-		evidence.push(`runner process: ${identity}`);
+		const reading = await identityReading(ports.table, { pid: marker.value.pid, createdAt: marker.value.createdAt });
+		const identity = reading.state;
+		evidence.push(`runner process: ${reading.state === "unreadable" ? `unreadable: ${reading.error}` : reading.state}`);
 		// The exit file is read again after the table, whatever the table said: it is the authority (see ExecutionFolder.classify).
 		const after = await store.readExit();
 		if (after.kind === "ok") return { action: "collect", state: { state: "finished", exit: after.value }, evidence };
@@ -131,16 +131,25 @@ export async function ensureUnitDead(folder: ExecutionFolder, table: ProcessTabl
 	if (unit.kind === "absent") return { dead: true, killed: false };
 	if (unit.kind !== "ok") return { dead: false, reason: `unit file ${unit.kind}` };
 	const leader = { pid: unit.value.leader.pid, createdAt: unit.value.leader.createdAt };
-	const before = await killIdentity(table, control, leader);
-	if (before === "unreadable") return { dead: false, reason: "process table unreadable" };
-	let after = await identityState(table, leader);
-	// The system takes a moment to drop a killed process from its table; the check repeats within this bound.
-	for (let attempt = 0; after === "alive" && attempt < KILL_VERIFY_POLLS; attempt++) {
+	// A read that cannot be answered is not an answer: the table is asked again within the bound below, before the kill (nothing is
+	// known yet) and after it (a process that is going down can be found in the table and refuse its start time). Both phases
+	// draw on one budget of polls, so the whole check stays bounded; the poll that ends the budget keeps the reason of its last read.
+	let polls = 0;
+	const again = async (): Promise<boolean> => {
+		if (polls >= KILL_VERIFY_POLLS) return false;
+		polls++;
 		await wait(KILL_VERIFY_POLL_MS);
-		after = await identityState(table, leader);
-	}
-	if (after === "gone" || after === "recycled") return { dead: true, killed: before === "killed" };
-	return { dead: false, reason: after === "alive" ? "the unit leader is still alive after the kill" : "process table unreadable" };
+		return true;
+	};
+	let before = await killReading(table, control, leader);
+	while (before.outcome === "unreadable" && (await again())) before = await killReading(table, control, leader);
+	if (before.outcome === "unreadable") return { dead: false, reason: `process table unreadable before the kill (${polls + 1} reads): ${before.error}` };
+	// The system takes a moment to drop a killed process from its table; the check repeats within this bound.
+	let after = await identityReading(table, leader);
+	while ((after.state === "alive" || after.state === "unreadable") && (await again())) after = await identityReading(table, leader);
+	if (after.state === "gone" || after.state === "recycled") return { dead: true, killed: before.outcome === "killed" };
+	if (after.state === "unreadable") return { dead: false, reason: `process table unreadable after the kill (${polls + 1} reads in all): ${after.error}` };
+	return { dead: false, reason: "the unit leader is still alive after the kill" };
 }
 
 /** `ensureUnitDead` for a run of either provider: the runner's unit for Claude, the adapter's own kill by identity for Codex. */
@@ -156,6 +165,11 @@ export async function endUnit(ports: RecoveryPorts, executionId: string, provide
 
 export type Waiter = (ms: number) => Promise<void>;
 const realWaiter: Waiter = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-/** 25 polls of 200 ms: the 5 s that `raf factory stop` gives a kill to show in the process table (src/factory-executor.ts, KILL_VERIFY_MS). */
-const KILL_VERIFY_POLLS = 25;
+/** 5 s: what `raf factory stop` gives a kill to show in the process table (src/factory-executor.ts, KILL_VERIFY_MS). */
+const KILL_VERIFY_MS = 5000;
 const KILL_VERIFY_POLL_MS = 200;
+/**
+ * The polls of one check: the 5 s above in polls of 200 ms (25). The bound is a count and not a clock: under heavy load one read takes
+ * seconds on its own (identity.ts, TABLE_READ_TIMEOUT_MS), and a clock would then leave a single try and no second one.
+ */
+const KILL_VERIFY_POLLS = KILL_VERIFY_MS / KILL_VERIFY_POLL_MS;
