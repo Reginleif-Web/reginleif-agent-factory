@@ -16,12 +16,17 @@ export function answerState(answers: readonly Answer[]): 'open' | 'call_owner' |
   return last === 'call_owner' ? 'call_owner' : last === 'grant' ? 'granted' : last === 'refuse' ? 'refused' : 'open';
 }
 
+// A refusal repeats only when it is a judgement of the call itself: the chief engineer's or the owner's step. A `code` refusal is the state of the moment
+// (the requester suspended, the task ended, a guard of the database refused the write, the regulation was empty) or the code's check of an engineer's
+// answer; it says nothing about the call and must not be copied once the moment has passed (a suspension lifted). `step_kind` already tells the two apart.
+const judgesTheCall = new Set(['chief_engineer', 'owner']);
+
 export async function repeatRefusal(tx: Pick<Repo, 'rightRequests' | 'rightAnswers'>, taskId: string | null, requestHash: string): Promise<string | null | undefined> {
   if (!taskId) return undefined;
   for (const request of await tx.rightRequests.list({ taskId, requestHash })) {
     const answers = await tx.rightAnswers.listForRequest(request.id);
     const last = answers.at(-1);
-    if (last?.answer === 'refuse') return last.reason;
+    if (last?.answer === 'refuse' && judgesTheCall.has(last.stepKind ?? '')) return last.reason;
   }
   return undefined;
 }

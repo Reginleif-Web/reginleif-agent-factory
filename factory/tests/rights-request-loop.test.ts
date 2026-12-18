@@ -43,11 +43,11 @@ const noticesRaised = async () => (await admin`SELECT (SELECT count(*)::int FROM
 
 // A request row, as the request path writes it (the handler writes it with af_api; the fields are the same).
 let counter = 0;
-const makeRequest = async (action: string, target: string, options: { taskId?: string; createdAt?: Date; runId?: string } = {}): Promise<string> => {
+const makeRequest = async (action: string, target: string, options: { taskId?: string; createdAt?: Date; runId?: string; hash?: string } = {}): Promise<string> => {
 	const id = randomUUID();
 	const taskId = options.taskId ?? task!;
 	await admin`INSERT INTO right_requests(id,task_id,run_id,participant,action,target,conditions,reason,tried,request_hash,handling_task_id,created_at)
-		VALUES (${id},${taskId},${options.runId ?? requesterRun!},'builder',${action},${target},null,'need it','nothing',${requestHash(canonicalJson({ action, target, n: ++counter }))},${taskId},${options.createdAt ?? new Date()})`;
+		VALUES (${id},${taskId},${options.runId ?? requesterRun!},'builder',${action},${target},null,'need it','nothing',${options.hash ?? requestHash(canonicalJson({ action, target, n: ++counter }))},${taskId},${options.createdAt ?? new Date()})`;
 	return id;
 };
 
@@ -291,6 +291,29 @@ describe("an answer the database refuses ends the request; no round launches a p
 		assert.ok(result && result.outcome === "answered", JSON.stringify(result));
 		assert.deepEqual([result.state, result.stepKind, result.reason], ["refused", "code", "requesting agent suspended"]);
 		assert.equal(adapter.starts.length, 0);
+	});
+
+	// A refusal about the state of the moment (the requester suspended) is not a judgement of the call: once the suspension is lifted the same call in the same
+	// task is asked again, the engineer is asked and may grant it. The engineer's own refusal of a call still repeats (chief-engineer.test.ts).
+	it("a refusal of the moment (suspended requester) is not repeated for the same call after the suspension is lifted", async () => {
+		const { taskId, agentId, runId } = await freshRequester();
+		const hash = requestHash(canonicalJson({ momentRefusal: randomUUID() }));
+		const first = await makeRequest("read", "docs/lifted.md", { taskId, runId, hash });
+		const suspensionId = randomUUID();
+		await admin`INSERT INTO rights_suspensions(id,agent_id,event_key) VALUES (${suspensionId},${agentId},${randomUUID()})`;
+		const loop = loopOf();
+		const refused = resultOf(await loop.pressOnce(), first);
+		assert.ok(refused && refused.outcome === "answered", JSON.stringify(refused));
+		assert.deepEqual([refused.state, refused.stepKind, refused.reason], ["refused", "code", "requesting agent suspended"]);
+		const restorer = randomUUID();
+		await admin`INSERT INTO task_runs(id,task_id,role,agent_id,participant,status,execution_id) VALUES (${restorer},${taskId},'chief_engineer',${engineerAgent!},'chief_engineer','finished',${randomUUID()})`;
+		await admin`UPDATE rights_suspensions SET ended_at = now(), restored_by = ${jsonb({ type: "run", id: restorer })}::text::jsonb, restore_reason = 'test' WHERE id = ${suspensionId}`;
+		const second = await makeRequest("read", "docs/lifted.md", { taskId, runId, hash });
+		adapter.say({ answer: "grant", reason: "covered", clause_id: clauseRead });
+		const again = resultOf(await loop.pressOnce(), second);
+		assert.ok(again && again.outcome === "answered", JSON.stringify(again));
+		assert.deepEqual([again.state, again.stepKind], ["granted", "chief_engineer"], "the engineer was asked, the earlier refusal of the moment was not copied");
+		assert.equal(adapter.starts.length, 1);
 	});
 
 	it("a write that fails for another reason (the database is away) leaves the finished run collectable: the next round writes the same answer, with no second run", async () => {
