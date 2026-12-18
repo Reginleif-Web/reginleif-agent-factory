@@ -104,8 +104,8 @@ describe("the base check: do the task's commits merge onto the current tip of th
 		const b = await task("b");
 		commitIn(a.worktreePath, "other.txt", "changed by a\n");
 		commitIn(a.worktreePath, "shared.txt", "A\ntwo\nthree\nfour\nfive\nsix\nseven\n");
-		fs.rmSync(path.join(b.worktreePath, "other.txt"));
-		g(b.worktreePath, "add", "-A");
+		// The task deletes the file from its tree (the index entry goes, the commit records the deletion): no file-system delete in a test.
+		g(b.worktreePath, "update-index", "--force-remove", "other.txt");
 		g(b.worktreePath, "commit", "-q", "-m", "delete other");
 		commitIn(b.worktreePath, "shared.txt", "B\ntwo\nthree\nfour\nfive\nsix\nseven\n");
 		const tip = await publishAndMerge("a", a.worktreePath);
@@ -124,7 +124,8 @@ describe("the base check: do the task's commits merge onto the current tip of th
 	test("a remote that cannot be read is a Git failure (retried), never a conflict and never a clean answer", async () => {
 		const b = await task("b");
 		commitIn(b.worktreePath, "other.txt", "b\n");
-		fs.rmSync(remote, { recursive: true, force: true });
+		// The remote goes out of reach by a move inside the scratch folder (the scratch's own disposal removes it afterwards), not by a delete.
+		fs.renameSync(remote, `${remote}.moved`);
 		await assert.rejects(check("b", b.worktreePath), (error: unknown) => error instanceof GitLayerError && error.code === "GitFailed" && error.retry === "infra");
 	});
 
