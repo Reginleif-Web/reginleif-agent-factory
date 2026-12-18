@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { ACTIVITIES, allTimeoutKeys, createActivityCatalog } from "../control/activity-catalog.ts";
 import { PrepareTask, UNKNOWN_TASK } from "../control/activities/prepare-task.ts";
 import { DEPENDENCY_CYCLE, ResolveDependencies, findCycle } from "../control/activities/resolve-dependencies.ts";
-import { route, type RoutingAgent, type RoutingInput, type RoutingWorker } from "../control/routing.ts";
+import { capacityFilter, route, type RoutingAgent, type RoutingInput, type RoutingLoad, type RoutingPolicy, type RoutingWorker } from "../control/routing.ts";
 
 // Numbers below are arbitrary test fixtures chosen only for their order (limit 1 vs load 1, cost 1 < 2, rule index 0 < 1);
 // none is a product default. Product limits come from execution_policies / agents.concurrency_limit rows (database.md).
@@ -15,10 +15,11 @@ const worker = (id: string, over: Partial<RoutingWorker> = {}): RoutingWorker =>
 	id, platform: "linux", status: "online", concurrencyLimit: null, capabilities: { adapters: ["cli"] }, ...over,
 });
 const NOW = Date.parse("2030-01-01T00:00:00.000Z");
+const NO_LOAD: RoutingLoad = { projectActive: 0, projectAgentActive: {}, agentActive: {}, workerActive: {}, exclusiveActive: {} };
 const base = (over: Partial<RoutingInput> = {}): RoutingInput => ({
 	task: { id: "t1", priority: 5, constraints: { requiredCapability: "code" } },
 	agents: [agent("a1")], workers: [worker("w1")], policy: null, rules: [],
-	load: { projectActive: 0, agentActive: {}, workerActive: {} }, allowedAgents: null, implementerProviders: [], pastSuccesses: {}, now: new Date(NOW), ...over,
+	load: NO_LOAD, allowedAgents: null, implementerProviders: [], pastSuccesses: {}, now: new Date(NOW), ...over,
 });
 const policy = (over: object = {}) => ({ allowedTools: null, network: {}, maxConcurrentTasks: null, maxTasksPerAgent: null, maxCost: null, ...over });
 
@@ -50,13 +51,28 @@ test("hard filters each refuse and name themselves", () => {
 });
 
 test("queue limits: project, per agent, agent and worker concurrency", () => {
-	const load = (over: object) => ({ projectActive: 0, agentActive: {}, workerActive: {}, ...over });
+	const load = (over: Partial<RoutingLoad>): RoutingLoad => ({ ...NO_LOAD, ...over });
 	// limit 1 with 1 active means full (>=), the boundary the code tests.
 	assert.deepEqual(route(base({ policy: policy({ maxConcurrentTasks: 1 }), load: load({ projectActive: 1 }) })).failedFilters, ["project_limit"]);
 	assert.equal(route(base({ policy: policy({ maxConcurrentTasks: 2 }), load: load({ projectActive: 1 }) })).chosen?.agentId, "a1");
-	assert.deepEqual(route(base({ policy: policy({ maxTasksPerAgent: 1 }), load: load({ agentActive: { a1: 1 } }) })).failedFilters, ["agent_task_limit"]);
+	// The per-agent policy limit counts the agent's tasks of the project; the agent's own limit counts all of its tasks.
+	assert.deepEqual(route(base({ policy: policy({ maxTasksPerAgent: 1 }), load: load({ projectAgentActive: { a1: 1 } }) })).failedFilters, ["agent_task_limit"]);
+	assert.equal(route(base({ policy: policy({ maxTasksPerAgent: 1 }), load: load({ agentActive: { a1: 1 } }) })).chosen?.agentId, "a1", "tasks of other projects are not this project's");
 	assert.deepEqual(route(base({ agents: [agent("a1", { concurrencyLimit: 1 })], load: load({ agentActive: { a1: 1 } }) })).failedFilters, ["agent_concurrency"]);
 	assert.deepEqual(route(base({ workers: [worker("w1", { concurrencyLimit: 1 })], load: load({ workerActive: { w1: 1 } }) })).failedFilters, ["worker_concurrency"]);
+});
+
+test("one job per machine for a machine-exclusive adapter: a busy machine is skipped, a free one is used, other adapters are not limited", () => {
+	const codex = agent("c1", { adapterType: "codex" });
+	const machines = (...ids: string[]) => ids.map((id) => worker(id, { capabilities: { adapters: ["codex", "cli"] } }));
+	const busy = (id: string): RoutingLoad => ({ ...NO_LOAD, exclusiveActive: { [`codex@${id}`]: 1 } });
+	assert.deepEqual(route(base({ agents: [codex], workers: machines("w1"), load: busy("w1") })).failedFilters, ["adapter_exclusive"]);
+	assert.equal(route(base({ agents: [codex], workers: machines("w1", "w2"), load: busy("w1") })).chosen?.workerId, "w2");
+	assert.equal(route(base({ agents: [agent("a1")], workers: machines("w1"), load: busy("w1") })).chosen?.workerId, "w1");
+	assert.equal(capacityFilter(codex, machines("w1")[0]!, null, busy("w1")), "adapter_exclusive");
+	assert.equal(capacityFilter(codex, machines("w1")[0]!, null, NO_LOAD), null);
+	const limited: RoutingPolicy = policy({ maxConcurrentTasks: 1 });
+	assert.equal(capacityFilter(codex, machines("w1")[0]!, limited, { ...NO_LOAD, projectActive: 1 }), "project_limit");
 });
 
 test("priority: a rule with priorityAtLeast prefers its agent only for a task of that priority", () => {
@@ -73,7 +89,7 @@ test("ranking order: rule, then cost, then load, then past successes", () => {
 	assert.equal(route(base({ task: none, agents: [dear, cheap] })).chosen?.agentId, "b");
 	assert.equal(route(base({ task: none, agents: [dear, cheap], rules: [{ id: "r", position: 0, match: {}, preferredAgentIds: ["a"] }] })).chosen?.agentId, "a");
 	const same = [agent("a"), agent("b")];
-	assert.equal(route(base({ task: none, agents: same, load: { projectActive: 0, agentActive: { a: 1 }, workerActive: {} } })).chosen?.agentId, "b");
+	assert.equal(route(base({ task: none, agents: same, load: { ...NO_LOAD, agentActive: { a: 1 } } })).chosen?.agentId, "b");
 	assert.equal(route(base({ task: none, agents: same, pastSuccesses: { b: 3 } })).chosen?.agentId, "b");
 	assert.equal(route(base({ task: none, agents: same })).chosen?.agentId, "a");
 });

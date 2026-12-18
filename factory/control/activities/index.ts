@@ -1,7 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { Repo } from "../../db/repo/index.ts";
-import { routingReadRepo } from "../../db/repo/routing-reads.ts";
 import { taskRuns } from "../../db/schema/runs.ts";
 import { createRegistryService } from "../../registry/service.ts";
 import type { SettingsReader } from "../../db/repo/settings.ts";
@@ -55,7 +54,7 @@ export const createControlActivities = (repo: Repo, db: PostgresJsDatabase<any>,
 		MachineLiveness: (input: MachineLivenessInput) => MachineLiveness(db, input),
 		PrepareTask: (input: PrepareTaskInput) => PrepareTask(repo, input),
 		ResolveDependencies: (input: { taskId: string }) => ResolveDependencies(repo, input),
-		SelectAgent: (input: SelectAgentInput) => SelectAgent({ ...repo, reads: routingReadRepo(db) }, input),
+		SelectAgent: (input: SelectAgentInput) => SelectAgent(db, input),
 		// Only the id and the flag leave the activity: the stored row carries a bigint `seq` and an xid8.
 		NotifyUser: async (input: Omit<NotifyUserInput, "now">) => {
 			const { notification, created } = await NotifyUser(db, { ...input, now: new Date() });

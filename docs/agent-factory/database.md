@@ -598,6 +598,41 @@ and `liveness.silenceSeconds` is the silence after which a worker's last heartbe
 No document fixes a heartbeat interval, so no default is derived: both are measured in the measuring phase, as `act.*` are,
 and an absent or non-positive value stops the Control Worker at start (`factory/control/worker.ts`).
 
+## Capacity claims
+
+A limit on how many tasks may hold a project, an agent or a machine is enforced by an atomic claim, never by a read of the load
+followed by a write somewhere else (migration 0022). `capacity_claims` has one row for each place a routed task holds: `id`;
+`decision_key` (the `select-agent:<task>:<attempt>` key of the decision that made it); `task_id`; `project_id` nullable;
+`agent_id` and `worker_id` (the pair the decision chose); `exclusive_key` (`<adapter type>@<worker id>` when the agent's adapter
+allows one job at a time on a machine, else null; the adapter types are the data list `F/adapters/machine-exclusive.ts`, today
+`codex`); `created_at`; `released_at` and `release_reason` (null while the claim is live). `task_id` and `project_id` carry no
+foreign key: a write of a task locks the task and project rows, and a key check from this table would take the same locks in the
+opposite order to the release trigger.
+
+- **Claim.** `SelectAgent` is one transaction: it takes the routing lock (`pg_advisory_xact_lock` on one key, so every routing is
+  serialized: the scopes project, agent and machine overlap in every decision), then reads the load, decides, stores the decision
+  event and writes the claim. A routing that starts later sees the earlier claim, so at most `limit` tasks hold a place at any
+  moment, and when a place is free one of the competitors gets it (no livelock: a task that was only routed to ASSIGNED, with no
+  claim, counts against nobody). The load is the live claims of the other tasks, plus the runs on a machine that no claim of their
+  own task covers (a reviewer's run, a run left by a task whose claim was released), each counted once. The partial unique indexes
+  `capacity_claims_live_task` (one live claim for each task) and `capacity_claims_live_exclusive` (one live claim of a
+  machine-exclusive adapter for each machine) are the constraint behind the lock.
+- **Limits.** The project's `max_concurrent_tasks` counts the live claims of the project; `max_tasks_per_agent` those of one agent
+  inside the project; an agent's own `concurrency_limit` those of the agent over all projects; a machine's `concurrency_limit` the
+  claims and uncovered runs on it; the adapter rule "one job at a time on a machine" the live claims with the same `exclusive_key`
+  and the uncovered runs of such an adapter. A refused task gets the filter that refused it (`project_limit`, `agent_task_limit`,
+  `agent_concurrency`, `worker_concurrency`, `adapter_exclusive`) and waits like any task with no eligible agent.
+- **Release.** A trigger on `tasks` releases the claim in the same transaction as the status write that takes the task out of
+  PLANNING, ASSIGNED, RUNNING and VERIFYING (the states in which it holds an agent: a run's end, a failure that blocks, a pause, a
+  stop, a cancel, a final state, a deletion), so no caller can end a task and forget its place. A new decision for the same task
+  (its next attempt) releases its earlier claim in the same transaction. A claim stays while the task is ASSIGNED, RUNNING or
+  VERIFYING, the reviewer's and the checks' runs included: they run on the implementer's machine under its claim.
+- **Retry.** `SelectAgent` is idempotent by task and attempt: the stored decision is returned and no second claim is made. When the
+  claim of that decision was released in between (the task paused and resumed), the stored pair is claimed again if it still fits;
+  if it no longer fits, the task is refused (`NoEligibleAgent`, nothing stored) and routes afresh at its next attempt.
+- Migration 0022 gives a task that holds an agent when it runs a claim on the machine of its newest run. A released claim stays as
+  a record of the routing.
+
 ## Notifications
 
 `notifications`: `id`; `seq` identity unique and `commit_xid xid8` (the stream cursor, see Conventions); `event_type` enum; `dedup_key text` (for example `worker_offline:<worker id>`,
