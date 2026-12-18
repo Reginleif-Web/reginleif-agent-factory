@@ -15,7 +15,7 @@ import { systemProcessControl, systemProcessTable } from "../runner/identity.ts"
 import { OwnedDir } from "../deploy/owned.ts";
 import { writeFileAtomic } from "../deploy/owned-write.ts";
 import type { MachineDeps } from "../worker/activities/deps.ts";
-import type { ArtifactUpload, RunBrief, WorkerApi } from "../worker/client.ts";
+import type { ArtifactUpload, RunBrief, RunToken, WorkerApi } from "../worker/client.ts";
 import { memoryCredentials } from "../worker/credentials.ts";
 import type { GitOps } from "../worker/git-gate.ts";
 import type { PullRequestRequest, PullRequests } from "../worker/pull-requests.ts";
@@ -75,6 +75,12 @@ export class FakeApi implements WorkerApi {
 		const brief = this.briefs.get(executionId);
 		if (brief === undefined) throw new Error(`no brief for ${executionId}`);
 		return brief;
+	}
+	/** The executions a registry token was asked for, in order: a Claude start asks once, a Codex start never. */
+	readonly tokenRequests: string[] = [];
+	async runToken(executionId: string): Promise<RunToken> {
+		this.tokenRequests.push(executionId);
+		return { runId: `run-of-${executionId}`, token: `afk_fake_token-${this.tokenRequests.length}`, expiresAt: new Date(Date.UTC(2030, 0, 1)) };
 	}
 	async uploadArtifact(runId: string, upload: ArtifactUpload): Promise<string> {
 		this.uploads.push({ runId, upload });

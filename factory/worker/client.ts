@@ -88,11 +88,23 @@ export interface HeartbeatAnswer {
 	readonly stopOrders?: readonly StopOrderView[];
 }
 
+/** The registry token of one run, as the worker holds it: the secret is handed to the run's hook and kept nowhere else. */
+export interface RunToken {
+	readonly runId: string;
+	readonly token: string;
+	readonly expiresAt: Date;
+}
+
 export interface WorkerApi {
 	register(input: RegisterInput): Promise<Registered>;
 	/** Reports the live runs and the results of stop orders carried out; answers with the server's clock and the stop orders still open. */
 	heartbeat(workerId: string, runIds: readonly string[], stopResults?: readonly StopResultView[]): Promise<HeartbeatAnswer>;
 	brief(executionId: string): Promise<RunBrief>;
+	/**
+	 * The registry token the server binds to this run (`POST /runs/{execution_id}/registry-token`): for a Claude run's permission hook only,
+	 * never for the agent's environment. A call revokes the run's earlier token. `runId` is the server's run id, the key of the rights routes.
+	 */
+	runToken(executionId: string): Promise<RunToken>;
 	/** Creates the pending artifact row (a repeat of `clientUploadId` returns the same row) and sends the bytes. Returns the artifact id. */
 	uploadArtifact(runId: string, upload: ArtifactUpload): Promise<string>;
 }
@@ -218,6 +230,15 @@ export function createWorkerApi(deps: WorkerApiDeps): WorkerApi {
 				if (!(error instanceof z.ZodError)) throw error;
 				throw new ActivityError("ApiUnavailable", `brief of ${executionId}: ${error.issues.slice(0, 3).map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ")}`);
 			}
+		},
+		async runToken(executionId) {
+			// No body and no Idempotency-Key: a repeat is meant to make a new token and revoke the earlier one (api.md).
+			const answer = asObject(await call("POST", `/runs/${encodeURIComponent(executionId)}/registry-token`), "registry token");
+			const expiresAt = date(answer.expires_at);
+			if (typeof answer.run_id !== "string" || answer.run_id === "" || typeof answer.secret !== "string" || answer.secret === "" || expiresAt === null) {
+				throw new ActivityError("ApiUnavailable", `registry token of ${executionId}: unexpected answer`);
+			}
+			return { runId: answer.run_id, token: answer.secret, expiresAt };
 		},
 		async uploadArtifact(runId, upload) {
 			const request = artifactUploadRequestSchema.parse({ artifact_type: upload.artifactType, size: upload.bytes.length, checksum: upload.checksum, client_upload_id: upload.clientUploadId, metadata: upload.metadata });
