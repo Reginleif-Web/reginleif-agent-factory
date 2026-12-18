@@ -91,7 +91,12 @@ export const KEPT_NOT_OLD_ENOUGH = "not old enough";
 
 const ref = z.string().min(1);
 const nonNegInt = z.number().int().nonnegative();
-const version = z.literal(CONTRACT_VERSION);
+// An activity input carries the contract version of the server that sent it. The range is the current version and the one before it
+// (contract-range.ts), so an activity that did not change at the current version also takes the previous one.
+const currentVersion = z.literal(CONTRACT_VERSION);
+const version = z.union([currentVersion, z.literal(CONTRACT_VERSION - 1)]);
+const sha256 = z.string().regex(/^[0-9a-f]{64}$/, "a sha256 as 64 lower case hex digits");
+const positiveInt = z.number().int().positive();
 const checkStatus = z.enum(["passed", "failed", "not_run"]);
 
 /**
@@ -139,6 +144,8 @@ export const AgentReport = z.strictObject({
 		covers: z.array(z.string()).describe("the requirements of the parent task this child task covers"),
 		dependsOn: z.array(ref).optional().describe("ids of the proposals of this plan that must be accepted first"),
 	})).optional().describe("one entry per child task"),
+	/** Only a generate run fills it: the text it generated (empty when the run made files only). */
+	generatedText: z.string().optional().describe("the text you generated"),
 	/** Only an implementer's rework run fills it: one answer per defect the review found (temporal.md "Review findings", D25). */
 	findingAnswers: z.array(z.strictObject({
 		key: ref.describe("the key of the finding"),
@@ -329,8 +336,23 @@ export const MACHINE_CONTRACTS = {
 		remember: null,
 	}),
 	RunGpuJob: contract({
-		input: z.strictObject({ contractVersion: version, jobKey: ref, executionId: ref }),
-		output: z.strictObject({ status: z.enum(["succeeded", "failed"]), outputRef: ref }),
+		// Version 5 (contract-version.ts). The task names a preset of the machine by id and its parameters, never a graph: `params` holds
+		// scalars only, and the machine checks each name and value against the whitelist of that preset (worker/gpu.ts). `died` is the
+		// generator or its process gone with no answer (the workflow may repeat the job), `failed` an answer that the job did not succeed.
+		input: z.strictObject({
+			contractVersion: currentVersion,
+			jobKey: ref,
+			executionId: ref,
+			presetId: ref,
+			params: z.record(z.string().min(1), z.union([z.string(), z.number(), z.boolean()])),
+			count: positiveInt,
+			maxSeconds: positiveInt,
+		}),
+		output: z.strictObject({
+			status: z.enum(["succeeded", "failed", "died"]),
+			outputs: z.array(z.strictObject({ name: ref, sha256, size: nonNegInt, mime: ref, width: positiveInt, height: positiveInt, seed: z.number().int() })),
+			usage: z.strictObject({ gpuSeconds: z.number().nonnegative(), waitSeconds: z.number().nonnegative() }),
+		}),
 		heartbeat: z.strictObject({ executionId: ref, logOffset: nonNegInt }),
 		errors: ["HeartbeatTimeout", "ValidationError"],
 		key: (i) => i.jobKey,
@@ -365,7 +387,7 @@ export const SAMPLE_INPUTS: { readonly [K in MachineActivityName]: ActivityInput
 	CheckBaseMerge: { contractVersion: CONTRACT_VERSION, branch: "task/1", target: "main" },
 	CleanupWorkspace: { contractVersion: CONTRACT_VERSION, worktreePath: "/work/exec-1" },
 	SweepExecutionFolders: { contractVersion: CONTRACT_VERSION, executionIds: ["exec-1"], endedBefore: "2026-01-01T00:00:00.000Z" },
-	RunGpuJob: { contractVersion: CONTRACT_VERSION, jobKey: "gpu-1", executionId: "exec-1" },
+	RunGpuJob: { contractVersion: CONTRACT_VERSION, jobKey: "gpu-1", executionId: "exec-1", presetId: "preset-1", params: { prompt: "a lamp", steps: 20 }, count: 1, maxSeconds: 600 },
 	ReconcileMachine: { contractVersion: CONTRACT_VERSION },
 };
 
@@ -386,7 +408,7 @@ export const SAMPLE_OUTPUTS: { readonly [K in MachineActivityName]: ActivityOutp
 	CheckBaseMerge: { status: "clean", tip: "def456" },
 	CleanupWorkspace: { status: "removed" },
 	SweepExecutionFolders: { folders: [{ executionId: "exec-1", status: "removed" }] },
-	RunGpuJob: { status: "succeeded", outputRef: "out-1" },
+	RunGpuJob: { status: "succeeded", outputs: [{ name: "out-1.png", sha256: "a".repeat(64), size: 1024, mime: "image/png", width: 512, height: 512, seed: 1 }], usage: { gpuSeconds: 10, waitSeconds: 0 } },
 	ReconcileMachine: { registered: true },
 };
 

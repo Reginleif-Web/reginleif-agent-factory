@@ -120,6 +120,7 @@ Now:
 | `plan` | a worker | the same report fields and `proposals`, at least one child task | `collected` |
 | `review` | a worker | `verdict` and `findings` | `review` |
 | `settle` | a worker | one `outcomes` entry per disputed finding | `settled` |
+| `generate` | a worker | `text`, the generated text whole (empty for files only), the `artifacts` it made, `problems` and `finalStatus` | `collected` (the text in `report.generatedText`) |
 | `decide_right` | the Control Worker (loop step `AskChiefEngineer`) | one decision object: `grant` with `clause_id`, `refuse`, or `call_owner`, with a `reason` | `decision` |
 | `decide_block` | the Control Worker (loop step `AnswerBlock`) | one object: a `choice` of the block's kind or an `answer` text, a `reason`, `clause_ids`, an `operation` when the answer would do a dangerous one | `decision` |
 
@@ -130,7 +131,7 @@ Now:
   prompt (the chief engineer's two prompts) states no shape; it points to "How to finish".
 - **A role that cannot ask** (the engineer has no tools to open an inquiry) is not shown the `question` shape, and a
   question object is no answer of its role. The other roles may end with the `question` object instead of their answer.
-- **The engineer's roles never cross the machine contract.** `StartAgentExecution` names the four machine roles; the engineer
+- **The engineer's roles never cross the machine contract.** `StartAgentExecution` names the five machine roles; the engineer
   runs through the adapter from the Control Worker. Their outcome `decision` carries the object the schema accepted; the
   activity then applies its own checks (rights/chief-engineer.ts, rights/blocks.ts), which are code, not the model's say.
   The database needs no new value: the engineer's run row is already `chief_engineer` (`task_runs.role`).
@@ -296,7 +297,9 @@ answers with `allow_agent` or fixes the cause; a review with no other provider w
   GPU job runs at a time on a machine.
 - One `RunGpuJob` activity is one job from submit to fetched outputs, with a heartbeat carrying the generator's own job
   id. After a worker restart the retry first asks the generator's queue by that id: finished (collect), running (attach),
-  absent (resubmit within `attempt.max`).
+  absent (resubmit within `attempt.max`). The job names a preset of the machine by id and its parameters (scalars, checked
+  against the preset's whitelist), never a graph; it answers `succeeded`, `failed` or `died` with the outputs (name, sha256, size,
+  mime, width, height, seed) and the usage (`gpuSeconds`, `waitSeconds`), contract version 5 (temporal.md).
 - A task waiting for the GPU is ASSIGNED or VERIFYING with the reason "waiting for the GPU" and the queue position.
   A job that exceeds `gpu.maxSeconds` is cancelled in the generator, then the activity returns `died`.
 - Ordering is by task priority, then first come (call). Temporal task order cannot do that, so the slot is a row in

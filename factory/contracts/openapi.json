@@ -19461,7 +19461,8 @@
                         "implement",
                         "review",
                         "settle",
-                        "plan"
+                        "plan",
+                        "generate"
                       ]
                     },
                     "agent_id": {
@@ -19473,7 +19474,10 @@
                       "type": "string",
                       "enum": [
                         "claude",
-                        "codex"
+                        "codex",
+                        "openai",
+                        "lmstudio",
+                        "comfyui"
                       ]
                     },
                     "branch": {

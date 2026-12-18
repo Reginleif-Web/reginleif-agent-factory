@@ -22,14 +22,23 @@ import type { RunRole } from "./run-roles.ts";
 // The machine roles.
 
 /** An implementer's report: the report of spec 10.1; only a planner proposes child tasks. */
-export const ImplementReport = AgentReport.omit({ proposals: true });
+export const ImplementReport = AgentReport.omit({ proposals: true, generatedText: true });
 
 /** A planner's report: the report fields, and the child tasks it proposes, at least one. It answers no findings. */
-export const PlanReport = AgentReport.omit({ findingAnswers: true, proposals: true }).extend({
+export const PlanReport = AgentReport.omit({ findingAnswers: true, proposals: true, generatedText: true }).extend({
 	proposals: z.array(AgentReport.shape.proposals.unwrap().element).min(1, "a planner run must propose at least one child task").describe("one entry per child task"),
 });
 
-export const ReviewReport = z.strictObject({
+/**
+ * A generate run's answer: the text it generated and the files it made. The owner accepts the result (a generation task has no
+ * second review by a model), so it states only what was made and what went wrong; it reaches the workflow as a collected report whose
+ * `generatedText` holds the text (`adapters/claude/outcome.ts`).
+ */
+export const GenerateReport = AgentReport.pick({ artifacts: true, problems: true, finalStatus: true }).extend({
+	text: z.string().describe("the text you generated, whole; an empty string when the task asks for files only"),
+});
+
+export const ReviewReport =z.strictObject({
 	verdict: z.enum(["pass", "fail", "inconclusive"]).describe('"pass": nothing blocks; "fail": a defect or a needed requirement change; "inconclusive": you could not judge, say why in a finding'),
 	findings: z.array(ReviewFinding).describe("every finding, a suggestion included; an empty list when there is none"),
 });
@@ -122,6 +131,16 @@ export const ROLE_ANSWERS = {
 		schema: SettleReport,
 		lead: "Your last message is the settlement.",
 		rules: ["Each disputed finding has the reviewer's finding and the implementer's reason for disputing it.", "You change no files."],
+		question: true,
+	},
+	generate: {
+		schema: GenerateReport,
+		lead: "Your last message is the result of the generation.",
+		rules: [
+			"Put the generated text in text, whole and as the task asks for it, with no comment of your own around it.",
+			"List a file you made in artifacts only if it exists; the worker checks its hash.",
+			"If you could not generate what the task asks for, say so in problems and finalStatus. An honest report of a failed run is valid; no report is not.",
+		],
 		question: true,
 	},
 	decide_right: {

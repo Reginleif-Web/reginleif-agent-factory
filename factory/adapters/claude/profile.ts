@@ -26,6 +26,8 @@ export const ROLE_CEILING: Record<RunRole, readonly string[]> = {
 	plan: [...READ_TOOLS, "WebFetch"],
 	review: [...READ_TOOLS, "WebFetch"],
 	settle: [...READ_TOOLS, "WebFetch"],
+	// A generation run answers with text; the files it makes are the generator's, never written into a worktree by this role.
+	generate: [...READ_TOOLS],
 	// The chief engineer decides on the text of its task and has no tool of its own beyond reading that text.
 	decide_right: [...READ_TOOLS],
 	decide_block: [...READ_TOOLS],
