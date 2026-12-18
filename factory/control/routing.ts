@@ -1,6 +1,11 @@
 // SelectAgent stages (agent-adapters.md "Routing"; modules.md F/control/routing.ts): 1 hard filters, 2 ranking,
 // 3 the stored decision (built here, written by the activity). Pure: it takes plain data and never imports adapter
-// code. Adapter capabilities are data only (jsonb of `agents.capabilities` / `workers.capabilities`).
+// code. Adapter capabilities are data only (jsonb of `agents.capabilities` / `workers.capabilities`); the one adapter rule routing
+// knows, "one job at a time on a machine", is the data list of adapters/machine-exclusive.ts.
+//
+// The capacity limits (project, per agent, agent, machine, machine-exclusive adapter) compare against the load other tasks hold. The load
+// is read, and the chosen pair claimed, in one transaction under the routing lock (control/activities/select-agent.ts): a limit is
+// enforced by an atomic claim, never by a read followed by a write elsewhere.
 //
 // Data shapes this module reads (all optional; a missing field means "no claim", never a guess):
 //  - task revision `constraints`: `{ role?: "implementer" | "reviewer", requiredCapability?: string, platform?: string }`
@@ -13,6 +18,8 @@
 //  - `workers.capabilities`: `{ adapters?: string[] }` adapter types usable on that machine.
 //  - `execution_policies.network`: `{ mode?: "none" | "restricted" | "full" }`; `allowedTools` null means unrestricted.
 //  - `routing_rules.match`: `{ role?: string, requiredCapability?: string, priorityAtLeast?: number }`; `{}` matches all.
+
+import { exclusiveKey, isMachineExclusive, MACHINE_EXCLUSIVE_LIMIT } from "../adapters/machine-exclusive.ts";
 
 export interface RoutingAgent {
 	id: string;
@@ -49,11 +56,21 @@ export interface RoutingTask {
 	/** Task revision `constraints`. */
 	constraints: unknown;
 }
+/**
+ * The capacity other tasks hold now: their live claims (capacity_claims, database.md "Capacity claims"), this task's own excluded, plus the
+ * runs no claim accounts for. `route` only compares; it is called under the routing lock, in the transaction that then writes the claim.
+ */
 export interface RoutingLoad {
-	/** Tasks of the project that hold an agent now (ASSIGNED, RUNNING, VERIFYING), this task excluded. */
+	/** Claims of the project's other tasks. */
 	projectActive: number;
+	/** Claims per agent inside the project: what `maxTasksPerAgent` counts. */
+	projectAgentActive: Readonly<Record<string, number>>;
+	/** Claims per agent over all projects: what the agent's own `concurrencyLimit` counts. */
 	agentActive: Readonly<Record<string, number>>;
+	/** Claims, and runs outside any claim, per machine. */
 	workerActive: Readonly<Record<string, number>>;
+	/** Jobs per machine-exclusive adapter on a machine, by `exclusiveKey(adapterType, workerId)`. */
+	exclusiveActive: Readonly<Record<string, number>>;
 }
 export interface RoutingInput {
 	task: RoutingTask;
@@ -75,7 +92,7 @@ export interface RoutingInput {
 
 export type FilterName =
 	| "no_agents" | "agent_enabled" | "capability" | "worker_online" | "adapter_on_worker" | "platform" | "profile_tools" | "profile_network"
-	| "project_limit" | "agent_task_limit" | "agent_concurrency" | "worker_concurrency" | "budget" | "gate" | "allowed_agents" | "provider_differs";
+	| "project_limit" | "agent_task_limit" | "agent_concurrency" | "worker_concurrency" | "adapter_exclusive" | "budget" | "gate" | "allowed_agents" | "provider_differs";
 
 export interface Failure { agentId: string | null; workerId: string | null; filter: FilterName }
 export interface Candidate { agentId: string; workerId: string; ruleRank: number | null; cost: number | null; load: number; pastSuccesses: number }
@@ -137,6 +154,31 @@ export const agentUnavailableFilter = (agent: RoutingAgent, workers: readonly Ro
 	return null;
 };
 
+// The capacity limits, one function each. `route` applies them in its own order, and the re-claim of a stored decision (SelectAgent)
+// applies the same functions to the stored pair: one rule, two callers.
+
+/** The project already holds as many tasks as its policy allows. */
+export const projectFull = (policy: Pick<RoutingPolicy, "maxConcurrentTasks"> | null, load: RoutingLoad): boolean =>
+	policy?.maxConcurrentTasks != null && load.projectActive >= policy.maxConcurrentTasks;
+
+/** The agent-level capacity filter (per-project tasks of the agent, the agent's own concurrency), or null when the agent has room. */
+export const agentCapacityFilter = (agent: Pick<RoutingAgent, "id" | "concurrencyLimit">, policy: Pick<RoutingPolicy, "maxTasksPerAgent"> | null, load: RoutingLoad): FilterName | null => {
+	if (policy?.maxTasksPerAgent != null && (load.projectAgentActive[agent.id] ?? 0) >= policy.maxTasksPerAgent) return "agent_task_limit";
+	if (agent.concurrencyLimit != null && (load.agentActive[agent.id] ?? 0) >= agent.concurrencyLimit) return "agent_concurrency";
+	return null;
+};
+
+/** The machine-level capacity filter (the machine's concurrency, one job of a machine-exclusive adapter), or null when the machine has room. */
+export const workerCapacityFilter = (agent: Pick<RoutingAgent, "adapterType">, worker: Pick<RoutingWorker, "id" | "concurrencyLimit">, load: RoutingLoad): FilterName | null => {
+	if (worker.concurrencyLimit != null && (load.workerActive[worker.id] ?? 0) >= worker.concurrencyLimit) return "worker_concurrency";
+	if (isMachineExclusive(agent.adapterType) && (load.exclusiveActive[exclusiveKey(agent.adapterType!, worker.id)] ?? 0) >= MACHINE_EXCLUSIVE_LIMIT) return "adapter_exclusive";
+	return null;
+};
+
+/** The first capacity filter that stops this agent on this machine, or null: the whole capacity check of one pair. */
+export const capacityFilter = (agent: RoutingAgent, worker: RoutingWorker, policy: RoutingPolicy | null, load: RoutingLoad): FilterName | null =>
+	(projectFull(policy, load) ? "project_limit" : null) ?? agentCapacityFilter(agent, policy, load) ?? workerCapacityFilter(agent, worker, load);
+
 export const route = (input: RoutingInput): RoutingDecision => {
 	const constraints = obj(input.task.constraints);
 	const role = constraints.role === "reviewer" ? "reviewer" : "implementer";
@@ -158,8 +200,8 @@ export const route = (input: RoutingInput): RoutingDecision => {
 		return finish([]);
 	}
 	// Project limit is the same for every agent: one failure row, not one per agent.
-	const projectFull = policy?.maxConcurrentTasks != null && input.load.projectActive >= policy.maxConcurrentTasks;
-	if (projectFull) fail(null, null, "project_limit");
+	const full = projectFull(policy, input.load);
+	if (full) fail(null, null, "project_limit");
 	const ranking: Candidate[] = [];
 	for (const agent of input.agents) {
 		const caps = obj(agent.capabilities);
@@ -174,8 +216,8 @@ export const route = (input: RoutingInput): RoutingDecision => {
 		if (role === "reviewer" && input.allowedAgents !== null && !input.allowedAgents.includes(agent.id)) { fail(agent.id, null, "allowed_agents"); continue; }
 		if (role === "reviewer" && agent.provider !== null && input.implementerProviders.includes(agent.provider)) { fail(agent.id, null, "provider_differs"); continue; }
 		const agentActive = input.load.agentActive[agent.id] ?? 0;
-		if (policy?.maxTasksPerAgent != null && agentActive >= policy.maxTasksPerAgent) { fail(agent.id, null, "agent_task_limit"); continue; }
-		if (agent.concurrencyLimit != null && agentActive >= agent.concurrencyLimit) { fail(agent.id, null, "agent_concurrency"); continue; }
+		const agentFull = agentCapacityFilter(agent, policy, input.load);
+		if (agentFull !== null) { fail(agent.id, null, agentFull); continue; }
 		const online = input.workers.filter((w) => w.status === "online");
 		if (online.length === 0) { fail(agent.id, null, "worker_online"); continue; }
 		const agentPlatforms = strings(caps.platforms);
@@ -183,8 +225,9 @@ export const route = (input: RoutingInput): RoutingDecision => {
 						if (!workerRunsAdapter(agent, worker)) { fail(agent.id, worker.id, "adapter_on_worker"); continue; }
 			if ((platform !== null && worker.platform !== platform) || (agentPlatforms !== null && (worker.platform === null || !agentPlatforms.includes(worker.platform)))) { fail(agent.id, worker.id, "platform"); continue; }
 			const workerActive = input.load.workerActive[worker.id] ?? 0;
-			if (worker.concurrencyLimit != null && workerActive >= worker.concurrencyLimit) { fail(agent.id, worker.id, "worker_concurrency"); continue; }
-			if (projectFull) continue;
+			const workerFull = workerCapacityFilter(agent, worker, input.load);
+			if (workerFull !== null) { fail(agent.id, worker.id, workerFull); continue; }
+			if (full) continue;
 			// `rules` arrive in precedence order (the project's by position, then the global ones); the first hit wins.
 			const hit = input.rules.findIndex((r) => ruleMatches(r.match, role, capability, input.task.priority) && (r.preferredAgentIds ?? []).includes(agent.id));
 			const rule = hit < 0 ? null : hit;

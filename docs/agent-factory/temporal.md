@@ -17,7 +17,9 @@ choice made here, open to veto. Table and column names are those of [database.md
 No other workflow exists. A physical task is an ordinary task: a child task of a `TaskWorkflow` like any other (same
 state table, same operation matrix), with dangerous operations and the physical BLOCKED kinds below; it has no workflow of
 its own. The outbox relay is a loop in the Control Worker process, not a workflow. Priorities, queues of
-tasks and concurrency limits (spec 17) are checked in `SelectAgent` against PostgreSQL, not by a second scheduler. The
+tasks and concurrency limits (spec 17) are enforced in `SelectAgent` against PostgreSQL, not by a second scheduler: the decision and
+the claim of the capacity it takes are one transaction under a lock (database.md "Capacity claims"), so two routings at once never
+both take the last place. The
 relay starts a workflow only after it reads the task's state in PostgreSQL: a task in a final state, or one whose
 workflow already ran, never starts again, so an expired history cannot restart it (architecture, state ownership). The rows
 of one task are delivered in insertion order, a delivery has a limit of attempts, and a `sent` row is closed to `done` once
@@ -430,7 +432,7 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
 |---|---|---|---|---|---|---|
 | `PrepareTask` | local | task id + revision | S C | infra | unknown task | BLOCKED `execution` |
 | `ResolveDependencies` | local | read only | S C | infra | cycle | BLOCKED `dependency` |
-| `SelectAgent` | local | task id + attempt | S C | infra | no agent allowed by profile | stays ASSIGNED, notice |
+| `SelectAgent` | local | task id + attempt | S C | infra | no agent allowed by profile, or a limit full (it claims the capacity it chooses in the same transaction; a retry returns the stored decision and claims once) | stays ASSIGNED, notice |
 | `ReadDecision` | local | decision id | S C | infra | actor, revision or single-use check fails | outcome `refused` with a reason, task unchanged |
 | `RecordDecisionOutcome` | local | decision id | S C | infra | none | none; the decision handler waits one pace and asks again (it never fails the Update on infra) |
 | `PersistTaskEvent` | local | event id, expected and new projection | S C | infra | version conflict is re-read, not failed; a row that is neither the expected nor the new state is `StaleProjection` (non-retryable, nothing written) | BLOCKED `execution` |

@@ -189,7 +189,15 @@ event.
    the platform fits (OS, tools); permissions of the profile allow the agent, tools and network; project limits
    (concurrent tasks, per-agent tasks, budget left) are not exceeded; the account and model gates pass; for review, the
    agent is in the task's `allowedAgents` when the owner restricted it (`allow_agent`); for review, the provider differs
-   from the providers of the implementer runs (D20, spec 9.1).
+   from the providers of the implementer runs (D20, spec 9.1). Every capacity limit (concurrent tasks of the project, tasks
+   of one agent in the project, the agent's own concurrency, the machine's concurrency) is enforced by a claim, not by a
+   read: `SelectAgent` takes the routing lock, reads the places other tasks hold, decides and writes its own claim in one
+   transaction, so at most `limit` tasks hold a place and a free place always goes to one of the competitors (database.md
+   "Capacity claims"). An adapter rule of the same kind, "one job at a time on a machine" (Codex: the login file is not
+   shared by concurrent jobs, enforced in `start`), is a limit of the machine to routing: an adapter type listed in
+   `F/adapters/machine-exclusive.ts` holds one claim for each machine, so a second Codex task is not routed to a machine
+   that holds a Codex job (filter `adapter_exclusive`); it goes to another machine, or waits for one like any task with no
+   eligible agent.
 2. Ranking among the eligible by: owner preference for the project (`routing_rules`), then estimated cost, then current
    load of the machine and queue; past outcomes break a tie (call: preference is the owner's word, cost is what the
    owner pays, load only orders equals).

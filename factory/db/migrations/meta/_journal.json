@@ -148,6 +148,13 @@
       "when": 1797600000000,
       "tag": "0021_run_end_revokes_registry_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797581948682,
+      "tag": "0022_capacity_claims",
+      "breakpoints": true
     }
   ]
 }

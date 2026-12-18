@@ -6,7 +6,8 @@
 // What the adapter cannot do (fixed limits of the provider, agent-adapters.md): report usage as a stable schema (the events are
 // unversioned, so every figure is `estimated`); see a usage limit before it hits (the `limit` status is reactive); give a running
 // job a right by message (the sandbox is a snapshot, profile.ts). Two rules of the owner are enforced here, in `start`: one
-// Codex job at a time (the login file must not be shared by concurrent jobs) and private repositories only.
+// Codex job at a time (the login file must not be shared by concurrent jobs; routing knows the rule as a limit of the machine,
+// adapters/machine-exclusive.ts) and private repositories only.
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
