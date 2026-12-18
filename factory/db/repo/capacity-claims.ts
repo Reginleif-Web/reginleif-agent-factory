@@ -6,6 +6,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { isMachineExclusive } from "../../adapters/machine-exclusive.ts";
 import type { RoutingLoad } from "../../control/routing.ts";
 import { capacityClaims } from "../schema/capacity-claims.ts";
+import { capacityWaits } from "../schema/capacity-waits.ts";
 
 /** Task statuses in which a task holds capacity (the trigger of migration 0022 releases the claim when a task leaves them). */
 export const HOLDING_STATUSES = ["PLANNING", "ASSIGNED", "RUNNING", "VERIFYING"] as const;
@@ -70,3 +71,12 @@ export const capacityClaimRepo = (db: PostgresJsDatabase<any>) => ({
 });
 
 export type CapacityClaimRepository = ReturnType<typeof capacityClaimRepo>;
+
+/**
+ * The tasks in VERIFYING or RUNNING that wait for a place of a reviewer or a settler (migration 0026; the wake trigger of migration 0023 reads
+ * the rows). `mark` commits by itself, before the check that follows it is made; a claim that ends the wait calls `clear` in its transaction.
+ */
+export const capacityWaitRepo = (db: PostgresJsDatabase<any>) => ({
+	mark: async (taskId: string, role: "review" | "settle"): Promise<void> => { await db.insert(capacityWaits).values({ taskId, role }).onConflictDoNothing({ target: capacityWaits.taskId }); },
+	clear: async (taskId: string): Promise<void> => { await db.delete(capacityWaits).where(eq(capacityWaits.taskId, taskId)); },
+});

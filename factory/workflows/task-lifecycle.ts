@@ -135,6 +135,12 @@ export const INFRA_BACKOFF_PATCH = "infra-backoff";
 export const RECORD_WORKSPACE_PATCH = "record-workspace";
 /** A review or a settling run gets its own detached worktree at the implementer's commit (an added step on a live path: histories recorded before it replay without it). */
 export const REVIEW_WORKSPACE_PATCH = "review-workspace";
+/**
+ * The settling run of a dispute takes its place (RequestReview with `settle`) before it starts, and waits for one that is full (an added step on a live
+ * path: histories recorded before it replay without it). The review's own RequestReview call is not gated: it keeps its place in the history, and its
+ * answer `wait` exists only in new histories.
+ */
+export const REVIEW_CAPACITY_PATCH = "review-capacity";
 /** The block handler choice is pure and takes its facts from ReadBlockFacts; a history recorded before has the one impure ChooseBlockHandler call and no read. */
 export const BLOCK_FACTS_PATCH = "block-facts-read";
 /** The base check between a passed review and AWAITING_APPROVAL (temporal.md "The base moved"; an added step on a live path: histories recorded before it replay without it). */
@@ -500,6 +506,31 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	};
 
 	/**
+	 * The reviewer of a round, or the settler of a dispute, with its place taken (RequestReview claims it in the transaction that reads the limits,
+	 * like a routing). When every eligible reviewer is at a limit the task is told once and waits here, in VERIFYING (RUNNING for a settler), with no
+	 * run started and no activity retried: it ends when a wake or a decision arrives (the `capacity_waits` row of the task makes the capacity trigger
+	 * of migration 0023 reach it) and asks again, or when `still` fails (a stop, a cancel, a pause, a move of the task), which is "stopped".
+	 * The count of nudges is taken before each check, so a wake that comes during it is never lost (temporal.md "Wake-ups").
+	 */
+	const reviewerWithPlace = async (
+		input: Parameters<LifecycleControl["RequestReview"]>[0], still: (cur: TaskState) => boolean,
+	): Promise<Exclude<Awaited<ReturnType<LifecycleControl["RequestReview"]>>, { kind: "wait" }> | { kind: "stopped" }> => {
+		let told = false;
+		for (;;) {
+			const seen = host.nudges();
+			const review = await control.RequestReview(input);
+			if (review.kind !== "wait") return review;
+			if (!told) {
+				told = true;
+				const dedupKey = `no_eligible_agent:${taskId}:${input.settle === undefined ? "review" : "settle"}`;
+				await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "no_eligible_agent", dedupKey, taskId });
+			}
+			await condition(() => host.nudges() !== seen || !still(host.state()));
+			if (!still(host.state())) return { kind: "stopped" };
+		}
+	};
+
+	/**
 	 * A reviewer run (D20), or the settling run of a dispute (D25): a fresh run row with no attempt number (the attempts are the
 	 * implementer's), a usage limit waited out as for an implementer. The reviewer works in its own detached worktree at the implementer's result (`worktreePath` names the implementer's, where that commit is read).
 	 */
@@ -741,6 +772,11 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 					if (disputed.length > 0) {
 						// D25: a technical dispute goes to one fresh run of the reviewer; its word is final.
 						if (s.worktree === null) return lostRun(s, "no workspace for the settling review");
+						// The settler takes its place like a reviewer does; a full one is waited for here, the run being collected and the task RUNNING.
+						if (patchGate.isNew(REVIEW_CAPACITY_PATCH)) {
+							const place = await reviewerWithPlace({ taskId, round: s.rework, checks: [], repairAttempted: false, machineId, settle: { reviewerId: open.reviewerId } }, runAlive(executionId));
+							if (place.kind === "stopped") return true;
+						}
 						const ended = await reviewerRun(machineId, open.reviewerId, s.worktree, runAlive(executionId), s.rework, "settle");
 						if (ended.kind === "stopped") return true;
 						if (ended.kind === "limit") {
@@ -1062,10 +1098,12 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			const first = await call("RunAutomatedChecks", machineId, { executionId, checkId: CHECK_ID });
 			// D26: a mandatory check that did not run first gets an agent run to repair its cause (autoFix.max of them); only then it blocks.
 			const repairAttempted = first.status === "not_run" && s.autoFix >= autoFixMax;
-			const review = await control.RequestReview({ taskId, round, repairAttempted, checks: [{ name: CHECK_ID, mandatory: true, status: first.status }] });
 			// A stop asked while the checks or the review run (`stopping`) ends this verification: the step then goes to `stopRun`, which stops every live run.
-				const still = (cur: TaskState): boolean => cur.status === "VERIFYING" && cur.rework === s.rework && !cur.stopping;
+			const still = (cur: TaskState): boolean => cur.status === "VERIFYING" && cur.rework === s.rework && !cur.stopping;
+			const review = await reviewerWithPlace({ taskId, round, repairAttempted, machineId: s.machineId, checks: [{ name: CHECK_ID, mandatory: true, status: first.status }] }, still);
 			switch (review.kind) {
+				case "stopped":
+					break;
 				case "reviewer":
 					await runReview(s, review.agentId, round, still);
 					break;

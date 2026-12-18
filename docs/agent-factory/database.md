@@ -484,7 +484,7 @@ The Control Worker needs the settings `act.SweepExecutionFolders.S` and `.Q` lik
 
 ## Wake rows
 
-A task that waits (WAITING_DEPENDENCIES; ASSIGNED or PLANNING after no eligible agent) leaves its wait only on a Signal, and the Signal
+A task that waits (WAITING_DEPENDENCIES; ASSIGNED or PLANNING after no eligible agent; VERIFYING or RUNNING with a `capacity_waits` row, "Capacity claims") leaves its wait only on a Signal, and the Signal
 is the outbox kind `wake` ([temporal.md](temporal.md), "Wake-ups"). The rows are written by `AFTER` triggers (migration 0023,
 `af_0023_wake_on_change`, `SECURITY DEFINER` like the `stop_run` writer of the rights tables) on the writes that can free a wait: `tasks`
 (`status` to a final state), `capacity_claims.released_at` (the capacity a task held is free; every release passes through this column,
@@ -641,7 +641,7 @@ opposite order to the release trigger.
   machine-exclusive adapter for each machine) are the constraint behind the lock.
 - **Limits.** The project's `max_concurrent_tasks` counts the live claims of the project; `max_tasks_per_agent` those of one agent
   inside the project; an agent's own `concurrency_limit` those of the agent over all projects; a machine's `concurrency_limit` the
-  claims and uncovered runs on it; the adapter rule "one job at a time on a machine" the live claims with the same `exclusive_key`
+  claims and uncovered runs on it (a run of a task that holds no claim, such as one resumed from a pause); the adapter rule "one job at a time on a machine" the live claims with the same `exclusive_key`
   and the uncovered runs of such an adapter. A refused task gets the filter that refused it (`project_limit`, `agent_task_limit`,
   `agent_concurrency`, `worker_concurrency`, `adapter_exclusive`) and waits like any task with no eligible agent. (A task whose
   budget is spent is refused by `run_budget` and is PAUSED, not made to wait: temporal.md "Run budgets".)
@@ -649,7 +649,18 @@ opposite order to the release trigger.
   PLANNING, ASSIGNED, RUNNING and VERIFYING (the states in which it holds an agent: a run's end, a failure that blocks, a pause, a
   stop, a cancel, a final state, a deletion), so no caller can end a task and forget its place. A new decision for the same task
   (its next attempt) releases its earlier claim in the same transaction. A claim stays while the task is ASSIGNED, RUNNING or
-  VERIFYING, the reviewer's and the checks' runs included: they run on the implementer's machine under its claim.
+  VERIFYING; the checks' runs run on the implementer's machine under it.
+- **Reviewer and settler.** The reviewer of VERIFYING and the settling run of a dispute are not routed, but they occupy the same
+  limits, so `RequestReview` claims their place in one transaction under the routing lock (the same `capacityFilter` over the same
+  load): the first eligible reviewer, in agent id order, that fits on the implementer's machine gets the task's claim, which
+  replaces the implementer's (`decision_key` `review:<task>:<round>` or `settle:<task>:<round>`; a retry finds it by the key). The
+  reviewer's run is then covered by that claim and counted once. When none fits, nothing is claimed and the task waits.
+- **Waits (migration 0026).** `capacity_waits` has one row for each task that waits for a reviewer's or a settler's place: `task_id`
+  (primary key, no foreign key, for the reason of `capacity_claims`), `role` (`review` or `settle`), `created_at`. `RequestReview`
+  inserts it in a transaction of its own before it checks a second time, the claim that ends the wait deletes it, and a trigger on
+  `tasks` deletes it when the task's status or `deleted_at` changes. The wake trigger of migration 0023 (`af_0023_wake_selecting`,
+  replaced by 0026) wakes, besides the tasks in ASSIGNED and PLANNING, the tasks in VERIFYING or RUNNING that have a row: they are
+  waiters to every cause that frees a place (temporal.md "Wake-ups").
 - **Retry.** `SelectAgent` is idempotent by task and attempt: the stored decision is returned and no second claim is made. When the
   claim of that decision was released in between (the task paused and resumed), the stored pair is claimed again if it still fits;
   if it no longer fits, the task is refused (`NoEligibleAgent`, nothing stored) and routes afresh at its next attempt.
