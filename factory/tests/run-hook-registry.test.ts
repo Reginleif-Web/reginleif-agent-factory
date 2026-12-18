@@ -28,7 +28,7 @@ import { createEngineerSteps } from "../control/activities/index.ts";
 import { createRightsRequestLoop } from "../control/rights-request-loop.ts";
 import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
-import { freePort } from "../deploy/lib.ts";
+import { claimPort } from "../deploy/port-retry.ts";
 import { runRights } from "../rights/run-profile.ts";
 import { execFileSyncHidden as execFileSync, spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { connectBench, databaseBench, jsonb } from "./database-bench.ts";
@@ -239,7 +239,7 @@ describe("a factory run's hook asks the server for what its profile does not set
 
 	it("an unreachable factory denies, never allows", async () => {
 		await granted("Bash", { command: "npm run probe-unreachable" });
-		const closed = { ...registry, apiUrl: `http://127.0.0.1:${await freePort()}` };
+		const closed = { ...registry, apiUrl: `http://127.0.0.1:${await claimPort()}` };
 		const outcome = await asProgram("Bash", { command: "npm run probe-unreachable" }, closed);
 		assert.deepEqual([outcome.exitCode, outcome.decision], [2, "deny"], outcome.reason);
 		assert.match(outcome.reason, /unreachable/u);
