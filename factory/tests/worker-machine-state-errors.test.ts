@@ -38,7 +38,6 @@ describe("the Git layer: a missing state of the machine is a retried code", () =
 		g(repo, "add", ".");
 		g(repo, "commit", "-q", "-m", "base");
 		g(root, "init", "-q", "--bare", remote);
-		g(repo, "remote", "add", "origin", fwd(remote));
 		paths = { repoRoot: repo, worktreesRoot: path.join(root, "wt"), sealRoot: path.join(root, "seal"), remotes: { origin: fwd(remote) } };
 	});
 	afterEach(async () => {
@@ -74,7 +73,7 @@ describe("the Git layer: a missing state of the machine is a retried code", () =
 
 	test("a remote the machine settings do not name is RemoteMissing (infra): the repository's defaultTarget is not an argument of the task", async () => {
 		const wt = await createWorktree(paths, { key: "impl-2", branch: "task/two", baseRef: "main" });
-		g(paths.repoRoot, "remote", "remove", "origin"); // the worker's settings name no remote (the layer refuses a repository that carries its own url)
+		// The repository carries no remote of its own (the fixture adds none), and the worker's settings name no remote.
 		const absent = { ...paths, remotes: {} };
 		await assert.rejects(checkBaseMerge(absent, { worktreePath: wt.worktreePath, branch: "task/two", target: "main", remote: "origin" }), isMachineState("RemoteMissing"));
 		await assert.rejects(publishBranch(absent, { worktreePath: wt.worktreePath, branch: "task/two", target: "origin" }), isMachineState("RemoteMissing"));
