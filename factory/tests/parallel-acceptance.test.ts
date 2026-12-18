@@ -53,9 +53,12 @@ describe("phase 5a: several agents at once", () => {
 			assert.equal(startOf(waiterUnit), undefined, "the waiting task's agent was not started");
 
 			// The Claude task ends its work while the Codex job of the other task is still alive: its reviewer is a Codex agent and meets the busy
-			// machine. That refusal is a wait (a transient cause), never the end of the task.
+			// machine. The reviewer takes its place like a routed run (RequestReview claims under the routing lock): no place fits, so the task parks in
+				// VERIFYING on a capacity_waits row that the release of the Codex job wakes. It is never started into the adapter's refusal, and never ended.
 			await adapters.release("alpha");
-			await until("the Codex reviewer of the Claude task meets the live Codex job and waits", all, async () => adapters.log.busy.filter((refused) => refused.unit === "alpha" && refused.role === "review").length >= 2);
+			await until("the Codex reviewer of the Claude task meets the live Codex job and waits", all, async () => (await sql`SELECT 1 FROM capacity_waits WHERE task_id = ${alpha} AND role = 'review'`).length === 1);
+				assert.equal(adapters.log.busy.filter((refused) => refused.unit === "alpha" && refused.role === "review").length, 0, "the reviewer was never started into the adapter's refusal");
+				assert.equal(startOf("alpha", "review"), undefined, "the reviewer has not started");
 			assert.equal(await statusOf(alpha), "VERIFYING");
 
 			// The Codex job ends: the reviewer gets in, the holder is reviewed by the Claude-type agent, and then the machine is free for the waiting task.

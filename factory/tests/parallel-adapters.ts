@@ -22,6 +22,13 @@ import { buildCodexProfile } from "../adapters/codex/profile.ts";
 import type { ExecutionStore, RunnerLauncher } from "../adapters/runner-boundary.ts";
 import { createFakeAgentAdapter } from "../measure/fake-adapter.ts";
 
+/**
+ * How long a held implementer waits for its release: the test's own timeout (parallel-world.ts TEST_TIMEOUT_MS is this value). The stand-in agent's
+ * default wait is 30 s; the scenario releases a unit only after other tasks have retried (a reviewer's two refusals), which takes longer than that
+ * on a loaded machine, and a held agent that gave up at 30 s ended with 1 and exhausted its task's attempts.
+ */
+export const HOLD_BOUND_MS = 900_000;
+
 /** The files of the seed repository: everything else at the root of a worktree is somebody's work. */
 const SEED_FILES = new Set(["calc.js", "calc.test.js", "package.json"]);
 const unitOf = (prompt: string): string | null => /\[unit:([a-z0-9-]+)\]/u.exec(prompt)?.[1] ?? null;
@@ -112,7 +119,7 @@ export const createParallelAdapters = (world: ParallelWorld): ParallelAdapters =
 		} else if (input.role === "implement") {
 			if (unit === null) throw new Error("an implementer run whose task text names no unit");
 			if (mayWrite) await writeFile(join(input.worktreePath, `${unit}.js`), `exports.unit = ${JSON.stringify(unit)};\n`);
-			await script(input.executionId, { steps: held.has(unit) ? [{ waitFor: holdFile(unit) }] : [], report: report() });
+			await script(input.executionId, { steps: held.has(unit) ? [{ waitFor: holdFile(unit), boundMs: HOLD_BOUND_MS }] : [], report: report() });
 		} else {
 			await script(input.executionId, { steps: [] });
 		}
