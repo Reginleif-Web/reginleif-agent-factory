@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 
 import type { RuntimePorts } from "../src/ports.js";
 
@@ -40,6 +40,8 @@ const driven = (world: FactoryWorld, deps: Deps) => {
 	const sleeps: number[] = [];
 	const spawnTimes: number[] = [];
 	const dockerCalls: string[] = [];
+	const noticeCalls: { command: string; at: number }[] = [];
+	const provisionExit = { code: 0 };
 	const run: Run = { code: -1, sleeps, spawnTimes, dockerCalls, elapsed: () => time - start };
 	let script: Script = nothing;
 	const base = world.runtime;
@@ -61,6 +63,11 @@ const driven = (world: FactoryWorld, deps: Deps) => {
 			...base.process,
 			spawnDetached: async (...parameters) => { spawnTimes.push(time - start); return await base.process.spawnDetached(...parameters); },
 			run: async (command, args, options) => {
+				// The owner's notice of a give-up / recovery (factory/deploy/provision.ts): recorded with its time, answered from `provisionExit`.
+				if (command === "node" && String(args[0]).endsWith("/deploy/provision.ts") && String(args[1]).startsWith("supervisor-")) {
+					noticeCalls.push({ command: String(args[1]), at: time - start });
+					return ok({ stdout: "{}\n", stderr: provisionExit.code === 0 ? "" : "the database is not reachable (fake)\n", exitCode: provisionExit.code });
+				}
 				if (command !== "docker") return await base.process.run(command, args, options);
 				dockerCalls.push(args.join(" "));
 				if (args[0] === "info") return ok({ stdout: deps.docker ? "27.0\n" : "", stderr: "", exitCode: deps.docker ? 0 : 1 });
@@ -69,7 +76,7 @@ const driven = (world: FactoryWorld, deps: Deps) => {
 			},
 		},
 	};
-	return { runtime, run, supervise: async (next: Script = nothing): Promise<Run> => { script = next; run.code = await superviseFactory(runtime); return run; } };
+	return { runtime, run, noticeCalls, provisionExit, supervise: async (next: Script = nothing): Promise<Run> => { script = next; run.code = await superviseFactory(runtime); return run; } };
 };
 
 const ready: Deps = { docker: true, postgres: true, temporal: true };
@@ -227,6 +234,61 @@ describe("a process that ends", () => {
 
 	test("backoff doubles from the base and never passes its bound", () => {
 		expect([1, 2, 3, 4, 5, 6, 7, 20].map(backoffMs)).toEqual([5000, 10_000, 20_000, 40_000, RESTART_MAX_MS, RESTART_MAX_MS, RESTART_MAX_MS, RESTART_MAX_MS]);
+	});
+});
+
+let seen = 0;
+describe("the owner is told when the supervisor gives up", () => {
+	beforeEach(() => { seen = 0; });
+
+	test("once, when a process is given up on, however long the supervisor keeps looking afterwards", async () => {
+		const world = await installed(true);
+		const { supervise, noticeCalls } = driven(world, ready);
+		await supervise((tick) => {
+			world.table.delete(API_PID);
+			if ((stateOf(world).gaveUp as string[]).includes("api") && tick > 0) { if (noticeCalls.length > 0 && ++seen > 60) stopSupervisor(world); }
+		});
+		expect(noticeCalls.filter((call) => call.command === "supervisor-gave-up")).toHaveLength(1);
+	});
+
+	test("when every process is given up on, the notice is sent before the supervisor ends", async () => {
+		const world = await installed(true);
+		const { supervise, noticeCalls } = driven(world, ready);
+		const run = await supervise(() => { for (const pid of [API_PID, CONTROL_PID, WORKER_PID]) world.table.delete(pid); });
+		expect(run.code).toBe(1);
+		// The first look clears what an earlier supervisor may have left; the give-up then opens the notice, once.
+		expect(noticeCalls.map((call) => call.command)).toEqual(["supervisor-recovered", "supervisor-gave-up"]);
+	});
+
+	test("a database that does not answer is asked again with a growing pause, and the notice is sent once, when it answers", async () => {
+		const world = await installed(true);
+		const { supervise, noticeCalls, provisionExit } = driven(world, ready);
+		provisionExit.code = 3;
+		const gaveUpCalls = () => noticeCalls.filter((call) => call.command === "supervisor-gave-up");
+		await supervise(() => {
+			world.table.delete(API_PID);
+			if (gaveUpCalls().length === 4) provisionExit.code = 0;
+			if (gaveUpCalls().length >= 5 && ++seen > 60) stopSupervisor(world);
+		});
+		const calls = gaveUpCalls();
+		const gaps = calls.slice(1).map((call, index) => call.at - calls[index]!.at);
+		expect(calls).toHaveLength(5);
+		expect(gaps[gaps.length - 1]!).toBeGreaterThan(gaps[0]!);
+		expect(Math.max(...gaps)).toBeLessThanOrEqual(DEPENDENCY_MAX_MS + SUPERVISOR_POLL_MS);
+	});
+
+	test("a supervisor that finds nothing given up clears the notice of an earlier give-up, once", async () => {
+		const world = await installed(true);
+		const { supervise, noticeCalls } = driven(world, ready);
+		await supervise((tick) => { if (tick === 40) stopSupervisor(world); });
+		expect(noticeCalls.map((call) => call.command)).toEqual(["supervisor-recovered"]);
+	});
+
+	test("a machine without the database says nothing", async () => {
+		const world = await installed(false);
+		const { supervise, noticeCalls } = driven(world, ready);
+		await supervise((tick) => { if (tick === 40) stopSupervisor(world); });
+		expect(noticeCalls).toEqual([]);
 	});
 });
 

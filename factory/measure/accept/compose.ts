@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { spawnHidden as spawn } from "../../process-hygiene/hidden-process.ts";
 import { READY_LINE, STOP_MESSAGE } from "../../control/main.ts";
+import { type CallDeadline, withDeadline } from "../../lib/http-deadline.ts";
+import { DEFAULT_CALL_TIMEOUT_MS } from "../../worker/client.ts";
 import { seedBase, type CheckSpec, type SeededBase } from "../seed.ts";
 import type { MeasureStack } from "../stack.ts";
 
@@ -38,7 +40,14 @@ export interface SeedOptions {
 	/** Rights the owner granted (registry `permission` records), the shape of `registry_records.right`. */
 	readonly rights: readonly unknown[];
 	readonly settingsSource: string;
+	/** Explicit settings of a fake-agent bench; never substitutes for pending live measurements by default. */
+	readonly settingsOverrides?: Readonly<Record<string, unknown>>;
 }
+
+export const acceptanceSettings = (options: Pick<SeedOptions, "releaseDir" | "model" | "artifactsRoot" | "settingsOverrides">): Record<string, unknown> => ({
+	...reportSettings(options.releaseDir), ...options.settingsOverrides,
+	"chiefEngineer.model": options.model, "artifacts.root": options.artifactsRoot,
+});
 
 export interface Seeded {
 	readonly base: SeededBase;
@@ -69,23 +78,27 @@ export const seedAcceptance = async (stack: MeasureStack, options: SeedOptions):
 		await sql`INSERT INTO registry_records(id,kind,authority,source,status,scope_type,project_id,machine_id,reuse,"right") VALUES (${id},'permission','owner','owner_button','draft','global',${null},${null},'standing',${jsonb(right)}::text::jsonb)`;
 		await sql`UPDATE registry_records SET status='active' WHERE id=${id}`;
 	}
-	const settings = { ...reportSettings(options.releaseDir), "chiefEngineer.model": options.model, "artifacts.root": options.artifactsRoot };
+	const settings = acceptanceSettings(options);
 	for (const [key, value] of Object.entries(settings)) await sql`INSERT INTO settings (key, value, source) VALUES (${key}, ${jsonb(value)}::text::jsonb, ${options.settingsSource}) ON CONFLICT (key) DO UPDATE SET value = excluded.value, source = excluded.source`;
 	mkdirSync(options.artifactsRoot, { recursive: true });
 	return { base, ownerToken: `afk_${ownerPrefix}_${ownerSecret}`, standinAgentId, settingKeys: Object.keys(settings) };
 };
 
 /** One call of the API the way a client makes it: the owner's token, a fresh Idempotency-Key (every mutation needs one). */
-export const apiCall = async (stack: MeasureStack, token: string, method: string, path: string, body?: unknown): Promise<{ status: number; json: any }> => {
-	const response = await fetch(`${stack.apiBase}${path}`, {
-		method,
-		headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": `accept-${randomUUID()}` },
-		...(body === undefined ? {} : { body: JSON.stringify(body) }),
+export const apiCall = async (stack: MeasureStack, token: string, method: string, path: string, body?: unknown, deadline?: CallDeadline): Promise<{ status: number; json: any }> => {
+	// The limit of a worker's call at its default heartbeat (worker/client.ts): the stack's API answers in the time the worker would wait for it, or the acceptance run fails.
+	const { status, text } = await withDeadline(deadline, DEFAULT_CALL_TIMEOUT_MS, `${method} ${path}`, async (signal) => {
+		const response = await fetch(`${stack.apiBase}${path}`, {
+			method,
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": `accept-${randomUUID()}` },
+			...(body === undefined ? {} : { body: JSON.stringify(body) }),
+			signal,
+		});
+		return { status: response.status, text: await response.text() };
 	});
-	const text = await response.text();
 	let json: unknown = null;
 	try { json = JSON.parse(text); } catch { json = text; }
-	return { status: response.status, json };
+	return { status, json };
 };
 
 /**

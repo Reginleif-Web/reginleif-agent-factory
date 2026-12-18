@@ -1,6 +1,6 @@
 # Measurement of the start-required settings (package 11)
 
-Report id: `act-measurement-2026-12-02`. Every value written to the settings table carries the source `measure:act-measurement-2026-12-02` (measured or derived) or `owner:2026-12-01` (an owner's choice), in the column `settings.source` (migration 0018).
+Report id: `act-measurement-2026-12-13`. Every value written to the settings table carries the source `measure:act-measurement-2026-12-13` (measured or derived) or `owner:2026-12-01` (an owner's choice), in the column `settings.source` (migration 0018).
 
 Owner decision of 2 Dec (source `owner:2026-12-02`): registry.gateTimeoutMs 5000 ms, gpu.maxSeconds 7200 s, and the max_run_seconds ceiling 7200 s. The first two are settings rows with that source; the ceiling is a limit of the execution policy, not a settings row, and only sets act.MonitorExecution.S. The keys that depend on them (act.AskQuestionGate.S and .C, act.MonitorExecution.S, act.RunGpuJob.S and .H) are derived from them by the rules.
 
@@ -14,81 +14,81 @@ Regimes: `idle` is the run without added load; `busy` adds two processes that sp
 
 | Key | Value | Status | Rule | n | Statistic | Regime | How |
 |---|---|---|---|---|---|---|---|
-| `act.PrepareTask.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.005987; clamp(ceil(5 x 0.005987 = 0.029937), 2, 9) = 2 |
+| `act.PrepareTask.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.004861; clamp(ceil(5 x 0.004861 = 0.024305), 2, 9) = 2 |
 | `act.PrepareTask.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.ResolveDependencies.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.012126; clamp(ceil(5 x 0.012126 = 0.060632), 2, 9) = 2 |
+| `act.ResolveDependencies.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.045533; clamp(ceil(5 x 0.045533 = 0.227667), 2, 9) = 2 |
 | `act.ResolveDependencies.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.SelectAgent.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.013008; clamp(ceil(5 x 0.013008 = 0.065042), 2, 9) = 2 |
+| `act.SelectAgent.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.034445; clamp(ceil(5 x 0.034445 = 0.172223), 2, 9) = 2 |
 | `act.SelectAgent.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.ReadDecision.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.007611; clamp(ceil(5 x 0.007611 = 0.038054), 2, 9) = 2 |
+| `act.ReadDecision.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.007532; clamp(ceil(5 x 0.007532 = 0.037659), 2, 9) = 2 |
 | `act.ReadDecision.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.RecordDecisionOutcome.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.003754; clamp(ceil(5 x 0.003754 = 0.018769), 2, 9) = 2 |
+| `act.RecordDecisionOutcome.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.012485; clamp(ceil(5 x 0.012485 = 0.062425), 2, 9) = 2 |
 | `act.RecordDecisionOutcome.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.PersistTaskEvent.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.006447; clamp(ceil(5 x 0.006447 = 0.032236), 2, 9) = 2 |
+| `act.PersistTaskEvent.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.065275; clamp(ceil(5 x 0.065275 = 0.326377), 2, 9) = 2 |
 | `act.PersistTaskEvent.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 (outage pace: at least 1 s) |
-| `act.NotifyUser.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.007668; clamp(ceil(5 x 0.007668 = 0.03834), 2, 9) = 2 |
+| `act.NotifyUser.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.007077; clamp(ceil(5 x 0.007077 = 0.035387), 2, 9) = 2 |
 | `act.NotifyUser.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.CreateChildTasks.S` | `2` | measured | R-S-local | 100 | p99 of 100 | busy | p99 of 100 = 0.072761; clamp(ceil(5 x 0.072761 = 0.363805), 2, 9) = 2 |
+| `act.CreateChildTasks.S` | `2` | measured | R-S-local | 100 | p99 of 100 | busy | p99 of 100 = 0.117828; clamp(ceil(5 x 0.117828 = 0.589142), 2, 9) = 2 |
 | `act.CreateChildTasks.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.RequestReview.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.003679; clamp(ceil(5 x 0.003679 = 0.018397), 2, 9) = 2 |
+| `act.RequestReview.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.00608; clamp(ceil(5 x 0.00608 = 0.030402), 2, 9) = 2 |
 | `act.RequestReview.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.RecordRun.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.020579; clamp(ceil(5 x 0.020579 = 0.102896), 2, 9) = 2 |
+| `act.RecordRun.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.049711; clamp(ceil(5 x 0.049711 = 0.248557), 2, 9) = 2 |
 | `act.RecordRun.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.RecordReview.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.005915; clamp(ceil(5 x 0.005915 = 0.029574), 2, 9) = 2 |
+| `act.RecordReview.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.08291; clamp(ceil(5 x 0.08291 = 0.414551), 2, 9) = 2 |
 | `act.RecordReview.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.LoadSettings.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.003756; clamp(ceil(5 x 0.003756 = 0.018782), 2, 9) = 2 |
-| `act.RecordPrecedent.S` | `2` | measured | R-S-local | 100 | p99 of 100 | busy | p99 of 100 = 0.004605; clamp(ceil(5 x 0.004605 = 0.023024), 2, 9) = 2 |
+| `act.LoadSettings.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.009946; clamp(ceil(5 x 0.009946 = 0.049731), 2, 9) = 2 |
+| `act.RecordPrecedent.S` | `2` | measured | R-S-local | 100 | p99 of 100 | busy | p99 of 100 = 0.013267; clamp(ceil(5 x 0.013267 = 0.066335), 2, 9) = 2 |
 | `act.RecordPrecedent.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.AskQuestionGate.S` | `6` | derived | R-derived-by-setting | 200 | p99 of 200 | busy | ceil(registry.gateTimeoutMs 5000 / 1000) + DB margin ceil(5 x p99 of 200 0.01839) = 5 + 1 = 6 |
+| `act.AskQuestionGate.S` | `6` | derived | R-derived-by-setting | 200 | p99 of 200 | busy | ceil(registry.gateTimeoutMs 5000 / 1000) + DB margin ceil(5 x p99 of 200 0.078905) = 5 + 1 = 6 |
 | `act.AskQuestionGate.C` | `18` | derived | R-C | 0 | n/a | n/a | 3 x S 6 = 18 |
-| `act.ReadBlockFacts.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.009825; clamp(ceil(5 x 0.009825 = 0.049127), 2, 9) = 2 |
-| `act.ChooseBlockHandler.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.000022; clamp(ceil(5 x 0.000022 = 0.000112), 2, 9) = 2 |
-| `act.CaptureRegulationVersion.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.004615; clamp(ceil(5 x 0.004615 = 0.023073), 2, 9) = 2 |
+| `act.ReadBlockFacts.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.011972; clamp(ceil(5 x 0.011972 = 0.059859), 2, 9) = 2 |
+| `act.ChooseBlockHandler.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.00003; clamp(ceil(5 x 0.00003 = 0.000149), 2, 9) = 2 |
+| `act.CaptureRegulationVersion.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.003788; clamp(ceil(5 x 0.003788 = 0.018938), 2, 9) = 2 |
 | `act.CaptureRegulationVersion.C` | `6` | derived | R-C | 0 | n/a | n/a | 3 x S 2 = 6 |
-| `act.AskChiefEngineer.S` | `6` | measured | R-S-live | 7 | 3 x max of 7 | n/a | max(2, ceil(3 x max 1.84 = 5.52)) = 6 |
-| `act.AskChiefEngineer.C` | `18` | derived | R-C | 0 | n/a | n/a | 3 x S 6 = 18 |
-| `act.AnswerBlock.S` | `6` | measured | R-S-live | 16 | 3 x max of 16 | n/a | max(2, ceil(3 x max 1.786 = 5.358)) = 6 |
-| `act.AnswerBlock.C` | `18` | derived | R-C | 0 | n/a | n/a | 3 x S 6 = 18 |
-| `act.PrepareWorkspace.S` | `11` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 2.175709; max(10, ceil(5 x 2.175709 = 10.878545)) = 11 |
-| `act.PrepareWorkspace.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.PrepareWorkspace.C` | `123` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 11 = 123 |
-| `act.InspectWorkspace.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.621461; max(10, ceil(5 x 0.621461 = 3.107304)) = 10 |
-| `act.InspectWorkspace.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.StartAgentExecution.S` | `10` | measured | R-S-live | 8 | 3 x max of 8 | n/a | max(10, ceil(3 x max 1.819 = 5.457)) = 10 |
-| `act.StartAgentExecution.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.StartAgentExecution.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
+| `act.AskChiefEngineer.S` | `12` | measured | R-S-live | 14 | 3 x max of 14 | n/a | max(10, ceil(3 x max 3.712 = 11.136)) = 12 |
+| `act.AskChiefEngineer.C` | `36` | derived | R-C | 0 | n/a | n/a | 3 x S 12 = 36 |
+| `act.AnswerBlock.S` | `20` | measured | R-S-live | 16 | 3 x max of 16 | n/a | max(10, ceil(3 x max 6.508 = 19.524)) = 20 |
+| `act.AnswerBlock.C` | `60` | derived | R-C | 0 | n/a | n/a | 3 x S 20 = 60 |
+| `act.PrepareWorkspace.S` | `17` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 3.210102; max(10, ceil(5 x 3.210102 = 16.050512)) = 17 |
+| `act.PrepareWorkspace.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
+| `act.PrepareWorkspace.C` | `371` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 17 = 371 |
+| `act.InspectWorkspace.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.765522; max(10, ceil(5 x 0.765522 = 3.827611)) = 10 |
+| `act.InspectWorkspace.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
+| `act.StartAgentExecution.S` | `19` | measured | R-S-machine+adapter | 108 | p99 of 100 of the whole activity + 3 x max of 8 real adapter starts | busy | whole activity p99 of 100 = 0.051036; ceil(5 x 0.051036 = 0.255179) = 1; plus the real adapter's start, ceil(3 x max 5.972 = 17.916) = 18; max(10, 1 + 18) = 19 |
+| `act.StartAgentExecution.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
+| `act.StartAgentExecution.C` | `377` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 19 = 377 |
 | `act.MonitorExecution.S` | `7200` | derived | R-derived-by-setting | 0 | n/a | n/a | longest run the policy allows (max_run_seconds ceiling 7200); no margin: S >= the ceiling |
-| `act.MonitorExecution.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.MonitorExecution.H` | `15` | measured | R-H | 268 | p99 of 268 | busy | beat gap p99 of 268 = 2.333277; max(15, ceil(5 x 2.333277 = 11.666385)) = 15; SDK throttle point: H - min(0.8 x H, 60) = 3 >= gap 2.333277 |
-| `act.StopExecution.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.470007; max(10, ceil(5 x 0.470007 = 2.350033)) = 10 |
-| `act.StopExecution.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.StopExecution.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
-| `act.CollectResults.S` | `10` | measured | R-S-live | 8 | 3 x max of 8 | n/a | max(10, ceil(3 x max 0.016 = 0.048)) = 10 |
-| `act.CollectResults.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.CollectResults.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
-| `act.UploadResults.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.411119; max(10, ceil(5 x 0.411119 = 2.055593)) = 10 |
-| `act.UploadResults.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.UploadResults.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
+| `act.MonitorExecution.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
+| `act.MonitorExecution.H` | `18` | measured | R-H | 208 | p99 of 208 | busy | beat gap p99 of 208 = 3.435641; max(15, ceil(5 x 3.435641 = 17.178207)) = 18; SDK throttle point: H - min(0.8 x H, 60) = 3.6 >= gap 3.435641 |
+| `act.StopExecution.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 1.213102; max(10, ceil(5 x 1.213102 = 6.065508)) = 10 |
+| `act.StopExecution.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
+| `act.StopExecution.C` | `350` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 10 = 350 |
+| `act.CollectResults.S` | `38` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 7.579852; max(10, ceil(5 x 7.579852 = 37.899261)) = 38 |
+| `act.CollectResults.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
+| `act.CollectResults.C` | `434` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 38 = 434 |
+| `act.UploadResults.S` | `10` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 0.640691; max(10, ceil(5 x 0.640691 = 3.203453)) = 10 |
+| `act.UploadResults.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
+| `act.UploadResults.C` | `350` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 10 = 350 |
 | `act.RunAutomatedChecks.S` | `1810` | derived | R-derived-by-setting | 0 | n/a | n/a | checkTimeoutSeconds 1800 + margin 10 (the R-S-machine floor) = 1810 |
-| `act.RunAutomatedChecks.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.RunAutomatedChecks.H` | `26` | measured | R-H | 296 | p99 of 296 | busy | beat gap p99 of 296 = 5.01494; max(15, ceil(5 x 5.01494 = 25.0747)) = 26; SDK throttle point: H - min(0.8 x H, 60) = 5.2 >= gap 5.01494 |
-| `act.PublishArtifacts.S` | `10` | measured | R-S-machine | 50 | max of 50 | busy | max of 50 = 1.157484; max(10, ceil(5 x 1.157484 = 5.78742)) = 10 |
-| `act.PublishArtifacts.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.PublishArtifacts.C` | `120` | derived | R-C | 0 | n/a | n/a | Q 90 + 3 x S 10 = 120 |
-| `act.CleanupWorkspace.S` | `13` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 2.51148; max(10, ceil(5 x 2.51148 = 12.557399)) = 13 |
-| `act.CleanupWorkspace.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.SweepExecutionFolders.S` | `10` | measured | R-S-machine | 15 | max of 15 | busy | max of 15 = 0.934835; max(10, ceil(5 x 0.934835 = 4.674177)) = 10 |
-| `act.SweepExecutionFolders.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
+| `act.RunAutomatedChecks.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
+| `act.RunAutomatedChecks.H` | `26` | measured | R-H | 296 | p99 of 296 | busy | beat gap p99 of 296 = 5.018571; max(15, ceil(5 x 5.018571 = 25.092853)) = 26; SDK throttle point: H - min(0.8 x H, 60) = 5.2 >= gap 5.018571 |
+| `act.PublishArtifacts.S` | `262` | measured | R-S-machine | 50 | max of 50 | busy | max of 50 = 52.22122; max(10, ceil(5 x 52.22122 = 261.106099)) = 262 |
+| `act.PublishArtifacts.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
+| `act.PublishArtifacts.C` | `1106` | derived | R-C | 0 | n/a | n/a | Q 320 + 3 x S 262 = 1106 |
+| `act.CleanupWorkspace.S` | `44` | measured | R-S-machine | 100 | p99 of 100 | busy | p99 of 100 = 8.707673; max(10, ceil(5 x 8.707673 = 43.538363)) = 44 |
+| `act.CleanupWorkspace.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
+| `act.SweepExecutionFolders.S` | `10` | measured | R-S-machine | 15 | max of 15 | busy | max of 15 = 0.933917; max(10, ceil(5 x 0.933917 = 4.669586)) = 10 |
+| `act.SweepExecutionFolders.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
 | `act.RunGpuJob.S` | `7210` | derived | R-derived-by-setting | 0 | n/a | n/a | gpu.maxSeconds 7200 + margin 10 (the R-S-machine floor) = 7210 |
-| `act.RunGpuJob.Q` | `90` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 45 = 90, ceil(3 x max restart-to-first-poll 1.083254) = 4) = 90 |
-| `act.RunGpuJob.H` | `26` | derived | R-derived-by-setting | 0 | n/a | n/a | no GPU beat is measured (no generator adapter): the larger of the measured heartbeat timeouts, max(15, 26) = 26; gpu.maxSeconds 7200 is set |
-| `act.ReconcileMachine.S` | `10` | measured | R-S-machine | 25 | max of 25 | busy | max of 25 = 0.014447; max(10, ceil(5 x 0.014447 = 0.072235)) = 10 |
-| `act.MachineLiveness.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.011984; clamp(ceil(5 x 0.011984 = 0.059919), 2, 9) = 2 |
-| `liveness.silenceSeconds` | `45` | measured | R-liveness | 306 | p99 of 306 | busy | jitter p99 of 306 = 3.074304; heartbeatMs 15000; max(3 x 15 = 45, 15 + 5 x 3.074304 = 30.37152) = 45; ceil -> 45 |
-| `liveness.intervalSeconds` | `15` | derived | R-liveness | 0 | n/a | n/a | ceil(liveness.silenceSeconds 45 / 3) = 15 |
-| `stop.orderSeconds` | `167` | measured | R-stop | 80 | max of 40 (activity), max of 40 (heartbeat) | busy | p99 activity path 55.598796, heartbeat path 18.925366; ceil(3 x 55.598796) = 167; floor heartbeatMs 15000 / 1000 + p99 kill-and-verify 0.470007 -> 16; max = 167 |
+| `act.RunGpuJob.Q` | `320` | derived | R-Q | 10 | max of 10 | n/a | max(2 x liveness.silenceSeconds 160 = 320, ceil(3 x max restart-to-first-poll 39.509699) = 119) = 320 |
+| `act.RunGpuJob.H` | `26` | derived | R-derived-by-setting | 0 | n/a | n/a | no GPU beat is measured (no generator adapter): the larger of the measured heartbeat timeouts, max(18, 26) = 26; gpu.maxSeconds 7200 is set |
+| `act.ReconcileMachine.S` | `10` | measured | R-S-machine | 25 | max of 25 | busy | max of 25 = 0.015558; max(10, ceil(5 x 0.015558 = 0.077789)) = 10 |
+| `act.MachineLiveness.S` | `2` | measured | R-S-local | 200 | p99 of 200 | busy | p99 of 200 = 0.011805; clamp(ceil(5 x 0.011805 = 0.059026), 2, 9) = 2 |
+| `liveness.silenceSeconds` | `160` | measured | R-liveness | 192 | p99 of 192 | busy | jitter p99 of 192 = 28.840938; heartbeatMs 15000; max(3 x 15 = 45, 15 + 5 x 28.840938 = 159.204692) = 159.204692; ceil -> 160 |
+| `liveness.intervalSeconds` | `54` | derived | R-liveness | 0 | n/a | n/a | ceil(liveness.silenceSeconds 160 / 3) = 54 |
+| `stop.orderSeconds` | `267` | measured | R-stop | 80 | max of 40 (activity), max of 40 (heartbeat) | busy | p99 activity path 5.065877, heartbeat path 88.857982; ceil(3 x 88.857982) = 267; floor heartbeatMs 15000 / 1000 + p99 kill-and-verify 1.213102 -> 17; max = 267 |
 | `chiefEngineer.model` | `claude-opus-5-5` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): claude-opus-5-5 |
-| `chiefEngineer.maxSeconds` | `120` | measured | R-chief | 3 | 5 x max of 3 | n/a | max(120, ceil(5 x max 18.047 = 90.235)) = 120 |
+| `chiefEngineer.maxSeconds` | `148` | measured | R-chief | 4 | 5 x max of 4 | n/a | max(120, ceil(5 x max 29.469 = 147.345)) = 148 |
 | `attempt.max` | `5` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 5 |
 | `rework.maxRounds` | `5` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 5 |
 | `autoFix.max` | `2` | owner | R-owner | 0 | n/a | n/a | owner choice (owner:2026-12-01): 2 |
@@ -111,124 +111,164 @@ Seconds, taken inside the window of the case that measures the activity (the set
 
 | Metric | Idle | Busy |
 |---|---|---|
-| PrepareTask S | n 200; median 0.003 s; p95 0.004 s; p99 0.007 s; max 0.029 s | n 200; median 0.003 s; p95 0.004 s; p99 0.006 s; max 0.007 s |
-| ResolveDependencies S | n 200; median 0.008 s; p95 0.010 s; p99 0.011 s; max 0.012 s | n 200; median 0.008 s; p95 0.010 s; p99 0.012 s; max 0.030 s |
-| SelectAgent S | n 200; median 0.008 s; p95 0.011 s; p99 0.014 s; max 0.024 s | n 200; median 0.009 s; p95 0.011 s; p99 0.013 s; max 0.015 s |
-| ReadDecision S | n 200; median 0.004 s; p95 0.005 s; p99 0.007 s; max 0.008 s | n 200; median 0.005 s; p95 0.005 s; p99 0.008 s; max 0.011 s |
-| RecordDecisionOutcome S | n 200; median 0.002 s; p95 0.002 s; p99 0.004 s; max 0.007 s | n 200; median 0.002 s; p95 0.002 s; p99 0.004 s; max 0.006 s |
-| PersistTaskEvent S | n 200; median 0.004 s; p95 0.006 s; p99 0.007 s; max 0.007 s | n 200; median 0.004 s; p95 0.005 s; p99 0.006 s; max 0.009 s |
-| NotifyUser S | n 200; median 0.002 s; p95 0.003 s; p99 0.003 s; max 0.008 s | n 200; median 0.002 s; p95 0.003 s; p99 0.008 s; max 0.010 s |
-| CreateChildTasks S | n 100; median 0.044 s; p95 0.052 s; p99 0.060 s; max 0.063 s | n 100; median 0.050 s; p95 0.058 s; p99 0.073 s; max 0.717 s |
-| RequestReview S | n 200; median 0.003 s; p95 0.004 s; p99 0.006 s; max 0.007 s | n 200; median 0.003 s; p95 0.003 s; p99 0.004 s; max 0.004 s |
-| RecordRun S | n 200; median 0.008 s; p95 0.019 s; p99 0.022 s; max 0.023 s | n 200; median 0.008 s; p95 0.019 s; p99 0.021 s; max 0.022 s |
-| RecordReview S | n 200; median 0.004 s; p95 0.005 s; p99 0.006 s; max 0.006 s | n 200; median 0.004 s; p95 0.005 s; p99 0.006 s; max 0.010 s |
-| LoadSettings S | n 200; median 0.002 s; p95 0.002 s; p99 0.002 s; max 0.003 s | n 200; median 0.002 s; p95 0.002 s; p99 0.004 s; max 0.005 s |
-| RecordPrecedent S | n 100; median 0.003 s; p95 0.004 s; p99 0.005 s; max 0.114 s | n 100; median 0.003 s; p95 0.004 s; p99 0.005 s; max 0.006 s |
-| ReadBlockFacts S | n 200; median 0.004 s; p95 0.008 s; p99 0.009 s; max 0.010 s | n 200; median 0.005 s; p95 0.009 s; p99 0.010 s; max 0.010 s |
+| PrepareTask S | n 200; median 0.004 s; p95 0.005 s; p99 0.006 s; max 0.029 s | n 200; median 0.003 s; p95 0.004 s; p99 0.005 s; max 0.007 s |
+| ResolveDependencies S | n 200; median 0.010 s; p95 0.014 s; p99 0.029 s; max 0.051 s | n 200; median 0.009 s; p95 0.015 s; p99 0.046 s; max 0.068 s |
+| SelectAgent S | n 200; median 0.011 s; p95 0.017 s; p99 0.048 s; max 6.620 s | n 200; median 0.010 s; p95 0.017 s; p99 0.034 s; max 0.066 s |
+| ReadDecision S | n 200; median 0.005 s; p95 0.007 s; p99 0.008 s; max 0.014 s | n 200; median 0.004 s; p95 0.005 s; p99 0.008 s; max 0.016 s |
+| RecordDecisionOutcome S | n 200; median 0.002 s; p95 0.003 s; p99 0.010 s; max 2.855 s | n 200; median 0.002 s; p95 0.003 s; p99 0.012 s; max 1.856 s |
+| PersistTaskEvent S | n 200; median 0.006 s; p95 0.008 s; p99 0.022 s; max 0.280 s | n 200; median 0.005 s; p95 0.007 s; p99 0.065 s; max 3.014 s |
+| NotifyUser S | n 200; median 0.003 s; p95 0.004 s; p99 0.009 s; max 1.068 s | n 200; median 0.003 s; p95 0.004 s; p99 0.007 s; max 0.058 s |
+| CreateChildTasks S | n 100; median 0.051 s; p95 0.065 s; p99 0.111 s; max 0.528 s | n 100; median 0.052 s; p95 0.063 s; p99 0.118 s; max 4.103 s |
+| RequestReview S | n 200; median 0.004 s; p95 0.004 s; p99 0.017 s; max 0.047 s | n 200; median 0.004 s; p95 0.005 s; p99 0.006 s; max 0.009 s |
+| RecordRun S | n 200; median 0.018 s; p95 0.022 s; p99 0.040 s; max 0.069 s | n 200; median 0.018 s; p95 0.021 s; p99 0.050 s; max 0.980 s |
+| RecordReview S | n 200; median 0.005 s; p95 0.006 s; p99 0.011 s; max 0.025 s | n 200; median 0.005 s; p95 0.007 s; p99 0.083 s; max 1.730 s |
+| LoadSettings S | n 200; median 0.002 s; p95 0.008 s; p99 0.010 s; max 0.050 s | n 200; median 0.002 s; p95 0.008 s; p99 0.010 s; max 0.014 s |
+| RecordPrecedent S | n 100; median 0.004 s; p95 0.010 s; p99 1.403 s; max 4.234 s | n 100; median 0.004 s; p95 0.010 s; p99 0.013 s; max 0.482 s |
+| AskQuestionGate S | n 200; median 0.012 s; p95 0.022 s; p99 0.043 s; max 0.097 s | n 200; median 0.011 s; p95 0.021 s; p99 0.079 s; max 0.503 s |
+| ReadBlockFacts S | n 200; median 0.005 s; p95 0.009 s; p99 0.011 s; max 0.016 s | n 200; median 0.005 s; p95 0.009 s; p99 0.012 s; max 0.014 s |
 | ChooseBlockHandler S | n 200; median 0.000 s; p95 0.000 s; p99 0.000 s; max 0.000 s | n 200; median 0.000 s; p95 0.000 s; p99 0.000 s; max 0.000 s |
-| CaptureRegulationVersion S | n 200; median 0.003 s; p95 0.004 s; p99 0.005 s; max 0.005 s | n 200; median 0.003 s; p95 0.004 s; p99 0.005 s; max 0.005 s |
-| MachineLiveness S | n 200; median 0.007 s; p95 0.010 s; p99 0.012 s; max 0.014 s | n 200; median 0.008 s; p95 0.010 s; p99 0.012 s; max 0.014 s |
-| PrepareWorkspace S | n 100; median 1.818 s; p95 1.910 s; p99 1.974 s; max 2.094 s | n 100; median 1.973 s; p95 2.087 s; p99 2.176 s; max 2.189 s |
-| InspectWorkspace S | n 100; median 0.516 s; p95 0.564 s; p99 0.604 s; max 0.615 s | n 100; median 0.553 s; p95 0.579 s; p99 0.621 s; max 0.682 s |
-| StopExecution S | n 100; median 0.379 s; p95 0.419 s; p99 0.445 s; max 0.447 s | n 100; median 0.410 s; p95 0.440 s; p99 0.470 s; max 0.494 s |
-| UploadResults S | n 100; median 0.051 s; p95 0.407 s; p99 0.416 s; max 0.442 s | n 100; median 0.046 s; p95 0.394 s; p99 0.411 s; max 0.416 s |
-| PublishArtifacts S | n 50; median 0.900 s; p95 0.970 s; p99 1.198 s; max 1.198 s | n 50; median 1.075 s; p95 1.145 s; p99 1.157 s; max 1.157 s |
-| CleanupWorkspace S | n 100; median 1.692 s; p95 2.213 s; p99 2.251 s; max 2.252 s | n 100; median 1.817 s; p95 2.474 s; p99 2.511 s; max 2.590 s |
-| SweepExecutionFolders S | n 15; median 0.726 s; p95 0.834 s; p99 0.834 s; max 0.834 s | n 15; median 0.752 s; p95 0.935 s; p99 0.935 s; max 0.935 s |
-| ReconcileMachine S | n 25; median 0.009 s; p95 0.011 s; p99 0.011 s; max 0.011 s | n 25; median 0.010 s; p95 0.012 s; p99 0.014 s; max 0.014 s |
-| MonitorExecution heartbeat gap | n 28; median 2.289 s; p95 2.302 s; p99 2.302 s; max 2.302 s | n 268; median 2.301 s; p95 2.321 s; p99 2.333 s; max 2.339 s |
-| RunAutomatedChecks heartbeat gap | n 28; median 5.001 s; p95 5.012 s; p99 5.012 s; max 5.012 s | n 296; median 5.002 s; p95 5.014 s; p99 5.015 s; max 5.015 s |
-| AskQuestionGate S | n 200; median 0.009 s; p95 0.015 s; p99 0.019 s; max 0.063 s | n 200; median 0.010 s; p95 0.016 s; p99 0.018 s; max 0.020 s |
-| Worker heartbeat lateness at the API (arrival gap minus 1 s) | n 89; median 0.012 s; p95 0.077 s; p99 3.126 s; max 3.126 s | n 306; median 0.012 s; p95 1.052 s; p99 3.074 s; max 10.137 s |
-| Stop order to confirmation, activity path | no samples | n 40; median 1.012 s; p95 24.269 s; p99 55.599 s; max 55.599 s |
-| Stop order to confirmation, heartbeat path | no samples | n 40; median 11.112 s; p95 12.166 s; p99 18.925 s; max 18.925 s |
-| Worker restart to first poll | n 10; median 1.042 s; p95 1.083 s; p99 1.083 s; max 1.083 s | no samples |
+| CaptureRegulationVersion S | n 200; median 0.003 s; p95 0.004 s; p99 0.005 s; max 0.009 s | n 200; median 0.003 s; p95 0.003 s; p99 0.004 s; max 0.007 s |
+| MachineLiveness S | n 200; median 0.009 s; p95 0.010 s; p99 0.013 s; max 0.015 s | n 200; median 0.008 s; p95 0.010 s; p99 0.012 s; max 1.707 s |
+| PrepareWorkspace S | n 100; median 2.944 s; p95 8.878 s; p99 9.259 s; max 9.272 s | n 100; median 2.899 s; p95 3.073 s; p99 3.210 s; max 3.632 s |
+| InspectWorkspace S | n 100; median 0.612 s; p95 0.679 s; p99 0.715 s; max 0.737 s | n 100; median 0.645 s; p95 0.734 s; p99 0.766 s; max 0.776 s |
+| StartAgentExecution S (whole activity, stand-in agent; re-measured, see Whole-activity re-measurement) | n 100; median 0.039 s; p95 0.053 s; p99 0.230 s; max 0.591 s | n 100; median 0.042 s; p95 0.046 s; p99 0.051 s; max 0.066 s |
+| CollectResults S (whole activity; re-measured, see Whole-activity re-measurement) | n 100; median 4.966 s; p95 5.811 s; p99 14.642 s; max 20.863 s | n 100; median 5.210 s; p95 6.139 s; p99 7.580 s; max 8.150 s |
+| StopExecution S | n 100; median 0.731 s; p95 0.800 s; p99 0.850 s; max 1.009 s | n 100; median 0.747 s; p95 0.830 s; p99 1.213 s; max 3.008 s |
+| UploadResults S | n 100; median 0.213 s; p95 1.631 s; p99 1.763 s; max 1.767 s | n 100; median 0.056 s; p95 0.450 s; p99 0.641 s; max 1.037 s |
+| PublishArtifacts S | n 50; median 1.994 s; p95 2.201 s; p99 17.507 s; max 17.507 s | n 50; median 2.214 s; p95 3.807 s; p99 52.221 s; max 52.221 s |
+| CleanupWorkspace S | n 100; median 2.299 s; p95 3.126 s; p99 3.262 s; max 3.369 s | n 100; median 2.919 s; p95 4.185 s; p99 8.708 s; max 16.606 s |
+| SweepExecutionFolders S | n 15; median 0.678 s; p95 0.786 s; p99 0.786 s; max 0.786 s | n 15; median 0.769 s; p95 0.934 s; p99 0.934 s; max 0.934 s |
+| ReconcileMachine S | n 25; median 0.010 s; p95 0.019 s; p99 0.036 s; max 0.036 s | n 25; median 0.010 s; p95 0.013 s; p99 0.016 s; max 0.016 s |
+| MonitorExecution heartbeat gap | n 25; median 2.615 s; p95 2.652 s; p99 2.653 s; max 2.653 s | n 208; median 2.948 s; p95 3.174 s; p99 3.436 s; max 3.535 s |
+| RunAutomatedChecks heartbeat gap | n 28; median 5.000 s; p95 5.015 s; p99 5.015 s; max 5.015 s | n 296; median 5.004 s; p95 5.014 s; p99 5.019 s; max 5.045 s |
+| Worker heartbeat lateness at the API (arrival gap minus 1 s) | n 97; median 0.008 s; p95 0.122 s; p99 0.947 s; max 0.947 s | n 192; median 0.024 s; p95 2.224 s; p99 28.841 s; max 32.100 s |
+| Stop order to confirmation, activity path | no samples | n 40; median 4.040 s; p95 4.086 s; p99 5.066 s; max 5.066 s |
+| Stop order to confirmation, heartbeat path | no samples | n 40; median 11.118 s; p95 73.921 s; p99 88.858 s; max 88.858 s |
+| Worker restart to first poll | n 10; median 37.738 s; p95 39.510 s; p99 39.510 s; max 39.510 s | no samples |
 
 ## Machine load during the run
 
 The measurements ran under the machine's normal working load, by the owner's decision (2 Dec): the timeouts must hold in real conditions, so an Android emulator, game engines and other agents' programs were not stopped. The pre-flight refused only battery power and another test or measurement run; background load was recorded, never a reason to refuse. The values above include this load; the margins of the rules R-* are applied on top of it.
 
-At start (2026-12-02T06:09:18.158Z): 24 logical CPUs; CPU load samples 23, 17, 20, 31, 11 percent (mean 20.4, peak 31). Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: qemu-system-x86_64 (pid 17520) 48 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; System (pid 4) 16 percent CPU; Docker Desktop#3 (pid 20668) 16 percent CPU: "C:\Program Files\Docker\Docker\frontend\Docker Desktop.exe" --type=renderer --user-data-dir="C:\Users\Mikh...; explorer (pid 2536) 16 percent CPU: C:\WINDOWS\Explorer.EXE; Docker Desktop#1 (pid 12360) 10 percent CPU: "C:\Program Files\Docker\Docker\frontend\Docker Desktop.exe" --type=gpu-process --user-data-dir="C:\Users\M...; WmiPrvSE#3 (pid 5380) 10 percent CPU; vmmemWSL (pid 23492) 5 percent CPU; DCv2 (pid 19900) 5 percent CPU: "C:\Program Files\WindowsApps\9426MICRO-STARINTERNATION.MSICenter_2.0.76.0_x64__kzh8wxbdkxb8p\DCv2\DCv2.exe...; NVDisplay.Container (pid 3052) 5 percent CPU; netsimd (pid 16572) 5 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\netsimd.exe --host-dns=192.168.2.2,fd1c:5fad:aa1c::1; csrss#1 (pid 1588) 5 percent CPU; steam (pid 16440) 5 percent CPU: "C:\Program Files (x86)\Steam\steam.exe" -silent.
+At start (2026-12-13T14:31:22.242Z): 24 logical CPUs; CPU load samples 3, 7, 11, 0, 3 percent (mean 4.8, peak 11). Programs open that load a machine: blender.exe (pid 16744), blender.exe (pid 15536). Busiest processes: python#32 (pid 24044) 200 percent CPU: "C:\Users\Mikhail\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe"  -P -m cad._intern...; MsMpEng (pid 5176) 131 percent CPU; Telegram (pid 5328) 47 percent CPU: "C:\Users\Mikhail\AppData\Roaming\Telegram Desktop\Telegram.exe" ; claude#1 (pid 15076) 36 percent CPU: C:/Users/Mikhail/.local/bin/claude.exe --channels plugin:telegram-hub@telegram-hub --resume 148888c2-d5a1-4...; claude (pid 23192) 26 percent CPU: C:/Users/Mikhail/.local/bin/claude.exe --channels plugin:telegram-hub@telegram-hub --resume b1390387-80f1-4...; blender#1 (pid 15536) 21 percent CPU: "E:\Blender\blender.exe" "E:\Github\horror-game\Art\Source\Train\Loco_4TE130.blend" --python-expr "import b...; WmiPrvSE#3 (pid 7928) 15 percent CPU; DCv2 (pid 24616) 10 percent CPU: "C:\Program Files\WindowsApps\9426MICRO-STARINTERNATION.MSICenter_2.0.77.0_x64__kzh8wxbdkxb8p\DCv2\DCv2.exe...; dwm (pid 2100) 10 percent CPU; services (pid 1680) 5 percent CPU; steamwebhelper (pid 17980) 5 percent CPU: "C:\Program Files (x86)\Steam\bin\cef\cef.win64\steamwebhelper.exe" -nocrashdialog "-lang=ru_RU" "-cachedir...; blender (pid 16744) 5 percent CPU: "E:\Blender\blender.exe" "E:\Github\horror-game\Art\Source\Weapons\AKM.blend" --python-expr "import bpy; p=....
 
-At start (2026-12-02T10:15:15.752Z): 24 logical CPUs; CPU load samples 16, 8, 9, 14, 17 percent (mean 12.8, peak 17). Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: qemu-system-x86_64 (pid 17520) 60 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; svchost#63 (pid 2484) 38 percent CPU; bun#4 (pid 12384) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts; WmiPrvSE#3 (pid 22840) 5 percent CPU.
+At start (2026-12-13T15:02:15.733Z): 24 logical CPUs; CPU load samples 2, 3, 13, 3, 0 percent (mean 4.2, peak 13). Programs open that load a machine: blender.exe (pid 16744), blender.exe (pid 15536). Busiest processes: python#32 (pid 29792) 100 percent CPU: "C:\Users\Mikhail\AppData\Roaming\uv\python\cpython-3.14-windows-x86_64-none\python.exe"  check_mech.py --p...; WmiPrvSE#3 (pid 2436) 15 percent CPU; blender (pid 16744) 5 percent CPU: "E:\Blender\blender.exe" "E:\Github\horror-game\Art\Source\Weapons\AKM.blend" --python-expr "import bpy; p=...; bun#2 (pid 25104) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts; vmmemWSL (pid 20660) 5 percent CPU; System (pid 4) 5 percent CPU.
+
+At start (2026-12-13T15:17:31.406Z): 24 logical CPUs; CPU load samples 7, 12, 13, 10, 1 percent (mean 8.6, peak 13). Programs open that load a machine: blender.exe (pid 16744), blender.exe (pid 15536). Busiest processes: blender#1 (pid 15536) 746 percent CPU: "E:\Blender\blender.exe" "E:\Github\horror-game\Art\Source\Train\Loco_4TE130.blend" --python-expr "import b...; python#32 (pid 29792) 32 percent CPU: "C:\Users\Mikhail\AppData\Roaming\uv\python\cpython-3.14-windows-x86_64-none\python.exe"  check_mech.py --p...; WmiPrvSE#3 (pid 10484) 16 percent CPU; blender (pid 16744) 5 percent CPU: "E:\Blender\blender.exe" "E:\Github\horror-game\Art\Source\Weapons\AKM.blend" --python-expr "import bpy; p=...; claude#1 (pid 15076) 5 percent CPU: C:/Users/Mikhail/.local/bin/claude.exe --channels plugin:telegram-hub@telegram-hub --resume 148888c2-d5a1-4...; powershell#3 (pid 32808) 5 percent CPU: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -NoLogo -EncodedComman...; bun#4 (pid 9084) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts; System (pid 4) 5 percent CPU; claude#2 (pid 25692) 5 percent CPU: C:/Users/Mikhail/.local/bin/claude.exe --channels plugin:telegram-hub@telegram-hub --resume 7aba26cf-1aff-4....
+
+At start (2026-12-13T15:40:27.137Z): 24 logical CPUs; CPU load samples 6, 6, 12, 4, 0 percent (mean 5.6, peak 12). Programs open that load a machine: blender.exe (pid 16744), blender.exe (pid 15536). Busiest processes: python#20 (pid 8064) 143 percent CPU: "C:\Users\Mikhail\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe"  -P -m cad._intern...; blender#1 (pid 15536) 95 percent CPU: "E:\Blender\blender.exe" "E:\Github\horror-game\Art\Source\Train\Loco_4TE130.blend" --python-expr "import b...; WmiPrvSE#3 (pid 34516) 10 percent CPU; bun#4 (pid 9084) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts; bun#2 (pid 25104) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts.
+
+At start (2026-12-13T18:08:26.257Z): 24 logical CPUs; CPU load samples 11, 9, 8, 4, 10 percent (mean 8.4, peak 11). Programs open that load a machine: blender.exe (pid 16744), blender.exe (pid 15536). Busiest processes: MsMpEng (pid 5176) 118 percent CPU; codex (pid 22568) 59 percent CPU: "C:\Program Files\WindowsApps\OpenAI.Codex_26.1209.5187.0_x64__2p2nqsd0c76g0\app\resources\codex.exe" -c fe...; git-lfs (pid 7180) 21 percent CPU: "C:\Program Files\Git\mingw64\bin\git-lfs.exe" filter-process; git#1 (pid 34752) 10 percent CPU: git.exe -c add.ignoreErrors=true -c safe.bareRepository=explicit -c core.hooksPath=NUL -c core.fsmonitor= a...; WmiPrvSE#4 (pid 18948) 10 percent CPU; System (pid 4) 10 percent CPU; bun#4 (pid 9084) 10 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts; conhost#41 (pid 29312) 5 percent CPU: \??\C:\WINDOWS\system32\conhost.exe 0x4; svchost#47 (pid 5084) 5 percent CPU; claude#1 (pid 15076) 5 percent CPU: C:/Users/Mikhail/.local/bin/claude.exe --channels plugin:telegram-hub@telegram-hub --resume 148888c2-d5a1-4...; blender (pid 16744) 5 percent CPU: "E:\Blender\blender.exe" "E:\Github\horror-game\Art\Source\Weapons\AKM.blend" --python-expr "import bpy; p=...; bun#2 (pid 25104) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts.
 
 Per case: the machine's CPU use over the case (mean and the highest 2-second reading; it includes this run's own processes and the busy-regime spinners), the mean use by processes outside this run, and the five busiest processes outside it (share of the whole machine; a process that started and ended inside the case is not seen). The Docker Desktop processes and `vmmemWSL` carry this run's own PostgreSQL and Temporal containers, so they are part of the measured stack and not background load.
 
 | Case | Regime | CPU mean | CPU max | Outside the run, mean | Busiest outside the run |
 |---|---|---|---|---|---|
-| PrepareTask | idle | 17% | 19% | 12.9% | vmmemWSL 6.9%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.5% |
-| PrepareTask | busy | 30% | 32% | 15.3% | vmmemWSL 7.4%, qemu-system-x86_64.exe 2.4%, MsMpEng.exe 1.7%, com.docker.backend.exe 1.5% |
-| ResolveDependencies | idle | 15% | 17% | 11.9% | vmmemWSL 6.4%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.8% |
-| ResolveDependencies | busy | 26% | 33% | 14.2% | vmmemWSL 7.0%, qemu-system-x86_64.exe 2.4%, com.docker.backend.exe 2.1%, MsMpEng.exe 1.2% |
-| SelectAgent | idle | 15% | 17% | 11.6% | vmmemWSL 6.3%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.7% |
-| SelectAgent | busy | 29% | 31% | 16.1% | vmmemWSL 9.6%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 1.3%, com.docker.backend.exe 1.1% |
-| ReadDecision | idle | 15% | 16% | 11.8% | vmmemWSL 6.0%, qemu-system-x86_64.exe 2.9%, MsMpEng.exe 1.3%, com.docker.backend.exe 0.5% |
-| ReadDecision | busy | 28% | 29% | 16.3% | vmmemWSL 9.5%, qemu-system-x86_64.exe 2.9%, MsMpEng.exe 1.7%, com.docker.backend.exe 0.7% |
-| RecordDecisionOutcome | idle | 19% | 21% | 13.7% | vmmemWSL 7.1%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.5%, Memory Compression 0.7% |
-| RecordDecisionOutcome | busy | 29% | 30% | 16.8% | vmmemWSL 9.9%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.9%, com.docker.backend.exe 0.9% |
-| PersistTaskEvent | idle | 15% | 15% | 12.1% | vmmemWSL 5.9%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 1.3%, com.docker.backend.exe 0.4% |
-| PersistTaskEvent | busy | 28% | 32% | 15.1% | vmmemWSL 8.0%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.5%, com.docker.backend.exe 1.3% |
-| NotifyUser | idle | 15% | 15% | 11.2% | vmmemWSL 5.1%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.4%, com.docker.backend.exe 0.3% |
-| NotifyUser | busy | 29% | 36% | 16.8% | vmmemWSL 8.2%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 2.6%, MsMpEng.exe 1.5% |
-| CreateChildTasks | idle | 11% | 13% | 8.5% | vmmemWSL 3.9%, qemu-system-x86_64.exe 2.4%, com.docker.backend.exe 0.9%, MsMpEng.exe 0.5% |
-| CreateChildTasks | busy | 26% | 28% | 13.7% | vmmemWSL 5.8%, qemu-system-x86_64.exe 2.6%, com.docker.backend.exe 2.0%, MsMpEng.exe 1.3% |
-| RequestReview | idle | 17% | 19% | 13.2% | vmmemWSL 6.0%, qemu-system-x86_64.exe 3.1%, MsMpEng.exe 2.3%, com.docker.backend.exe 0.5% |
-| RequestReview | busy | 28% | 29% | 15.4% | vmmemWSL 7.7%, qemu-system-x86_64.exe 3.0%, MsMpEng.exe 1.7%, com.docker.backend.exe 1.3% |
-| RecordRun | idle | 15% | 16% | 12.1% | vmmemWSL 5.6%, qemu-system-x86_64.exe 3.1%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.7% |
-| RecordRun | busy | 28% | 29% | 15.1% | vmmemWSL 7.8%, qemu-system-x86_64.exe 3.0%, com.docker.backend.exe 1.7%, MsMpEng.exe 1.3% |
-| RecordReview | idle | 12% | 17% | 10.1% | vmmemWSL 4.3%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 1.1%, browser.exe 0.4% |
-| RecordReview | busy | 29% | 30% | 16.2% | vmmemWSL 7.8%, qemu-system-x86_64.exe 3.0%, com.docker.backend.exe 1.6%, MsMpEng.exe 1.4% |
-| LoadSettings | idle | 14% | 20% | 10.6% | vmmemWSL 5.4%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 0.9%, com.docker.backend.exe 0.5% |
-| LoadSettings | busy | 26% | 32% | 14.3% | vmmemWSL 6.8%, qemu-system-x86_64.exe 2.6%, com.docker.backend.exe 2.4%, MsMpEng.exe 1.0% |
-| RecordPrecedent | idle | 13% | 13% | 10.0% | vmmemWSL 4.9%, qemu-system-x86_64.exe 2.5%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.5% |
-| RecordPrecedent | busy | 29% | 29% | 16.3% | vmmemWSL 8.7%, qemu-system-x86_64.exe 2.9%, MsMpEng.exe 1.4%, com.docker.backend.exe 1.4% |
-| ReadBlockFacts | idle | 11% | 16% | 8.5% | vmmemWSL 3.5%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 0.6%, com.docker.backend.exe 0.4% |
-| ReadBlockFacts | busy | 28% | 29% | 15.9% | vmmemWSL 9.5%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.3%, com.docker.backend.exe 1.0% |
-| ChooseBlockHandler | idle | 13% | 16% | 9.9% | vmmemWSL 4.5%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.4% |
-| ChooseBlockHandler | busy | 26% | 28% | 14.1% | vmmemWSL 8.4%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 1.3%, com.docker.backend.exe 0.7% |
-| CaptureRegulationVersion | idle | 11% | 16% | 8.8% | vmmemWSL 3.5%, qemu-system-x86_64.exe 2.6%, MsMpEng.exe 0.7%, com.docker.backend.exe 0.5% |
-| CaptureRegulationVersion | busy | 28% | 30% | 15.3% | vmmemWSL 7.8%, qemu-system-x86_64.exe 3.0%, com.docker.backend.exe 1.6%, MsMpEng.exe 1.2% |
-| MachineLiveness | idle | 14% | 15% | 11.2% | vmmemWSL 5.6%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.7% |
-| MachineLiveness | busy | 30% | 32% | 16.8% | vmmemWSL 7.8%, com.docker.backend.exe 3.6%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.1% |
-| PrepareWorkspace | idle | 17% | 25% | 11.4% | MsMpEng.exe 4.7%, qemu-system-x86_64.exe 2.6%, SearchIndexer.exe 0.9%, vmmemWSL 0.8% |
-| PrepareWorkspace | busy | 29% | 34% | 15.0% | MsMpEng.exe 4.6%, vmmemWSL 3.9%, qemu-system-x86_64.exe 2.7%, SearchIndexer.exe 0.9% |
-| InspectWorkspace | idle | 14% | 17% | 8.6% | MsMpEng.exe 2.8%, qemu-system-x86_64.exe 2.5%, vmmemWSL 1.2%, System 0.5% |
-| InspectWorkspace | busy | 27% | 31% | 12.8% | vmmemWSL 4.0%, MsMpEng.exe 3.2%, qemu-system-x86_64.exe 2.6%, com.docker.backend.exe 0.8% |
-| StopExecution | idle | 16% | 21% | 9.9% | MsMpEng.exe 3.5%, qemu-system-x86_64.exe 2.8%, vmmemWSL 0.9%, System 0.6% |
-| StopExecution | busy | 28% | 39% | 14.0% | vmmemWSL 4.2%, MsMpEng.exe 3.6%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 0.7% |
-| UploadResults | idle | 13% | 16% | 7.1% | qemu-system-x86_64.exe 2.7%, vmmemWSL 1.5%, System 0.7%, MsMpEng.exe 0.6% |
-| UploadResults | busy | 26% | 28% | 10.5% | vmmemWSL 4.2%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 1.2%, MsMpEng.exe 0.6% |
-| PublishArtifacts | idle | 14% | 20% | 8.8% | MsMpEng.exe 3.1%, qemu-system-x86_64.exe 2.7%, vmmemWSL 0.8%, SearchIndexer.exe 0.5% |
-| PublishArtifacts | busy | 27% | 35% | 13.2% | vmmemWSL 4.1%, MsMpEng.exe 3.3%, qemu-system-x86_64.exe 2.5%, com.docker.backend.exe 0.7% |
-| CleanupWorkspace | idle | 14% | 20% | 8.7% | MsMpEng.exe 2.9%, qemu-system-x86_64.exe 2.7%, vmmemWSL 0.7%, System 0.5% |
-| CleanupWorkspace | busy | 27% | 33% | 12.9% | vmmemWSL 3.6%, MsMpEng.exe 3.1%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 1.0% |
-| SweepExecutionFolders | idle | 18% | 23% | 13.8% | MsMpEng.exe 6.9%, qemu-system-x86_64.exe 2.7%, vmmemWSL 1.0%, System 0.9% |
-| SweepExecutionFolders | busy | 32% | 34% | 18.5% | MsMpEng.exe 8.0%, vmmemWSL 3.5%, qemu-system-x86_64.exe 2.8%, System 1.2% |
-| ReconcileMachine | idle | 15% | 15% | 9.7% | vmmemWSL 4.0%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.3%, com.docker.backend.exe 0.5% |
-| ReconcileMachine | busy | 29% | 29% | 16.8% | vmmemWSL 8.7%, qemu-system-x86_64.exe 3.2%, svchost.exe 1.5%, MsMpEng.exe 1.2% |
-| MonitorExecution | idle | 10% | 20% | 6.1% | qemu-system-x86_64.exe 2.8%, MsMpEng.exe 0.9%, vmmemWSL 0.7%, System 0.4% |
-| RunAutomatedChecks | idle | 10% | 20% | 6.1% | qemu-system-x86_64.exe 2.8%, MsMpEng.exe 0.9%, vmmemWSL 0.7%, System 0.4% |
-| MonitorExecution | busy | 23% | 40% | 9.5% | vmmemWSL 3.7%, qemu-system-x86_64.exe 2.5%, MsMpEng.exe 0.9%, com.docker.backend.exe 0.8% |
-| RunAutomatedChecks | busy | 23% | 40% | 9.5% | vmmemWSL 3.7%, qemu-system-x86_64.exe 2.5%, MsMpEng.exe 0.9%, com.docker.backend.exe 0.8% |
-| restart | idle | 9% | 11% | 5.5% | qemu-system-x86_64.exe 2.4%, vmmemWSL 0.8%, com.docker.backend.exe 0.4%, svchost.exe 0.4% |
-| stop orders | busy | 26% | 53% | 13.2% | vmmemWSL 6.0%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.3%, com.docker.backend.exe 1.2% |
-| AskQuestionGate | idle | 15% | 17% | 12.0% | vmmemWSL 5.2%, qemu-system-x86_64.exe 3.1%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.6%, svchost.exe 0.3% |
-| AskQuestionGate | busy | 32% | 37% | 17.8% | vmmemWSL 7.9%, qemu-system-x86_64.exe 2.9%, MsMpEng.exe 1.8%, com.docker.backend.exe 1.6%, System 1.3% |
+| PrepareTask | idle | 17% | 18% | 12.8% | vmmemWSL 4.9%, python.exe 3.5%, MsMpEng.exe 1.7%, com.docker.backend.exe 0.6%, svchost.exe 0.4% |
+| PrepareTask | busy | 31% | 37% | 19.6% | vmmemWSL 7.3%, blender.exe 4.2%, MsMpEng.exe 2.0%, python.exe 1.8%, com.docker.backend.exe 1.3% |
+| ResolveDependencies | idle | 36% | 40% | 34.4% | blender.exe 29.8%, python.exe 1.5%, vmmemWSL 1.4%, com.docker.backend.exe 0.3%, MsMpEng.exe 0.2% |
+| ResolveDependencies | busy | 38% | 43% | 33.9% | blender.exe 25.9%, vmmemWSL 3.8%, python.exe 1.2%, com.docker.backend.exe 1.1%, MsMpEng.exe 0.3% |
+| SelectAgent | idle | 35% | 38% | 33.9% | blender.exe 29.3%, python.exe 1.3%, vmmemWSL 1.1%, MsMpEng.exe 0.4%, com.docker.backend.exe 0.3% |
+| SelectAgent | busy | 39% | 41% | 33.6% | blender.exe 26.7%, vmmemWSL 4.3%, com.docker.backend.exe 1.0%, System 0.2%, MsMpEng.exe 0.2% |
+| ReadDecision | idle | 33% | 41% | 31.8% | blender.exe 22.7%, vmmemWSL 2.2%, python.exe 1.9%, Memory Compression 1.4%, MsMpEng.exe 0.9% |
+| ReadDecision | busy | 36% | 40% | 22.3% | vmmemWSL 7.5%, Memory Compression 4.9%, python.exe 4.3%, MsMpEng.exe 1.5%, com.docker.backend.exe 1.4% |
+| RecordDecisionOutcome | idle | 35% | 39% | 33.5% | blender.exe 28.2%, python.exe 1.6%, vmmemWSL 1.3%, MsMpEng.exe 0.4%, com.docker.backend.exe 0.4% |
+| RecordDecisionOutcome | busy | 39% | 42% | 34.9% | blender.exe 27.1%, vmmemWSL 4.4%, python.exe 1.1%, com.docker.backend.exe 0.6%, MsMpEng.exe 0.3% |
+| PersistTaskEvent | idle | 35% | 38% | 33.9% | blender.exe 30.0%, python.exe 1.3%, vmmemWSL 0.9%, com.docker.backend.exe 0.3%, MsMpEng.exe 0.2% |
+| PersistTaskEvent | busy | 38% | 44% | 32.6% | blender.exe 26.4%, vmmemWSL 3.3%, com.docker.backend.exe 1.1%, MsMpEng.exe 0.3%, System 0.2% |
+| NotifyUser | idle | 35% | 40% | 34.1% | blender.exe 28.2%, python.exe 1.9%, vmmemWSL 1.3%, System 0.4%, com.docker.backend.exe 0.4% |
+| NotifyUser | busy | 39% | 43% | 35.0% | blender.exe 27.1%, vmmemWSL 4.5%, python.exe 1.2%, com.docker.backend.exe 0.7%, MsMpEng.exe 0.2% |
+| CreateChildTasks | idle | 35% | 38% | 34.0% | blender.exe 29.5%, python.exe 1.3%, vmmemWSL 1.3%, com.docker.backend.exe 0.6%, svchost.exe 0.2% |
+| CreateChildTasks | busy | 38% | 43% | 33.7% | blender.exe 26.2%, vmmemWSL 3.5%, python.exe 1.2%, com.docker.backend.exe 1.0%, MsMpEng.exe 0.4% |
+| RequestReview | idle | 35% | 38% | 34.0% | blender.exe 29.9%, python.exe 1.4%, vmmemWSL 1.0%, com.docker.backend.exe 0.2%, MsMpEng.exe 0.2% |
+| RequestReview | busy | 39% | 46% | 34.3% | blender.exe 27.3%, vmmemWSL 4.6%, com.docker.backend.exe 0.6%, MsMpEng.exe 0.3%, System 0.2% |
+| RecordRun | idle | 35% | 38% | 33.6% | blender.exe 28.6%, python.exe 1.2%, vmmemWSL 1.1%, MsMpEng.exe 0.6%, python.exe 0.3% |
+| RecordRun | busy | 39% | 51% | 35.4% | blender.exe 26.9%, vmmemWSL 4.6%, python.exe 1.8%, com.docker.backend.exe 0.7%, MsMpEng.exe 0.2% |
+| RecordReview | idle | 35% | 39% | 34.2% | blender.exe 29.5%, python.exe 2.0%, vmmemWSL 1.0%, com.docker.backend.exe 0.3%, svchost.exe 0.2% |
+| RecordReview | busy | 39% | 44% | 32.7% | blender.exe 24.8%, vmmemWSL 4.1%, python.exe 1.6%, com.docker.backend.exe 0.6%, MsMpEng.exe 0.3% |
+| LoadSettings | idle | 35% | 40% | 34.3% | blender.exe 28.6%, python.exe 2.1%, vmmemWSL 1.2%, com.docker.backend.exe 0.4%, System 0.2% |
+| LoadSettings | busy | 38% | 43% | 31.8% | blender.exe 25.7%, vmmemWSL 3.3%, com.docker.backend.exe 0.9%, System 0.3%, MsMpEng.exe 0.2% |
+| RecordPrecedent | idle | 35% | 38% | 33.7% | blender.exe 29.4%, vmmemWSL 1.1%, python.exe 0.8%, com.docker.backend.exe 0.5%, MsMpEng.exe 0.4% |
+| RecordPrecedent | busy | 38% | 41% | 33.9% | blender.exe 26.6%, vmmemWSL 3.7%, com.docker.backend.exe 1.0%, python.exe 1.0%, MsMpEng.exe 0.2% |
+| AskQuestionGate | idle | 35% | 38% | 34.2% | blender.exe 30.3%, python.exe 1.3%, vmmemWSL 1.1%, com.docker.backend.exe 0.3%, svchost.exe 0.2% |
+| AskQuestionGate | busy | 38% | 42% | 33.9% | blender.exe 25.9%, vmmemWSL 3.7%, com.docker.backend.exe 1.3%, python.exe 1.1%, MsMpEng.exe 0.4% |
+| ReadBlockFacts | idle | 15% | 21% | 11.3% | python.exe 3.9%, vmmemWSL 2.9%, Memory Compression 1.1%, MsMpEng.exe 0.7%, System 0.7% |
+| ReadBlockFacts | busy | 28% | 29% | 16.0% | vmmemWSL 8.3%, python.exe 4.0%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.8%, svchost.exe 0.2% |
+| ChooseBlockHandler | idle | 13% | 24% | 10.7% | python.exe 3.9%, vmmemWSL 3.9%, MsMpEng.exe 0.7%, claude.exe 0.3%, com.docker.backend.exe 0.3% |
+| ChooseBlockHandler | busy | 30% | 31% | 16.7% | vmmemWSL 7.9%, python.exe 4.0%, com.docker.backend.exe 1.2%, MsMpEng.exe 1.1%, svchost.exe 0.4% |
+| CaptureRegulationVersion | idle | 15% | 16% | 12.2% | vmmemWSL 5.0%, python.exe 3.9%, MsMpEng.exe 1.0%, com.docker.backend.exe 0.6%, browser.exe 0.3% |
+| CaptureRegulationVersion | busy | 30% | 39% | 16.9% | vmmemWSL 7.0%, python.exe 4.1%, com.docker.backend.exe 1.6%, Memory Compression 1.5%, MsMpEng.exe 1.1% |
+| MachineLiveness | idle | 18% | 18% | 13.1% | vmmemWSL 4.8%, python.exe 3.9%, MsMpEng.exe 1.1%, Memory Compression 0.8%, com.docker.backend.exe 0.7% |
+| MachineLiveness | busy | 28% | 33% | 15.3% | vmmemWSL 6.1%, python.exe 4.0%, com.docker.backend.exe 3.0%, MsMpEng.exe 0.8%, System 0.3% |
+| PrepareWorkspace | idle | 23% | 40% | 18.2% | blender.exe 6.8%, MsMpEng.exe 4.2%, python.exe 3.1%, vmmemWSL 0.7%, claude.exe 0.4% |
+| PrepareWorkspace | busy | 33% | 39% | 18.0% | MsMpEng.exe 5.1%, vmmemWSL 4.1%, blender.exe 3.9%, python.exe 1.9%, com.docker.backend.exe 0.7% |
+| InspectWorkspace | idle | 21% | 29% | 16.5% | MsMpEng.exe 5.1%, python.exe 4.1%, blender.exe 3.9%, vmmemWSL 0.9%, System 0.4% |
+| InspectWorkspace | busy | 33% | 38% | 16.9% | MsMpEng.exe 4.9%, blender.exe 3.9%, vmmemWSL 3.9%, python.exe 1.3%, com.docker.backend.exe 0.8% |
+| StartAgentExecution (re-measured) | idle | 16% | 27% | 10.5% | MsMpEng.exe 7.4%, vmmemWSL 0.7%, System 0.4%, com.docker.backend.exe 0.2%, Docker Desktop.exe 0.2% |
+| StartAgentExecution (re-measured) | busy | 28% | 42% | 12.5% | MsMpEng.exe 5.1%, vmmemWSL 4.3%, com.docker.backend.exe 0.7%, System 0.5%, Docker Desktop.exe 0.2% |
+| CollectResults (re-measured) | idle | 16% | 35% | 7.7% | MsMpEng.exe 4.3%, vmmemWSL 0.8%, System 0.5%, com.docker.backend.exe 0.3%, Docker Desktop.exe 0.2% |
+| CollectResults (re-measured) | busy | 28% | 48% | 12.0% | vmmemWSL 4.6%, MsMpEng.exe 4.0%, com.docker.backend.exe 0.8%, System 0.6%, Docker Desktop.exe 0.4% |
+| StopExecution | idle | 20% | 31% | 11.6% | MsMpEng.exe 3.9%, blender.exe 3.8%, vmmemWSL 0.7%, System 0.6%, Telegram.exe 0.3% |
+| StopExecution | busy | 30% | 48% | 16.5% | blender.exe 5.1%, vmmemWSL 4.1%, MsMpEng.exe 3.4%, System 0.8%, com.docker.backend.exe 0.7% |
+| UploadResults | idle | 26% | 42% | 21.8% | blender.exe 16.9%, vmmemWSL 1.1%, MsMpEng.exe 0.7%, explorer.exe 0.4%, System 0.4% |
+| UploadResults | busy | 31% | 50% | 14.9% | vmmemWSL 4.0%, blender.exe 1.6%, com.docker.backend.exe 1.5%, System 1.4%, MsMpEng.exe 1.4% |
+| PublishArtifacts | idle | 16% | 42% | 10.8% | MsMpEng.exe 3.5%, blender.exe 2.9%, vmmemWSL 0.7%, System 0.6%, ChatGPT.exe 0.3% |
+| PublishArtifacts | busy | 31% | 45% | 18.8% | blender.exe 8.5%, vmmemWSL 4.1%, MsMpEng.exe 2.9%, com.docker.backend.exe 0.7%, System 0.5% |
+| CleanupWorkspace | idle | 19% | 34% | 10.7% | blender.exe 3.8%, MsMpEng.exe 3.7%, vmmemWSL 0.6%, System 0.5%, com.docker.backend.exe 0.3% |
+| CleanupWorkspace | busy | 33% | 53% | 14.1% | vmmemWSL 3.8%, blender.exe 3.5%, MsMpEng.exe 3.3%, com.docker.backend.exe 0.8%, System 0.7% |
+| SweepExecutionFolders | idle | 25% | 30% | 19.6% | MsMpEng.exe 7.3%, python.exe 4.0%, blender.exe 4.0%, System 1.9%, vmmemWSL 0.7% |
+| SweepExecutionFolders | busy | 38% | 40% | 24.0% | MsMpEng.exe 8.1%, vmmemWSL 4.2%, blender.exe 4.0%, python.exe 4.0%, System 1.3% |
+| ReconcileMachine | idle | 23% | 23% | 18.2% | com.docker.backend.exe 4.2%, python.exe 3.9%, blender.exe 3.9%, vmmemWSL 2.9%, MsMpEng.exe 1.0% |
+| ReconcileMachine | busy | 37% | 37% | 21.2% | vmmemWSL 6.0%, python.exe 4.1%, blender.exe 3.9%, com.docker.backend.exe 3.5%, MsMpEng.exe 1.3% |
+| MonitorExecution | idle | 18% | 26% | 12.5% | blender.exe 4.0%, python.exe 4.0%, MsMpEng.exe 1.4%, System 0.9%, vmmemWSL 0.7% |
+| RunAutomatedChecks | idle | 18% | 26% | 12.5% | blender.exe 4.0%, python.exe 4.0%, MsMpEng.exe 1.4%, System 0.9%, vmmemWSL 0.7% |
+| MonitorExecution | busy | 33% | 47% | 18.5% | blender.exe 9.8%, vmmemWSL 3.9%, MsMpEng.exe 1.4%, com.docker.backend.exe 0.9%, python.exe 0.4% |
+| RunAutomatedChecks | busy | 33% | 47% | 18.5% | blender.exe 9.8%, vmmemWSL 3.9%, MsMpEng.exe 1.4%, com.docker.backend.exe 0.9%, python.exe 0.4% |
+| restart | idle | 35% | 42% | 32.4% | blender.exe 28.6%, python.exe 1.0%, vmmemWSL 0.8%, com.docker.backend.exe 0.3%, System 0.3% |
+| restart | idle | 14% | 14% | 11.4% | MsMpEng.exe 3.0%, python.exe 2.7%, chrome.exe 2.0%, claude.exe 0.8%, System 0.7% |
+| stop orders | busy | 22% | 37% | 9.5% | vmmemWSL 4.3%, MsMpEng.exe 2.0%, com.docker.backend.exe 0.6%, System 0.4%, claude.exe 0.3% |
 
 Cases with a large spread (slowest sample more than 3 times the median):
 
-- PrepareTask S, idle: max 0.029 s against median 0.003 s (8.5 times). Load of the case: CPU mean 17%, max 19%; busiest outside the run: vmmemWSL 6.9%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.5%.
-- ResolveDependencies S, busy: max 0.030 s against median 0.008 s (3.6 times). Load of the case: CPU mean 26%, max 33%; busiest outside the run: vmmemWSL 7.0%, qemu-system-x86_64.exe 2.4%, com.docker.backend.exe 2.1%, MsMpEng.exe 1.2%.
-- RecordDecisionOutcome S, idle: max 0.007 s against median 0.002 s (4.4 times). Load of the case: CPU mean 19%, max 21%; busiest outside the run: vmmemWSL 7.1%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.5%, Memory Compression 0.7%.
-- RecordDecisionOutcome S, busy: max 0.006 s against median 0.002 s (3.7 times). Load of the case: CPU mean 29%, max 30%; busiest outside the run: vmmemWSL 9.9%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.9%, com.docker.backend.exe 0.9%.
-- NotifyUser S, idle: max 0.008 s against median 0.002 s (3.6 times). Load of the case: CPU mean 15%, max 15%; busiest outside the run: vmmemWSL 5.1%, qemu-system-x86_64.exe 2.8%, MsMpEng.exe 1.4%, com.docker.backend.exe 0.3%.
-- NotifyUser S, busy: max 0.010 s against median 0.002 s (4.1 times). Load of the case: CPU mean 29%, max 36%; busiest outside the run: vmmemWSL 8.2%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 2.6%, MsMpEng.exe 1.5%.
-- CreateChildTasks S, busy: max 0.717 s against median 0.050 s (14.3 times). Load of the case: CPU mean 26%, max 28%; busiest outside the run: vmmemWSL 5.8%, qemu-system-x86_64.exe 2.6%, com.docker.backend.exe 2.0%, MsMpEng.exe 1.3%.
-- RecordPrecedent S, idle: max 0.114 s against median 0.003 s (38.1 times). Load of the case: CPU mean 13%, max 13%; busiest outside the run: vmmemWSL 4.9%, qemu-system-x86_64.exe 2.5%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.5%.
-- ChooseBlockHandler S, idle: max 0.000 s against median 0.000 s (11.0 times). Load of the case: CPU mean 13%, max 16%; busiest outside the run: vmmemWSL 4.5%, qemu-system-x86_64.exe 2.7%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.4%.
-- UploadResults S, idle: max 0.442 s against median 0.051 s (8.7 times). Load of the case: CPU mean 13%, max 16%; busiest outside the run: qemu-system-x86_64.exe 2.7%, vmmemWSL 1.5%, System 0.7%, MsMpEng.exe 0.6%.
-- UploadResults S, busy: max 0.416 s against median 0.046 s (9.1 times). Load of the case: CPU mean 26%, max 28%; busiest outside the run: vmmemWSL 4.2%, qemu-system-x86_64.exe 2.7%, com.docker.backend.exe 1.2%, MsMpEng.exe 0.6%.
-- AskQuestionGate S, idle: max 0.063 s against median 0.009 s (6.7 times). Load of the case: CPU mean 15%, max 17%; busiest outside the run: vmmemWSL 5.2%, qemu-system-x86_64.exe 3.1%, MsMpEng.exe 1.2%, com.docker.backend.exe 0.6%, svchost.exe 0.3%.
+- PrepareTask S, idle: max 0.029 s against median 0.004 s (7.8 times). Load of the case: CPU mean 17%, max 18%; busiest outside the run: vmmemWSL 4.9%, python.exe 3.5%, MsMpEng.exe 1.7%, com.docker.backend.exe 0.6%, svchost.exe 0.4%.
+- ResolveDependencies S, idle: max 0.051 s against median 0.010 s (5.4 times). Load of the case: CPU mean 36%, max 40%; busiest outside the run: blender.exe 29.8%, python.exe 1.5%, vmmemWSL 1.4%, com.docker.backend.exe 0.3%, MsMpEng.exe 0.2%.
+- ResolveDependencies S, busy: max 0.068 s against median 0.009 s (7.6 times). Load of the case: CPU mean 38%, max 43%; busiest outside the run: blender.exe 25.9%, vmmemWSL 3.8%, python.exe 1.2%, com.docker.backend.exe 1.1%, MsMpEng.exe 0.3%.
+- SelectAgent S, idle: max 6.620 s against median 0.011 s (601.3 times). Load of the case: CPU mean 35%, max 38%; busiest outside the run: blender.exe 29.3%, python.exe 1.3%, vmmemWSL 1.1%, MsMpEng.exe 0.4%, com.docker.backend.exe 0.3%.
+- SelectAgent S, busy: max 0.066 s against median 0.010 s (6.3 times). Load of the case: CPU mean 39%, max 41%; busiest outside the run: blender.exe 26.7%, vmmemWSL 4.3%, com.docker.backend.exe 1.0%, System 0.2%, MsMpEng.exe 0.2%.
+- ReadDecision S, busy: max 0.016 s against median 0.004 s (3.6 times). Load of the case: CPU mean 36%, max 40%; busiest outside the run: vmmemWSL 7.5%, Memory Compression 4.9%, python.exe 4.3%, MsMpEng.exe 1.5%, com.docker.backend.exe 1.4%.
+- RecordDecisionOutcome S, idle: max 2.855 s against median 0.002 s (1358.8 times). Load of the case: CPU mean 35%, max 39%; busiest outside the run: blender.exe 28.2%, python.exe 1.6%, vmmemWSL 1.3%, MsMpEng.exe 0.4%, com.docker.backend.exe 0.4%.
+- RecordDecisionOutcome S, busy: max 1.856 s against median 0.002 s (949.5 times). Load of the case: CPU mean 39%, max 42%; busiest outside the run: blender.exe 27.1%, vmmemWSL 4.4%, python.exe 1.1%, com.docker.backend.exe 0.6%, MsMpEng.exe 0.3%.
+- PersistTaskEvent S, idle: max 0.280 s against median 0.006 s (49.2 times). Load of the case: CPU mean 35%, max 38%; busiest outside the run: blender.exe 30.0%, python.exe 1.3%, vmmemWSL 0.9%, com.docker.backend.exe 0.3%, MsMpEng.exe 0.2%.
+- PersistTaskEvent S, busy: max 3.014 s against median 0.005 s (600.9 times). Load of the case: CPU mean 38%, max 44%; busiest outside the run: blender.exe 26.4%, vmmemWSL 3.3%, com.docker.backend.exe 1.1%, MsMpEng.exe 0.3%, System 0.2%.
+- NotifyUser S, idle: max 1.068 s against median 0.003 s (323.8 times). Load of the case: CPU mean 35%, max 40%; busiest outside the run: blender.exe 28.2%, python.exe 1.9%, vmmemWSL 1.3%, System 0.4%, com.docker.backend.exe 0.4%.
+- NotifyUser S, busy: max 0.058 s against median 0.003 s (19.3 times). Load of the case: CPU mean 39%, max 43%; busiest outside the run: blender.exe 27.1%, vmmemWSL 4.5%, python.exe 1.2%, com.docker.backend.exe 0.7%, MsMpEng.exe 0.2%.
+- CreateChildTasks S, idle: max 0.528 s against median 0.051 s (10.3 times). Load of the case: CPU mean 35%, max 38%; busiest outside the run: blender.exe 29.5%, python.exe 1.3%, vmmemWSL 1.3%, com.docker.backend.exe 0.6%, svchost.exe 0.2%.
+- CreateChildTasks S, busy: max 4.103 s against median 0.052 s (78.5 times). Load of the case: CPU mean 38%, max 43%; busiest outside the run: blender.exe 26.2%, vmmemWSL 3.5%, python.exe 1.2%, com.docker.backend.exe 1.0%, MsMpEng.exe 0.4%.
+- RequestReview S, idle: max 0.047 s against median 0.004 s (12.1 times). Load of the case: CPU mean 35%, max 38%; busiest outside the run: blender.exe 29.9%, python.exe 1.4%, vmmemWSL 1.0%, com.docker.backend.exe 0.2%, MsMpEng.exe 0.2%.
+- RecordRun S, idle: max 0.069 s against median 0.018 s (3.9 times). Load of the case: CPU mean 35%, max 38%; busiest outside the run: blender.exe 28.6%, python.exe 1.2%, vmmemWSL 1.1%, MsMpEng.exe 0.6%, python.exe 0.3%.
+- RecordRun S, busy: max 0.980 s against median 0.018 s (55.5 times). Load of the case: CPU mean 39%, max 51%; busiest outside the run: blender.exe 26.9%, vmmemWSL 4.6%, python.exe 1.8%, com.docker.backend.exe 0.7%, MsMpEng.exe 0.2%.
+- RecordReview S, idle: max 0.025 s against median 0.005 s (4.9 times). Load of the case: CPU mean 35%, max 39%; busiest outside the run: blender.exe 29.5%, python.exe 2.0%, vmmemWSL 1.0%, com.docker.backend.exe 0.3%, svchost.exe 0.2%.
+- RecordReview S, busy: max 1.730 s against median 0.005 s (373.3 times). Load of the case: CPU mean 39%, max 44%; busiest outside the run: blender.exe 24.8%, vmmemWSL 4.1%, python.exe 1.6%, com.docker.backend.exe 0.6%, MsMpEng.exe 0.3%.
+- LoadSettings S, idle: max 0.050 s against median 0.002 s (20.4 times). Load of the case: CPU mean 35%, max 40%; busiest outside the run: blender.exe 28.6%, python.exe 2.1%, vmmemWSL 1.2%, com.docker.backend.exe 0.4%, System 0.2%.
+- LoadSettings S, busy: max 0.014 s against median 0.002 s (7.0 times). Load of the case: CPU mean 38%, max 43%; busiest outside the run: blender.exe 25.7%, vmmemWSL 3.3%, com.docker.backend.exe 0.9%, System 0.3%, MsMpEng.exe 0.2%.
+- RecordPrecedent S, idle: max 4.234 s against median 0.004 s (988.3 times). Load of the case: CPU mean 35%, max 38%; busiest outside the run: blender.exe 29.4%, vmmemWSL 1.1%, python.exe 0.8%, com.docker.backend.exe 0.5%, MsMpEng.exe 0.4%.
+- RecordPrecedent S, busy: max 0.482 s against median 0.004 s (134.5 times). Load of the case: CPU mean 38%, max 41%; busiest outside the run: blender.exe 26.6%, vmmemWSL 3.7%, com.docker.backend.exe 1.0%, python.exe 1.0%, MsMpEng.exe 0.2%.
+- AskQuestionGate S, idle: max 0.097 s against median 0.012 s (8.2 times). Load of the case: CPU mean 35%, max 38%; busiest outside the run: blender.exe 30.3%, python.exe 1.3%, vmmemWSL 1.1%, com.docker.backend.exe 0.3%, svchost.exe 0.2%.
+- AskQuestionGate S, busy: max 0.503 s against median 0.011 s (45.9 times). Load of the case: CPU mean 38%, max 42%; busiest outside the run: blender.exe 25.9%, vmmemWSL 3.7%, com.docker.backend.exe 1.3%, python.exe 1.1%, MsMpEng.exe 0.4%.
+- ReadBlockFacts S, idle: max 0.016 s against median 0.005 s (3.3 times). Load of the case: CPU mean 15%, max 21%; busiest outside the run: python.exe 3.9%, vmmemWSL 2.9%, Memory Compression 1.1%, MsMpEng.exe 0.7%, System 0.7%.
+- ReadBlockFacts S, busy: max 0.014 s against median 0.005 s (3.1 times). Load of the case: CPU mean 28%, max 29%; busiest outside the run: vmmemWSL 8.3%, python.exe 4.0%, MsMpEng.exe 1.1%, com.docker.backend.exe 0.8%, svchost.exe 0.2%.
+- ChooseBlockHandler S, idle: max 0.000 s against median 0.000 s (8.9 times). Load of the case: CPU mean 13%, max 24%; busiest outside the run: python.exe 3.9%, vmmemWSL 3.9%, MsMpEng.exe 0.7%, claude.exe 0.3%, com.docker.backend.exe 0.3%.
+- MachineLiveness S, busy: max 1.707 s against median 0.008 s (201.9 times). Load of the case: CPU mean 28%, max 33%; busiest outside the run: vmmemWSL 6.1%, python.exe 4.0%, com.docker.backend.exe 3.0%, MsMpEng.exe 0.8%, System 0.3%.
+- PrepareWorkspace S, idle: max 9.272 s against median 2.944 s (3.1 times). Load of the case: CPU mean 23%, max 40%; busiest outside the run: blender.exe 6.8%, MsMpEng.exe 4.2%, python.exe 3.1%, vmmemWSL 0.7%, claude.exe 0.4%.
+- StopExecution S, busy: max 3.008 s against median 0.747 s (4.0 times). Load of the case: CPU mean 30%, max 48%; busiest outside the run: blender.exe 5.1%, vmmemWSL 4.1%, MsMpEng.exe 3.4%, System 0.8%, com.docker.backend.exe 0.7%.
+- UploadResults S, idle: max 1.767 s against median 0.213 s (8.3 times). Load of the case: CPU mean 26%, max 42%; busiest outside the run: blender.exe 16.9%, vmmemWSL 1.1%, MsMpEng.exe 0.7%, explorer.exe 0.4%, System 0.4%.
+- UploadResults S, busy: max 1.037 s against median 0.056 s (18.6 times). Load of the case: CPU mean 31%, max 50%; busiest outside the run: vmmemWSL 4.0%, blender.exe 1.6%, com.docker.backend.exe 1.5%, System 1.4%, MsMpEng.exe 1.4%.
+- PublishArtifacts S, idle: max 17.507 s against median 1.994 s (8.8 times). Load of the case: CPU mean 16%, max 42%; busiest outside the run: MsMpEng.exe 3.5%, blender.exe 2.9%, vmmemWSL 0.7%, System 0.6%, ChatGPT.exe 0.3%.
+- PublishArtifacts S, busy: max 52.221 s against median 2.214 s (23.6 times). Load of the case: CPU mean 31%, max 45%; busiest outside the run: blender.exe 8.5%, vmmemWSL 4.1%, MsMpEng.exe 2.9%, com.docker.backend.exe 0.7%, System 0.5%.
+- CleanupWorkspace S, busy: max 16.606 s against median 2.919 s (5.7 times). Load of the case: CPU mean 33%, max 53%; busiest outside the run: vmmemWSL 3.8%, blender.exe 3.5%, MsMpEng.exe 3.3%, com.docker.backend.exe 0.8%, System 0.7%.
+- StartAgentExecution S (re-measured), idle: max 0.591 s against median 0.039 s (15.0 times). Load of the case: CPU mean 16%, max 27%; busiest outside the run: MsMpEng.exe 7.4%, vmmemWSL 0.7%, System 0.4%, com.docker.backend.exe 0.2%, Docker Desktop.exe 0.2%.
+- CollectResults S (re-measured), idle: max 20.863 s against median 4.966 s (4.2 times). Load of the case: CPU mean 16%, max 35%; busiest outside the run: MsMpEng.exe 4.3%, vmmemWSL 0.8%, System 0.5%, com.docker.backend.exe 0.3%, Docker Desktop.exe 0.2%. The slowest idle sample is above the busy p99 (7.580 s); the rule takes the busy regime and its 5 x margin (38 s) stays above that sample.
+- ReconcileMachine S, idle: max 0.036 s against median 0.010 s (3.6 times). Load of the case: CPU mean 23%, max 23%; busiest outside the run: com.docker.backend.exe 4.2%, python.exe 3.9%, blender.exe 3.9%, vmmemWSL 2.9%, MsMpEng.exe 1.0%.
 
 ## Live runs
 
@@ -236,63 +276,66 @@ Real Claude runs through the real adapter, the real `raf exec` runner and the re
 
 | Run | Role | Model | Status | Wall s | Tokens in | Tokens out | Outcome |
 |---|---|---|---|---|---|---|---|
-| I1 | implement | haiku | finished | 33.374 | 441734 | 3027 | collected |
-| I2 | implement | haiku | finished | 39.856 | 493830 | 3660 | collected |
-| I3 | implement | haiku | finished | 34.792 | 441148 | 3442 | collected |
-| I4 | implement | haiku | finished | 23.571 | 290777 | 53 | died |
-| R1 | review | haiku | finished | 23.228 | 284835 | 1303 | review |
-| R2 | review | haiku | finished | 25.204 | 285330 | 1767 | review |
-| S1 | settle | haiku | finished | 21.087 | 236546 | 1263 | settled |
-| P1 | plan | haiku | finished | 18.744 | 93405 | 1111 | schemaFinding |
-| C1 | chief_engineer | claude-opus-5-5 | finished | 15.717 | 93925 | 327 | answered |
-| C3 | chief_engineer | claude-opus-5-5 | finished | 18.047 | 94479 | 492 | answered |
-| C4 | chief_engineer | claude-opus-5-5 | finished | 17.857 | 94465 | 501 | answered |
+| I1 | implement | haiku | finished | 50.880 | 504675 | 2932 | collected |
+| I2 | implement | haiku | finished | 48.572 | 507437 | 3494 | collected |
+| I3 | implement | haiku | finished | 39.222 | 456008 | 3037 | collected |
+| I4 | implement | haiku | finished | 26.346 | 247678 | 44 | died |
+| R1 | review | haiku | finished | 30.039 | 294739 | 1592 | review |
+| R2 | review | haiku | finished | 35.703 | 295158 | 1751 | review |
+| S1 | settle | haiku | finished | 36.749 | 294183 | 1605 | schemaFinding |
+| P1 | plan | haiku | finished | 26.844 | 97051 | 1497 | collected |
+| C1 | chief_engineer | claude-opus-5-5 | finished | 18.796 | 97950 | 385 | answered |
+| C2 | chief_engineer | claude-opus-5-5 | finished | 18.914 | 97929 | 291 | answered |
+| C3 | chief_engineer | claude-opus-5-5 | finished | 29.469 | 98491 | 599 | answered |
+| C4 | chief_engineer | claude-opus-5-5 | finished | 24.308 | 98491 | 526 | answered |
 
 Tokens per role (sum of the figures the adapter gave; the count says how many runs gave one):
 
-- implement: 4 runs, input 1667489, output 10182 tokens (given by 4 and 4 of the runs).
-- review: 2 runs, input 570165, output 3070 tokens (given by 2 and 2 of the runs).
-- settle: 1 runs, input 236546, output 1263 tokens (given by 1 and 1 of the runs).
-- plan: 1 runs, input 93405, output 1111 tokens (given by 1 and 1 of the runs).
-- chief_engineer: 3 runs, input 282869, output 1320 tokens (given by 3 and 3 of the runs).
+- implement: 4 runs, input 1715798, output 9507 tokens (given by 4 and 4 of the runs).
+- review: 2 runs, input 589897, output 3343 tokens (given by 2 and 2 of the runs).
+- settle: 1 runs, input 294183, output 1605 tokens (given by 1 and 1 of the runs).
+- plan: 1 runs, input 97051, output 1497 tokens (given by 1 and 1 of the runs).
+- chief_engineer: 4 runs, input 392861, output 1801 tokens (given by 4 and 4 of the runs).
 
 Samples of the live activities, seconds:
 
 | Sample | n | Median | p95 | Max |
 |---|---|---|---|---|
-| StartAgentExecution | 8 | 1.010 | 1.819 | 1.819 |
-| CollectResults | 8 | 0.002 | 0.016 | 0.016 |
-| AskChiefEngineer | 7 | 0.340 | 1.840 | 1.840 |
-| AnswerBlock | 16 | 0.323 | 1.786 | 1.786 |
-| chiefEngineerRunS | 3 | 17.857 | 18.047 | 18.047 |
+| AdapterStart (the real adapter's own start call, one part of StartAgentExecution; no sample of it) | 8 | 3.507 | 5.972 | 5.972 |
+| AskChiefEngineer | 14 | 0.575 | 3.712 | 3.712 |
+| AnswerBlock | 16 | 0.616 | 6.508 | 6.508 |
+| chiefEngineerRunS | 4 | 18.914 | 29.469 | 29.469 |
 
 Live samples with a large spread (slowest more than 3 times the median):
 
-- CollectResults: max 0.016 s against median 0.002 s (8.0 times); the slowest sample is from run I1.
-- AskChiefEngineer: max 1.840 s against median 0.340 s (5.4 times); the slowest sample is from run C1.
-- AnswerBlock: max 1.786 s against median 0.323 s (5.5 times); the slowest sample is from run C4.
+- AskChiefEngineer: max 3.712 s against median 0.575 s (6.5 times); the slowest sample is from run C1.
+- AnswerBlock: max 6.508 s against median 0.616 s (10.6 times); the slowest sample is from run C4.
 
-Background load at the start of the live runs (2026-12-02T09:53:34.852Z): 24 logical CPUs, CPU mean 6.6%, peak 12%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: qemu-system-x86_64 (pid 17520) 44 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; svchost#63 (pid 2484) 11 percent CPU; WmiPrvSE#3 (pid 20444) 11 percent CPU; System (pid 4) 11 percent CPU; svchost#41 (pid 4812) 5 percent CPU; dwm (pid 2052) 5 percent CPU.
+Background load at the start of the live runs (2026-12-17T11:10:48.938Z): 24 logical CPUs, CPU mean 14.6%, peak 29%. Programs open that load a machine: blender.exe (pid 40808). Busiest processes: python#25 (pid 29500) 271 percent CPU: "C:\Users\Mikhail\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe"  -P -m cad._intern...; MsMpEng (pid 5460) 199 percent CPU; claude#4 (pid 19800) 56 percent CPU: C:\Users\Mikhail\.local\bin\claude.exe -p "Read the file E:/Github/reginleif-agent-factory/.tmp/act-live/fa...; vmmemWSL (pid 29620) 35 percent CPU; uv (pid 36272) 25 percent CPU: "C:\Users\Mikhail\.local\bin\uv.exe" tool run --from git+https://projects.blender.org/lab/blender_mcp.git@2...; codex#2 (pid 23620) 15 percent CPU: C:\Users\Mikhail\AppData\Local\nvm\v24.16.0\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64...; WmiPrvSE#4 (pid 42664) 10 percent CPU; conhost#50 (pid 36100) 10 percent CPU; raf (pid 42044) 5 percent CPU: E:\Github\reginleif-agent-factory\.tmp\act-live\raf.exe exec-runner 648746d7-70d8-471a-9a09-c8aecc6351b6; conhost#48 (pid 21684) 5 percent CPU: \??\C:\WINDOWS\system32\conhost.exe 0x4; lsass (pid 1756) 5 percent CPU; explorer (pid 16000) 5 percent CPU: C:\WINDOWS\Explorer.EXE.
 
-Machine CPU use over the live runs (the runs' own processes included): 64 readings, mean 7.7%, highest 15%; most console windows seen at once: 1.
+Background load at the start of the live runs (2026-12-17T11:15:05.392Z): 24 logical CPUs, CPU mean 9.2%, peak 17%. Programs open that load a machine: blender.exe (pid 40808). Busiest processes: python#9 (pid 39368) 92 percent CPU: "C:\Users\Mikhail\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\python.exe"  -X faulthandler -...; WmiPrvSE#3 (pid 15712) 10 percent CPU; bun#5 (pid 12384) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts; blender (pid 40808) 5 percent CPU: "E:\Blender\blender.exe" --python-expr "import bpy; p=bpy.context.preferences; p.use_preferences_save=False....
 
-Background load at the start of the live runs (2026-12-02T10:55:12.197Z): 24 logical CPUs, CPU mean 39.4%, peak 53%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: MsMpEng (pid 5116) 442 percent CPU; node#6 (pid 16452) 79 percent CPU: node  ../.tmp/stress.ts 30 24 ; qemu-system-x86_64 (pid 17520) 42 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; System (pid 4) 15 percent CPU; WmiPrvSE#3 (pid 20960) 10 percent CPU; csrss#1 (pid 1588) 10 percent CPU; conhost#30 (pid 1616) 5 percent CPU; bun#4 (pid 12384) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts; bun#2 (pid 17824) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts; gamingservices (pid 6280) 5 percent CPU.
+Machine CPU use over the live runs (the runs' own processes included): 32 readings, mean 20.0%, highest 40%; most console windows seen at once: 1.
 
-Background load at the start of the live runs (2026-12-02T10:56:44.964Z): 24 logical CPUs, CPU mean 38.4%, peak 47%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: MsMpEng (pid 5116) 326 percent CPU; qemu-system-x86_64 (pid 17520) 63 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; node#6 (pid 16452) 21 percent CPU: node  ../.tmp/stress.ts 30 24 ; csrss#1 (pid 1588) 15 percent CPU; WmiPrvSE#3 (pid 27636) 10 percent CPU; dwm (pid 2052) 10 percent CPU; System (pid 4) 10 percent CPU; vmmemWSL (pid 23492) 5 percent CPU; svchost#46 (pid 5020) 5 percent CPU; claude (pid 4012) 5 percent CPU: C:/Users/Mikhail/.local/bin/claude.exe --dangerously-load-development-channels plugin:telegram-hub@telegram...; gamingservices (pid 6280) 5 percent CPU; bun#4 (pid 12384) 5 percent CPU: "C:\nvm4w\nodejs\\node_modules\bun\bin\bun.exe"    src/plugin/main.ts.
+## Whole-activity re-measurement of StartAgentExecution and CollectResults
 
-Background load at the start of the live runs (2026-12-02T11:01:03.848Z): 24 logical CPUs, CPU mean 9.8%, peak 18%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: svchost#63 (pid 2484) 91 percent CPU; qemu-system-x86_64 (pid 17520) 53 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; MsMpEng (pid 5116) 26 percent CPU; WmiPrvSE#3 (pid 26852) 10 percent CPU.
+The first live pass timed `adapter.start` and `adapter.collectResult` and wrote them as the S of the two activities (CollectResults max 0.102 s, so S fell to the 10 s floor). The worker's CollectResults does more: it verifies the run's unit through the Git gate (three checks, each spawns PowerShell), commits what the implementer left and reads the changes from Git. On a loaded machine that took 9.5 s to 13.8 s, so the 10 s S ended attempts, retried, and ended a task as BLOCKED. A measured act value times the whole activity as the worker runs it, never a sub-call; the live driver now labels no adapter call with an activity name (its steps are `AdapterStart` and unlabeled), and both activities are timed in the machine world: `node measure/main.ts --phases machine --cases StartAgentExecution,CollectResults` (100 samples per regime, the real executor, real Git on a 2,000-file repository, the stand-in agent leaving 20 edited and 5 new files, a collected result). Only these two cases were run again; every other row above is unchanged.
 
-Background load at the start of the live runs (2026-12-02T11:04:30.221Z): 24 logical CPUs, CPU mean 16.0%, peak 18%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: vmmemWSL (pid 23492) 103 percent CPU; qemu-system-x86_64 (pid 17520) 54 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; claude (pid 4012) 10 percent CPU: C:/Users/Mikhail/.local/bin/claude.exe --dangerously-load-development-channels plugin:telegram-hub@telegram...; System (pid 4) 5 percent CPU; wsl#3 (pid 23900) 5 percent CPU: C:\WINDOWS\System32\wsl.exe -d docker-desktop -e /usr/bin/vpnkit-bridge --pid-file=/run/vpnkit-bridge.pid g...; WmiPrvSE#3 (pid 26852) 5 percent CPU.
+Load: the run started 2026-12-18T03:49:09Z with the machine under its normal working load: 24 logical CPUs; CPU load samples 9, 6, 2, 8, 4 percent (mean 5.8, peak 9); blender.exe (pid 12716), blender.exe (pid 16240) open; busiest processes MsMpEng 77 percent CPU, claude 16, WmiPrvSE 11, claude 11, bun 5. Per-case load is in the table of machine load above (CPU mean 16 percent idle, 28 percent busy; the busy regime adds the two spinners and the database writer, as for every other row). It ran for 50 minutes, other sessions' programs were not stopped.
 
-Background load at the start of the live runs (2026-12-02T11:18:00.541Z): 24 logical CPUs, CPU mean 10.6%, peak 19%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: MsMpEng (pid 5116) 45 percent CPU; qemu-system-x86_64 (pid 17520) 28 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; svchost#65 (pid 5072) 22 percent CPU; WmiPrvSE#3 (pid 22120) 11 percent CPU; System (pid 4) 11 percent CPU; node#8 (pid 11748) 11 percent CPU: C:\nvm4w\nodejs\node.exe --use-largepages=off --trace-event-file-pattern=node_trace.${rotation}.log --v8-po...; svchost#1 (pid 1268) 5 percent CPU; lsass (pid 1756) 5 percent CPU; browser#6 (pid 22740) 5 percent CPU: "C:\Program Files\Yandex\YandexBrowser\Application\browser.exe" --type=renderer --user-id=F607DA7B-53A5-413....
+What each key was timed over, and what the worker's activity does:
 
-Background load at the start of the live runs (2026-12-02T11:19:00.966Z): 24 logical CPUs, CPU mean 7.0%, peak 20%. Programs open that load a machine: qemu-system-x86_64.exe (pid 17520). Busiest processes: qemu-system-x86_64 (pid 17520) 70 percent CPU: C:\Users\Mikhail\AppData\Local\Android\Sdk\emulator\qemu\windows-x86_64\qemu-system-x86_64.exe -avd lasttra...; vmmemWSL (pid 23492) 10 percent CPU; System (pid 4) 5 percent CPU; WmiPrvSE#3 (pid 22120) 5 percent CPU.
+| Key | Timed before | The activity does | Timed now |
+|---|---|---|---|
+| `act.CollectResults.S` | `adapter.collectResult` only (live driver) | lookup in the ledger, recovery decision, Git gate (unit dead and verified), adapter result, brief rights, commit of the leftovers, changes and commits from Git | the whole activity, 100 busy samples |
+| `act.StartAgentExecution.S` | `adapter.start` only (live driver) | ledger lookup, brief and run token from the API, recovery decision, worktree lock, adapter start | the whole activity with the stand-in agent (p99 0.051 s) plus the live real-adapter start (max 5.972 s, 8 runs): 19 s; a single sample of the real Claude start through the activity needs paid runs and was not made |
 
-Machine CPU use over the live runs (the runs' own processes included): 81 readings, mean 25.5%, highest 43%; most console windows seen at once: 1.
+The other keys of the live driver (AskChiefEngineer, AnswerBlock, chiefEngineer.maxSeconds) call the real activity functions, and every machine key of the test program calls the activity through Temporal in the real executor, so none of them timed a sub-call.
 
 ## Stand-ins and limits of this run
 
 - Artifact upload: the API has no handler for `POST /runs/{run_id}/artifacts` and `PUT /artifacts/{id}/content` (api.md lists them; `api/handlers` has none). UploadResults was timed against a stand-in that checksums the bytes and writes them to one file, so its S is without the server's own database work. Measure it again when the handlers exist.
+- StartAgentExecution and CollectResults are timed as whole activities through the real executor (the brief and run token from the API, the recovery lookup, the Git gate, the commit of the leftovers, the read of changes from real Git), with the stand-in agent behind the real runner and a model-free result. The one part of StartAgentExecution that world cannot time is the real Claude adapter's own start; S adds the live measurement of that call (rule R-S-machine+adapter), which double counts the stand-in's small start. A single whole-activity sample of the real Claude adapter needs paid runs (the live driver times adapter calls only, never an activity).
 - The pull request step of PublishArtifacts is not timed (it needs a real private GitHub repository); only the push to a local bare remote is.
 - RecordPrecedent writes through RegistryService and does not embed (the embedding is the API's background pass), so its S is a database write, not the embedder's 110 ms.
 - The stop-order phase calls the real stop effect (`createStopRunEffect`, `temporalStop`) in the driver's process against the real Control Worker process (which serves the workflow that carries the order to the machine) and the real executor; the relay's own outbox loop is not in the timing.
@@ -304,4 +347,4 @@ Machine CPU use over the live runs (the runs' own processes included): 81 readin
 None recorded.
 
 
-Sample file: `E:\Github\reginleif-agent-factory\.tmp\p4m-run\samples.jsonl`. The sample and window files of one run hold everything above.
+Sample file: `E:\Github\reginleif-agent-factory\.tmp\act-measure-out\samples.jsonl`. The sample and window files of one run hold everything above.

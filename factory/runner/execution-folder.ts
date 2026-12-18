@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 
 import { writeFileAtomic as writeOwnedAtomic, writeFileExclusive as writeOwnedExclusive } from '../deploy/owned-write.ts';
-import { identityState, type ProcessIdentity, type ProcessTable } from './identity.ts';
+import { identityReading, type ProcessIdentity, type ProcessTable } from './identity.ts';
 
 /** `~/.agent-rig/factory/executions`; tests pass their own root. */
 export function defaultExecutionsRoot(home: string = homedir()): string {
@@ -313,7 +313,8 @@ export class ExecutionFolder {
     }
     if (marker.kind !== 'ok') return { state: 'unclear', reason: `marker: ${marker.kind}: ${marker.error}` };
 
-    const alive = await identityState(table, { pid: marker.value.pid, createdAt: marker.value.createdAt });
+    const reading = await identityReading(table, { pid: marker.value.pid, createdAt: marker.value.createdAt });
+    const alive = reading.state;
 
     // The exit file is the authority and is read once more after the process table, whatever the table answered: the runner writes it a
     // few milliseconds before its process ends, so a table read of a process that is exiting can fail ("unreadable") or still say
@@ -323,7 +324,7 @@ export class ExecutionFolder {
     if (again.kind === 'ok') return { state: 'finished', exit: again.value };
     if (again.kind !== 'absent') return { state: 'unclear', reason: `exit file: ${again.kind}: ${again.error}` };
 
-    if (alive === 'unreadable') return { state: 'unclear', reason: 'process table unreadable' };
+    if (reading.state === 'unreadable') return { state: 'unclear', reason: `process table unreadable: ${reading.error}` };
     if (alive === 'alive') return { state: 'running', marker: marker.value };
 
     const unit = await this.readUnit();

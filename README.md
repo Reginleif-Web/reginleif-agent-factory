@@ -18,6 +18,12 @@ The command is `raf` (`rig` still works as a compatibility alias: the same progr
 `raf session run <id> [--mode <mode>] [--account <n>]` resumes a stopped session in a new terminal using a command built by rig for the platform: Windows Terminal (`wt.exe`, with `cswap` if found) on Windows, Terminal.app on macOS, `x-terminal-emulator` on Linux when `DISPLAY` or `WAYLAND_DISPLAY` is set, otherwise a detached `tmux` (install it on a server). With none of these the error is `launch-unavailable`. There is no launch template to configure.
 When the configured hub has the optional `terminal` component installed (`npm ci --prefix terminal` in raf-hub), Telegram-enabled sessions instead run under its independent Node.js PTY supervisor. Startup dialogs and other terminal input can then be handled from the session's Telegram topic with `/terminal`. A launch may return `terminal: true` before Claude's plugin registers, so the owner has time to answer startup questions remotely. Existing live sessions keep their current terminal until stopped and resumed.
 `raf session mode <id> <mode>` changes a session's permission mode, restarting it when needed.
+`raf engineer [claude|codex] [--json]` shows or selects the chief engineer for both Telegram and the internal Factory role.
+In Telegram use `/raf engineer`, `/raf engineer codex` or `/raf engineer claude` in an existing project topic.
+The choice is global, survives restart, and retains each topic's own conversation history. A busy run is not interrupted by a switch.
+Codex uses the owner's native CLI login; approvals arrive as Allow/Deny buttons. Its `/run` and `/stop` operate on Codex;
+Claude-specific `/terminal`, `/compact`, `/mode`, `/cleanup` and `/info` are explicitly unavailable while Codex is selected.
+The internal role needs the provider's machine configuration; see [operations](docs/agent-factory/operations.md).
 `raf session restore [--dry-run] [--force]` reopens, once per boot, the sessions that a reboot cut short (a logon task runs it); a restored session whose work the reboot interrupted (read from its transcript) is launched with a first message, `claude --resume <id> "<prompt>"`, and continues by itself, the others wait at their prompt; `raf station lock-at-boot|install|uninstall|status|setup-autologon [--undo]|checklist [en|ru]` are the commands of the unattended Windows station (sign-in by itself, lock at boot, restore). Details: `docs/superpowers/specs/station-autostart-design.md`.
 `raf exec start <shell> --cwd <dir>` starts the command read from stdin in a detached runner.
 `raf exec start raf -- <raf arguments>` runs one of raf's own commands (the shell name `rig` is accepted too) (`update`, `feature`, `language`, ...) the same way, so the run outlives the caller; `exec`, `exec-runner` and `update-step` are refused.
@@ -35,7 +41,7 @@ A feature is a set of rules, hooks, plugins and programs under one name. The fea
 | Feature | Default | Platforms | What it does |
 | --- | --- | --- | --- |
 | `base` | always on | Linux, Windows, macOS | Base rules and hooks. |
-| `reflection` | on | Linux, Windows, macOS | Reflection after Claude Code turns. |
+| `reflection` | on | Linux, Windows, macOS | Reflection after Claude Code turns. Projects listed in `~/.raf/reflection-projects.json` (`{"codex": ["<folder>"]}`; subfolders included) are reviewed by Codex through the Codex launcher instead of Haiku and Sonnet; when Codex cannot answer, the turn goes to the Haiku/Sonnet pair. |
 | `chief-assistant` | on | Linux, Windows, macOS | Wakes the session when it stops with agreed plan work left: no question, blocker, poll or running background task explains the stop, and a plan it read or edited has open items. Needs `reflection` and `subagent-tasks-guard`. |
 | `analysis-gate` | off | Linux, Windows, macOS | Requires a fresh `.tmp/analysis.md` (sections `## Unknowns` and `## Class`, valid 30 minutes) before agent launches and time estimates: Agent launches without it are blocked, and the reflection (if on) flags an estimate named without it. |
 | `subagent-tasks-guard` | on | Linux, Windows, macOS | Blocks a subagent from reporting or ending while a background task it started (Monitor, background Bash, background Agent) is still alive: the refusal names the tasks and asks to stop them with TaskStop. The main session is never guarded. |

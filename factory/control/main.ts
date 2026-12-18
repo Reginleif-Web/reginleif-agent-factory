@@ -23,8 +23,10 @@ import { layoutOf } from "../worker/settings.ts";
 import { createRetentionLoop, loadSweepSeconds } from "./retention.ts";
 import { createLogger } from "../lib/log.ts";
 import type { AskChiefEngineerWiring } from "./activities/engineer-run.ts";
-import { createControlActivities } from "./activities/index.ts";
+import { createControlActivities, createEngineerSteps, loadEngineerStepBounds } from "./activities/index.ts";
+import type { DeadlineTimer } from "./step-deadline.ts";
 import { createBlockAnswerLoop } from "./block-answer-loop.ts";
+import { createRightsRequestLoop } from "./rights-request-loop.ts";
 import { loadEngineerWiring, readOwnMachineId } from "./engineer-wiring.ts";
 import { connectControl, controlPassword } from "./index.ts";
 import { createOutboxRelay, loadRelaySettings, type RelayEffects, type RelayRepo, type RelayTimers } from "./outbox-relay.ts";
@@ -109,8 +111,12 @@ export interface StartControlOptions {
 	readonly workflowsPath?: string;
 	readonly workflowBundle?: WorkflowBundleWithSourceMap;
 	readonly timers?: RelayTimers;
+	/** The timer and the clock of the deadlines of the loops' calls (step-deadline.ts); tests pass fake ones, production uses the real ones. */
+	readonly deadlineTimer?: DeadlineTimer;
+	readonly now?: () => number;
 	readonly relayIdleMs?: number;
 	readonly blockIdleMs?: number;
+	readonly rightsIdleMs?: number;
 	readonly log?: (message: string, error: unknown) => void;
 }
 
@@ -175,10 +181,14 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 		...(options.workflowsPath !== undefined ? { workflowsPath: options.workflowsPath } : {}),
 		...(options.workflowBundle !== undefined ? { workflowBundle: options.workflowBundle } : {}),
 	});
-	const orders = options.orders ?? createMachineOrders(options.client, options.repo.settings);
+	// The chief engineer's steps are the loops' own calls (catalog place `loop`): they are not given to the Temporal worker. No workflow task bounds
+	// them, so each is made with a deadline of its `S` and a window of its `C` (step-deadline.ts); the worker's own start check has just validated the keys.
+	const engineerSteps = createEngineerSteps(options.repo, options.db, options.engineer, { bounds: await loadEngineerStepBounds(options.repo.settings), ...(options.deadlineTimer === undefined ? {} : { timer: options.deadlineTimer }), ...(options.now === undefined ? {} : { now: options.now }), log });
+	const orders = options.orders ?? createMachineOrders(options.client, options.repo.settings, { ...(options.deadlineTimer === undefined ? {} : { timer: options.deadlineTimer }) });
 	const relay = createOutboxRelay({
 		repo: options.repo as unknown as RelayRepo,
 		workflows: createWorkflowClient(options.client),
+		...(options.deadlineTimer === undefined ? {} : { deadlines: options.deadlineTimer }),
 		effects: options.effects ?? controlEffects(options.repo, { executionsRoot: options.executionsRoot, machineId: options.machineId }, orders, log),
 		owner: options.owner,
 		...(options.timers !== undefined ? { timers: options.timers } : {}),
@@ -186,7 +196,14 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 	});
 	const blockLoop = createBlockAnswerLoop({
 		repo: options.repo,
-		answer: (input) => activities.AnswerBlock(input),
+		answer: (input) => engineerSteps.AnswerBlock(input),
+		...(options.timers !== undefined ? { timers: options.timers } : {}),
+		log,
+	});
+	// The right requests of agents (the permission hook's, the worker's): the loop that calls `AskChiefEngineer`, so a request is answered instead of waiting out the hook.
+	const rightsLoop = createRightsRequestLoop({
+		repo: options.repo,
+		ask: (input) => engineerSteps.AskChiefEngineer(input),
 		...(options.timers !== undefined ? { timers: options.timers } : {}),
 		log,
 	});
@@ -221,6 +238,7 @@ export const startControl = async (options: StartControlOptions): Promise<Runnin
 		part("the Temporal worker", () => worker.run()),
 		part("the outbox relay", () => relay.run(abort.signal, options.relayIdleMs)),
 		part("the block answer loop", () => blockLoop.run(abort.signal, options.blockIdleMs)),
+		part("the rights request loop", () => rightsLoop.run(abort.signal, options.rightsIdleMs)),
 		...(retentionLoop === undefined ? [] : [part("the retention sweep", () => retentionLoop.run(abort.signal))]),
 	]).then(() => { if (failure) throw failure; });
 	// The caller learns of a failure through `done`; this keeps one that comes before it is awaited from being an unhandled rejection.

@@ -11,7 +11,7 @@ import type { ProcessKiller, RunnerLauncher } from "../adapters/runner-boundary.
 import { systemProcessControl, systemProcessTable, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
 import type { ActivityRuntime, CheckRunner, MachineDeps } from "./activities/deps.ts";
 import { createCheckRunner } from "./check-runner.ts";
-import { createWorkerApi, type WorkerApi } from "./client.ts";
+import { callTimeoutOf, createWorkerApi, type WorkerApi } from "./client.ts";
 import { CREDENTIAL_API_TOKEN, knownSecretValues, type CredentialStore } from "./credentials.ts";
 import { branchUrl, createGitOps } from "./git-ops.ts";
 import { createGatedGit, createGitGate, type GitOps } from "./git-gate.ts";
@@ -92,6 +92,7 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 				return token;
 			},
 			fetch: ports.fetch,
+			callTimeoutMs: callTimeoutOf(settings.heartbeatMs),
 		});
 
 	let workerId: string | null = null;

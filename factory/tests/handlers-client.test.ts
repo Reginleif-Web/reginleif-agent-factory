@@ -10,6 +10,7 @@ import { createApiServer } from '../api/server.ts';
 import { migrate } from '../db/migrate.ts';
 import { createRepo, type Repo } from '../db/repo/index.ts';
 import { connectBench, databaseBench, type DatabaseBench } from './database-bench.ts';
+import { TEST_CALL_KEY } from './test-call-key.ts';
 
 const benchPromise = databaseBench(import.meta.url);
 const ownerId = randomUUID();
@@ -40,7 +41,7 @@ async function startApi() {
     waitForEvents: signal => waitForEvents?.(signal) ?? new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })),
   });
   // The grant trigger compares the confirmation's expiry with the database's real now(), so the rights handlers use the real clock, not the stale injected one.
-  registerRightsHandlers(api, { repo, now: () => new Date() });
+  registerRightsHandlers(api, { repo, now: () => new Date(), callKey: TEST_CALL_KEY });
   base = `http://127.0.0.1:${(await api.listen(0)).port}`;
 }
 

@@ -10,7 +10,11 @@
 //   - shell and PowerShell text: any `rm`, `rmdir`, `unlink`, `del`, `erase`, `ri`, `rd` command (recursive or not, in a
 //     script, a string or a template) and any `Remove-Item` is forbidden, except the fragments listed in SHELL_ALLOWED: each
 //     is one exact piece of text of one file (a script's own private temp file, a test's own entry in its own container),
-//     and a test checks that the listed piece still exists, so a stale entry cannot linger.
+//     and a test checks that the listed piece still exists, so a stale entry cannot linger. Words that a pure classifier reads and
+//     that are never run (the danger families of rights/grant-scope.ts, the command lines its tests hand to it) are not listed:
+//     the line that holds them ends with the comment DATA_ONLY_MARK, which exempts the shell-text rule for that one line of a
+//     TypeScript or JavaScript file, so editing such a list never needs this file changed. It exempts nothing else: a file-system
+//     delete or a docker removal on a marked line is still found, and the next line is not covered.
 // The check reads the whole text of each file, not line by line, so a removal split over several lines, a line continuation,
 // a multiline template string or an argument list spread over lines is seen. Its patterns are built from parts so that this
 // file does not match itself (it is excluded as well).
@@ -45,7 +49,13 @@ const SHELL_ALLOWED: Record<string, string[]> = {
 	"adapters/claude/permission.ts": ["`sudo rm x` is `rm x`", '"mv", "rm", "rmdir"', '"restore", "rm", "mv"'],
 	"tests/adapters-claude-protected.test.ts": ["`mv`, `rm` or a Git", 'WRITE_PROGRAMS.has("rm")', '"cd src && cd ../.claude && rm settings.json"'],
 	// The refusal rules of the worker's Git layer name `--force` and `remove` to refuse them (the argument array is checked, never run).
-	"worker/git/hardening.ts": ['a === "--force"', 'args.includes("remove")'],
+	// and the one forced removal that exists: `runRollbackGit` takes back a worktree the same call made, only inside the worktrees root.
+	"worker/git/hardening.ts": ['a === "--force"', 'args.includes("remove")', '["worktree", "remove", "--force", "--", target]'],
+	// The rollback tests: a worktree the test made inside its own scratch folder removed as Git would, and the forced removal `runGit` must refuse.
+	"tests/worker-git-rollback.test.ts": [
+		'g(paths.repoRoot, "worktree", "remove", first.worktreePath);',
+		'runGit(["worktree", "remove", "--force", "--", path.join(paths.worktreesRoot, "x")], options())',
+	],
 	// The name of a dangerous operation from security.md, quoted word for word so the dangerous-list test can match its row.
 	"rights/chief-engineer.ts": ["'Emergency erase of the text'"],
 	// The arguments the Git layer must refuse (a test passes them to runGit and expects ForbiddenGitOperation).
@@ -56,12 +66,23 @@ const SHELL_ALLOWED: Record<string, string[]> = {
 	// (removeOwnedWorktree), and the pruning of stale records, asked only when every one of them is a worktree the worker recorded
 	// (pruneOwnedRegistrations). Neither takes --force.
 	"worker/git/workspace.ts": ['["worktree", "prune"]', '["worktree", "remove", "--", info.path]'],
+	"tests/worker-git-guards-gaps.test.ts": [
+		"[\"branch\", \"-d\", \"x\"], [\"branch\", \"-D\", \"x\"], [\"branch\", \"--delete\", \"x\"], [\"branch\", \"-M\", \"x\"], [\"branch\", \"--force\", \"x\", \"HEAD\"],",
+		"[\"push\", \"origin\", \"--force\"], [\"push\", \"origin\", \"--force-with-lease\"], [\"push\", \"origin\", \"--force-with-lease=main:abc\"], [\"push\", \"origin\", \"--force-if-includes\"],",
+		"[\"worktree\", \"remove\", \"--force\", \"w\"], [\"worktree\", \"remove\", \"-f\", \"w\"], [\"worktree\", \"remove\", \"-ff\", \"w\"],",
+		"[\"worktree\", \"remove\", \"w\"], [\"worktree\", \"add\", \"w\"], [\"status\"],",
+	],
 	"tests/interrupted-init.test.ts": [
 		'rm -f "$AF_INIT_DIR"/* && rmdir "$AF_INIT_DIR"',
 		'rm -f ${own.join(" ")} && for d in ${dirs.join(" ")}; do if [ -d "$d" ]; then rmdir "$d" || exit 1; fi; done && cd / && rmdir ${dir}',
 		"rmdir fails (loudly) on a directory", // a comment
 	],
 };
+
+// The marker of a line whose shell-looking words are data for a pure classifier, never run. A trailing `//` comment, so it cannot hide in a
+// string; it works in script files only (a `.sh` or `.ps1` line has no such comment, and a line of one is run).
+const DATA_ONLY_MARK = "// removal-guard: data-only";
+const DATA_ONLY_FILES = /\.(?:ts|mts|js|mjs|cjs)$/;
 
 // Whitespace between the words of a shell command, a backslash continuation included.
 const SP = String.raw`(?:\s|\\\r?\n)+`;
@@ -72,6 +93,7 @@ const DOCKER_TEXT = [
 	"--remove-orphans",
 ];
 const DOCKER = new RegExp([...DOCKER_WORDS, ...DOCKER_TEXT].join("|"), "gi");
+const BARE_DOCKER_WORD = new RegExp(`^(?:${DOCKER_WORDS.join("|")})$`, "i");
 // A shell or PowerShell command that deletes: a remover word where a command word stands (not part of a name, a path, a
 // `--rm` flag or a member access) followed by an argument, or Remove-Item anywhere.
 const SHELL_REMOVERS = ["rm", "rmdir", "unlink", "del", "erase", "ri", "rd"];
@@ -135,8 +157,13 @@ export const removalSites = (file: string, text: string): string[] => {
 		const line = body.slice(0, index).split("\n").length;
 		if (!found.has(line)) found.set(line, `${file}:${line}: ${(body.split("\n")[line - 1] ?? "").trim()}`);
 	};
-	for (const match of body.matchAll(DOCKER)) note(match.index);
-	if (file !== OWNED) for (const match of body.matchAll(SHELL_REMOVE)) note(match.index);
+	const lines = body.split("\n");
+	const dataOnly = (index: number): boolean => DATA_ONLY_FILES.test(file) && (lines[body.slice(0, index).split("\n").length - 1] ?? "").trimEnd().endsWith(DATA_ONLY_MARK);
+	// A bare quoted word of a docker removal (`"rm"`, `"remove"`) in a list of words is also what a classifier's list holds; on a marked line that does
+	// not name docker or compose, in a file outside deploy/, it is such a word. The text forms (`docker rm`) and every other line are still found.
+	const dataWord = (match: RegExpExecArray): boolean => BARE_DOCKER_WORD.test(match[0]) && dataOnly(match.index) && !file.startsWith("deploy/") && !/docker|compose/i.test(lines[body.slice(0, match.index).split("\n").length - 1] ?? "");
+	for (const match of body.matchAll(DOCKER)) if (!dataWord(match)) note(match.index);
+	if (file !== OWNED) for (const match of body.matchAll(SHELL_REMOVE)) if (!dataOnly(match.index)) note(match.index);
 	for (const pattern of fsRemovalPatterns(FS_REMOVERS.filter((name) => !fsAllowed(file).includes(name)))) {
 		for (const match of body.matchAll(pattern)) note(match.index);
 	}
@@ -333,6 +360,28 @@ describe("removal guard", () => {
 				assert.equal(removalSites(file, `${piece}\nrm -rf "$HOME"`).length, 1, `${file}: only the exact piece is exempt`);
 			}
 		}
+	});
+
+	it("a line marked data-only is exempt from the shell-text rule alone, for that line, in script files of the package only", () => {
+		const data = `for (const line of ["ls; rm x", "Remove-Item y"]) check(line); ${DATA_ONLY_MARK}`;
+		assert.deepEqual(removalSites("tests/x.ts", data), []);
+		assert.deepEqual(removalSites("rights/x.ts", `${data}   \r`), [], "trailing space and a carriage return after the marker");
+		// The exemption is that line: the next one is judged as before, and so is an unmarked line before it.
+		assert.equal(removalSites("tests/x.ts", `${data}\nrun("rm -rf x");`).length, 1);
+		assert.equal(removalSites("tests/x.ts", `run("rm -rf x");\n${data}`).length, 1);
+		// A list of program names holds `"rm"` as a word; on a marked line that is not about docker, outside deploy/, that is data too.
+		const words = `const never = ["rm", "mv", "remove", "prune"]; ${DATA_ONLY_MARK}`;
+		assert.deepEqual(removalSites("tests/x.ts", words), []);
+		assert.equal(removalSites("deploy/x.ts", words).length, 1, "deploy/ is where docker is run: no exemption there");
+		assert.equal(removalSites("tests/x.ts", 'const never = ["rm", "mv", "remove", "prune"];').length, 1, "the same words without the marker");
+		// Only those two rules are lifted: a file-system delete, a docker removal or a destructive import on a marked line is still a finding.
+		for (const code of ['fs.rmSync(dir, { recursive: true });', 'await unlink(path);', 'run("docker", ["rm", "-f", id]);', 'run("podman-docker", ["rm", id]); // compose', 'docker rm x', 'import { rm } from "node:fs/promises";']) {
+			assert.equal(removalSites("tests/x.ts", `${code} ${DATA_ONLY_MARK}`).length, 1, code);
+		}
+		// A script that is run has no such comment, and a marker that is not at the end of the line is no marker.
+		assert.equal(removalSites("deploy/x.sh", `rm -rf "$dir" ${DATA_ONLY_MARK}`).length, 1);
+		assert.equal(removalSites("deploy/x.ps1", `Remove-Item x ${DATA_ONLY_MARK}`).length, 1);
+		assert.equal(removalSites("tests/x.ts", `run("rm -rf x"); ${DATA_ONLY_MARK} and more`).length, 1);
 	});
 
 	it("deploy/lib.ts is where docker removal lives: it removes by the run label, and the exempt bodies exist", () => {

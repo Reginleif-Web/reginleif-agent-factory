@@ -108,7 +108,38 @@ describe("the activities in order, with the keys of the contract", () => {
 		assert.equal(world.launcher.launchesOf(id), 0);
 	});
 
-	test("an unknown check is not_run, a worktree kept with unpublished work is reported as kept", { timeout: 120_000 }, async (t) => {
+	test("a Claude start hands the run's registry token and the API address to the adapter; a Codex start gets none and asks for none", { timeout: 120_000 }, async (t) => {
+		const world = await makeWorld(t);
+		const seen: { executionId: string; registry?: { apiUrl: string; token: string; runId: string } }[] = [];
+		const real = world.runnerAdapter();
+		// The same runner as every other test, seen from outside: what `start` was given.
+		const watched = new Proxy(real, {
+			get: (target, property) => {
+				if (property === "start") return async (input: (typeof seen)[number]) => { seen.push(input); return target.start(input as never); };
+				const value = Reflect.get(target, property) as unknown;
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		});
+		const acts = createMachineActivities(world.machine({ adapters: { claude: watched, codex: watched } }).deps);
+		const worktrees = new Map<string, string>();
+		for (const [id, provider] of [["exec-claude-token", "claude"], ["exec-codex-token", "codex"]] as const) {
+			world.api.briefs.set(id, briefOf(id, { provider }));
+			world.script(id, [{ env: true }]);
+			const prepared = (await acts.PrepareWorkspace({ contractVersion: V, executionId: id, repo: REPO_URL, baseRef: "main" })) as { worktreePath: string };
+			worktrees.set(id, prepared.worktreePath);
+			await acts.StartAgentExecution({ contractVersion: V, executionId: id, worktreePath: prepared.worktreePath, role: "implement", agentId: "agent-1" });
+		}
+		const claude =seen.find((input) => input.executionId === "exec-claude-token");
+		const codex = seen.find((input) => input.executionId === "exec-codex-token");
+		assert.deepEqual(claude?.registry, { apiUrl: world.settings.api.baseUrl, token: "afk_fake_token-1", runId: "run-of-exec-claude-token" });
+		assert.equal(codex?.registry, undefined, "a Codex run has no per-call hook, so no token");
+		assert.deepEqual(world.api.tokenRequests, ["exec-claude-token"], "the token was asked for the Claude run only");
+		// A repeated start finds the run there and mints nothing: the token the live run's hook holds stays valid.
+		await acts.StartAgentExecution({ contractVersion: V, executionId: "exec-claude-token", worktreePath: worktrees.get("exec-claude-token")!, role: "implement", agentId: "agent-1" });
+		assert.deepEqual(world.api.tokenRequests, ["exec-claude-token"]);
+	});
+
+	test("an unknown check is not_run,a worktree kept with unpublished work is reported as kept", { timeout: 120_000 }, async (t) => {
 		const world = await makeWorld(t);
 		const id = "exec-kept";
 		const { acts, worktreePath } = await run(world, id, [{ out: "x\n" }], []);
@@ -210,5 +241,29 @@ describe("secret-canary: a secret of the credential store is in no sink of the w
 		}
 		assert.equal(seen[0]?.headers["Idempotency-Key"], "register:m1", "a repeat of the registration is the same request");
 		assert.equal(redact(`oops ${CANARY.key} oops`, [CANARY.key]), "oops [redacted] oops");
+	});
+
+	test("the API client asks the registry-token route with a bare POST and reads the answer strictly", async () => {
+		const seen: { url: string; method: string; headers: Record<string, string>; body: unknown }[] = [];
+		let body: unknown = { token_id: "t1", run_id: "run-1", secret: "afk_000000000000_secret-value", expires_at: "2030-01-01T00:11:00.000Z" };
+		const api = createWorkerApi({
+			baseUrl: "http://api.invalid/",
+			token: async () => CANARY.token,
+			fetch: async (url, init) => {
+				seen.push({ url: String(url), method: String(init?.method), headers: { ...(init?.headers as Record<string, string>) }, body: init?.body });
+				return new Response(JSON.stringify(body), { status: 201 });
+			},
+		});
+		const token = await api.runToken("exec/1");
+		assert.deepEqual(token, { runId: "run-1", token: "afk_000000000000_secret-value", expiresAt: new Date("2030-01-01T00:11:00.000Z") });
+		assert.equal(seen[0]?.url, "http://api.invalid/runs/exec%2F1/registry-token");
+		assert.equal(seen[0]?.method, "POST");
+		assert.equal(seen[0]?.body, undefined, "no body");
+		assert.equal(seen[0]?.headers["Idempotency-Key"], undefined, "a repeat must make a new token, so no key");
+		for (const broken of [{ run_id: "run-1", secret: "s" }, { run_id: "run-1", secret: "s", expires_at: "not a date" }, { run_id: "run-1", expires_at: "2030-01-01T00:00:00.000Z" }, { secret: "s", expires_at: "2030-01-01T00:00:00.000Z" }, []]) {
+			body = broken;
+			const error = await api.runToken("exec-1").then(() => null, (e: unknown) => e as Error);
+			assert.ok(error instanceof ActivityError && error.kind === "ApiUnavailable", JSON.stringify(broken));
+		}
 	});
 });

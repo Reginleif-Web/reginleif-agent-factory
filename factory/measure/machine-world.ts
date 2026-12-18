@@ -4,14 +4,15 @@
 // R-Q. Everything it makes lives under one OwnedDir (deploy/owned.ts) and is removed through it.
 import type { ChildProcess } from "node:child_process";
 import { execFileSyncHidden as execFileSync, spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
-import { mkdirSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { machineQueue } from "../contracts/machine-queue.ts";
-import type { OwnedDir } from "../deploy/owned.ts";
+import { OwnedDir } from "../deploy/owned.ts";
 import { systemProcessControl } from "../runner/identity.ts";
-import { disposeScratch, makeScratch } from "../tests/scratch.ts";
+import { makeScratch } from "../tests/scratch.ts";
+import { keepCopy, removeScratchFast, type ChildWatch, type RunFolder } from "./evidence.ts";
 import { layoutOf, type WorkerSettingsInput } from "../worker/settings.ts";
 import { startApiProxy, type ApiProxy } from "./api-proxy.ts";
 import type { AgentScript } from "./fake-adapter.ts";
@@ -51,13 +52,39 @@ export interface MachineWorld {
 	/** Waits until a worker polls the machine queue; returns the seconds since `since` (a monotonic start). */
 	firstPollSeconds(since: number): Promise<number>;
 	executorPid(): number | undefined;
+	/** Where the executor's stderr goes: the run folder when there is one (never overwritten by a later run), else the scratch folder. */
+	readonly executorStderrPath: string;
+	/** Copies executor.log into the run folder (called before the scratch folder goes, and after a failure). */
+	preserveEvidence(): void;
 	dispose(): Promise<void>;
 }
 
+/** The folder of the machine world beside the results (`<out>/work`), the same layout as the live driver: outside every system temp root. */
+export const machineWorkDirOf = (outDir: string): string => join(outDir, "work");
+
 const monotonic = (): number => performance.now() / 1000;
 
-export const createMachineWorld = async (stack: MeasureStack, options: { sampleFile: string; /** The one-word regime file the recorders read; the driver writes it. */ regimeFile?: string; checks?: readonly CheckSpec[]; model?: string }): Promise<MachineWorld> => {
-	const scratch = await makeScratch("af-measure-");
+export interface MachineWorldOptions {
+	sampleFile: string;
+	/** The folder the world's scratch directory is made in; never under a system temp root. */
+	baseDir?: string;
+	/** The one-word regime file the recorders read; the driver writes it. */
+	regimeFile?: string;
+	checks?: readonly CheckSpec[];
+	model?: string;
+	/** The folder of this run (evidence.ts): the executor's stdout and stderr and a copy of executor.log go there. */
+	runFolder?: RunFolder;
+	/** Sees the executor, so an exit nobody asked for is recorded. */
+	childWatch?: ChildWatch;
+	/** A line of the teardown (before and after the scratch folder is removed). */
+	say?: (line: string) => void;
+}
+
+export const createMachineWorld = async (stack: MeasureStack, options: MachineWorldOptions): Promise<MachineWorld> => {
+	// The worktrees live under this folder and the worker refuses a worktrees root under a system temp root (worker/git/system-temp.ts),
+	// so the harness gives it a base outside every temp root (`<out>/work`); only a caller without one falls back to the temp folder.
+	if (options.baseDir !== undefined) mkdirSync(options.baseDir, { recursive: true });
+	const scratch = options.baseDir === undefined ? await makeScratch("af-measure-") : await OwnedDir.make(options.baseDir, "af-measure-");
 	const root = scratch.path;
 	const repoPath = join(root, "repo");
 	const originPath = join(root, "origin.git");
@@ -97,6 +124,7 @@ export const createMachineWorld = async (stack: MeasureStack, options: { sampleF
 		heartbeatMs,
 	});
 
+	const executorStderrPath = options.runFolder?.path("executor.stderr.log") ?? join(root, "executor.stderr.log");
 	let child: ChildProcess | undefined;
 	let exited: Promise<void> | undefined;
 	const world: MachineWorld = {
@@ -107,16 +135,22 @@ export const createMachineWorld = async (stack: MeasureStack, options: { sampleF
 		startExecutor: ({ heartbeatMs = 15_000 } = {}) => {
 			if (child !== undefined && child.exitCode === null) throw new Error("the executor is already running");
 			writeFileSync(configFile, JSON.stringify({ settings: settingsInput(heartbeatMs), factoryRoot, releaseDir: join(root, "release"), token: base.workerToken, sampleFile: options.sampleFile, regimeFile, scriptsDir, version: "measure" }));
-			const log = openSync(join(root, "executor.stderr.log"), "a");
+			const log = openSync(executorStderrPath, "a");
+			const out = options.runFolder === undefined ? "ignore" : openSync(options.runFolder.path("executor.stdout.log"), "a");
 			// The IPC channel carries the stop message ("stop"), so a restart never leaves a stop file behind to end the next start at once.
-			const started = spawn(process.execPath, [EXECUTOR_MAIN, configFile], { stdio: ["ignore", "ignore", log, "ipc"], windowsHide: true });
+			const started = spawn(process.execPath, [EXECUTOR_MAIN, configFile], { stdio: ["ignore", out, log, "ipc"], windowsHide: true });
+			// The child holds its own copies of the descriptors; ours are closed so a run with many restarts does not leak them.
+			closeSync(log);
+			if (typeof out === "number") closeSync(out);
 			child = started;
+			options.childWatch?.track("executor", started);
 			exited = new Promise<void>((resolve) => started.once("exit", () => resolve()));
 			return started;
 		},
 		stopExecutor: async () => {
 			const running = child;
 			if (running === undefined || running.exitCode !== null) return;
+			options.childWatch?.expectExit("executor");
 			running.send("stop");
 			const timer = setTimeout(() => { if (running.pid !== undefined) void systemProcessControl.killTree(running.pid).catch(() => undefined); }, 60_000);
 			await exited;
@@ -132,10 +166,13 @@ export const createMachineWorld = async (stack: MeasureStack, options: { sampleF
 			}
 		},
 		executorPid: () => child?.pid,
+		executorStderrPath,
+		preserveEvidence: () => { if (options.runFolder !== undefined) keepCopy(options.runFolder, join(factoryRoot, "executor.log"), "executor.log"); },
 		dispose: async () => {
 			await world.stopExecutor().catch(() => undefined);
 			await proxy.close().catch(() => undefined);
-			await disposeScratch(scratch);
+			world.preserveEvidence();
+			await removeScratchFast(scratch, options.say ?? (() => undefined));
 		},
 	};
 	return world;

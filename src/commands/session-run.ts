@@ -7,14 +7,15 @@ import { localPluginOrigin, readMarketplaceManifest } from "../apply.js";
 import { readApprovedChannels } from "../channel-approval.js";
 import { findOnPath } from "../executable-path.js";
 import { readFeature } from "../feature.js";
-import { joinPath } from "../file-system.js";
+import { atomicWrite, joinPath } from "../file-system.js";
 import { buildLaunchCommand } from "../launch-command.js";
 import { launchPath, LAUNCH_TOKEN } from "../launch-safety.js";
 import { messagesFor } from "../messages.js";
-import { apiFail, apiOk, ERROR_CODE_USAGE, LAUNCH_FAILED, LAUNCH_ACCOUNT_LOOKUP, LAUNCH_INVALID, LAUNCH_UNAVAILABLE, LAUNCH_TIMEOUT, SESSION_ENDING, SESSION_RUNNING } from "../output.js";
+import { apiFail, apiOk, ERROR_CODE_USAGE, LAUNCH_FAILED, LAUNCH_ACCOUNT_LOOKUP, LAUNCH_INVALID, LAUNCH_UNAVAILABLE, LAUNCH_TIMEOUT, SESSION_BAD_ID, SESSION_ENDING, SESSION_EXISTS, SESSION_IO, SESSION_RUNNING, SESSION_UNKNOWN } from "../output.js";
 import { errorText } from "../result.js";
-import { liveRecordedProcesses, lookupSession, lookupSessionForCommand, processKey, sessionLive, SESSION_POLL_MS } from "../session-core.js";
+import { liveRecordedProcesses, lookupSession, lookupSessionForCommand, processKey, readSession, sessionLive, SESSION_POLL_MS } from "../session-core.js";
 import { withSessionEnding } from "../session-ending.js";
+import { findTranscriptAnywhere } from "../transcript-path.js";
 import { transcriptLinesBackwards } from "../transcript-tail.js";
 import { accountOf, INFO_ERROR_STATE_UNREADABLE } from "./info.js";
 import { readRigState } from "./shared.js";
@@ -168,11 +169,11 @@ export const resolveLaunch = async (runtime: RuntimePorts, session: SessionRecor
 };
 
 // `prompt` is the first message the resumed session is given (the restore's wake-up of an interrupted session); null opens it and waits.
-export const runSession = async (runtime: RuntimePorts, session: SessionRecord, mode: string | null, accountOverride: string | null, spawnCommand: SpawnLaunch = (command) => spawnLaunch(runtime, command), prompt: string | null = null): Promise<ApiResult<LaunchResult>> => {
+export const runSession = async (runtime: RuntimePorts, session: SessionRecord, mode: string | null, accountOverride: string | null, spawnCommand: SpawnLaunch = (command) => spawnLaunch(runtime, command), prompt: string | null = null, extras: LaunchExtras = {}): Promise<ApiResult<LaunchResult>> => {
 	const live = await sessionLive(runtime, session);
 	if (!live.ok) return live;
 	if (live.value) return apiFail(SESSION_RUNNING, messagesFor(runtime.language).session.alreadyRunning());
-	const launch = await resolveLaunch(runtime, session, mode, accountOverride, prompt);
+	const launch = await resolveLaunch(runtime, session, mode, accountOverride, prompt, extras);
 	if (!launch.ok) return launch;
 	const accountText = launch.value.account;
 	const remoteTerminal = launch.value.command[1]?.replaceAll("\\", "/").endsWith("/terminal/main.mjs") === true;
@@ -224,6 +225,62 @@ export const runCommand = async (runtime: RuntimePorts, args: readonly string[])
 	const session = await lookupSessionForCommand(runtime, id, false);
 	if (!session.ok) return session;
 	return runSession(runtime, session.value, mode ?? await transcriptMode(runtime, session.value.transcriptPath), account);
+};
+
+const ABSOLUTE_WINDOWS = /^(?:[A-Za-z]:[\\/]|\\\\)/u;
+
+// `raf session start <id> --cwd <absolute directory> [--account <n>] [--mode <mode>]` (docs/superpowers/specs/rig-sessions-design.md): opens a NEW session
+// under the given id, for an id that has no transcript yet (the hub's topic made under another engine). The launch is `run`'s, with `--session-id` in place of `--resume`.
+export const startCommand = async (runtime: RuntimePorts, args: readonly string[], _progress: (event: ProgressEvent) => void = () => undefined): Promise<ApiResult<LaunchResult>> => {
+	const m = messagesFor(runtime.language).session;
+	const [id, ...flags] = args;
+	if (!id) return apiFail(ERROR_CODE_USAGE, m.usageStart());
+	const given: Record<"--cwd" | "--account" | "--mode", string | undefined> = { "--cwd": undefined, "--account": undefined, "--mode": undefined };
+	for (let index = 0; index < flags.length; index += 2) {
+		const flag = flags[index];
+		const value = flags[index + 1];
+		if (!value || !(flag === "--cwd" || flag === "--account" || flag === "--mode") || given[flag] !== undefined) return apiFail(ERROR_CODE_USAGE, m.usageStart());
+		given[flag] = value;
+	}
+	const cwd = given["--cwd"];
+	if (cwd === undefined) return apiFail(ERROR_CODE_USAGE, m.usageStart());
+	if (!SESSION_ID.test(id)) return apiFail(SESSION_BAD_ID, m.badId(id));
+	// Nothing is written before the directory is one the launch can use.
+	if (!(runtime.platform === "windows" ? ABSOLUTE_WINDOWS : /^\//u).test(cwd) || !launchPath(runtime.platform, cwd).ok) return invalid(m.launchDirectory());
+	try { await runtime.fs.listDirectory(cwd); } catch { return invalid(m.launchDirectoryMissing()); }
+	const recordPath = joinPath(runtime.dataRoot, "sessions", `${id}.json`);
+	// The ending marker keeps a concurrent start, stop or record cleanup off this id until the launch has registered or failed.
+	return withSessionEnding<LaunchResult>(runtime, id, async (ending) => {
+		const existing = await readSession(runtime, id);
+		if (!existing.ok && existing.error.code !== SESSION_UNKNOWN) return existing;
+		const now = runtime.clock.nowText();
+		const record: SessionRecord = { id, cwd, transcriptPath: null, startedAt: now, processes: [] };
+		const live = await sessionLive(runtime, existing.ok ? existing.value : record);
+		if (!live.ok) return live;
+		if (live.value) return apiFail(SESSION_RUNNING, m.alreadyRunning());
+		// A record with a transcript, or a transcript of that id under any config dir, is a conversation a new session would collide with.
+		// A record without either is what a launch that never registered leaves behind: it is started again.
+		const recordedTranscript = existing.ok && existing.value.transcriptPath !== null && await runtime.fs.stat(existing.value.transcriptPath) !== null;
+		const found = recordedTranscript ? apiOk(existing.ok ? existing.value.transcriptPath : null) : await findTranscriptAnywhere(runtime, id);
+		if (!found.ok) return found;
+		if (found.value !== null) return apiFail(SESSION_EXISTS, m.exists(id));
+		// Config dir "": the session's SessionStart hook records the real one (Rig has no account-to-directory rule; `run` reads the account from the recorded directory).
+		const written = await atomicWrite(runtime.fs, recordPath, `${JSON.stringify({ session_id: id, cwd, transcript_path: null, config_dir: "", pid_error: null, started_at: now })}\n`, messagesFor(runtime.language));
+		if (!written.ok) return apiFail(SESSION_IO, m.io(written.error));
+		const result = await runSession(runtime, record, given["--mode"] ?? null, given["--account"] ?? null, (command) => spawnLaunch(runtime, command, ending), null, { start: "new" });
+		const interrupted = await ending.takenOver();
+		if (!interrupted.ok) return interrupted;
+		if (interrupted.value) {
+			// A stop took over while the launch ran: what registered is ended, as `mode` does.
+			const current = await lookupSession(runtime, id);
+			if (!current.ok) return current;
+			const ended = await endSession(runtime, current.value);
+			if (!ended.ok) return ended;
+			return apiFail(SESSION_ENDING, m.ending());
+		}
+		if (!result.ok) await runtime.fs.remove(recordPath).catch(() => undefined);
+		return result;
+	}, undefined, (result, takenOver) => takenOver ? apiFail(SESSION_ENDING, m.ending()) : result);
 };
 
 export const modeCommand = async (runtime: RuntimePorts, args: readonly string[], progress: (event: ProgressEvent) => void): Promise<ApiResult<{ session: string; mode: string; changed: false } | { session: string; mode: string; pid: number; terminal?: true }>> => {

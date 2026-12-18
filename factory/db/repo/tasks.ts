@@ -50,7 +50,8 @@ export const TransitionGuard = {
 const LOG_ARTIFACT_TYPES = ["log", "check_log"] as const;
 const FINAL_TASK_STATUSES = ["ACCEPTED", "REJECTED", "CANCELLED", "FAILED"] as const;
 // The statuses of `task_runs` after which nothing runs any more; any other status (or none) is a run that may still be live.
-const ENDED_RUN_STATUSES = ["finished", "failed", "died", "cancelled"] as const;
+/** The final statuses of a run (task_runs_status, migration 0004); migration 0021 revokes the run's registry tokens when a run reaches one of them. */
+export const ENDED_RUN_STATUSES =["finished", "failed", "died", "cancelled"] as const;
 /** True only for a task with no run that may still be live: a retention removal never meets a running execution. */
 const noLiveRun = (taskId: SQL.Aliased | SQL | typeof tasks.id): SQL =>
 	sql`NOT EXISTS (SELECT 1 FROM task_runs live WHERE live.task_id = ${taskId} AND (live.status IS NULL OR live.status NOT IN ('finished','failed','died','cancelled')))`;

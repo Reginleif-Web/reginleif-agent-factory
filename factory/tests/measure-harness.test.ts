@@ -210,9 +210,18 @@ describe("inputs and report", () => {
 	it("carries the live section and the live values into the report when live runs are given", async () => {
 		const base = await dir();
 		const files = { samples: join(base, "s.jsonl"), windows: join(base, "w.jsonl"), findings: join(base, "f.log") };
-		const inputs = { ...buildInputs(files, join(base, "factory"), { heartbeatMs: 15000, monitorPollMs: 2000, checkHeartbeatMs: 5000, checkTimeoutSeconds: 1800 }), live: { StartAgentExecution: [3, 4] } };
+		// The whole activities timed in the machine world land in machineS (never in the local samples), where the rules read them.
+		const sink = createSampleSink(files.samples);
+		for (const name of ["StartAgentExecution", "CollectResults"]) {
+			for (let i = 0; i < 100; i++) sink.add({ key: name, kind: "S", seconds: 1 + i / 100, regime: "busy", at: "2026-01-01T00:00:01.000Z" });
+			recordWindow(files.windows, { case: name, regime: "busy", from: "2026-01-01T00:00:00.000Z", to: "2026-01-01T00:00:02.000Z" });
+		}
+		const inputs = { ...buildInputs(files, join(base, "factory"), { heartbeatMs: 15000, monitorPollMs: 2000, checkHeartbeatMs: 5000, checkTimeoutSeconds: 1800 }), live: { AdapterStart: [3, 4] } };
+		assert.equal(inputs.machineS.CollectResults?.length, 100);
+		assert.equal(inputs.localS.CollectResults, undefined);
 		const values = computeValues(inputs);
 		assert.equal(values.find((result) => result.key === "act.StartAgentExecution.S")?.status, "measured");
+		assert.equal(values.find((result) => result.key === "act.CollectResults.S")?.status, "measured");
 		const text = renderReport({ reportId: "t3", values, inputs, files, stack: { postgres: "16", temporalNamespace: "ns" }, liveLines: ["## Live runs", "", "a live line"] });
 		assert.match(text, /## Live runs\n\na live line/);
 	});

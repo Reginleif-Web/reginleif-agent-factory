@@ -1,15 +1,23 @@
 import { randomUUID } from "node:crypto";
 import type { Repo } from "../db/repo/index.ts";
+import { type CallDeadline, withDeadline } from "../lib/http-deadline.ts";
 
 export type EmbedderResponse = { model: string; revision: string; sha256: string; vectors: number[][] };
 export type EmbedderTransport = (texts: string[]) => Promise<EmbedderResponse>;
 
-export function httpEmbedderTransport(url: string, fetcher: typeof fetch = fetch): EmbedderTransport {
-	return async texts => {
-		const response = await fetcher(new URL("/embed", url), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ texts }) });
+/**
+ * The time one call to the embedder has. Estimate, not a measurement: a pass embeds a batch of texts on the embedder's model in seconds, so two
+ * minutes is far past a working embedder and short enough that a stuck one ends the pass (`startBackground` runs the next pass on schedule).
+ * A deployment with a slower embedder passes its own time.
+ */
+export const EMBEDDER_CALL_TIMEOUT_MS = 120_000;
+
+export function httpEmbedderTransport(url: string, fetcher: typeof fetch = fetch, options: { timeoutMs?: number; deadline?: CallDeadline } = {}): EmbedderTransport {
+	return async texts => withDeadline(options.deadline, options.timeoutMs ?? EMBEDDER_CALL_TIMEOUT_MS, `embedder POST ${new URL("/embed", url).pathname}`, async signal => {
+		const response = await fetcher(new URL("/embed", url), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ texts }), signal });
 		if (!response.ok) throw new Error(`embedder HTTP ${response.status}`);
 		return await response.json() as EmbedderResponse;
-	};
+	});
 }
 
 export function createEmbedderClient(repo: Pick<Repo, "transaction">, transport: EmbedderTransport, clock: () => Date = () => new Date()) {

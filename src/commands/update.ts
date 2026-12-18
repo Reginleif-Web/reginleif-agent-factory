@@ -170,7 +170,10 @@ const runUpdateStepProcess = async (
 	step: UpdateStep,
 	writeProgress: (event: ProgressEvent) => void,
 ): Promise<StepOutcome> => {
-	const { pid, startTime } = runtime.lock.process;
+	const { pid } = runtime.lock.process;
+	const own = await runtime.lock.process.startTime();
+	if (!own.ok) return { ok: false, error: own.error, exitCode: null };
+	const startTime = own.value;
 	writeProgress({ code: PROGRESS_CODE_UPDATE_STEP_STARTING, data: { program: runtime.executablePath, step } });
 	const launched = await runtime.process.run(
 		runtime.executablePath,

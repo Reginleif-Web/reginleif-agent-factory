@@ -11,13 +11,16 @@ import { join } from "node:path";
 import type { AgentAdapter, CollectedRun, RunRole, UsageReport } from "../../adapters/api.ts";
 import { isoOf, secondsBetween, type LiveClock } from "./clock.ts";
 import { BudgetExhausted, openBudget, type Budget } from "./budget.ts";
-import { appendJsonLine, writeJsonAtomic } from "./files.ts";
+import { bounded, openRunFolder, writeInFlightDump, type ChildState, type RunFolder } from "../evidence.ts";
+import { appendJsonLine, appendLine, writeJsonAtomic } from "./files.ts";
 import { createProgress } from "./progress.ts";
 import type { ActivityFamily, EngineerPort, PreparedWorkspace, RunResult, RunSpec, RunStatusSaved, StepKind, StepTiming, StopInjector, UsageSummary, WorkspacePort } from "./types.ts";
 import { CANCEL_WATCHDOG_MS, createWatchdog, WATCHDOG_MS, WatchdogTimeout } from "./watchdog.ts";
 
 /** How often the driver looks at a run: the default `monitorPollMs` of the worker (worker/settings.ts), so the status steps are timed at the real pace. */
 export const POLL_INTERVAL_MS = 2000;
+/** How long the watchdog dump waits for the pending-workflow probe: the system may be what hung. Chosen, not measured. */
+const PENDING_PROBE_MS = 10_000;
 /** A run still going this long after its own `maxSeconds` is cancelled and saved as failed (the runner should have stopped it). Chosen, not measured. */
 export const OVERRUN_GRACE_SECONDS = 120;
 
@@ -48,6 +51,13 @@ export interface LiveOptions {
 	/** Run again the runs that were started without a saved result, or saved as failed or watchdog (each spends budget again). */
 	readonly retryInterrupted?: boolean;
 	readonly agentId?: string;
+	/** What the watchdog dump may ask the composition for: the children it spawned and the workflows/activities that are pending. Both optional. */
+	readonly inFlight?: {
+		readonly children?: () => readonly ChildState[];
+		readonly pending?: () => Promise<unknown>;
+	};
+	/** The folder of this run for evidence (default: a new `<out>/runs/<start stamp>/`; a rerun opens another one). */
+	readonly runFolder?: RunFolder;
 }
 
 export interface LiveSummary {
@@ -58,6 +68,8 @@ export interface LiveSummary {
 	/** The saved status of every listed run after this call; `missing` for a run with no result. */
 	readonly final: Readonly<Record<string, RunStatusSaved | "missing">>;
 	readonly stoppedBy: "watchdog" | "budget" | "failed" | null;
+	/** The evidence folder of this call. */
+	readonly runFolder: string;
 	readonly budgetSpent: number;
 	readonly budgetLeft: number;
 }
@@ -90,7 +102,13 @@ export const summarizeUsage = (usage: UsageReport): UsageSummary => ({
 	...(usage.costEstimate === undefined ? {} : { costEstimate: usage.costEstimate }),
 });
 
-const FAMILY_OF_STEP: Partial<Record<StepKind, ActivityFamily>> = { start: "StartAgentExecution", status: "MonitorExecution", collect: "CollectResults", stop: "StopExecution" };
+/**
+ * The activity a timed step is a sample of. The driver times adapter calls (start, getStatus, collectResult, stop), which are only one part
+ * of the worker's activities of those names (StartAgentExecution also fetches the brief and looks the run up; CollectResults also verifies
+ * the unit through the Git gate, commits the leftovers and reads the changes from Git), so none of them is labeled with an activity: a measured
+ * act.* value times the whole activity (machine-cases.ts). Only the engineer steps, which call the real activity, carry a family.
+ */
+const FAMILY_OF_STEP: Partial<Record<StepKind, ActivityFamily>> = {};
 
 export async function runLive(options: LiveOptions): Promise<LiveSummary> {
 	const { adapter, engineer, workspace, stop, clock, env, outDir, models, runs } = options;
@@ -111,8 +129,16 @@ export async function runLive(options: LiveOptions): Promise<LiveSummary> {
 	}
 
 	const stepsFile = stepsPathOf(outDir);
-	const watchdog = createWatchdog(clock);
+	const runFolder = options.runFolder ?? openRunFolder(outDir, new Date(clock.nowMs()));
+	let currentRunId = "-";
+	// Before the driver stops at a watchdog, what is in flight goes to the run folder: the case and call, how long, the pending workflows and the children.
+	const watchdog = createWatchdog(clock, async (fired) => {
+		const pending = options.inFlight?.pending === undefined ? null : await bounded(options.inFlight.pending, PENDING_PROBE_MS, clock.after.bind(clock));
+		const file = writeInFlightDump(runFolder, { firedAt: isoOf(clock.nowMs()), caseName: currentRunId, call: fired.call, callNumber: fired.callNumber, elapsedMs: fired.elapsedMs, limitMs: fired.limitMs, pending, children: options.inFlight?.children?.() ?? [] });
+		appendLine(progressPathOf(outDir), `${isoOf(clock.nowMs())} DUMP in-flight state of the call that took too long: ${file}`);
+	});
 	const progress = createProgress({ clock, file: progressPathOf(outDir) });
+	appendLine(progressPathOf(outDir), `${isoOf(clock.nowMs())} RUNFOLDER ${runFolder.dir}`);
 	const agentId = options.agentId ?? "measure-agent";
 	const results: RunResult[] = [];
 	const skipped: string[] = [];
@@ -123,6 +149,7 @@ export async function runLive(options: LiveOptions): Promise<LiveSummary> {
 
 	const executeRun = async (run: RunSpec, attempt: number, model: string): Promise<RunResult> => {
 		const startedMs = clock.nowMs();
+		currentRunId = run.id;
 		const steps: StepTiming[] = [];
 		const record = (kind: StepKind, family: ActivityFamily | null, seconds: number, ok: boolean): void => {
 			const step: StepTiming = { runId: run.id, kind, family, seconds, ok, at: isoOf(clock.nowMs()) };
@@ -314,5 +341,5 @@ export async function runLive(options: LiveOptions): Promise<LiveSummary> {
 
 	const final: Record<string, RunStatusSaved | "missing"> = {};
 	for (const run of runs) final[run.id] = readResult(outDir, run.id)?.status ?? "missing";
-	return { results, skipped, final, stoppedBy, budgetSpent: budget.spent(), budgetLeft: budget.left() };
+	return { results, skipped, final, stoppedBy, runFolder: runFolder.dir, budgetSpent: budget.spent(), budgetLeft: budget.left() };
 }

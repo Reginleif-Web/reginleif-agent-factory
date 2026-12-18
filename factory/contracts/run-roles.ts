@@ -4,7 +4,7 @@
 //
 // A machine role is a run of a task on a worker machine: the workflow starts it through the machine contract
 // (`StartAgentExecution`) and reads its outcome from `CollectResults`. An engineer role is a run of the chief engineer on the
-// Control Worker, started by the local activities `AskChiefEngineer` and `AnswerBlock`; it never crosses the machine contract, so
+// Control Worker, started by the loop steps `AskChiefEngineer` and `AnswerBlock`; it never crosses the machine contract, so
 // the machine contract's role list stays the machine roles. The two engineer roles differ by what the engineer decides, because
 // what it must answer with differs: a right request or a block of a task.
 //

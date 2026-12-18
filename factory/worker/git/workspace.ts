@@ -19,6 +19,7 @@ import {
 	resolveInside,
 	runGit,
 	runRemoteGit,
+	runRollbackGit,
 	validateBranch,
 	validateKey,
 	validateRemoteName,
@@ -205,7 +206,20 @@ export async function createWorktree(paths: GitLayerPaths, req: { key: string; b
 	if (branchExists) baseCommit = recorded as string;
 	// The directory is made here, exclusively (an existing one was refused above), and its identity is recorded before Git
 	// fills it: cleanup removes the worktree only while the path still names this directory. Git accepts an empty directory.
+	// What the steps below make (the directory, the identity record, the registration, the branch, the recorded base) is taken back
+	// as a whole when any step fails (`undoCreation`): a half-made worktree that stayed would be refused by the retry as a different
+	// one (no recorded base), and a transient failure would be a permanent one.
+	const previousOwner = await storedOwner(paths, req.branch);
 	const made = await OwnedDir.create(wtPath);
+	const undo: Made = {
+		dir: made,
+		path: wtPath,
+		newBranch: branchExists ? null : { name: req.branch, at: resolved },
+		records: [
+			{ key: OWNER_CONFIG(req.branch), previous: previousOwner },
+			...(branchExists ? [] : [{ key: BASE_CONFIG(req.branch), previous: recorded }]),
+		],
+	};
 	try {
 		await writeConfig(OWNER_CONFIG(req.branch), made.token);
 		if (branchExists) {
@@ -215,9 +229,7 @@ export async function createWorktree(paths: GitLayerPaths, req: { key: string; b
 			await writeConfig(BASE_CONFIG(req.branch), resolved);
 		}
 	} catch (error) {
-		// Only the empty directory made above can go (taken away by its identity); a partly filled one stays.
-		await made.remove().catch(() => undefined);
-		throw error;
+		throw await undoCreation(paths, undo, error);
 	}
 	return { worktreePath: wtPath, branch: req.branch, baseCommit, created: true, baseline: await captureBaseline(wtPath, paths) };
 }
@@ -247,13 +259,14 @@ export async function createDetachedWorktree(paths: GitLayerPaths, req: { key: s
 	if (await fs.lstat(wtPath).then(() => true, () => false)) {
 		throw new GitLayerError("WorktreeMismatch", `${req.key} exists and is not a worktree of this repository`);
 	}
+	const previousOwner = await storedDetachedOwner(paths, req.key);
 	const made = await OwnedDir.create(wtPath);
+	const undo: Made = { dir: made, path: wtPath, newBranch: null, records: [{ key: DETACHED_OWNER_CONFIG(req.key), previous: previousOwner }] };
 	try {
 		await repoGit(paths, ["config", "--local", DETACHED_OWNER_CONFIG(req.key), made.token]);
 		await repoGit(paths, ["worktree", "add", "--detach", "--", wtPath, resolved]);
 	} catch (error) {
-		await made.remove().catch(() => undefined);
-		throw error;
+		throw await undoCreation(paths, undo, error);
 	}
 	return { worktreePath: wtPath, branch: label, baseCommit: resolved, created: true, baseline: await captureBaseline(wtPath, paths) };
 }
@@ -262,6 +275,76 @@ export async function createDetachedWorktree(paths: GitLayerPaths, req: { key: s
 async function storedDetachedOwner(paths: GitLayerPaths, key: string): Promise<string | null> {
 	const r = await repoGit(paths, ["config", "--local", "--get", DETACHED_OWNER_CONFIG(key)], { okCodes: [1] });
 	return r.code === 0 ? r.stdout.trim() : null;
+}
+
+/** What one creating call has made so far, and what each of its records held before it. */
+interface Made {
+	readonly dir: OwnedDir;
+	readonly path: string;
+	/** The branch the call itself creates, and the commit it creates it at; null when the call creates none (the branch existed before, or the worktree is detached). */
+	readonly newBranch: { readonly name: string; readonly at: string } | null;
+	/** Config keys the call writes, each with the value it held before (null: none). */
+	readonly records: readonly { readonly key: string; readonly previous: string | null }[];
+}
+
+/**
+ * Takes back everything a creating call made, in the order that leaves Git consistent at every step: the worktree (Git's
+ * registration and its files), whatever is left of the directory (only while it still is the one the call made), a registration
+ * whose directory is already gone, the branch the call created (only at the commit it created it at, and only when no worktree
+ * has it checked out), then the config records (restored to what they held, so a branch that existed before keeps its own).
+ * Each step is its own try: one that fails does not stop the rest, and what it could not undo is named on the error. Returns the
+ * error to throw: the original, with the unfinished steps named when there are any (same code, so the retry class is the same).
+ */
+async function undoCreation(paths: GitLayerPaths, made: Made, error: unknown): Promise<unknown> {
+	const problems: string[] = [];
+	const attempt = async (what: string, run: () => Promise<unknown>): Promise<void> => {
+		try {
+			await run();
+		} catch (failure) {
+			problems.push(`${what}: ${failure instanceof Error ? failure.message : String(failure)}`);
+		}
+	};
+	const options = { cwd: paths.repoRoot, policy: paths };
+	const isRegistered = async (): Promise<boolean> => [...(await listWorktrees(paths)).keys()].some((p) => path.relative(p, made.path) === "");
+	const ours = (): Promise<OwnedDir | undefined> => OwnedDir.reclaim(made.path, made.dir.token);
+
+	await attempt("worktree", async () => {
+		if ((await isRegistered()) && (await ours()) !== undefined) await runRollbackGit({ kind: "remove-worktree", path: made.path, within: paths.worktreesRoot }, options);
+	});
+	await attempt("directory", async () => {
+		const left = await ours();
+		if (left === undefined) return;
+		await left.adoptChildren();
+		problems.push(...(await left.remove()));
+	});
+	await attempt("registration", async () => {
+		if (await isRegistered()) await pruneOwnedRegistrations(paths);
+	});
+	let branchGone = made.newBranch === null;
+	if (made.newBranch !== null) {
+		const { name, at } = made.newBranch;
+		await attempt(`branch ${name}`, async () => {
+			const tip = (await repoGit(paths, ["rev-parse", "--verify", "--quiet", `refs/heads/${name}`], { okCodes: [1] })).stdout.trim();
+			if (tip === "") {
+				branchGone = true;
+				return;
+			}
+			if (tip !== at) throw new GitLayerError("WorktreeMismatch", `the branch moved on from ${at} to ${tip}: kept`);
+			for (const checkedOut of (await listWorktrees(paths)).values()) if (checkedOut === name) throw new GitLayerError("WorktreeMismatch", "the branch is checked out in a worktree: kept");
+			await runRollbackGit({ kind: "delete-branch", branch: name, expected: at }, options);
+			branchGone = true;
+		});
+	}
+	for (const { key, previous } of made.records) {
+		// The recorded base belongs to the branch: while the branch stays, its record stays with it.
+		if (!branchGone && made.newBranch !== null && key === BASE_CONFIG(made.newBranch.name)) continue;
+		await attempt(`record ${key}`, async () => {
+			if (previous === null) await repoGit(paths, ["config", "--local", "--unset", key], { okCodes: [5] });
+			else await repoGit(paths, ["config", "--local", key, previous]);
+		});
+	}
+	if (problems.length === 0 || !(error instanceof GitLayerError)) return error;
+	return new GitLayerError(error.code, `${error.message} (not everything it made could be taken back: ${problems.join("; ")})`, { ...error.details, rollbackProblems: problems });
 }
 
 async function wtGit(paths: GitLayerPaths, worktreePath: string, args: string[], okCodes?: number[]) {

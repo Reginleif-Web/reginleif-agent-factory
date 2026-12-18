@@ -12,7 +12,7 @@ import { apiFail, apiOk, SESSION_IO } from "../src/output.js";
 import { err, ok } from "../src/result.js";
 import { withSessionEnding } from "../src/session-ending.js";
 import { SESSION_POLL_MS } from "../src/session-core.js";
-import { createMemoryRuntime, FAKE_OWNER_CREATED } from "./fakes/memory-runtime.js";
+import { createMemoryRuntime, FAKE_OWNER_CREATED, FAKE_OWNER_START_TIME } from "./fakes/memory-runtime.js";
 
 const ID = "11111111-1111-1111-1111-111111111111";
 const ROOT = "/home/test/.raf";
@@ -426,8 +426,8 @@ describe("session ending ownership", () => {
 
 	test("the relocated guard recovers a dead lock and removes it on release", async () => {
 		const h = setup();
-		h.fs.seed(GUARD, JSON.stringify({ pid: OTHER_OWNER_PID, startTime: h.runtime.lock.process.startTime }));
-		h.runtime.lock.process.ownerStartTime = async (pid) => ok(pid === OTHER_OWNER_PID ? null : h.runtime.lock.process.startTime);
+		h.fs.seed(GUARD, JSON.stringify({ pid: OTHER_OWNER_PID, startTime: FAKE_OWNER_START_TIME }));
+		h.runtime.lock.process.ownerStartTime = async (pid) => ok(pid === OTHER_OWNER_PID ? null : FAKE_OWNER_START_TIME);
 		expect(code(await withSessionEnding(h.runtime, ID, async () => apiOk(null)))).toBe("ok");
 		expect(await h.fs.stat(GUARD)).toBeNull();
 		expect(await h.fs.stat(MARKER)).toBeNull();

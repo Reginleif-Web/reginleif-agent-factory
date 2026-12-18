@@ -65,7 +65,7 @@ describe("lock", () => {
 		const makeDependencies = (pid: number, startTime: number, ownerStarts: Map<number, number>, onSleep: () => void): LockDependencies => ({
 			fs,
 			dataRoot: "/home/test/.raf",
-				process: { pid, startTime, ownerStartTime: async (ownerPid) => ok(ownerStarts.get(ownerPid) ?? null) },
+				process: { pid, startTime: async () => ok(startTime), ownerStartTime: async (ownerPid) => ok(ownerStarts.get(ownerPid) ?? null) },
 			clock: { sleep: async () => { onSleep(); }, now: () => Date.now() },
 			messages: TEST_MESSAGES,
 			pollIntervalMs: 5,
@@ -88,7 +88,7 @@ describe("lock", () => {
 		const lockPath = "/home/test/.raf/rig.lock";
 		fs.files.set(lockPath, JSON.stringify({ pid: 55, startTime: 100 }));
 		const result = await acquireLock({
-			messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", process: { pid: 66, startTime: 200, ownerStartTime: async () => ok(999) },
+			messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", process: { pid: 66, startTime: async () => ok(200), ownerStartTime: async () => ok(999) },
 			clock: { sleep: async () => undefined, now: () => Date.now() }, pollIntervalMs: 1,
 		}, () => undefined);
 		expect(result.ok).toBe(true);
@@ -100,7 +100,7 @@ describe("lock", () => {
 		const lockPath = "/home/test/.raf/rig.lock";
 		fs.files.set(lockPath, JSON.stringify({ pid: 55, startTime: 100 }));
 		const result = await acquireLock({
-			messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", process: { pid: 66, startTime: 200, ownerStartTime: async () => ok(null) },
+			messages: TEST_MESSAGES, fs, dataRoot: "/home/test/.raf", process: { pid: 66, startTime: async () => ok(200), ownerStartTime: async () => ok(null) },
 			clock: { sleep: async () => undefined, now: () => Date.now() }, pollIntervalMs: 1,
 		}, () => undefined);
 		expect(result.ok).toBe(true);

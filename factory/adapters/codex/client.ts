@@ -5,6 +5,7 @@
 // "the recorded process, not another one that got its pid".
 import { z } from "zod";
 
+import { errorTail } from "../../lib/process-output.ts";
 import type { CommandRunner } from "../api.ts";
 import type { CodexSettings } from "./settings.ts";
 
@@ -116,7 +117,7 @@ export function createCodexRunClient(deps: { readonly commands: CommandRunner; r
 
 	const call = async <T extends z.ZodType>(args: readonly string[], schema: T, timeoutMs: number): Promise<z.output<T>> => {
 		const result = await commands.run(settings.pythonPath, ["-I", settings.codexRunPath, ...args], { timeoutMs });
-		if (result.code === -1) throw new CodexRunError("unreachable", `codex-run.py could not be run: ${result.stderr.trim().slice(0, 200)}`);
+		if (result.code === -1) throw new CodexRunError("unreachable", `codex-run.py could not be run: ${errorTail(result.stderr)}`);
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(result.stdout.trim());

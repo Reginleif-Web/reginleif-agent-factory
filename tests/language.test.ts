@@ -162,7 +162,7 @@ describe("rig language", () => {
 		harness.runtime.lock = {
 			fs: harness.fs,
 			dataRoot: `${HOME}/.raf`,
-			process: { pid: 1, startTime: 2, ownerStartTime: async () => ({ ok: true as const, value: 777 }) },
+			process: { pid: 1, startTime: async () => ({ ok: true as const, value: 2 }), ownerStartTime: async () => ({ ok: true as const, value: 777 }) },
 			clock: {
 				sleep: async () => {
 					sleeps += 1;

@@ -1,7 +1,7 @@
 // Tests of the live driver on a FAKE adapter and a virtual clock: no real claude or codex, no real wait.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { BUDGET_LIMIT, BudgetExhausted, openBudget } from "../measure/live/budget.ts";
@@ -96,10 +96,12 @@ describe("live driver", () => {
 			assert.deepEqual(kinds.slice(-2), ["collect", "cleanup"]);
 			assert.equal(kinds.filter((kind) => kind === "status").length, 21);
 			const only = (kind: string) => i1.steps.filter((step) => step.kind === kind);
-			assert.deepEqual(only("start").map((step) => [step.family, step.seconds, step.ok]), [["StartAgentExecution", 1.5, true]]);
-			assert.deepEqual(only("collect").map((step) => [step.family, step.seconds]), [["CollectResults", 0.7]]);
+			// The driver times adapter calls, which are one part of the worker's activities of those names (the activity also fetches the brief,
+			// holds the Git gate, commits the leftovers): no adapter call is labeled with an activity, so none can become a sample of one.
+			assert.deepEqual(only("start").map((step) => [step.family, step.seconds, step.ok]), [[null, 1.5, true]]);
+			assert.deepEqual(only("collect").map((step) => [step.family, step.seconds]), [[null, 0.7]]);
 			assert.deepEqual(only("validate").map((step) => [step.family, step.seconds]), [[null, 0.05]]);
-			assert.ok(only("status").every((step) => step.family === "MonitorExecution" && step.seconds === 0.3));
+			assert.ok(only("status").every((step) => step.family === null && step.seconds === 0.3));
 			// A run's wall time covers its whole span: validate, start, 21 looks, 20 waits of 2 s, collect, cleanup.
 			assert.ok(Math.abs(i1.wallSeconds - (0.05 + 1.5 + 21 * 0.3 + 20 * 2 + 0.7 + 0.1)) < 1e-6);
 
@@ -117,7 +119,8 @@ describe("live driver", () => {
 				assert.deepEqual(Object.keys(line).sort(), ["at", "family", "kind", "ok", "runId", "seconds"]);
 				assert.match(line.at, /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/u);
 			}
-			assert.ok(lines.filter((line) => line.family === "StartAgentExecution").length === 8);
+			assert.equal(lines.filter((line) => line.kind === "start" && line.family === null).length, 8);
+			assert.equal(lines.filter((line) => ["StartAgentExecution", "MonitorExecution", "CollectResults", "StopExecution"].includes(String(line.family))).length, 0);
 
 			const progress = progressLines(h);
 			assert.match(progress[progress.length - 1] as string, /^\S+ DONE finished=12\/12 skipped=0$/u);
@@ -125,8 +128,9 @@ describe("live driver", () => {
 		});
 
 		it("leaves no temporary file next to a result and removes the worktrees of finished runs", async () => {
-			await h.drive({ runs: runsById(["I1", "I2"]) });
-			assert.deepEqual(readdirSync(join(h.outDir, "runs")).sort(), ["I1.json", "I2.json"]);
+			const summary = await h.drive({ runs: runsById(["I1", "I2"]) });
+			// Besides the results, `runs` holds the evidence folder of this call (evidence.ts); nothing else.
+			assert.deepEqual(readdirSync(join(h.outDir, "runs")).sort(), ["I1.json", "I2.json", basename(summary.runFolder)].sort());
 			assert.deepEqual(readdirSync(h.outDir).filter((name) => name.endsWith(".tmp")), []);
 			assert.deepEqual(h.workspace.disposed, ["I1", "I2"]);
 		});
@@ -370,9 +374,9 @@ describe("live driver", () => {
 			const result = readResult(h, "I4");
 			assert.deepEqual(result.stop, { afterSeconds: 20, seconds: 0.8, endConfirmed: true });
 			assert.equal(result.stopMissed, false);
-			assert.deepEqual(result.steps.filter((step) => step.kind === "stop").map((step) => [step.family, step.seconds, step.ok]), [["StopExecution", 0.8, true]]);
+			assert.deepEqual(result.steps.filter((step) => step.kind === "stop").map((step) => [step.family, step.seconds, step.ok]), [[null, 0.8, true]]);
 			assert.deepEqual(h.adapter.cancelled, ["measure-I4-a1"]);
-			assert.ok(readSteps(h).some((line) => line.kind === "stop" && line.family === "StopExecution"));
+			assert.ok(readSteps(h).some((line) => line.kind === "stop" && line.family === null));
 		});
 
 		it("does not stop other runs, and notes a stop-injected run that ended before the stop", async () => {

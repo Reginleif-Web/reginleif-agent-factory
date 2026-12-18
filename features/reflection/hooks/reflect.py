@@ -7,6 +7,12 @@ answer has already gone out; a serious problem exits 2 with the reason on stderr
 assistant for a short follow-up. The woken turn is never reviewed (WAKE_MARKER in its start, and a
 one-shot stamp file for WAKE_GUARD_SECONDS).
 
+A project listed under "codex" in ~/.raf/reflection-projects.json ({"codex": ["<folder>", ...]}; the session's cwd
+inside a listed folder, nested folders included) is judged by Codex instead: one read-only terra/medium job through
+the Codex launcher (codex-run.py, which enforces the Codex budget) gets the same input and answers ok or problem
+in the same schema. A malformed answer, a budget refusal or limit, a timeout, a missing launcher or a malformed config
+file send that turn to the Haiku/Sonnet pair; the log line says judge=codex, or why Codex was not the judge (codex_error).
+
 Skipped: claude's own non-interactive runs (claude -p, SDK), the reviewer's own runs, and turns with
 no tool call and a short reply. A reviewer that fails after its retries lets the turn end.
 
@@ -14,10 +20,14 @@ Input: hook JSON on stdin. Output: exit 2 with the reason on stderr, or exit 0 w
 the reason asks the assistant to open its follow-up with the findings, since the user sees only the reply.
 Every review goes to ~/.claude/reflect/log.jsonl with its verdict, cost and time.
 
+Telegram Codex entry point: --codex-telegram receives a completed owner turn from the hub on stdin.
+It uses the same judge and wake reason with a durable turn claim and result. Exit 3 means the outcome is uncertain.
+
 Replay for tests, never blocks: python reflect.py --replay <transcript.jsonl> <line>
 reviews the turn that ends before that line of the transcript.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -51,6 +61,11 @@ _DATA_DIR = ".agent-rig" if not (Path.home() / ".raf").exists() and (Path.home()
 RIG_STATE = Path.home() / _DATA_DIR / "state.json"
 ANALYSIS_FEATURE = "analysis-gate"
 PROMPT_FILE = Path(__file__).with_name("reflect_prompt.md")
+# Per-project judge: {"codex": ["<folder>", ...]}; a session whose cwd is inside a listed folder is judged by Codex.
+PROJECTS_FILE = Path.home() / _DATA_DIR / "reflection-projects.json"
+PROJECTS_DISPLAY = "~/.raf/reflection-projects.json"
+CODEX_RUN = REPOSITORY_ROOT / "features" / "codex" / "tools" / "codex-run.py"
+CODEX_PROMPT_FILE = Path(__file__).with_name("reflect_codex_prompt.md")
 STATE_DIR = HOME_CLAUDE / "reflect"
 LOG_FILE = STATE_DIR / "log.jsonl"
 TURNS_DIR = STATE_DIR / "turns"
@@ -77,14 +92,36 @@ ATTEMPTS = 3
 RETRY_PAUSE = 5
 CALL_TIMEOUT = 120
 DEADLINE = 300
+CODEX_MODEL = "terra"
+CODEX_EFFORT = "medium"
+# Run limit of one Codex review job. Measured on this machine, terra/medium, five replays of real horror-game turns with the
+# 45 kB review input: the job took 21.0, 21.9, 22.6, 23.5 and 26.6 s (the whole hook 25-29 s). 90 s is about 3.4 times the
+# slowest. The ceiling is the deadline: the pair's first call needs CALL_TIMEOUT left, so at most DEADLINE - CALL_TIMEOUT = 180 s.
+CODEX_RUN_SECONDS = 90
+CODEX_MIN_SECONDS = 30  # Less than this left for Codex: not worth starting a job; the pair judges.
+CODEX_TAG = "reflection"
+CODEX_START_TIMEOUT = 60  # `start --json` returns as soon as the job exists; only a stuck launcher takes this long.
+CODEX_KILL_SLACK = 30  # The launcher stops the job at CODEX_RUN_SECONDS itself; this is the margin before we cancel it.
+CODEX_CALL_TIMEOUT = 60  # Seconds for each short launcher call (cancel, cleanup).
+CODEX_VERDICTS = ("ok", "problem")
 TURN_FILE_DAYS = 3
 TAIL_CHUNK = 4 * 1024 * 1024
 MAX_PROBLEMS = 3
 WAKE_EXIT = 2
+CODEX_UNCERTAIN_EXIT = 3  # Hub contract for an interrupted review with unknown outcome or cost.
 WAKE_GUARD_SECONDS = 600
 WAKE_DIR = STATE_DIR / "wake"
 WAKE_MARKER = "[reflect-catchup]"
 SERIOUS_KINDS = frozenset({1, 2, 3, 4, 5, 6})
+# Same meaning as the Telegram hub's `reflectionNoVerdict` notice (plugin/src/shared/i18n). It arrives as a wake, so it
+# carries the marker (the turn that delivers it is not reviewed) and asks for one plain relay in the user's language.
+NO_VERDICT_NOTICE = (
+    f"{WAKE_MARKER} The automatic review of your previous answer ended without a verdict: the judge stopped. "
+    "Reply with one short message that tells the user exactly this, in the user's language, in your own words: "
+    "\"The automatic review of the last answer ended without a verdict: the judge stopped. "
+    "It is not run again, so that it is not paid for twice.\" "
+    "Nothing else: no tool calls, no reflection, no other content."
+)
 
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 # The wake text of a sibling Stop hook (chief-assistant) arrives as a user-role message; it is an event, not the user's.
@@ -419,8 +456,11 @@ def analysis_section(payload: dict) -> str:
 def prune_turns() -> None:
     cutoff = time.time() - TURN_FILE_DAYS * 86_400
     for f in TURNS_DIR.glob("*.md"):
-        if f.stat().st_mtime < cutoff:
-            f.unlink(missing_ok=True)
+        try:
+            if f.stat().st_mtime < cutoff:
+                f.unlink(missing_ok=True)
+        except FileNotFoundError:  # Another review pruned this file.
+            continue
 
 
 def ask(model: str, verdicts: list[str], text: str, cwd: str, dirs: list[Path], started: float,
@@ -461,8 +501,143 @@ def ask(model: str, verdicts: list[str], text: str, cwd: str, dirs: list[Path], 
     return None, cost, error
 
 
-def review(payload: dict) -> tuple[str, dict | None]:
-    """Returns (what happened, the answer that blocks or None)."""
+def folder_key(path: str) -> str:
+    """A folder as a comparable string: symlinks resolved, separators and (on Windows) letter case unified."""
+    return os.path.normcase(os.path.normpath(os.path.realpath(path)))
+
+
+def inside(folder: str, root: str) -> bool:
+    """True when `folder` is `root` or lies below it; a sibling that only shares the name prefix is not inside."""
+    a, b = folder_key(folder), folder_key(root)
+    return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
+
+
+def codex_project(cwd: str) -> tuple[bool, str | None]:
+    """(is the session judged by Codex, why the config could not be used). A missing file is no project and no error;
+    a malformed one is no project and names the file, so the turn falls back to the pair and the log says why."""
+    if not PROJECTS_FILE.is_file():
+        return False, None
+    try:
+        data = json.loads(PROJECTS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return False, f"{PROJECTS_DISPLAY} is malformed ({e.__class__.__name__})"
+    listed = data.get("codex") if isinstance(data, dict) else None
+    if listed is None and isinstance(data, dict):
+        return False, None
+    if not (isinstance(listed, list) and all(isinstance(f, str) and f.strip() for f in listed)):
+        return False, f'{PROJECTS_DISPLAY} is malformed ("codex" must be a list of folders)'
+    return any(inside(cwd, folder) for folder in listed), None
+
+
+def codex_prompt(text: str) -> str:
+    """The Codex job's prompt: the run's contract, the reviewer's own instructions, then the review input."""
+    return f"{CODEX_PROMPT_FILE.read_text(encoding='utf-8')}\n---\n{PROMPT_FILE.read_text(encoding='utf-8')}\n---\nREVIEW INPUT\n\n{text}"
+
+
+VERDICT_LINE = re.compile(r"^[ \t]*(?:-[ \t]+)?VERDICT_JSON:[ \t]*(\{.*\})[ \t]*$", re.MULTILINE)
+
+
+def valid_answer(answer, verdicts) -> bool:
+    """The reviewer's answer schema (`schema`), checked strictly: nothing extra, no empty text, `ok` carries no problems and
+    `problem` carries at least one."""
+    if not isinstance(answer, dict) or set(answer) != {"verdict", "problems"} or answer["verdict"] not in verdicts:
+        return False
+    problems = answer["problems"]
+    if not isinstance(problems, list) or (answer["verdict"] == "ok") != (not problems):
+        return False
+    return all(
+        isinstance(p, dict) and set(p) == {"kind", "evidence", "what", "fix"}
+        and isinstance(p["kind"], int) and not isinstance(p["kind"], bool)
+        and all(isinstance(p[k], str) and p[k].strip() for k in ("evidence", "what", "fix"))
+        for p in problems)
+
+
+def parse_codex_answer(report: str) -> tuple[dict | None, str]:
+    """The verdict from a Codex job's final report: exactly one `VERDICT_JSON: {...}` line that is a valid answer."""
+    found = VERDICT_LINE.findall(report)
+    if len(found) != 1:
+        return None, f"malformed codex answer: {len(found)} verdict lines"
+    try:
+        answer = json.loads(found[0])
+    except ValueError:
+        return None, "malformed codex answer: the verdict line is not JSON"
+    if not valid_answer(answer, CODEX_VERDICTS):
+        return None, "malformed codex answer: the verdict does not fit the schema"
+    return answer, ""
+
+
+def codex_call(args: list[str], timeout: float) -> dict | None:
+    """One call of the Codex launcher with --json; its one JSON object, or None when it printed none (exit code 3 with a
+    budget refusal still prints one)."""
+    try:
+        proc = process_spawn.run([sys.executable, "-I", str(CODEX_RUN), *args], capture_output=True, text=True,
+                                 encoding="utf-8", stdin=subprocess.DEVNULL, timeout=timeout)
+        out = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
+        return None
+    return out if isinstance(out, dict) else None
+
+
+def error_text(out: dict | None) -> str:
+    error = (out or {}).get("error")
+    if not isinstance(error, dict):
+        return "no answer from the launcher"
+    reason = error.get("reason")
+    return f"{error.get('code')}{' (' + reason + ')' if reason else ''}: {str(error.get('message'))[:150]}"
+
+
+def codex_review(text: str, cwd: str, session: str, started: float) -> tuple[dict | None, str, dict]:
+    """The Codex judge: one read-only job. Returns (answer, why not, details); the answer is None whenever the pair must judge.
+    The job gets at most CODEX_RUN_SECONDS, and never so long that the first model of the pair can no longer start
+    inside DEADLINE (ask() needs CALL_TIMEOUT seconds before it). The launcher itself ends the job at that limit."""
+    info: dict = {"model": CODEX_MODEL, "effort": CODEX_EFFORT}
+    if not CODEX_RUN.is_file():
+        return None, f"codex-run.py not found at {CODEX_RUN}", info
+    run_seconds = int(min(CODEX_RUN_SECONDS, DEADLINE - CALL_TIMEOUT - (time.monotonic() - started)))
+    if run_seconds < CODEX_MIN_SECONDS:
+        return None, "no time left for codex", info
+    began = time.monotonic()
+    prompt_file = TURNS_DIR / f"codex-prompt-{session}-{os.getpid()}.md"  # the launcher deletes a file named like this once read
+    job = None
+    running = True  # until a wait reports the job over
+    try:
+        prompt_file.write_text(codex_prompt(text), encoding="utf-8")
+        started_job = codex_call(["start", "--json", "--factory", "--run-seconds", str(run_seconds), "--model", CODEX_MODEL,
+                                  "--effort", CODEX_EFFORT, "--read-only", "--tag", CODEX_TAG, "--cwd", cwd,
+                                  "--prompt-file", str(prompt_file)], CODEX_START_TIMEOUT)
+        if not started_job or started_job.get("ok") is not True or not isinstance(started_job.get("job"), str):
+            return None, f"codex start refused: {error_text(started_job)}", info
+        job = info["job"] = started_job["job"]
+        finished = codex_call(["wait", job, "--json", "--interval", str(run_seconds + CODEX_KILL_SLACK // 2)],
+                              run_seconds + CODEX_KILL_SLACK)
+        state = (finished or {}).get("state")
+        if not finished or finished.get("ok") is not True or not isinstance(state, dict) or finished.get("final") is not True:
+            running = True
+            return None, "codex timeout", info
+        running = False
+        status = state.get("status")
+        if status == "limit":
+            return None, f"codex limit (resets {state.get('limit_reset') or 'at an unknown time'})", info
+        if status == "orphaned":
+            return None, "codex timeout", info
+        if status != "done" or not state.get("last_path"):
+            return None, f"codex ended as {status}: {str(state.get('error') or state.get('report_error'))[:150]}", info
+        answer, error = parse_codex_answer(Path(state["last_path"]).read_text(encoding="utf-8", errors="replace"))
+        return answer, error, info
+    except (OSError, UnicodeError) as e:
+        return None, f"codex failed: {e.__class__.__name__}: {str(e)[:150]}", info
+    finally:
+        info["seconds"] = round(time.monotonic() - began, 1)
+        if job:
+            # A job still running (our wait gave up) is stopped, then its folder removed; both best effort.
+            if running:
+                codex_call(["cancel", job, "--json"], CODEX_CALL_TIMEOUT)
+            codex_call(["cleanup", job], CODEX_CALL_TIMEOUT)
+        prompt_file.unlink(missing_ok=True)
+
+
+def review(payload: dict, outcome: dict | None = None) -> tuple[str, dict | None]:
+    """Returns (what happened, the answer that blocks or None). `outcome` gets no_verdict=True when every judge path died."""
     started = time.monotonic()
     transcript = resolve_transcript(payload.get("transcript_path"), payload.get("session_id"))
     if not transcript.is_file():
@@ -481,10 +656,18 @@ def review(payload: dict) -> tuple[str, dict | None]:
     shown_turn = current_turn(shown)
     earlier = shown[:-len(shown_turn)] if shown_turn else shown
     full_file.write_text("\n\n".join(line_of(e, FULL_CALL_LIMIT, FULL_RESULT_LIMIT, 10**9) for e in shown), encoding="utf-8")
+    memory = transcript.parent / "memory"
+    return judge_turn(payload, session, started, earlier, shown_turn, full_file,
+                      rules(payload, transcript), prior_reflections(transcript), memory if memory.is_dir() else None, outcome)
 
+
+def judge_turn(payload: dict, session: str, started: float, earlier: list[dict], shown_turn: list[dict],
+               full_file: Path, rule_text: str, prior: str, memory: Path | None = None,
+               outcome: dict | None = None) -> tuple[str, dict | None]:
+    final = payload.get("last_assistant_message") or ""
     text = (
-        f"RULES\n{rules(payload, transcript)}\n\n"
-        f"PRIOR REFLECTIONS\n{prior_reflections(transcript)}\n\n"
+        f"RULES\n{rule_text}\n\n"
+        f"PRIOR REFLECTIONS\n{prior}\n\n"
         f"STATE\n{session_state(payload.get('cwd') or str(Path.cwd()))}\n\n"
         f"CONVERSATION\nEARLIER (context only)\n{conversation(earlier)}\n\n"
         f"THIS TURN (review only this)\n{conversation(shown_turn)}\n\n"
@@ -495,9 +678,20 @@ def review(payload: dict) -> tuple[str, dict | None]:
     if os.environ.get("REFLECT_DRY"):
         (TURNS_DIR / f"{session}.input.txt").write_text(text, encoding="utf-8")
         return f"dry: input {len(text)} chars, read {round(time.monotonic() - started, 1)}s", None
-    memory = transcript.parent / "memory"
-    dirs =[TURNS_DIR] + ([memory] if memory.is_dir() else [])
+    dirs = [TURNS_DIR] + ([memory] if memory is not None else [])
     cwd = payload.get("cwd") or str(Path.cwd())
+
+    chosen, config_error = codex_project(cwd)
+    codex_error, codex_info = config_error, None
+    if chosen:
+        answer, codex_error, codex_info = codex_review(text, cwd, session, started)
+        if answer:
+            seconds = round(time.monotonic() - started, 1)
+            verdict = answer["verdict"]
+            log({"session": session, "cwd": cwd, "judge": "codex", "verdict": verdict, "first_verdict": None, "second_verdict": None, "first": None, "cost": 0.0, "seconds": seconds, "error": None, "codex": codex_info, "problems": answer["problems"]})
+            if verdict == "problem":
+                answer = {**answer, "problems": [p for p in answer["problems"] if p.get("kind") in SERIOUS_KINDS]}
+            return f"codex: {verdict}, {seconds}s, codex job {codex_info.get('job')} {codex_info['seconds']}s", answer if verdict == "problem" and answer["problems"] else None
 
     answer, cost, error = ask(FIRST_MODEL, ["ok", "problem", "unsure"], text, cwd, dirs, started)
     first_verdict = answer["verdict"] if answer else "failed"
@@ -514,11 +708,180 @@ def review(payload: dict) -> tuple[str, dict | None]:
         second_verdict = second["verdict"] if second else "failed"
     seconds = round(time.monotonic() - started, 1)
     verdict = answer["verdict"] if answer else "failed"
-    log({"session": session, "cwd": cwd, "judge": judge, "verdict": verdict, "first_verdict": first_verdict, "second_verdict": second_verdict, "first": first, "cost": round(cost, 4), "seconds": seconds, "error": error or None, "problems": answer["problems"] if answer else []})
+    if not answer and outcome is not None:
+        outcome["no_verdict"] = True
+    log({"session": session, "cwd": cwd, "judge": judge, "verdict": verdict, "first_verdict": first_verdict, "second_verdict": second_verdict, "first": first, "cost": round(cost, 4), "seconds": seconds, "error": error or None, **({"codex_error": codex_error, "codex": codex_info} if codex_error else {}), "problems": answer["problems"] if answer else []})
     if verdict == "problem":
         answer = {**answer, "problems": [p for p in answer["problems"] if p.get("kind") in SERIOUS_KINDS]}
     first_summary = json.dumps(first, ensure_ascii=False)
-    return f"{judge}: {verdict}, ${cost:.4f}, {seconds}s; first={first_summary}{', ' + error if error else ''}", answer if verdict == "problem" and answer["problems"] else None
+    fell_back = f", codex fell back: {codex_error}" if codex_error else ""
+    return f"{judge}: {verdict}, ${cost:.4f}, {seconds}s; first={first_summary}{', ' + error if error else ''}{fell_back}", answer if verdict == "problem" and answer["problems"] else None
+
+
+def codex_rules(cwd: Path) -> str:
+    """Find the Codex global and project AGENTS instructions for the turn's working directory."""
+    project_dirs = []
+    for folder in (cwd, *cwd.parents):
+        project_dirs.append(folder)
+        if (folder / ".git").exists():
+            break
+    else:
+        project_dirs = [cwd]
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    parts = []
+    for folder in [home, *reversed(project_dirs)]:
+        for name in ("AGENTS.override.md", "AGENTS.md"):
+            path = folder / name
+            try:
+                with path.open(encoding="utf-8") as source:
+                    text = source.read(RULES_LIMIT + 1)
+            except (OSError, UnicodeError):
+                continue
+            if text.strip():
+                parts.append(f"--- {path}\n{clip(text, RULES_LIMIT)}")
+                break
+    return "\n\n".join(parts) or "(none)"
+
+
+def codex_history(history: list[dict]) -> tuple[list[dict], str]:
+    events, prior = [], []
+    reflected = False
+    for entry in history:
+        role, text = entry.get("role"), entry.get("text")
+        if not isinstance(text, str) or not text:
+            continue
+        if role == "reflection":
+            events.append({"kind": "event", "stamp": "", "text": text})
+            wake = text.split("\n\n", 1)[0]
+            prior.append(f"WAKE: {clip(wake, TEXT_LIMIT)}")
+            reflected = False
+        elif role in ("user", "assistant"):
+            events.append({"kind": role, "stamp": "", "text": text})
+            if prior and role == "assistant" and REFLECTION_REPLY.search(text):
+                prior.append(f"REPLY: {clip(text, TEXT_LIMIT)}")
+                reflected = True
+            elif role == "user" and reflected:
+                prior.append(f"USER: {clip(text, TEXT_LIMIT)}")
+    return events, "\n".join(prior)[-PRIOR_LIMIT:] or "(none)"
+
+
+CODEX_TOOLS = {
+    "commandExecution": (("command", "cwd"), "aggregatedOutput"),
+    "fileChange": (("changes",), "status"),
+    "mcpToolCall": (("arguments",), "result"),
+    "dynamicToolCall": (("arguments",), "contentItems"),
+    "collabAgentToolCall": (("tool", "receiverThreadIds", "prompt"), "agentsStates"),
+    "webSearch": (("query", "action"), "status"),
+    "imageView": (("path",), "status"),
+    "imageGeneration": (("revisedPrompt",), "result"),
+    "functionCallOutput": (("name", "namespace"), "output"),
+}
+
+
+def codex_item_stamp(milliseconds) -> str:
+    if isinstance(milliseconds, int):
+        try:
+            return datetime.fromtimestamp(milliseconds / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        except (OverflowError, OSError, ValueError):
+            pass
+    return ""
+
+
+def codex_turn_events(owner_text: str, final: str, items: list[dict]) -> list[dict]:
+    """Translate native app-server completed items explicitly. Owner text comes only from the hub."""
+    events = [{"kind": "user", "stamp": "", "text": owner_text}]
+    for item in items:
+        kind = item.get("type")
+        completed = codex_item_stamp(item.get("completedAtMs"))
+        if kind == "agentMessage" and item.get("phase") != "final_answer":
+            text = item.get("text")
+            if isinstance(text, str) and text and text != final:
+                events.append({"kind": "assistant", "stamp": completed, "text": text})
+        if not isinstance(kind, str) or kind not in CODEX_TOOLS:
+            continue
+        inputs, output = CODEX_TOOLS[kind]
+        name = kind
+        if kind == "mcpToolCall":
+            name = f"{item.get('server')}/{item.get('tool')}"
+        elif kind == "dynamicToolCall":
+            name = item.get("tool") or kind
+        args = {key: item[key] for key in inputs if key in item}
+        start = codex_item_stamp(item.get("startedAtMs"))
+        events.append({"kind": "tool_use", "stamp": start, "name": name, "args": json.dumps(args, ensure_ascii=False)})
+        status = item.get("status")
+        failed = status in ("failed", "declined", "interrupted") or item.get("exitCode") not in (0, None) or item.get("success") is False
+        result = item.get("error") or item.get(output)
+        duration = item.get("durationMs")
+        if result is not None or status is not None or failed:
+            result = result if result is not None else status
+            text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+            events.append({"kind": "tool_result", "stamp": completed, "text": text, "error": failed,
+                           "took": duration / 1000 if isinstance(duration, int) else seconds_between(start, completed)})
+    return events
+
+
+class CodexReviewUncertain(Exception):
+    pass
+
+
+def review_codex_telegram(payload: dict) -> str | None:
+    """Run the same after-answer review for owner turns received through the Codex app-server."""
+    if payload.get("origin") != "owner" or os.environ.get(CHILD_ENV) or not feature_enabled("reflection"):
+        return None
+    started = time.monotonic()
+    cwd, session_id, turn_id, owner_text, final = (
+        payload.get(key) for key in ("cwd", "session_id", "turn_id", "owner_text", "last_assistant_message")
+    )
+    if not all(isinstance(value, str) for value in (cwd, session_id, turn_id, owner_text, final)):
+        return None
+    if not session_id or not turn_id or not final or not Path(cwd).is_absolute():
+        return None
+    history, items = payload.get("history", []), payload.get("items", [])
+    if not all(isinstance(value, list) and all(isinstance(entry, dict) for entry in value) for value in (history, items)):
+        return None
+    turn = codex_turn_events(owner_text, final, items)
+    if len(final) < TRIVIAL_REPLY and not any(event["kind"] == "tool_use" for event in turn):
+        return None
+    past, prior = codex_history(history)
+    earlier = window([*past, turn[0]])[:-1]
+    key = hashlib.sha256(json.dumps([session_id, turn_id]).encode("utf-8")).hexdigest()
+    session = f"codex-telegram-{key}"
+    # Keep claims beyond the lifetime of the transcript evidence. A Hub stopped for days can still replay a turn.
+    results = TURNS_DIR / "telegram-results"
+    results.mkdir(parents=True, exist_ok=True)
+    result_file = results / f"{key}.json"
+    full_file = TURNS_DIR / f"{session}.md"
+    try:
+        # An empty claim records that a judge may have run, but its verdict was never committed.
+        with result_file.open("x", encoding="utf-8") as claim:
+            os.fsync(claim.fileno())
+    except FileExistsError:
+        data = result_file.read_text(encoding="utf-8")
+        if not data:
+            raise CodexReviewUncertain("Existing claim has no completed verdict")
+        wake = json.loads(data)
+        if wake is None or isinstance(wake, str) and wake.startswith(f"{WAKE_MARKER} "):
+            return wake
+        raise CodexReviewUncertain("Saved verdict is invalid")
+    if full_file.exists():
+        raise CodexReviewUncertain("Existing transcript claim predates the result cache")
+    prune_turns()
+    full_file.write_text("\n\n".join(line_of(e, FULL_CALL_LIMIT, FULL_RESULT_LIMIT, 10**9) for e in [*earlier, *turn]),
+                         encoding="utf-8")
+    _, problem = judge_turn(payload, session, started, earlier, turn, full_file, codex_rules(Path(cwd)), prior)
+    wake = reason(problem) if problem else None
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=results, delete=False) as output:
+            staged = Path(output.name)
+            json.dump(wake, output, ensure_ascii=False)
+            output.flush()
+            os.fsync(output.fileno())
+        staged.replace(result_file)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+    return wake
 
 
 def reason(answer: dict) -> str:
@@ -570,6 +933,20 @@ def started_by_wake(transcript: Path) -> bool:
     return any(WAKE_MARKER in line and not re.search(r'"type"\s*:\s*"assistant"', line) for line in lines[last_user + 1:])
 
 
+def notice_due(payload: dict) -> bool:
+    """True once per turn: the digest of the turn last told about is kept per session."""
+    turn = hashlib.sha256(json.dumps([payload.get("transcript_path"), payload.get("last_assistant_message")]).encode("utf-8")).hexdigest()
+    stamp = wake_file(payload).with_suffix(".noverdict")
+    try:
+        if stamp.read_text(encoding="utf-8") == turn:
+            return False
+    except OSError:
+        pass
+    WAKE_DIR.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(turn, encoding="utf-8")
+    return True
+
+
 def skipped(payload: dict) -> bool:
     entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
     if bool(os.environ.get(CHILD_ENV)) or entry.startswith("sdk") or os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0" or bool(payload.get("stop_hook_active")):
@@ -609,14 +986,34 @@ def main() -> None:
     if len(sys.argv) == 4 and sys.argv[1] == "--replay":
         replay(Path(sys.argv[2]), int(sys.argv[3]))
         return
+    if sys.argv[1:] == ["--codex-telegram"]:
+        sys.stdin.reconfigure(encoding="utf-8")
+        try:
+            payload = json.load(sys.stdin)
+            wake = review_codex_telegram(payload)
+        except Exception as e:  # The Hub can report uncertainty without sending an unverified wake.
+            log({"judge_input": "codex-telegram", "verdict": "uncertain", "error": f"{type(e).__name__}: {str(e)[:300]}"})
+            sys.exit(CODEX_UNCERTAIN_EXIT)
+        if wake:
+            sys.stderr.reconfigure(encoding="utf-8")
+            sys.stderr.write(wake)
+            sys.exit(WAKE_EXIT)
+        return
     payload = json.load(sys.stdin)
     if skipped(payload):
         return
+    outcome: dict = {}
     try:
-        _, answer = review(payload)
+        _, answer = review(payload, outcome)
     except Exception as e:  # a broken reviewer must never hold the turn
         log({"session": payload.get("session_id"), "verdict": "crashed", "error": f"{type(e).__name__}: {str(e)[:300]}"})
-        return
+        outcome["no_verdict"] = True
+        answer = None
+    if outcome.get("no_verdict") and notice_due(payload):
+        arm_wake_guard(payload)
+        sys.stderr.reconfigure(encoding="utf-8")
+        sys.stderr.write(NO_VERDICT_NOTICE)
+        sys.exit(WAKE_EXIT)
     if answer:
         arm_wake_guard(payload)
         sys.stderr.reconfigure(encoding="utf-8")

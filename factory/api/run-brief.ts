@@ -141,6 +141,12 @@ async function roleInputs(tx: Store, role: MachineRole, taskId: string, project:
   return { sections };
 }
 
+/** `max_run_seconds` of the project's effective execution policy: the run's own time limit; null when none is set (the brief and the run's registry token are then refused). */
+export async function runTimeLimitSeconds(tx: Pick<Repo, 'policies'>, projectId: string | null): Promise<number | null> {
+  const maxSeconds = (await tx.policies.effective(projectId))?.maxRunSeconds ?? null;
+  return maxSeconds === null || maxSeconds <= 0 ? null : maxSeconds;
+}
+
 export async function buildRunBrief(tx: Store, input: { executionId: string; workerId: string }): Promise<BriefOutcome> {
   const owned = await runOfMachine(tx, input.executionId, input.workerId);
   if (!owned) return { kind: 'forbidden' };
@@ -160,9 +166,8 @@ export async function buildRunBrief(tx: Store, input: { executionId: string; wor
   const project = task.projectId === null ? undefined : await tx.projects.get(task.projectId);
   const inputs = await roleInputs(tx, role, task.id, project);
   if ('incomplete' in inputs) return incomplete(inputs.incomplete);
-  const policy = await tx.policies.effective(task.projectId);
-  const maxSeconds = policy?.maxRunSeconds ?? null;
-  if (maxSeconds === null || maxSeconds <= 0) return incomplete('the execution policy sets no run time limit');
+  const maxSeconds = await runTimeLimitSeconds(tx, task.projectId);
+  if (maxSeconds === null) return incomplete('the execution policy sets no run time limit');
   const checks = checksOf(project?.settings);
   if ('error' in checks) return incomplete(checks.error);
   const text = taskPrompt(task, revision);

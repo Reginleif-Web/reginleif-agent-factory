@@ -10,6 +10,8 @@ import type { ChooseBlockHandlerInput } from "./block-handler.ts";
 import { toJsonPlain } from "./json-plain.ts";
 import { PersistTaskEvent } from "./persist-task-event.ts";
 import { createQuestionGate, type QuestionGateInput } from "./question-gate.ts";
+import { resolveEngineerPrincipal } from "../engineer-principal.ts";
+import type { AskChiefEngineerWiring } from "./engineer-run.ts";
 
 // The control-side handlers of the typed run outcomes (temporal.md "Run outcomes"): the question gate for an `agent_question`
 // outcome, the block handler choice, and the recording of a review (D20, D25). Each takes and returns JSON-plain values only
@@ -78,7 +80,8 @@ const agentCanAct = async (repo: Repo, agentId: string): Promise<boolean> => {
 };
 
 /** The chief engineer is available when the post is assigned and its agent can act; an unassigned post is unavailable (the block waits, G13). */
-export const engineerAvailable = async (repo: Repo): Promise<boolean> => {
+export const engineerAvailable = async (repo: Repo, principal?: string | null): Promise<boolean> => {
+	if (principal !== undefined) return principal !== null && await agentCanAct(repo, principal);
 	const assigned = (await repo.settings.snapshot([CHIEF_ENGINEER_AGENT_KEY]))[CHIEF_ENGINEER_AGENT_KEY];
 	return typeof assigned === "string" && assigned.length > 0 && await agentCanAct(repo, assigned);
 };
@@ -100,8 +103,9 @@ export interface BlockFacts {
  * The impure half of the block handler choice: it reads the data and decides nothing. The caller's own `cause` facts win, so the
  * data is read only for what the caller did not say. ChooseBlockHandler (block-handler.ts) is the pure decision over these facts.
  */
-export const ReadBlockFacts = async (repo: Repo, input: Pick<ChooseBlockHandlerInput, "kind" | "cause">): Promise<BlockFacts> => {
-	const engineer = await engineerAvailable(repo);
+export const ReadBlockFacts = async (repo: Repo, input: Pick<ChooseBlockHandlerInput, "kind" | "cause">, wiring?: AskChiefEngineerWiring): Promise<BlockFacts> => {
+	const provider = await wiring?.providerForExecution?.();
+	const engineer = await engineerAvailable(repo, await resolveEngineerPrincipal(repo, provider));
 	return input.kind === "usage_limit" && input.cause?.noEnabledAgentCanRun === undefined
 		? { engineerAvailable: engineer, noEnabledAgentCanRun: await noEnabledAgentCanRun(repo) }
 		: { engineerAvailable: engineer };

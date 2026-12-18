@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import type { CommandRunner } from "../adapters/api.ts";
@@ -122,5 +122,100 @@ describe("the wiring", () => {
 		const all = readerOf({ ...stubSettings(), ...SET });
 		const wiring = await checkStart(all, { settings: all, ...options });
 		assert.equal(wiring.model, ENGINEER_TEST_MODEL);
+	});
+});
+import { FakeEngineerAdapter } from "./fake-engineer-adapter.ts";
+
+describe("owner-selected internal engineer", () => {
+	it("reads the shared Codex selection instead of hardcoding Claude", async () => {
+		const { base, root, release } = await machine({ chiefEngineerCodex: { codexPath: resolve("/bin/codex"), rigPath: resolve("/bin/raf"), modelsCachePath: resolve("/models-cache.json"), allowedModels: ["owner-codex-model"], model: "owner-codex-model" } });
+		await writeFile(join(base, "chief-engineer.json"), JSON.stringify({ version: 1, provider: "codex" }));
+		const wiring = await loadEngineerWiring({ settings: readerOf(SET), factoryRoot: root, releaseDir: release });
+		assert.equal(wiring.model, "owner-codex-model");
+	});
+	it("refuses a malformed saved selection instead of silently running Claude", async () => {
+		const { base, root, release } = await machine();
+		await writeFile(join(base, "chief-engineer.json"), "{}");
+		assert.match(await refusal(loadEngineerWiring({ settings: readerOf(SET), factoryRoot: root, releaseDir: release })), /chief-engineer.json.*invalid/);
+	});
+	it("switches new runs in both directions and keeps every started execution on its pinned adapter after restart", async () => {
+		const codexModel = "owner-codex-model"; // Invented explicit owner fixture, never a production default.
+		const { base, root, release } = await machine({ chiefEngineerCodex: { codexPath: resolve("/bin/codex"), rigPath: resolve("/bin/raf"), modelsCachePath: resolve("/models-cache.json"), allowedModels: [codexModel], model: codexModel } });
+		const claude = new FakeEngineerAdapter();
+		const codex = new FakeEngineerAdapter();
+		const ports: EngineerWiringPorts = { adapterFor: (choice) => choice === "claude" ? claude : codex };
+		const options = { settings: readerOf(SET), factoryRoot: root, releaseDir: release, ports };
+		const first = await loadEngineerWiring(options);
+		const input = (id: string) => ({ executionId: id, role: "decide_right" as const, agentId: "engineer", worktreePath: first.scratchDir(id), prompt: "invented decision request", model: first.model, rights: [], maxSeconds: first.maxSeconds });
+		await first.adapter.start(input("claude-first"));
+		await writeFile(join(base, "chief-engineer.json"), JSON.stringify({ version: 1, provider: "codex" }));
+		await first.adapter.start(input("codex-next"));
+		assert.deepEqual(claude.starts.map((run) => [run.executionId, run.model]), [["claude-first", ENGINEER_TEST_MODEL]]);
+		assert.deepEqual(codex.starts.map((run) => [run.executionId, run.model]), [["codex-next", codexModel]]);
+		const restarted = await loadEngineerWiring(options);
+		claude.say({ answer: "refuse", reason: "fixture" });
+		codex.say({ answer: "call_owner", reason: "fixture" });
+		assert.equal((await restarted.adapter.collectResult("claude-first")).outcome.status, "decision");
+		await writeFile(join(base, "chief-engineer.json"), JSON.stringify({ version: 1, provider: "claude" }));
+		await restarted.adapter.start(input("claude-return"));
+		await restarted.adapter.start(input("codex-next"));
+		await restarted.adapter.cleanup("codex-next");
+		assert.deepEqual(codex.cleaned, ["codex-next"]);
+		assert.equal(codex.starts.length, 1, "retry must remain on the initial provider, without a second run");
+		assert.deepEqual(claude.starts.map((run) => run.executionId), ["claude-first", "claude-return"]);
+	});
+	it("uses the injectable reader for the shared selection and refuses later corruption before starting another run", async () => {
+		const { base, root, release } = await machine();
+		let selected = JSON.stringify({ version: 1, provider: "claude" });
+		const fake = new FakeEngineerAdapter();
+		const selectedPath = join(base, "chief-engineer.json");
+		const wiring = await loadEngineerWiring({ settings: readerOf(SET), factoryRoot: root, releaseDir: release, ports: {
+			readText: (file) => file === selectedPath ? Promise.resolve(selected) : readFile(file, "utf8"), adapterFor: () => fake,
+		} });
+		selected = "not-json";
+		await assert.rejects(wiring.adapter.start({ executionId: "bad-selection", role: "decide_block", agentId: "engineer", worktreePath: base, prompt: "fixture", model: wiring.model, rights: [], maxSeconds: 30 }), /chief-engineer.json.*invalid/);
+		assert.equal(fake.starts.length, 0);
+	});
+	it("does not map the Claude model into Codex and rejects a Codex model outside the owner's allowlist", async () => {
+		const { base, root, release } = await machine({ chiefEngineerCodex: { codexPath: resolve("/bin/codex"), rigPath: resolve("/bin/raf"), modelsCachePath: resolve("/models-cache.json"), allowedModels: ["allowed-owner-model"], model: "not-allowed" } });
+		await writeFile(join(base, "chief-engineer.json"), JSON.stringify({ version: 1, provider: "codex" }));
+		assert.match(await refusal(loadEngineerWiring({ settings: readerOf(SET), factoryRoot: root, releaseDir: release })), /not-allowed.*allowedModels/);
+	});
+	it("wires native Codex independently of Claude's block and database model", async () => {
+		const { base, root, release } = await machine({ claude: null, chiefEngineerCodex: { codexPath: resolve("/bin/codex"), rigPath: resolve("/bin/raf"), modelsCachePath: resolve("/models-cache.json"), allowedModels: ["explicit-codex-model"], model: "explicit-codex-model" } });
+		await writeFile(join(base, "chief-engineer.json"), JSON.stringify({ version: 1, provider: "codex" }));
+		const wiring = await loadEngineerWiring({ settings: readerOf({ [ENGINEER_MAX_SECONDS_KEY]: 90 }), factoryRoot: root, releaseDir: release });
+		assert.equal(wiring.model, "explicit-codex-model");
+		assert.deepEqual((await wiring.adapter.getCapabilities()).tools, []);
+	});
+	it("continues a legacy Claude intent after a switch and refuses a damaged provider binding", async () => {
+		const { base, root, release } = await machine({ chiefEngineerCodex: { codexPath: resolve("/bin/codex"), rigPath: resolve("/bin/raf"), modelsCachePath: resolve("/models-cache.json"), allowedModels: ["explicit-codex-model"], model: "explicit-codex-model" } });
+		await writeFile(join(base, "chief-engineer.json"), JSON.stringify({ version: 1, provider: "codex" }));
+		const legacy = join(root, "executions", "legacy");
+		await mkdir(legacy, { recursive: true });
+		await writeFile(join(legacy, "spec.json"), "{}");
+		const claude = new FakeEngineerAdapter();
+		const codex = new FakeEngineerAdapter();
+		const wiring = await loadEngineerWiring({ settings: readerOf(SET), factoryRoot: root, releaseDir: release, ports: { adapterFor: (provider) => provider === "claude" ? claude : codex } });
+		await wiring.adapter.start({ executionId: "legacy", role: "decide_right", agentId: "engineer", worktreePath: base, prompt: "invented legacy decision", model: wiring.model, rights: [], maxSeconds: 30 });
+		assert.equal(claude.starts.length, 1);
+		assert.equal(codex.starts.length, 0);
+		await writeFile(join(legacy, "chief-engineer-provider.json"), "not-json");
+		await assert.rejects(wiring.adapter.getStatus("legacy"), /binding/);
+	});
+	it("freezes the principal's provider before launch even if selection changes, and recovers an original row before its pin was written", async () => {
+		const { base, root, release } = await machine({ chiefEngineerCodex: { codexPath: resolve("/bin/codex"), rigPath: resolve("/bin/raf"), modelsCachePath: resolve("/models-cache.json"), allowedModels: ["explicit-codex-model"], model: "explicit-codex-model" } });
+		const claude = new FakeEngineerAdapter();
+		const codex = new FakeEngineerAdapter();
+		const wiring = await loadEngineerWiring({ settings: readerOf(SET), factoryRoot: root, releaseDir: release, ports: { adapterFor: (choice) => choice === "claude" ? claude : codex } });
+		const chosen = await wiring.providerForExecution!("frozen");
+		await writeFile(join(base, "chief-engineer.json"), JSON.stringify({ version: 1, provider: "codex" }));
+		await wiring.pinProviderForExecution!("frozen", chosen);
+		await wiring.adapter.start({ executionId: "frozen", role: "decide_right", agentId: "original-claude", worktreePath: base, prompt: "invented decision", model: wiring.model, rights: [], maxSeconds: 30 });
+		assert.equal(claude.starts.length, 1);
+		assert.equal(codex.starts.length, 0);
+		assert.equal(await wiring.providerForExecution!("frozen"), "claude");
+		assert.equal(await wiring.providerForExecution!("row-before-pin", "claude"), "claude");
+		await assert.rejects(wiring.pinProviderForExecution!("frozen", "codex"), /binding disagrees/);
 	});
 });

@@ -8,6 +8,12 @@ const dockerFix = (reason: string): string => reason === "startup-disabled"
 	: "в Docker Desktop включи Settings, General, «Start Docker Desktop when you sign in»";
 
 export const ru: Messages = {
+	engineer: {
+		ownerOnly: (): string => "Только владелец может менять выбор главного инженера; запуск Factory может прочитать его состояние.",
+		usage: (): string => "Использование: raf engineer [claude|codex] [--json]",
+		malformed: (path: string): string => `Некорректный выбор главного инженера в ${path}; ожидаются version 1 и provider claude или codex. Файл сохранён без изменений.`,
+		readFailed: (path: string, detail: string): string => `Не удалось прочитать выбор главного инженера ${path}: ${detail}`,
+	},
 	languageNames: { en: "английский", ru: "русский" },
 	language: {
 		line: (name: string): string => `Язык: ${name}.`,
@@ -224,6 +230,8 @@ export const ru: Messages = {
 		cleanupNotCompacted: (): string => "Контекст сессии не уменьшился после сжатия.",
 		usageRun: (): string => "Использование: raf session run <id> [--mode <mode>] [--account <n>]",
 		usageMode: (): string => "Использование: raf session mode <id> <mode>",
+		usageStart: (): string => "Использование: raf session start <id> --cwd <абсолютный каталог> [--account <n>] [--mode <mode>]",
+		exists: (id: string): string => `У сессии ${id} уже есть транскрипт; start не может занять её id, возобновляйте её через run`,
 		invalidRunArguments: (): string => "Некорректные аргументы запуска",
 		pluginMissingFromMarketplace: (plugin: string, marketplace: string): string => `Плагин ${plugin} отсутствует в маркетплейсе ${marketplace}`,
 		launchSessionId: (): string => "Некорректный id сессии для запуска",

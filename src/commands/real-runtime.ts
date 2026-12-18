@@ -91,9 +91,17 @@ export const createRealRuntime = async (options: RealRuntimeOptions = {}): Promi
 		return state.ok ? ok(state.value.paths.repo) : state;
 	};
 	const processPorts = createProcessPorts(pathEnvironment, language, repositoryRoot);
-	const processStart = await ownerStartTime(process.pid, processPorts, startMessages);
-	if (!processStart.ok) return err(startMessages.runtime.processStartUnknown(processStart.error));
-	if (processStart.value === null) return err(startMessages.runtime.processNotFound());
+	// This process's own start time is recorded in the lock only, and finding it is a process query (a PowerShell start on Windows, about
+	// a third of a second): it is asked when the lock is taken, and once. A command that never takes the lock (`exec list`, `exec start`,
+	// the runner they launch) does not pay for it.
+	let processStart: Promise<Result<number>> | undefined;
+	const ownStartTime = (): Promise<Result<number>> => {
+		processStart ??= ownerStartTime(process.pid, processPorts, startMessages).then((found): Result<number> => {
+			if (!found.ok) return err(startMessages.runtime.processStartUnknown(found.error));
+			return found.value === null ? err(startMessages.runtime.processNotFound()) : ok(found.value);
+		});
+		return processStart;
+	};
 	const pythonCommand = platform === "windows" ? "python" : "python3";
 	const runtime: RuntimePorts = {
 		http: { request: async (url, init) => await fetch(url, init) },
@@ -108,7 +116,7 @@ export const createRealRuntime = async (options: RealRuntimeOptions = {}): Promi
 			dataRoot,
 			process: {
 				pid: process.pid,
-				startTime: processStart.value,
+				startTime: ownStartTime,
 				ownerStartTime: (pid) => ownerStartTime(pid, processPorts, startMessages),
 			},
 			clock: { sleep: sleepFor, now: () => Date.now() },

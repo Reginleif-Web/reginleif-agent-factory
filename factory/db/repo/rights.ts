@@ -1,9 +1,13 @@
-import { and, asc, desc, eq, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { finalTaskStates } from "../../contracts/states.ts";
 import { refusing } from "./errors.ts";
 import { rightAnswers, rightGrants, rightRequests, rightsSuspensions, roleAssignments, roles } from "../schema/rights.ts";
 import { taskRuns } from "../schema/runs.ts";
 import { tasks } from "../schema/tasks.ts";
+
+// The states with no way out as a SQL list of bound parameters (constants, never input; no string-built SQL in the repo): a request of a task in one of them is not waited on, its answer can no longer be used.
+const FINAL_TASKS = sql.join(finalTaskStates.map((state) => sql`${state}`), sql`, `);
 
 type RoleInsert = typeof roles.$inferInsert;
 type Role = typeof roles.$inferSelect;
@@ -69,7 +73,19 @@ export const rightRequestRepo = (db: PostgresJsDatabase<any>) => ({
 		if (requestHash !== undefined) conditions.push(eq(rightRequests.requestHash, requestHash));
 		return db.select().from(rightRequests).where(and(...conditions)).orderBy(desc(rightRequests.createdAt), desc(rightRequests.id));
 	},
+	/**
+	 * The requests that wait for the chief engineer: no `right_answers` row yet (the code's, the engineer's or the owner's: a `call_owner` row is already an
+	 * answer and waits for the owner, never for the engineer), in id order after `after`. The request of a deleted handling task is not listed, nor is one whose task (or handling task) has ended: no grant for it can be written (the database refuses it), so no engineer run is spent on it. The Control
+	 * Worker's rights request loop asks `AskChiefEngineer` about each (temporal.md "Loop steps").
+	 */
+	waitingForEngineer: async (after: string | null, limit: number): Promise<{ id: string }[]> =>
+		db.select({ id: rightRequests.id }).from(rightRequests)
+			.innerJoin(tasks, eq(tasks.id, rightRequests.handlingTaskId))
+			.where(and(isNull(tasks.deletedAt), sql`${tasks.status} NOT IN (${FINAL_TASKS})`, sql`NOT EXISTS (SELECT 1 FROM tasks asked WHERE asked.id = ${rightRequests.taskId} AND asked.status IN (${FINAL_TASKS}))`,
+				sql`NOT EXISTS (SELECT 1 FROM ${rightAnswers} WHERE ${rightAnswers.requestId} = ${rightRequests.id})`, ...(after === null ? [] : [gt(rightRequests.id, after)])))
+			.orderBy(asc(rightRequests.id)).limit(limit),
 });
+export type RightRequestRepo = ReturnType<typeof rightRequestRepo>;
 
 export const rightAnswerRepo = (db: PostgresJsDatabase<any>) => ({
 	create: async (input: RightAnswerInsert): Promise<RightAnswer> => refusing((reason) => new RightAnswerRefusedError(reason), async () =>

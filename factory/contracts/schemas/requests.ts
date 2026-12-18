@@ -19,6 +19,8 @@ export const Heartbeat=row({capabilities:j.optional(),run_ids:z.array(u),stop_re
 export const HeartbeatAnswer=row({server_time:t,token_expires_at:t.nullable(),stop_orders:z.array(row({order_id:u,run_id:u,execution_id:u}))});
 export const TokenCreate=row({name:s,role:z.enum(['owner','worker','relay','reader','registry','hub']),worker_id:u.optional(),expires_at:t.optional(),owner_id:u.optional(),session_ref:s.optional(),run_id:u.optional()});
 export const TokenSecret=R.Token.extend({secret:s});
+// The registry token of one run (api.md `POST /runs/{execution_id}/registry-token`): the secret is shown once, in the one answer.
+export const RunRegistryToken=row({token_id:u,run_id:u,secret:s,expires_at:t});
 export const DeviceCreate=row({name:s,platform:z.enum(['android','windows'])});
 export const DeviceCode=R.Device.extend({code:s});
 export const Enroll=row({code:s,name:s});

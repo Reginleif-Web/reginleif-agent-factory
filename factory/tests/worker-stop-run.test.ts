@@ -10,7 +10,7 @@ import { describe, test, type TestContext } from "node:test";
 
 import { CONTRACT_VERSION } from "../contracts/machine-activities.ts";
 import { writeFileAtomic } from "../deploy/owned-write.ts";
-import { systemProcessControl, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
+import { systemProcessControl, systemProcessTable, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
 import { createMachineActivities } from "../worker/activities/index.ts";
 import type { StopOrderView, StopResultView } from "../worker/client.ts";
 import { runExecutor, type LogFields } from "../worker/executor.ts";
@@ -78,6 +78,29 @@ describe("stop_run on the machine", () => {
 		assert.equal(again.confirmed, true, "the repeated order is answered the same way");
 		assert.equal(again.killed, false);
 		assert.equal(control.kills.length, killsAfterFirst, "and kills nothing");
+	});
+
+	// Under heavy load a process-table lookup (powershell on Windows) takes seconds, and the runner, which polls the stop request the
+	// order writes first, ends its agent within that time. The order still ended a live run, so `killed` is judged at the order.
+	test("an order that finds a live run reports killed even when the runner honours the stop request before the kill", { timeout: 120_000 }, async (t) => {
+		const world = await makeWorld(t);
+		const control = countingControl();
+		const machine = world.machine({ control });
+		const id = "exec-stop-slow-table";
+		const agentFile = join(world.root.path, "agent.pid");
+		await startAgent(world, machine, id, [{ pid: agentFile }, { hang: true }]);
+		const agentPid = Number(await untilFile(agentFile, (text) => text !== ""));
+		const folder = machine.deps.open(id).folder;
+		const slowTable: ProcessTable = {
+			creationTime: async (pid) => {
+				// A lookup that starts once the stop request is on file returns only after the runner has ended its agent.
+				if ((await folder.readStopRequest()).kind === "ok") await eventuallyDead(agentPid);
+				return systemProcessTable.creationTime(pid);
+			},
+		};
+		const outcome = await stopRun({ ...portsOf(machine), recovery: { ...machine.recovery, table: slowTable } }, id);
+		assert.equal(outcome.confirmed, true, outcome.reason);
+		assert.equal(outcome.killed, true);
 	});
 
 	test("a pid that now belongs to another process is never killed", { timeout: 60_000 }, async (t) => {

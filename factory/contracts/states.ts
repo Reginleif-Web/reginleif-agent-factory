@@ -19,6 +19,9 @@ export const taskStates = [
 
 export type TaskState = (typeof taskStates)[number];
 
+/** The states with no way out (`taskTransitions`): the same four the database guards read as "the task has ended" (migration 0007 grant guard). */
+export const finalTaskStates = ['ACCEPTED', 'REJECTED', 'CANCELLED', 'FAILED'] as const satisfies readonly TaskState[];
+
 export const phaseTwoBlockKinds = [
   'scope',
   'dependency',

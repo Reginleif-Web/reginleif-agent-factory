@@ -8,9 +8,9 @@ import { findSecret } from "../../lib/secret-scan.ts";
 import { regulationClauseIds } from "../../registry/regulation.ts";
 import { buildBlockPrompt } from "../../rights/block-answers.ts";
 import { blockHandler, checkBlockSaid, blockSaidOf, engineerChoices, type BlockSaid, type BlockVerdict } from "../../rights/blocks.ts";
-import { runEngineer, type AskChiefEngineerWiring, type WaitReason } from "./engineer-run.ts";
+import { endEngineerRun, runEngineer, type AskChiefEngineerWiring, type WaitReason } from "./engineer-run.ts";
 
-// AnswerBlock (D28: a local activity of the Control Worker; governance.md "Blocks and questions"): the chief engineer answers a BLOCKED
+// AnswerBlock (catalog place `loop`: a step of the Control Worker's block loop, no Temporal activity; governance.md "Blocks and questions"): the chief engineer answers a BLOCKED
 // task, an agent's question included, at once. The owner's decision: the task does not wait for the owner, the owner sees every
 // decision and can override it, a dangerous operation is the owner's alone.
 //
@@ -52,7 +52,19 @@ const keyOf = (answerId: string): string => `block-answer-${answerId}`;
 
 type Task = NonNullable<Awaited<ReturnType<Repo["tasks"]["get"]>>>;
 
-export const AnswerBlock = async (repo: Repo, db: PostgresJsDatabase<any>, wiring: AskChiefEngineerWiring | undefined, input: AnswerBlockInput, now: Date): Promise<AnswerBlockResult> => {
+/** The key of the engineer's run for the `step`-th answer of a block: the run of one step is the same across calls (engineer-run.ts). */
+const answerBlockRunKey = (taskId: string, step: number): string => `answer-block|${taskId}|${step}`;
+
+/**
+ * Ends the engineer's run of the task's open step as failed (engineer-run.ts `endEngineerRun`): what the loop's deadline does once calls of the step
+ * have timed out for the whole of C. The block stays open and the next call makes a new attempt. The step is the one `AnswerBlock` would call next.
+ */
+export const abandonAnswerBlockRun = async (repo: Repo, db: PostgresJsDatabase<any>, wiring: AskChiefEngineerWiring | undefined, input: AnswerBlockInput, now: Date): Promise<void> => {
+	const step = (await repo.blockAnswers.listForTask(input.taskId)).length + 1;
+	await endEngineerRun(db, wiring, answerBlockRunKey(input.taskId, step), "step_timeout", now);
+};
+
+export const AnswerBlock = async (repo: Repo, db: PostgresJsDatabase<any>, wiring: AskChiefEngineerWiring | undefined, input: AnswerBlockInput, now: Date, signal?: AbortSignal): Promise<AnswerBlockResult> => {
 	const task = await repo.tasks.get(input.taskId);
 	if (!task) throw new RangeError(`no task ${input.taskId}`);
 	if (task.status !== "BLOCKED" || task.blockKind === null) return { outcome: "none", reason: "not_blocked" };
@@ -71,7 +83,7 @@ export const AnswerBlock = async (repo: Repo, db: PostgresJsDatabase<any>, wirin
 	const step = ledger.length + 1;
 
 	const run = await runEngineer(repo, db, wiring, {
-		role: "decide_block", key: `answer-block|${task.id}|${step}`, taskId: task.id, missingTask: "a block answer names its task", prompt: () => promptFor(repo, task, kind),
+		role: "decide_block", key: answerBlockRunKey(task.id, step), taskId: task.id, missingTask: "a block answer names its task", prompt: () => promptFor(repo, task, kind), ...(signal === undefined ? {} : { signal }),
 	}, now);
 	if (run.kind === "waiting") return { outcome: "waiting", reason: run.reason };
 	if (run.kind === "pending") return { outcome: "pending", executionId: run.executionId };

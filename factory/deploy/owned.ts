@@ -19,8 +19,9 @@
 // process that acts at exactly that moment with the owner's rights, which is outside the threat model of these tools
 // (T8 in docs/agent-factory/security.md: the tools defend against mistakes, crashes, stale state and concurrency
 // between our own runs, not against an active adversary racing them). An unlink only ever removes the one name, an
-// rmdir only an empty directory, never a tree.
-import { link, lstat, mkdir, mkdtemp, open, readdir, rename, rmdir, unlink, type FileHandle } from "node:fs/promises";
+// rmdir only an empty directory, never a tree. The one exception is `OwnedDir.removeTree` (a privately made directory with a huge
+// number of files, whose identity is re-read first and which a measurement run alone asks for).
+import { link, lstat, mkdir, mkdtemp, open, readdir, rename, rm, rmdir, unlink, type FileHandle } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { idOfStats, isKnownId, sameId, type FileId } from "./identity.ts";
 
@@ -330,6 +331,19 @@ export class OwnedDir {
 			}
 			await sub.adoptChildren();
 		}
+	}
+
+	/**
+	 * The one recursive removal of the package: the whole tree of a directory this run made privately and filled with very many files (a
+	 * measurement run's worktrees, 150,000 to 370,000 files, took 4 to 10 minutes removed file by file). The identity of the directory
+	 * is re-read first and a path that now names anything else is left alone (false); inside, the tree goes in one call, links as links,
+	 * never followed. Unlike the entry-by-entry method below, it also takes what the run did not record, so it is only for a directory
+	 * nothing foreign is in.
+	 */
+	async removeTree(): Promise<boolean> {
+		if (!sameId(await identityAt(this.path), this.id)) return false;
+		await rm(this.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+		return true;
 	}
 
 	/**

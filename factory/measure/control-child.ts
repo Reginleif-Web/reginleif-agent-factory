@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { READY_LINE, STOP_MESSAGE } from "../control/main.ts";
 import { ENGINEER_TEST_MODEL, writeMachineFile } from "../tests/engineer-machine-fixture.ts";
 import { stubSettings } from "../tests/temporal/task-stub.ts";
+import type { ChildWatch } from "./evidence.ts";
 import type { MachineWorld } from "./machine-world.ts";
 import type { MeasureStack } from "./stack.ts";
 
@@ -27,7 +28,7 @@ export interface ControlChild {
 	stop(): Promise<void>;
 }
 
-export const startControlChild = async (stack: MeasureStack, world: MachineWorld): Promise<ControlChild> => {
+export const startControlChild = async (stack: MeasureStack, world: MachineWorld, watch?: ChildWatch): Promise<ControlChild> => {
 	const root = join(world.root, "control-root");
 	await mkdir(root, { recursive: true });
 	await writeMachineFile(root, world.root);
@@ -36,6 +37,7 @@ export const startControlChild = async (stack: MeasureStack, world: MachineWorld
 		stdio: ["ignore", "pipe", "pipe", "ipc"],
 		windowsHide: true,
 	});
+	watch?.track("control", child);
 	let output = "";
 	child.stderr?.on("data", (chunk) => { output += chunk; });
 	const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
@@ -47,6 +49,7 @@ export const startControlChild = async (stack: MeasureStack, world: MachineWorld
 		pid: child.pid,
 		stop: async () => {
 			if (child.exitCode !== null) return;
+			watch?.expectExit("control");
 			// The supervisor message of control/main.ts (Windows cannot deliver a signal): no stop file, so nothing depends on the folder still existing.
 			child.send(STOP_MESSAGE);
 			await exited;

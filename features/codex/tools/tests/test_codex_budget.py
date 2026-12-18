@@ -1,4 +1,4 @@
-"""The Codex usage budget of codex-run.py: at most 10 points of the weekly limit a day and 70% per weekly window, read from
+"""The Codex usage budget of codex-run.py: 20 points of the weekly limit a day and 90% per weekly window, read from
 Codex's session logs. Every log here is a fake one in a temporary folder (the real ~/.codex is never read), the clock is
 injected, and the only Codex process is fake_codex.py."""
 import importlib.util
@@ -86,12 +86,12 @@ class DayStartTest(BudgetCase):
 
     def test_usage_before_the_first_check_of_the_day_is_counted(self):
         self.log(40.0, at=DAYSTART - 600)  # 23:50 yesterday
-        self.log(52.0, at=T0)  # today, no codex-run check happened before
+        self.log(62.0, at=T0)  # today, no codex-run check happened before
         code, out, err = self.start()
         self.assertEqual(code, cr.BUDGET_EXIT_CODE)
         self.assertIn("today", err)
         status = cr.budget_status()
-        self.assertEqual((status["day_baseline_percent"], status["today_used_percent"]), (40.0, 12.0))
+        self.assertEqual((status["day_baseline_percent"], status["today_used_percent"]), (40.0, 22.0))
 
     def test_a_window_that_began_today_has_baseline_zero(self):
         self.log(60.0, resets=RESETS - WEEK, at=DAYSTART - 600)  # the previous window
@@ -108,42 +108,42 @@ class DayStartTest(BudgetCase):
 
 
 class WeeklyCapTest(BudgetCase):
-    def test_refuses_at_seventy_percent_and_creates_no_job(self):
-        self.log(70.0)
+    def test_refuses_at_ninety_percent_and_creates_no_job(self):
+        self.log(90.0)
         code, out, err = self.start()
         self.assertEqual(code, cr.BUDGET_EXIT_CODE)
         self.assertIn("weekly", err)
         self.assertEqual(self.jobs(), [])
 
     def test_below_the_cap_the_weekly_rule_does_not_refuse(self):
-        self.log(69.0, at=DAYSTART - 600)
-        self.log(69.9)
+        self.log(89.0, at=DAYSTART - 600)
+        self.log(89.9)
         self.assertIsNone(cr.budget_refusal(mock.Mock(budget_unknown_ok=False)))
 
     def test_reply_is_refused_too(self):
-        self.log(75.0)
+        self.log(95.0)
         code, out, err = self.run_main("reply", "somejob", "--prompt-file", str(self.tmp / "prompt.md"))
         self.assertEqual(code, cr.BUDGET_EXIT_CODE)
 
     def test_json_refusal_has_its_own_error_code_and_the_numbers(self):
-        self.log(80.0)
+        self.log(95.0)
         code, out, err = self.start("--json")
         reply = json.loads(out)
         self.assertEqual(code, cr.BUDGET_EXIT_CODE)
         self.assertEqual((reply["ok"], reply["error"]["code"], reply["error"]["reason"]), (False, "budget_refused", "weekly_cap"))
-        self.assertEqual(reply["error"]["budget"]["window_used_percent"], 80.0)
+        self.assertEqual(reply["error"]["budget"]["window_used_percent"], 95.0)
         self.assertEqual(self.jobs(), [])
 
 
 class DailyCapTest(BudgetCase):
-    def test_ten_points_since_the_start_of_the_day_refuse(self):
+    def test_twenty_points_since_the_start_of_the_day_refuse(self):
         self.log(20.0, at=DAYSTART - 600)
         self.log(20.0)
         self.assertIsNone(cr.budget_refusal(mock.Mock(budget_unknown_ok=False)))  # baseline 20 recorded
-        self.log(29.9, at=T0 + 60)
+        self.log(39.9, at=T0 + 60)
         self.clock[0] = T0 + 60
         self.assertIsNone(cr.budget_refusal(mock.Mock(budget_unknown_ok=False)))
-        self.log(30.0, at=T0 + 120)
+        self.log(40.0, at=T0 + 120)
         self.clock[0] = T0 + 120
         code, out, err = self.start()
         self.assertEqual(code, cr.BUDGET_EXIT_CODE)
@@ -152,14 +152,14 @@ class DailyCapTest(BudgetCase):
 
     def test_the_baseline_belongs_to_the_local_day(self):
         self.log(20.0, at=DAYSTART - 600)
-        self.log(35.0, at=T0 + 60)
+        self.log(45.0, at=T0 + 60)
         self.clock[0] = T0 + 60
         self.assertEqual(cr.budget_refusal(mock.Mock())[0], "daily_cap")
-        # the next local day: the newest record before its midnight (35) is the baseline, so the 15 points of yesterday
+        # the next local day: the newest record before its midnight (45) is the baseline, so the 25 points of yesterday
         # no longer count
         self.clock[0] = DAYSTART + DAY + 3600
         self.assertIsNone(cr.budget_refusal(mock.Mock()))
-        self.assertEqual(cr.read_json(cr.budget_file())["baseline"], 35.0)
+        self.assertEqual(cr.read_json(cr.budget_file())["baseline"], 45.0)
 
     def test_a_new_weekly_window_has_baseline_zero(self):
         self.log(60.0, at=DAYSTART - 600)
@@ -228,14 +228,72 @@ class NewestRecordTest(BudgetCase):
         self.assertEqual(cr.read_weekly_usage()["used_percent"], 17.0)
 
 
+class WeeklyWindowTest(BudgetCase):
+    """The seven-day window is the budget whether Codex writes it as `primary` or `secondary`; other windows and other
+    limit IDs are not the budget."""
+
+    def write_limits(self, limits, at=T0):
+        record = {"timestamp": iso(at), "type": "event_msg", "payload": {"type": "token_count", "info": None, "rate_limits": limits}}
+        path = self.sessions / "2026" / "12" / "01" / f"rollout-raw-{self.log_count:03d}.jsonl"
+        self.log_count += 1
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    def test_a_seven_day_window_in_primary_is_the_weekly_window(self):
+        self.write_limits({"limit_id": "codex", "primary": {"used_percent": 17.0, "window_minutes": 10080, "resets_at": RESETS},
+                           "secondary": None})
+        usage = cr.read_weekly_usage()
+        self.assertEqual((usage["used_percent"], usage["resets_at"], usage["window_minutes"]), (17.0, RESETS, 10080))
+
+    def test_a_legacy_secondary_without_window_minutes_is_the_weekly_window(self):
+        self.write_limits({"limit_id": "codex", "primary": {"used_percent": 99.0, "window_minutes": 300, "resets_at": T0 + 100},
+                           "secondary": {"used_percent": 21.0, "resets_at": RESETS}})
+        self.assertEqual(cr.read_weekly_usage()["used_percent"], 21.0)
+
+    def test_a_primary_without_window_minutes_is_not_the_weekly_window(self):
+        self.write_limits({"limit_id": "codex", "primary": {"used_percent": 21.0, "resets_at": RESETS}, "secondary": None})
+        self.assertIsNone(cr.read_weekly_usage())
+
+    def test_a_short_window_in_secondary_is_rejected(self):
+        self.write_limits({"limit_id": "codex", "primary": None,
+                           "secondary": {"used_percent": 45.0, "window_minutes": 300, "resets_at": T0 + 100}})
+        self.assertIsNone(cr.read_weekly_usage())
+
+    def test_the_seven_day_window_is_used_when_the_short_one_is_in_primary(self):
+        self.write_limits({"limit_id": "codex", "primary": {"used_percent": 99.0, "window_minutes": 300, "resets_at": T0 + 100},
+                           "secondary": {"used_percent": 30.0, "window_minutes": 10080, "resets_at": RESETS}})
+        self.assertEqual(cr.read_weekly_usage()["used_percent"], 30.0)
+
+    def test_another_limit_id_with_a_seven_day_primary_is_ignored(self):
+        self.write_limits({"limit_id": "codex_other", "primary": {"used_percent": 5.0, "window_minutes": 10080, "resets_at": RESETS},
+                           "secondary": None})
+        self.assertIsNone(cr.read_weekly_usage())
+
+    def test_the_newest_record_wins_whichever_slot_holds_the_week(self):
+        self.log(55.0, at=T0 - 3600)  # an older record: the weekly window in secondary
+        self.write_limits({"limit_id": "codex", "primary": {"used_percent": 0.0, "window_minutes": 10080, "resets_at": RESETS + WEEK},
+                           "secondary": None}, at=T0 - 60)
+        usage = cr.read_weekly_usage()
+        self.assertEqual((usage["used_percent"], usage["resets_at"]), (0.0, RESETS + WEEK))
+
+    def test_a_new_reset_in_primary_clears_the_daily_baseline(self):
+        self.log(55.0, at=DAYSTART - 600)  # yesterday, in the window that was reset by hand
+        self.write_limits({"limit_id": "codex", "primary": {"used_percent": 0.0, "window_minutes": 10080, "resets_at": RESETS + WEEK},
+                           "secondary": None}, at=T0 + 60)
+        self.clock[0] = T0 + 60
+        status = cr.budget_status()
+        self.assertEqual((status["window_used_percent"], status["day_baseline_percent"], status["today_used_percent"]), (0.0, 0.0, 0.0))
+        self.assertIsNone(cr.budget_refusal(mock.Mock()))
+
+
 class BudgetCommandTest(BudgetCase):
     def test_text_output_shows_window_today_and_reset(self):
         self.log(34.0, at=DAYSTART - 600)
         self.log(34.0)
         code, out, err = self.run_main("budget")
         self.assertEqual(code, 0, err)
-        self.assertIn("34% used of the 70% cap", out)
-        self.assertIn("0 of 10 points used, 10 left", out)
+        self.assertIn("34% used of the 90% cap", out)
+        self.assertIn("0 of 20 points used, 20 left", out)
         self.assertIn(datetime.fromtimestamp(RESETS).strftime("%Y-%m-%d %H:%M"), out)
 
     def test_json_output(self):
@@ -247,7 +305,7 @@ class BudgetCommandTest(BudgetCase):
         b = reply["budget"]
         self.assertEqual((code, reply["ok"], reply["command"], reply["version"]), (0, True, "budget", cr.JSON_INTERFACE_VERSION))
         self.assertEqual((b["window_used_percent"], b["today_used_percent"], b["window_remaining_percent"], b["today_remaining_percent"]),
-                         (38.5, 4.5, 31.5, 5.5))
+                         (38.5, 4.5, 51.5, 15.5))
         self.assertEqual(b["window_resets_at"], RESETS)
 
     def test_unreadable_usage_is_an_error_with_the_budget_exit_code(self):

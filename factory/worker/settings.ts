@@ -5,6 +5,9 @@
 import * as path from "node:path";
 import { z } from "zod";
 
+/** Default interval of the heartbeat to the API; the time an API call may last is derived from it (client.ts `callTimeoutOf`). */
+export const DEFAULT_HEARTBEAT_MS = 15_000;
+
 const absolute = z.string().min(1).refine((value) => path.isAbsolute(value), "must be an absolute path");
 const machineId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u, "a machine id is a plain name");
 
@@ -59,12 +62,20 @@ export const WorkerSettingsSchema = z.object({
 	/** The settings of the two adapters; `executionsRoot` is the worker's own and cannot be overridden. */
 	claude: z.record(z.string(), z.unknown()).nullable().default(null),
 	codex: z.record(z.string(), z.unknown()).nullable().default(null),
+	/** Separate native decision role: no repository, tools, or coding-job supervisor. All model choices are explicit owner configuration. */
+	chiefEngineerCodex: z.object({
+		codexPath: absolute,
+		rigPath: absolute,
+		modelsCachePath: absolute,
+		allowedModels: z.array(z.string().min(1)).min(1),
+		model: z.string().min(1),
+	}).nullable().default(null),
 	/** How often MonitorExecution looks at a run. Estimate: a coding run lasts minutes, a 2 s look costs one folder read. */
 	monitorPollMs: z.number().int().positive().default(2000),
 	/** How often the executor looks for `executor.stop` (the stop contract allows 10 s; half of it leaves room to close). */
 	stopPollMs: z.number().int().positive().default(1000),
 	/** Heartbeat to the API. api.md leaves the interval to settings; the liveness schedule marks a machine silent after a few missed ones. */
-	heartbeatMs: z.number().int().positive().default(15_000),
+	heartbeatMs: z.number().int().positive().default(DEFAULT_HEARTBEAT_MS),
 	/** Time limit of one automated check (RunAutomatedChecks) when the brief gives none. */
 	checkTimeoutSeconds: z.number().positive().default(1800),
 	/** Run a check heartbeat this often (temporal.md: the SDK throttles to 0.8 x the heartbeat timeout; `act.*.H` is above it). */

@@ -9,11 +9,14 @@ import type { SettingsReader } from "../db/repo/settings.ts";
 import type { TaskRepository } from "../db/repo/tasks.ts";
 import type { WorkerRepository } from "../db/repo/workers.ts";
 import { readNotifyOrder, type NotifyEvent } from "./notify-effect.ts";
+import { withDeadline, type DeadlineTimer } from "./step-deadline.ts";
+import { isTransientFailure } from "./transient-failure.ts";
 import type { WorkflowClient } from "./workflow-client.ts";
 
 export const RELAY_SETTING_KEYS = ["relay.leaseSeconds", "relay.retrySeconds", "relay.maxAttempts", "relay.retryMaxSeconds"] as const;
 // Chosen, not measured: a lease must outlast one Update round trip to a healthy workflow (an Update is a few activities long),
-// and a relay that died is taken over after at most this long. A longer Update is covered by the lease heartbeat below.
+// and a relay that died is taken over after at most this long. It is also the deadline of one Temporal call of a delivery (a call that
+// outlasts it is released and tried again without counting, `bounded` below); an effect that legitimately takes longer (a stop order's wait) is covered by the lease heartbeat.
 export const DEFAULT_LEASE_SECONDS = 60;
 // Chosen, not measured: delay before the first retry of a failed delivery (Temporal down, workflow not there yet); the looks of the
 // sent sweep at a `sent` row whose effect is not visible yet start at this delay and grow like the retries, up to the same limit.
@@ -26,6 +29,15 @@ export const DEFAULT_MAX_ATTEMPTS = 8;
 export const DEFAULT_RETRY_MAX_SECONDS = 600;
 // Chosen: each failed attempt waits twice as long as the one before (classic exponential backoff), up to the cap above.
 const BACKOFF_FACTOR = 2;
+// Chosen: a row that fails transiently (outcome unknown, never counted) this many times as often as a counted failure is allowed (`relay.maxAttempts` tries) without
+// a break is stuck, not unlucky: with the defaults 3 x 8 = 24 tries, about 3.7 hours of backoff (30+60+120+240+480 s, then 600 s each). The owner is told once.
+const TRANSIENT_NOTICE_FACTOR = 3;
+
+/** Consecutive transient failures of one row after which the owner is told and, for an order to a machine that is gone, the row ends (temporal.md "Unknown outcome is never counted"). Derived from `relay.maxAttempts`. */
+export const transientNoticeLimit = (settings: Pick<RelaySettings, "maxAttempts">): number => settings.maxAttempts * TRANSIENT_NOTICE_FACTOR;
+
+// Worker statuses (`workers.status`) of a machine that answers nothing: silent past `liveness.silenceSeconds` (the liveness schedule marked it), or switched off.
+const MACHINE_GONE_STATUSES: ReadonlySet<string> = new Set(["offline", "disabled"]);
 // Chosen: rows leased per round; one relay delivers them one by one in `seq` order.
 export const DEFAULT_BATCH = 10;
 // Chosen: the lease is extended three times per lease length, so one missed beat does not lose it.
@@ -87,9 +99,9 @@ export interface RelayEffects {
 export interface RelayRepo {
 	readonly outbox: OutboxRepository;
 	/** `worktreesUnanswered`: the answer of a `cleanup` order is the state it leaves its worktrees in. */
-	readonly tasks: Pick<TaskRepository, "get" | "worktreesUnanswered">;
+	readonly tasks: Pick<TaskRepository, "get" | "worktreesUnanswered" | "cleanupWorktrees">;
 	/** `confirmedStop`: the audit row that is the one answer of a `stop_run` order. */
-	readonly workers: Pick<WorkerRepository, "confirmedStop">;
+	readonly workers: Pick<WorkerRepository, "confirmedStop" | "workerOfExecution" | "get">;
 	readonly decisions: Pick<DecisionRepository, "get" | "updateDelivery">;
 	/** The owner is told once per stuck row (`notifications_open_dedup`). */
 	readonly notifications: Pick<ReturnType<typeof notificationRepo>, "create">;
@@ -119,6 +131,8 @@ export interface RelayOptions {
 	/** Names this relay in `lease_owner`; unique per relay process. */
 	readonly owner: string;
 	readonly timers?: RelayTimers;
+	/** The timer of the deadline of each Temporal call (step-deadline.ts); tests pass a fake one. */
+	readonly deadlines?: DeadlineTimer;
 	readonly clock?: () => Date;
 	readonly batch?: number;
 	/** Where `run` reports a round that failed (`error` is null for the recovery line); defaults to the console. */
@@ -162,6 +176,21 @@ export const createOutboxRelay = (options: RelayOptions) => {
 	const batch = options.batch ?? DEFAULT_BATCH;
 	const log = options.log ?? ((message: string, error: unknown) => { if (error === null) console.log(message); else console.error(message); });
 
+	// A call to Temporal (start, Update, Signal) has no deadline of its own: the SDK waits as long as the server does, and a workflow that never answers
+	// an Update would hold this relay, one row after the other, forever, while the heartbeat keeps the row's lease. So each call ends after one lease
+	// (`relay.leaseSeconds`): a call that outlasts the time its row is leased for is stuck, not slow. The row is then released with the retry delay like any
+	// failed delivery, but its claim is given back (the outcome is unknown, so it is not counted against `relay.maxAttempts`, isTransientFailure); the repeat is
+	// the same Update id, workflow id or Signal, so it meets what the first did.
+	// The orders to a machine (`effects`) are bounded where they are made, by the activity's own timeouts (machine-orders.ts).
+	const bounded = <T>(settings: RelaySettings, what: string, call: () => Promise<T>): Promise<T> =>
+		withDeadline(call, settings.leaseSeconds, `outbox relay ${what}`, options.deadlines);
+
+		// Consecutive transient failures per row, for the backoff only (the row's `attempts` is refunded, so it cannot grow the delay). Kept in this process: a
+		// restart starts the backoff again from the base delay, which only retries sooner. Dropped at the row's first outcome that is not transient.
+		const transientStreak = new Map<string, number>();
+		// Rows whose long streak the owner was already told of (this process; the dedup key of the notice keeps a restart from telling twice while it is open).
+		const transientNoticed = new Set<string>();
+
 	// Writes the refusal of a decision whose task is closed, unless the workflow already resolved it: a row delivered again after
 	// an Update that ended the workflow must keep its `applied` outcome.
 	const refuseClosed = async (decisionId: string): Promise<void> => {
@@ -180,16 +209,16 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		}
 	};
 
-	const startWorkflow = async (row: Row): Promise<Verdict> => {
+	const startWorkflow = async (row: Row, settings: RelaySettings): Promise<Verdict> => {
 		const task = row.taskId ? await repo.tasks.get(row.taskId, { includeDeleted: true }) : undefined;
 		if (!task) return { end: "failed", error: "task_missing" };
 		// PostgreSQL decides: a final task, or one whose workflow already ran, is never started again (temporal.md:21-22).
 		if (FINAL_TASK_STATES.has(task.status ?? "") || task.status !== "CREATED" || task.workflowRunId) return { end: "done" };
-		await workflows.startTask(task.id);
+		await bounded(settings, "startTask", () => workflows.startTask(task.id));
 		return { end: "sent" };
 	};
 
-	const deliverDecision = async (row: Row): Promise<Verdict> => {
+	const deliverDecision = async (row: Row, settings: RelaySettings): Promise<Verdict> => {
 		if (!row.decisionId || !row.taskId) return { end: "failed", error: "deliver_decision row without decision or task" };
 		const decision = await repo.decisions.get(row.decisionId);
 		if (!decision) return { end: "failed", error: "decision_missing" };
@@ -204,7 +233,7 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		// Update is still sent and returns the stored outcome (the relay never moves a decision back to `delivering`).
 		if (decision.deliveryState === "recorded") await repo.decisions.updateDelivery(decision.id, { deliveryState: "delivering", deliveredAt: clock() }, ["recorded"]);
 		try {
-			await workflows.sendDecision(task.id, decision.kind!, decision.id);
+			await bounded(settings, "sendDecision", () => workflows.sendDecision(task.id, decision.kind!, decision.id));
 		} catch (error) {
 			// An Update the workflow ended in a non-retryable data conflict (temporal.md "Refusal codes"): a repeat reads the same rows and
 			// fails the same way, so it is neither a delivery failure to retry (it would burn relay.maxAttempts and end `failed`, holding
@@ -218,10 +247,10 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		return { end: "sent" };
 	};
 
-	const wake = async (row: Row): Promise<Verdict> => {
+	const wake = async (row: Row, settings: RelaySettings): Promise<Verdict> => {
 		if (!row.taskId) return { end: "failed", error: "wake row without task" };
 		try {
-			await workflows.wake(row.taskId);
+			await bounded(settings, "wake", () => workflows.wake(row.taskId!));
 		} catch (error) {
 			if (!isNotFound(error)) throw error;
 			// No workflow to wake (not started or already closed): the wake-up is true in PostgreSQL and needs no delivery.
@@ -248,11 +277,11 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		return { end: "done" };
 	};
 
-	const route = async (row: Row): Promise<Verdict> => {
+	const route = async (row: Row, settings: RelaySettings): Promise<Verdict> => {
 		switch (row.kind) {
-			case "start_workflow": return startWorkflow(row);
-			case "deliver_decision": return deliverDecision(row);
-			case "wake": return wake(row);
+			case "start_workflow": return startWorkflow(row, settings);
+			case "deliver_decision": return deliverDecision(row, settings);
+			case "wake": return wake(row, settings);
 			case "stop_run": return effect("stopRun")(row);
 			case "cleanup": return effect("cleanup")(row);
 			case "notify": return notify(row);
@@ -275,20 +304,71 @@ export const createOutboxRelay = (options: RelayOptions) => {
 		return (await repo.outbox.markFailed(row.id!, owner, error)) ? "failed" : "lost";
 	};
 
-	const press = async (row: Row, settings: RelaySettings): Promise<RowOutcome> => {
+	// Is the machine an order (`stop_run`, `cleanup`) is for gone: every worker that holds what the order is about is offline or disabled? Read from PostgreSQL only;
+		// a row of another kind, an order with no worker on record, or a read that fails is not "gone" (the order is tried again, never ended on a guess).
+		const machineGone = async (row: Row): Promise<boolean> => {
+			try {
+				const payload = (row.payload as Record<string, unknown> | null) ?? {};
+				let workerIds: string[] = [];
+				if (row.kind === "stop_run") {
+					const worker = typeof payload.execution_id === "string" ? await repo.workers.workerOfExecution(payload.execution_id) : undefined;
+					workerIds = worker === undefined ? [] : [worker];
+				} else if (row.kind === "cleanup") {
+					const taskId = payload.task_id ?? payload.taskId ?? row.taskId;
+					workerIds = typeof taskId === "string" ? [...new Set((await repo.tasks.cleanupWorktrees(taskId)).map((tree) => tree.workerId))] : [];
+				}
+				if (workerIds.length === 0) return false;
+				for (const id of workerIds) if (!MACHINE_GONE_STATUSES.has((await repo.workers.get(id))?.status ?? "")) return false;
+				return true;
+			} catch {
+				return false;
+			}
+		};
+
+		// A long unbroken streak of unknown outcomes (temporal.md "Unknown outcome is never counted"): the row goes on being retried, but the owner is told once, per row.
+		const raiseTransient = async (row: Row): Promise<void> => {
+			if (transientNoticed.has(row.id!)) return;
+			try {
+				await notice(row.taskId, "retry_limit_exceeded", `outbox-transient:${row.id}`);
+				transientNoticed.add(row.id!);
+			} catch (noticeError) {
+				log(`outbox relay ${owner}: row ${row.id} keeps failing without an answer and the owner could not be told: ${errorText(noticeError)}`, noticeError);
+			}
+		};
+
+		const press = async (row: Row, settings: RelaySettings): Promise<RowOutcome> => {
 		// Heartbeat: a delivery longer than one lease keeps the row, so no other relay takes it over while it is alive.
 		const stop = timers.every(Math.max(1, Math.floor((settings.leaseSeconds * 1000) / HEARTBEATS_PER_LEASE)), () => { void repo.outbox.extend(row.id!, owner, settings.leaseSeconds).catch(() => undefined); });
 		let verdict: Verdict;
 		try {
-			verdict = await route(row);
+			verdict = await route(row, settings);
 		} catch (error) {
 			stop();
+			// The outcome is unknown (deadline, transport failure): never counted, however long it lasts; the backoff grows with the streak and is capped.
+			if (isTransientFailure(error)) {
+				const streak = (transientStreak.get(row.id!) ?? 0) + 1;
+				transientStreak.set(row.id!, streak);
+				if (streak >= transientNoticeLimit(settings)) {
+						// An order to a machine that is gone ends the way an unreachable machine does (temporal.md "Orders of the outbox"): the row stays `sent`, open; the machine's
+						// heartbeat hands a stop out when it is back, and the sent sweep tells the owner once at `relay.maxAttempts` unconfirmed looks. Retrying a machine that
+						// answers nothing is no longer a delivery.
+						if ((row.kind === "stop_run" || row.kind === "cleanup") && await machineGone(row)) {
+							transientStreak.delete(row.id!);
+							transientNoticed.delete(row.id!);
+							return (await repo.outbox.markSent(row.id!, owner)) ? "sent" : "lost";
+						}
+						await raiseTransient(row);
+					}
+					return (await repo.outbox.release(row.id!, owner, errorText(error), retryDelaySeconds(streak, settings), { refundAttempt: true })) ? "released" : "lost";
+			}
+			transientStreak.delete(row.id!);
 			const attempts = row.attempts ?? 1;
 			// `attempts` counts claims, so this was attempt number `attempts`: the last one ends the row.
 			if (attempts >= settings.maxAttempts) return fail(row, errorText(error), settings);
 			return (await repo.outbox.release(row.id!, owner, errorText(error), retryDelaySeconds(attempts, settings))) ? "released" : "lost";
 		}
 		stop();
+		transientStreak.delete(row.id!);
 		if (verdict.end === "failed") return fail(row, verdict.error, settings);
 		const written = verdict.end === "sent" ? await repo.outbox.markSent(row.id!, owner) : await repo.outbox.markDone(row.id!, owner);
 		return written ? verdict.end : "lost";

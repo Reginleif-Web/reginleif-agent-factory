@@ -124,8 +124,16 @@ export const StartInputSchema = z.object({
 	extraNetworkHosts: z.array(z.string()).default([]),
 	/** The repository address the server named for the task (the worker's own record of it): facts about the repository, such as its visibility, are read from the record, never from the worktree. */
 	repositoryUrl: z.string().min(1).optional(),
+	/**
+	 * The run's own way to the rights check (governance.md "Rights": one decision point): the API address, the `registry` token the server
+	 * bound to this run (security.md T5, the one token an agent's side holds) and the run id. An adapter with a per-call hook hands it to the
+	 * hook only, never to the agent's environment; a call its profile does not settle is decided by `POST /rights/check` with it. Absent, such a
+	 * call is denied (a factory run has no prompt).
+	 */
+	registry: z.object({ apiUrl: z.url(), token: z.string().min(1), runId: z.string().min(1) }).optional(),
 });
 export type StartInput = z.input<typeof StartInputSchema>;
+export type RunRegistry = NonNullable<z.output<typeof StartInputSchema>["registry"]>;
 
 export interface StartResult {
 	readonly launchId: string;

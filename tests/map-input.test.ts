@@ -17,7 +17,9 @@ import { HISTORY_SCOPE } from "../src/map/history.js";
 import { worktreeScope } from "../src/map/history-ingest.js";
 import { pathHistory, symbolHistory } from "../src/map/history-query.js";
 import { renderCallers } from "../src/map/render.js";
-import { createCountingParser, createMapWorld } from "./helpers/map-world.js";
+import { createCountingParser, createMapWorld, useMapTestTimeout } from "./helpers/map-world.js";
+
+useMapTestTimeout();
 
 // The three classes of the final review of `raf map`: input from the repository is read safely and per file, git runs without
 // network and with its output in one form whatever the user's configuration, and every list is bounded.

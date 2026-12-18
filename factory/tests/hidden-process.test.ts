@@ -212,7 +212,10 @@ describe("evaluateGuard", () => {
 });
 
 describe("createGuard", () => {
-	test("checks on the schedule, reports the first violation once, then stops", () => {
+	// A scheduled check reads the process table asynchronously (createGuard.check), so its verdict lands after the tick returns:
+	// the test lets the pending read finish (`settled`) before it looks.
+	test("checks on the schedule, reports the first violation once, then stops", async () => {
+		const settled = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 		let now = T0;
 		let rows: ProcessRow[] = [];
 		const seen: GuardViolation[] = [];
@@ -226,10 +229,13 @@ describe("createGuard", () => {
 		guard.start();
 		now += 5000;
 		tick();
+		await settled();
 		assert.equal(seen.length, 0);
 		rows = Array.from({ length: 5 }, (_, index) => row(10 + index, 900, T0 + 1 + index, "OpenConsole.exe", "OpenConsole.exe -Embedding"));
 		tick();
+		await settled();
 		tick();
+		await settled();
 		assert.equal(seen.length, 1);
 		assert.equal(seen[0]?.kind, "windows");
 		assert.equal(cancelled, true);

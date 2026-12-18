@@ -12,7 +12,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
-import { acceptanceTaskBody, apiCall, createTaskPlannedOnStandin, seedAcceptance, startControlWorker, type ControlProcess, type Seeded } from "../measure/accept/compose.ts";
+import { acceptanceTaskBody, apiCall, createTaskPlannedOnStandin, reportSettings, seedAcceptance, startControlWorker, type ControlProcess, type Seeded } from "../measure/accept/compose.ts";
+import { fakeAcceptanceSettings } from "./acceptance-settings-fixture.ts";
 import { createE2eAdapters, RESULT_FILE, type E2eLog } from "../measure/accept/e2e-adapters.ts";
 import { detachedLauncher } from "../measure/fake-adapter.ts";
 import { startMeasureStack, type MeasureStack } from "../measure/stack.ts";
@@ -31,6 +32,10 @@ const REPO_URL = "https://example.invalid/e2e/repo.git";
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "e2e", GIT_AUTHOR_EMAIL: "e2e@example.invalid", GIT_COMMITTER_NAME: "e2e", GIT_COMMITTER_EMAIL: "e2e@example.invalid" };
 const fwd = (path: string): string => path.replaceAll("\\", "/");
 const git = (cwd: string, ...args: string[]): string => execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8", windowsHide: true }).trim();
+/** The test's own timeout: several times the 181 s the lifecycle took in the full suite under load (the one that ends a stuck test). */
+const LIFECYCLE_TEST_TIMEOUT_MS = 600_000;
+/** What is left of the timeout when the wait ends, for reading the events and failing with them: two reads of the database and an assertion. */
+const DIAGNOSE_MARGIN_MS = 30_000;
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
 let scratch: OwnedDir;
@@ -52,6 +57,8 @@ before(async () => {
 	const scriptsDir = join(root, "scripts");
 	for (const dir of [repo, factoryRoot, scriptsDir, join(root, "worktrees"), join(root, "release"), join(factoryRoot, "executions")]) mkdirSync(dir, { recursive: true });
 	git(root, "init", "-q", "-b", "main", repo);
+	// This repository owns its module format: project-local temp must not inherit RAF's parent type:module.
+	writeFileSync(join(repo, "package.json"), JSON.stringify({ type: "commonjs" }));
 	writeFileSync(join(repo, "calc.js"), "exports.add = (a, b) => a + b;\n");
 	writeFileSync(join(repo, "calc.test.js"), "const test = require('node:test');\nconst assert = require('node:assert');\ntest('add', () => assert.equal(require('./calc.js').add(1, 2), 3));\n");
 	git(repo, "add", "-A");
@@ -61,7 +68,7 @@ before(async () => {
 
 	stack = await startMeasureStack("af-e2e");
 	const checks = [{ checkId: "unit", command: process.execPath.replaceAll("\\", "/"), args: ["--test"], timeoutSeconds: 120 }];
-	seeded = await seedAcceptance(stack, { releaseDir: RELEASE_DIR, repositoryUrl: REPO_URL, checks, model: ENGINEER_TEST_MODEL, artifactsRoot: join(root, "artifacts"), platform: "windows", rights: [], settingsSource: "e2e-lifecycle-test" });
+	seeded = await seedAcceptance(stack, { releaseDir: RELEASE_DIR, repositoryUrl: REPO_URL, checks, model: ENGINEER_TEST_MODEL, artifactsRoot: join(root, "artifacts"), platform: "windows", rights: [], settingsSource: "e2e-lifecycle-test", settingsOverrides: fakeAcceptanceSettings(reportSettings(RELEASE_DIR)) });
 	// The machine file the Control Worker's start check reads (the chief engineer's wiring); nothing of it is run.
 	await writeMachineFile(factoryRoot, root);
 	control = await startControlWorker(stack, { factoryRoot, releaseDir: RELEASE_DIR, logDir: root });
@@ -101,7 +108,8 @@ after(async () => {
 });
 
 describe("the lifecycle of one task through the real composition", () => {
-	test("create, plan, implement, review with a dispute, settle, review again, approve, publish", { timeout: 600_000 }, async () => {
+	test("create, plan, implement, review with a dispute, settle, review again, approve, publish", { timeout: LIFECYCLE_TEST_TIMEOUT_MS }, async () => {
+		const testStart = Date.now();
 		const sql = stack.admin;
 		const created = await createTaskPlannedOnStandin(stack, seeded, acceptanceTaskBody(seeded.base.projectId, "Add multiply(a, b) to calc.js."));
 		assert.equal(created.status, 201, JSON.stringify(created.json));
@@ -109,8 +117,10 @@ describe("the lifecycle of one task through the real composition", () => {
 
 		let approved = false;
 		let status = "";
-		// A whole run takes about a minute; a task that waits longer than this is stuck on a defect, and the test says where.
-		const deadline = Date.now() + 150_000;
+		// The wait ends just before the test's own timeout, so a task stuck on a defect is reported with its events (below), never as a bare
+			// timeout. It is derived from that timeout, not a number of its own: the lifecycle takes 85 s alone and 181 s inside the full suite
+			// on the owner's machine, which runs under heavy sustained load as its normal condition; a fixed 150 s ran out in the suite.
+		const deadline = testStart + LIFECYCLE_TEST_TIMEOUT_MS - DIAGNOSE_MARGIN_MS;
 		for (;;) {
 			status = String((await sql`SELECT status FROM tasks WHERE id = ${taskId}`)[0]?.status);
 			if (["FAILED", "CANCELLED", "BLOCKED", "REJECTED"].includes(status)) {

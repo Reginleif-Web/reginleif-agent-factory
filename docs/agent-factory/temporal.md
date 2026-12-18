@@ -196,6 +196,20 @@ infrastructure faults. A new agent attempt is a workflow loop bounded by `attemp
 | `external` | only after checking the target by idempotency key | `PublishFailed` | BLOCKED `execution` |
 | `physical` (D34) | **never**: maximum attempts 1, no activity or workflow retry | a command to a robot, a stop request, a lease change | an unknown outcome is BLOCKED `physical_unknown`; a refusal by the runtime is a typed result, not an error |
 
+**A transient cause is never a non-retryable kind.** A worker raises a retried kind (`infra` or `workerLost`) for what
+may pass by itself: a refusal of the Git gate (a run of the worktree still alive, a process table that cannot be read, a
+unit not yet verified dead: "Git waits", `worker/git-gate.ts`), a Git failure that is not the caller's (a lock, a busy
+disk), an unclear adapter answer, an unreachable server. Only `GitGateRefused` for a worktree the worker never prepared is
+permanent (`ValidationError`). The kind is picked from the activity's error list in its contract (`fitKind`,
+`worker/activities/wrap.ts`): the cause's own kind when listed, else `HeartbeatTimeout`, else another retried kind, and
+never `external` (`PublishFailed`), which the lifecycle does not retry. So every machine activity lists at least one
+retried kind (`PublishArtifacts` lists `HeartbeatTimeout` for this); `tests/worker-transient-refusal-class.test.ts` checks
+every activity against every transient cause. The retries are bounded by the activity's schedule-to-close (`act.<Activity>.C`)
+and, when set, by `retry.infra.maxAttempts`; when they run out the activity fails with the last refusal as its reason
+(`PublishArtifacts`: the `publish_failed` event and a failed run row, the task stays ACCEPTED). A repeated `PublishArtifacts`
+is safe: it looks the remote branch and the pull request up by key first, pushes without force, and a repeat after a partial
+publication finds what was done.
+
 Every exhaustion into BLOCKED goes to the handler of its kind first (below): the chief engineer, unless the cause needs
 the owner.
 
@@ -317,7 +331,7 @@ the owner as its handler from the start and the engineer has no choice on it.
 
 **A right request (G7, G13-G17, D31, governance.md "Rights").** A run that needs a right it does not have asks the check
 and waits for the answer without holding a machine; the task stays RUNNING or VERIFYING, and the right request adds no BLOCKED kind.
-The wait for the chief engineer is a run of role `chief_engineer`, and its server steps are local activities (D28). Each
+The wait for the chief engineer is a run of role `chief_engineer`, and its server steps are loop steps of the Control Worker (below). Each
 step of the answer is its own immutable `right_answers` row (the chief engineer's, the code's, the owner's), so
 `call_owner` is not the final word: the owner's answer is recorded as a further row and the grant points at the row that
 gave it. Only the answer `call_owner` (and a request on the owner's list, G15) goes through the gate above and reuses
@@ -333,7 +347,7 @@ written by the Control Worker as local activities at the end of a run, a check o
 by the event key). The assessment cycle and the end of a limit's term are a loop in the Control Worker process, like the
 outbox relay: it computes assessments, files incidents and lifts a limit whose term ran out, each as a local activity
 with its own key, so a repeat after a crash returns the stored result. A run of the chief engineer or of the
-independent evaluator is a run of its own role, and its server steps are local activities (D28). The critical reaction
+independent evaluator is a run of its own role; the evaluator's server steps are local activities (D28), the chief engineer's are loop steps. The critical reaction
 (stop the run, close the rights, notify the owner), from phase 4, is no workflow step: it is one transaction of the
 control component (`af_control`): the suspension, the grants ended `critical`, the tokens revoked, the audit row
 `rights.suspend`, the outbox order `stop_run` (the run killed by its identity, whole tree) and the notice to the owner,
@@ -366,6 +380,52 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
   certificate can answer it. It exists from phase 3; the registry itself (phase 2) works without it.
 - A machine activity's result is data about a run. No machine result is read as a decision of the owner.
 
+**Loop steps: the chief engineer's two steps.** `AskChiefEngineer` and `AnswerBlock` are not Temporal activities. No workflow
+schedules them: a loop of the Control Worker process (the block loop for `AnswerBlock`, `control/block-answer-loop.ts`; the
+rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) calls each as a plain function, so no workflow task contains the call. The catalog gives them the place `loop`:
+- **The rights request loop** lists the right requests that have no `right_answers` row (a request of a deleted handling task is left out; a
+  `call_owner` row is already an answer and waits for the owner, never for the engineer), in id order with a cursor so none is starved, and calls
+  `AskChiefEngineer` with the request id for each, round after round, as the block loop does. It decides nothing: the owner's list, a repeated
+  refusal, an empty regulation, the grant check and the one immutable row (with the grant row in the same transaction) are the step's. A request has no
+  deadline of its own: the permission hook answers "deny, request still waiting" before its tool's limit and the agent asks again by the request number, so
+  a request is answered also after the hook left it, and an engineer that is away leaves it waiting, nobody is told (G13, G14), until it is back. A restart
+  of the Control Worker loses nothing: the run of a request is continued by its key, and two Control Workers at once write one row.
+- No workflow task bounds them, so their `S` is not held below the workflow task timeout. The start check of the Control
+  Worker and the invariants apply that bound to `local` rows only. A call of a step spawns programs (`raf`, `claude`: the
+  records probe, the environment checks, the launch), so its time follows the load of the machine; a bound set for an
+  idle machine would be wrong the moment Blender, Unity or a virus scan runs, so `S` is measured under that load.
+- No queue carries them and no activity task exists, so there is no `Q`. `C` follows the rule of a row without a queue:
+  3 x `S`.
+- The Temporal worker never registers them (`createEngineerSteps` makes them, `createControlActivities` makes the local
+  activities and nothing else), so no workflow can schedule one as a local activity and break the bound by mistake.
+- Each call does one bounded piece of an engineer run and is repeated by its caller with the same key; a repeat never
+  starts a second run. A spawn that is slow is a slow call, never a lost answer, so nothing waits on a signal.
+- No Temporal timeout bounds a call either, so `createEngineerSteps` gives each step its bound (`control/step-deadline.ts`) and a step cannot
+  be made without it: a call that has not returned after its `S` is cut off and returns `waiting` with the reason `step_timeout`; the
+  loop calls it again on its next pass (idempotent by the key). Calls of one task or request that keep timing out until `C` has passed
+  since the first was started end the engineer's run as failed, the way an engineer's failure ends it (the run row `failed` with the
+  error code `step_timeout`, the adapter told to stop, the work stays open, nobody is told, G13); the next call makes a new attempt
+  with a new execution id. A call that returns, or fails by itself, ends the count. The count lives in the process: a restart begins it again.
+  At most one call per key (the task, the request) is in flight: a call that was cut off at its `S` is told to stop (the step gets an
+  `AbortSignal`, aborted at the deadline; the engineer run checks it between its start, status read and collection), and when it cannot
+  stop it stays the key's only call. A later pass at that key starts no second call (so a hang never piles up concurrent calls that could
+  each start or launch the same execution) and returns `waiting` with `step_timeout`; such a pass counts toward `C` like a timeout. When
+  `C` has passed the hung call is let go, the run is ended as above and the next pass starts a fresh call.
+- The engineer's run leaves its provider files (the adapter's `cleanup`) when the caller has used the decision, never when the decision is
+  collected: an answer whose write fails (the database is away) is written from the same report by the next call, never from a new run.
+  An answer that a database guard refuses (the task ended, the requester was suspended after the engineer was asked) is not retried: the
+  request ends as a `code` refusal with the database's reason. Before the model is asked, a request whose task has ended or whose requester
+  is suspended gets that refusal at once, and the rights request loop does not list the requests of an ended task. A block answer refused by its
+  guard (the block moved on, another call took the step, the engineer was suspended meanwhile) leaves the block to its current state: the
+  next call reads that state and, if the block is still the engineer's, uses the finished report again; it never launches a new run.
+- The same rule holds for every other call a Control Worker loop waits for that has no Temporal timeout: each Temporal call of the
+  outbox relay (start, Update, Signal) ends after one lease (`relay.leaseSeconds`) and its row is released with the retry delay, without
+  counting toward `relay.maxAttempts` (the outcome is unknown, "Retry limit"); an order to a machine (`control/machine-orders.ts`) ends after its `C`, or, for a row without one, after `Q` and
+  three attempts of `S` (R-C). The workflow of an order goes on under its stable id, so the repeat joins it.
+- The interval one sample covers is one whole call of the step: the reads, the database writes and the spawns of that
+  call (the first call of a run holds the start of the engineer, a middle call one status read, the last the collection and the
+  answer's transaction). Samples are taken by the live runs of the measurement harness (`measure/live`) under the working load of the machine.
+
 | Activity | Queue / where | Key | Timeouts | Class | Non-retryable | Escalation |
 |---|---|---|---|---|---|---|
 | `PrepareTask` | local | task id + revision | S C | infra | unknown task | BLOCKED `execution` |
@@ -382,7 +442,8 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
 | `AskQuestionGate` | local | task + inquiry id | S C | infra | registry search unavailable: the gate fails open | none; the result picks BLOCKED `agent_question` or a return to the agent |
 | `ReadBlockFacts` | local, read only | block kind + cause | S | infra | none | none; reads the data the decision needs (below), decides nothing |
 | `ChooseBlockHandler` | local, pure | block kind + cause + the facts | S | infra | none | none; decides the owner notice |
-| `AnswerBlock` | local | task id | S C | infra | engineer unavailable, run lost or unusable answer: the block waits and nobody is told (G13) | none; one bounded step per call, repeated by a Control Worker loop over the BLOCKED tasks of the chief engineer: the `block_answers` row, the engineer's `resolve_block` decision and the notice `engineer_decision` are one transaction |
+| `AskChiefEngineer` | loop (no Temporal activity) | right request id | S C | infra | engineer unavailable, run lost or unusable answer: the request waits and nobody is told (G13, G14); a request whose task ended or whose requester is suspended, or an answer a database guard refuses: a `code` refusal, no model call | none; one bounded step per call, repeated by its caller with the same request id: the `right_answers` row (the code's or the engineer's) is one immutable write |
+| `AnswerBlock` | loop (no Temporal activity) | task id | S C | infra | engineer unavailable, run lost or unusable answer: the block waits and nobody is told (G13) | none; one bounded step per call, repeated by a Control Worker loop over the BLOCKED tasks of the chief engineer: the `block_answers` row, the engineer's `resolve_block` decision and the notice `engineer_decision` are one transaction |
 | `PrepareWorkspace` | `machine-<id>` | execution id | S Q C | workerLost | repo missing, dirty base | BLOCKED `execution` |
 | `InspectWorkspace` | machine | read only | S Q | workerLost | none | BLOCKED `execution` |
 | `StartAgentExecution` | machine | execution id (intent file first), `role` and `agentId` in the input | S Q C | workerLost | `invalid` | BLOCKED `execution` |
@@ -391,7 +452,7 @@ Worker sets `enableNonLocalActivities: false` and workflow code reaches these st
 | `CollectResults` | machine | execution id | S Q C | workerLost | returns the typed run outcome (contract 2); a report schema invalid becomes a `schemaFinding`, not an error | per outcome, see Run outcome |
 | `UploadResults` | machine, via API | execution id + file hash | S Q C | infra; `ValidationError` (a file over `artifacts.maxBytes`, the server's 413) | none | BLOCKED `execution`; files stay on the machine |
 | `RunAutomatedChecks` | machine (also H when a check is long) | execution id + check id | S Q H | workerLost | tool missing becomes `not_run` | repair run (D26), then BLOCKED `check_environment` |
-| `PublishArtifacts` | machine (credentials stay with the worker) | branch + target, checked first | S Q C | external | `invalid` | BLOCKED `execution` |
+| `PublishArtifacts` | machine (credentials stay with the worker) | branch + target, checked first | S Q C | workerLost for a transient cause (gate refusal, Git failure, unreachable server); external (`PublishFailed`) for a refusal of the remote or of `gh` | `invalid` | BLOCKED `execution` |
 | `CleanupWorkspace` | machine | worktree path | S Q | workerLost | unpublished changes | stays, notice |
 | `SweepExecutionFolders` | machine | none (not remembered) | S Q | workerLost | none: a folder it cannot remove is answered `kept` | asked again at the next sweep |
 | `RunGpuJob` | `machine-<id>-gpu`, one slot | job key in the generator's queue | S Q H | workerLost | `invalid` | BLOCKED `execution` |
@@ -564,6 +625,32 @@ order. The owner acts through administration: closes the row (`done`) when its e
 Defaults: `relay.leaseSeconds` 60, `relay.retrySeconds` 30, `relay.maxAttempts` 8, `relay.retryMaxSeconds` 600.
 A lease that expired (a relay that died) is taken over by the next claim and counts as an attempt as well.
 
+**Unknown outcome is never counted.** A decision must never be lost to transport trouble, so a delivery whose outcome is unknown
+is transient: a deadline expiry (`StepTimeoutError`, one lease per Temporal call, `C` or `Q + 3 x S` per machine order), a gRPC
+code that means no answer (unavailable, deadline exceeded, cancelled, unknown, aborted, resource exhausted, internal), a
+refused or broken socket or database connection, or a Temporal timeout of a machine's activity (`control/transient-failure.ts`,
+the `cause` chain is looked through). Such a row is released with the same backoff, which grows with the consecutive transient
+failures of the row (kept in the relay's memory; a restart begins it at the base delay) up to `relay.retryMaxSeconds`, and its
+claim is given back (`release` with `refundAttempt`), so no outage of any length ends it `failed` or raises `retry_limit_exceeded`.
+Only a definite answer of the receiver counts: a verdict of the relay, a failed or missing workflow, a refused Update, a handler
+that is not configured. A retried decision after an unknown outcome is applied once: the Update id is the decision id (Temporal
+dedupes it and the workflow's `handled` set returns the stored outcome). The looks of the sent sweep below are not deliveries and
+keep their own count.
+
+**A transient streak is never silent.** Never counting has a cost: a failure that is deterministic but reads as "no answer" (a
+server error code such as unknown or internal, which is in the list above on purpose) or a machine that is gone for good would be
+retried for ever and nobody would know. So the relay keeps the unbroken streak of transient failures of each row (in its memory, like the
+backoff) and, when it reaches `3 x relay.maxAttempts` (three times the tries a counted failure gets: 24 with the defaults, about
+3.7 hours of backoff; chosen, derived from the setting so a changed limit moves it), raises one notification `retry_limit_exceeded`
+for the row (dedup key `outbox-transient:<outbox id>`, the row's `task_id`, one per row however long it goes on). The row stays
+`pending` and the retries continue: an owner decision is still never failed by transport trouble. For an order to a machine
+(`stop_run`, `cleanup`) whose machine is gone, that is, every worker that holds the run or the worktrees of the task is `offline`
+(the liveness schedule's mark after `liveness.silenceSeconds`) or `disabled`, the row ends at the same limit the way the spec
+leaves an unreachable machine ("Orders of the outbox" below, D21): it becomes `sent`, open. A stop is carried out by that machine's
+heartbeat when it is back, a cleanup stays for the owner, and the sent sweep tells the owner once when its own limit is reached.
+A machine that cannot be read, or an order with none on record, is never taken for gone. A restart of the Control Worker begins the
+streak again (the notice then comes later, never earlier).
+
 **The relay loop is never silent.** The relay does not start on an invalid `relay.*` setting (not a positive integer):
 `run` reads the settings first and throws `Outbox relay does not start: ...`, the same rule as the Control Worker start check.
 A round that fails after the start (the database is unreachable, a setting was changed to an invalid value) is logged once
@@ -618,8 +705,8 @@ one activity run. A `StopExecution` that returns "not confirmed" fails the workf
   yet `cleaned`, with the machine of their worker), runs `CleanupWorkspace` for each, and marks the row `cleaned` or, when the
   worker keeps a worktree with unpublished changes, `kept`; the order ends `sent` and the sweep closes it when every
   worktree carries an answer. The worker remembers only `removed` (contract `remember`): a `kept` answer is true for now, so a
-  later order, after the publish, asks the worktree again and can remove it. A machine that does not answer fails the order, which the relay
-  tries again with its backoff and ends with the one notice at `relay.maxAttempts`. The contract of the activity has no force
+  later order, after the publish, asks the worktree again and can remove it. A machine that does not answer (a timeout) leaves the order's outcome unknown, so the relay
+  tries again with its backoff and never counts it; an order that the machine answers with a failure counts and ends with the one notice at `relay.maxAttempts`. The contract of the activity has no force
   flag and refuses an unknown field, so nothing can make it remove a worktree with unpublished changes (owner decision, 1 Dec).
   Logs, artifacts and execution folders are not removed by this order; the retention sweep of the Control Worker removes them
   (database.md "Retention").

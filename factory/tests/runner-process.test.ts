@@ -56,6 +56,21 @@ test('Windows process table: a process that ends between the lookup and the star
   assert.equal(plain.calls.length, 1, 'a clean answer is not asked again');
 });
 
+test('Windows process table: an unreadable answer says why (cut off by the time bound, could not start, ended by a signal, a failing exit code with its stderr)', async () => {
+  const rejecting = (error: object) => async (): Promise<never> => {
+    throw Object.assign(new Error('Command failed: powershell.exe -NoProfile ...'), error);
+  };
+  const text = async (runner: Parameters<typeof windowsCreationTime>[1]): Promise<string> => {
+    const answer = await windowsCreationTime(4242, runner);
+    assert.equal(answer.kind, 'unreadable');
+    return answer.kind === 'unreadable' ? answer.error : '';
+  };
+  assert.match(await text(rejecting({ killed: true, signal: 'SIGTERM', code: null })), /timed out after 20000 ms/);
+  assert.match(await text(rejecting({ code: 'ENOENT' })), /could not run \(ENOENT\)/);
+  assert.match(await text(rejecting({ signal: 'SIGKILL', killed: false })), /ended by signal SIGKILL/);
+  assert.equal(await text(async () => ({ code: 3221225794, stdout: '', stderr: 'The application failed to initialize\n' })), 'powershell exit 3221225794: The application failed to initialize');
+});
+
 test('F9: a runner killed in the middle of a run leaves marker, partial output and the agent, and no result; recovery finds and kills the agent', async (t) => {
   const root = await makeRoot(t);
   const folder = new ExecutionFolder(root, ID);

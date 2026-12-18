@@ -32,7 +32,7 @@ switches off a security guard; a registry that stops ordinary work when it is do
 | G12 | The hub's buttons and the relay for the registry are built in phase 2. | Owner |
 | G13 | Every participant of a task has a role with the rights the task needs. An agent that needs more asks the chief engineer, who grants by the regulation, refuses an unfounded request, or calls the owner in an extreme case. An agent whose superior is unavailable goes on with the work that needs nothing from it and queues the rest; nobody goes over the superior's head and no prompt or notice reaches the owner. The exception is a critical security or data-loss event (a list in code), which notifies the owner and suspends the agent (closing every right at once) whatever the hierarchy says ([personnel.md](personnel.md)). | Owner |
 | G19 | A chief engineer that is only away (a usage limit, an outage, suspended) is silent, as G13 says. One whose adapter cannot run at all, for a reason that repeating will not change (its environment checks fail, a path or the model is not accepted), is broken, not away, and only the owner can fix it: one `infrastructure_unavailable` notice (dedup key `infrastructure_unavailable:chief-engineer-adapter`) tells the owner on the first such refusal, and the first start that works resolves it. This adds a case to G13; it does not change G13's text. (Decided 1 Dec.) | Owner |
-| G14 | The chief engineer is always Claude until the owner orders otherwise. | Owner |
+| G14 | The owner selects Claude or Codex with `raf engineer` (`/raf engineer` in Telegram). The same persisted choice serves the conversation and the internal role. Without a recorded choice the provider is Claude. The owner assigns matching-adapter principals through `chiefEngineer.claudeAgentId` and `chiefEngineer.codexAgentId`; legacy `chiefEngineer.agentId` is accepted only for a matching adapter. Switching never expands rights or changes an existing run's provider or principal. | Owner |
 | G15 | The chief engineer gives participants their roles. Only the owner decides: the regulation, switching off a guard, and a part of the publications and deletions (the list in Rights). | Owner |
 | G16 | A right granted by the chief engineer is not written into the registry. | Owner |
 | G17 | Such a right belongs to one participant of one task, passes to its next attempt, ends with the task, by revocation or by a critical suspension, and is kept in the grant log, which is an audit trail and never a precedent. | Call, from "rights the task needs" and the audit duty of spec 12 |
@@ -184,12 +184,13 @@ surfaces and mains voltage are prohibited in the first implementation and refuse
 **The chief engineer.** A request names the run, the action, the target, the reason and what was tried. Code first:
 a right already held (role, record, live grant) is answered at once and makes no request row; a request for something on the owner's list (G15) is answered
 `call_owner` by the code itself (a `code` step, not final: it puts the request on the owner's list and the owner's step
-follows); a repeat of a refused request in the same task gets the same refusal. The rest goes to a fresh Claude run that sees the
+follows); a repeat of a request the chief engineer or the owner refused, in the same task, gets the same refusal (a `code` refusal about the state of
+the moment, such as a suspended requester, a task that ended or a guard of the database, is never repeated: it is no judgement of the call). The rest goes to a fresh Claude run that sees the
 request, the task, the role, the active regulation, and nothing else. It has no tools, and the request's text is data
 for it, not instruction. It answers `grant` with the clause it stands on, `refuse` with the reason, or `call_owner`, as one
 decision object of its own run role `decide_right` (agent-adapters.md, "The answer of each role"), never as a task report.
 Code then checks the answer: a grant needs an active clause that covers the action, stays off the owner's list, is no
-wider than the request, and is not for the chief engineer's own run. Otherwise the code
+wider than the width the engineer chose (below; a dangerous call is granted exactly or not at all), and is not for the chief engineer's own run. Otherwise the code
 records `refuse` with the failed check as its reason, and the owner is not called: a failed check is routine. While the
 regulation is empty (G6) the chief engineer can only refuse or call the owner.
 
@@ -224,13 +225,166 @@ the gate (G9), so a known answer is found first.
 **Grant log.** Requests and answers are kept with the run, the clause and the reason. They are shown in the client and
 never found by the search (G16). A grant ends with the task, by the owner's revocation, or by a critical suspension
 (reason `critical`); in an ordinary session, with the session. When one kind of request repeats, the owner sees the count and may change the regulation; nothing changes by itself.
+The chief engineer answers a request at once, through the Control Worker's rights request loop (temporal.md "Loop steps"), and the owner sees each
+answer in this log (`GET /rights/requests`, `GET /rights/grants`) and may cancel a grant at once by revoking it (`POST /rights/grants/{id}/revoke`). Unlike a
+block, a right request has no notice per decision (`engineer_decision` is raised per `block_answers` row only); a notice for a request, and the client that shows the log, are phase 6 and
+not decided here.
 
-**Ordinary sessions.** In Claude a permission hook asks the check. An exact match or a grant answers "allow"; a refusal
+**Ordinary sessions.** In Claude a permission hook asks the check. An exact match, or a live grant (exact, or by its width), answers "allow"; a refusal
 answers "deny" with the reason; with nothing found the hook sends the request to the chief engineer and waits for the
 answer, also when the chief engineer is away. Before the tool's own hook limit it answers "deny, request still waiting",
 and the agent asks for the answer by the number of the request; a second request is not made. The usual prompt appears
 only on `call_owner`, or when the registry itself is off or unreachable (G1). It never fails to "allow". It is installed and switched on by the
 owner at the PC, never from a chat message.
+
+**Factory runs: one decision point.** A Claude factory run is decided by the same check. Its profile is only a shortcut:
+the run's own hook allows outright what the profile certainly covers (never wider than the stored rights) and refuses
+outright what a guard refuses (the role's ceiling, the directories, protected paths and texts, the network allowlist, Git
+remotes and configuration, a command it cannot read completely); a grant never lifts a guard. Every other call goes to
+the check with the run's own `registry` token, and the exchange is the one above, except that a factory run has no prompt:
+`call_owner`, an unreachable or unreadable factory and a request still waiting at the hook's limit are all "deny". A grant
+of every width is therefore used by the next call of the run that asked for it, and only the check applies its width and
+path bound. A Codex run has no per-call hook and cannot ask: no grant of a call reaches a running Codex job (the snapshot
+rule below).
+
+**The width of a grant.** A grant is made from the request itself, and the chief engineer chooses how wide it is, so the same kind of call does
+not cost a new request, a new run and a new payment each time (the owner's product decision: the chief engineer decides, the owner sees the grant
+and revokes it). The answer `grant` carries an optional `scope`: `exact` (the default), `command` or `tool`. Code confirms it and stores the
+confirmed width on the answer and on the grant (`right_answers` and `right_grants`: `scope`, and `scope_key` for the two wide ones); the model's
+word is data.
+
+| Width | Covers | `scope_key` |
+|---|---|---|
+| `exact` | the one call: the tool and its whole input, as a role right and a record are matched. The only width of a call the code does not know is safe | none |
+| `command` | for a shell tool (`Bash`, `PowerShell`): the same program, and the same subcommand for `git`, with other arguments that are on the allowlist: `git diff` covers `git diff --stat main` and no other git subcommand and no `git diff --output=x`. For any other tool it has no meaning and is stored `exact` | the normalized program and subcommand: `git diff`, `ls`, `get-childitem` (lower case, one space, no `.exe`; a PowerShell alias is its cmdlet: `gci`, `ls`, `dir` are `get-childitem`) |
+| `tool` | the tool for the rest of the task (the grant ends as every grant does): for a shell tool, any line whose every part is on the allowlist; for a file tool (`Read`, `Glob`, `Grep`, `LS`, `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `NotebookRead`, `TodoWrite`), any call whose every path is inside the task's worktree and is not a secret (nor, for a write, configuration). A call of any other tool (the web, an agent, an MCP tool) is judged call by call | the tool name |
+
+**Wide only what is known safe.** The owner's decision is that a dangerous call is granted exactly; the code implements it strictly, as an
+**allowlist** (`F/rights/grant-scope.ts`, `SHELL_ALLOWLIST` and the file tools' fields): a call may be covered by `command` or `tool` only when
+the code positively knows it reads, locally, inside the worktree, with no network, no code execution and no write outside the worktree.
+Everything else is stored and covered `exact`, whatever the engineer chose, because a list of dangerous programs over an open set of
+programs, flags and aliases cannot be complete (`git grep -O<cmd>`, `python -m pip`, `node --import=data:`, a PowerShell script block, the
+aliases `sc`, `ni`, `saps` all passed such a list). The danger families (deletes, network, installs, runs code...) remain only as the words of
+the reason the owner reads; the decision is the allowlist.
+
+- *The shell allowlist.* Bash: `git` with the subcommands `status`, `diff`, `log`, `show`, `diff-tree`, `shortlog`, `rev-list`, `rev-parse`,
+  `ls-files`, `ls-tree`, `blame`, `merge-base`, `grep`, `describe`, `cat-file`, `show-ref`; `rg`, `grep` (no `-r`: it would read every dotfile
+  below a folder), `find` (name, type and depth tests only), `ls`, `cat`, `head`, `tail` (no `-f`), `wc`, `diff` (no `-r`), `echo`, `pwd`.
+  A program that reads a folder below it (`rg`; `diff` of two folders, which compares the same-named files of both) reads the hidden and
+  credential files too, and `rg`'s own include glob (`-g .env`) switches its hidden-file filter off, so it is wide only when every operand is
+  provably one existing file of the worktree (the code stats it where the worktree is on its machine) or the call only lists names (`rg --files`);
+  with no operand, a folder, or a path it cannot stat, it is exact. The Grep tool runs `rg --hidden`, so it is wide only for a `path` that is one
+  provable file, never with no path. Glob, LS, `ls`, `find` and `Get-ChildItem` list names, not content, and stay wide. The git subcommands
+  that print file content (`diff`, `show`, `log` and `diff-tree` with a patch, `grep`, `blame`, `cat-file -p`) read tracked files and history,
+  so a secret-named file that is tracked now or was once (an `.env`, a key) would be printed by a command-width `git show`; they follow the
+  same rule: wide only when the call provably cannot print a file with a secret name (`F/rights/git-reads.ts`). The code asks git itself,
+  names only, in the task's worktree (hidden process, the worker's inert git configuration, a time and size bound; the API never waits for a
+  child process with its event loop, so the asking is asynchronous end to end, at most as many git processes at once as the cores less one,
+  and a call is asked once per request): for a diff-family call
+  the paths the same call lists with `--raw -z --no-renames` and the other pinned options (same revisions, same pathspecs, renames not folded so
+  the old name of a renamed secret counts, the mode of every record read so that a gitlink is seen); for `git grep` the files `git ls-files` (no tree named) or `git ls-tree -r` (each named tree, whole) lists. Wide
+  when no listed path has a secret name in any segment; so `git show HEAD` is wide when HEAD touched no secret file, `git grep KEY -- src` is
+  wide in a repository that tracks an `.env` elsewhere, and `git log -p` is exact once any commit it walks touched one. An object operand
+  that is not the kind the call needs (a commit for `show`, `log` and `cat-file`, a commit or tree for `diff` and `grep`) is exact: a blob
+  named by its hash is printed whole by `show`, `cat-file -p` and a blob-to-blob `diff`, whatever its name. A `revision:path` operand of a
+  diff is exact; of `show` and `cat-file` it is as wide as the path is not a secret by name, with no worktree needed. A pathspec with magic (a leading `:`), `status -v`, a call git
+  cannot answer (an unknown revision, a timeout, an output over the bound) and a worktree that is not on the checking machine are exact.
+  Calls that print names and metadata only stay wide with no worktree: `status`, `log` and `show` without a patch (`--stat`, `--name-only`,
+  `--name-status`, `--raw`, `--numstat`, `--summary`, `-s`), `ls-files`, `ls-tree`, `rev-parse`, `show-ref`, `describe`, `shortlog`,
+  `rev-list`, `merge-base`, `cat-file -t/-s/-e`, `diff --stat/--name-only`; a flag of the allowlist not named as names-only is judged a
+  content flag.
+  *The flag rule.* A content-reading `log`, `show`, `diff` or `diff-tree` is wide only when the replay lists every file whose content or diff
+  lines the real call can print. Every flag the allowlist admits on such a call therefore has a verdict (`F/rights/git-flags.ts`, one reason
+  per flag, proven with real git): `replay` (it chooses commits, trees or files, so the replay is asked with it: `--all`, `-n`, `--cached`,
+  `--root`, `--full-diff`, which makes git print every file of a commit that touches the pathspec, a tracked `.env` included), `names` or
+  `names-format` (it prints no content and no file the replay does not list), `patch` (it makes the call print content, and only of files the
+  replay lists: `-p`, `-U`, `-W`, `-S`, `--word-diff`, `-c`), or `exact`. The replay is asked with the `replay` flags and no other. A flag
+  that can make git print a file the names-only replay does not list is `exact`, and a content reader that carries one is exact-only:
+  `--follow` (earlier names) and `-C` / `--find-copies` in any count (a second `-C` takes every unchanged file as a copy source and prints
+  `copy from .env` with its lines; the setting `diff.renames=copies` is one `-C`, which does not). A flag with no verdict is exact-only whatever
+  else the call is; the allowlist does not load while a flag of it has no verdict, and `F/tests/rights-git-flag-oracle.test.ts` runs real git
+  over every flag.
+  *The configuration rule.* The agent's git and the replay's git read their configuration separately (the agent's own global and system config,
+  the repository's config), and the rights path does not run the worker's config guard, so the replay never relies on a key having the same
+  value in both: it must list every file the call can print under any value of any key. Every key that can change which files a content
+  reader prints has a verdict with its reason next to the code (`F/rights/git-config.ts`): *pinned* (the replay passes an explicit option that
+  overrides the key: `--diff-merges=separate` instead of `-m`, which followed `log.diffMerges` and listed nothing for a merge that
+  `log -p --first-parent` printed under `combined`; `--no-renames`; `--ignore-submodules=none`; `--root`; `--no-ext-diff --no-textconv`),
+  *state* (no option covers it, so the call is exact-only when the repository shows the state: a gitlink, a replaced object, or a `log` of one
+  pathspec), *queue* (the key only changes how the files of the listing print or hides some of them), or *program* (the key names a program the
+  call runs: the class of T18, closed by the config guard and the worker's pins, not by this proof). Three states make a content reader
+  exact-only whatever any configuration says. A gitlink (mode 160000, either side) in the replay's listing, which is read with `--raw -z`:
+  `diff.submodule=diff` prints the files of a populated submodule, a tracked `.env` included, under the one path `sub`, which no name judges.
+  A repository that holds a `refs/replace/` ref: which of the original and the replacement is printed depends on `core.useReplaceRefs`. And a
+  `log` with exactly one pathspec: `log.follow` makes it follow the file under its earlier names and copies, and the replay cannot track the
+  same names (a merge listed with `-m` can send follow another way than the real call goes), so such a `log` is replayed with no pathspec and
+  no count limit and is wide only when no commit of the whole walk lists a secret file, as a `log` with no pathspec is; with two or more
+  pathspecs (which git never follows) the pathspec keeps the walk to the commits that touch them. `alias.*` is not reachable: git never lets an
+  alias shadow a built-in command, and the git rule admits no global flag (`-c`, `-C`, `--git-dir`). `F/tests/rights-git-config-oracle.test.ts`
+  gives the replay one configuration and the real call another (`git -c`), per key, with real git.
+  `blame` prints the lines of the file named, which are not a secret by name. PowerShell: `Get-ChildItem`, `Get-Content`, `Select-String`, `Get-Location`, `Test-Path`, `Write-Output`
+  with their aliases, and `git` and `rg` as above. Each program and git subcommand lists its flags and the kind of each value (a number, a word,
+  a pattern, a path); a flag not on the list (`--output`, `--ext-diff`, `--textconv`, `--no-index`, `-O`, `--pre`, `--hidden`, `-u`, `-L`,
+  `-Stream`), a PowerShell parameter written in any form but its full name, or a value of the wrong kind makes the call exact. No program that
+  writes, builds, installs, runs code or reaches the network is on the list (`npm test`, `cargo build`, `go test` and `dotnet build` fetch
+  dependencies and run build scripts): such a call is granted exact, and its exact grant still covers the same call repeated.
+- *Reading the line.* A command line is a program and its arguments. A line with `;`, `&`, `|`, a backtick, `$`, a parenthesis, a brace, `<`,
+  `>`, `@`, `#`, a line break, a typographic quote or dash or a non-breaking space anywhere (inside quotes too) is never wide, nor is a line
+  whose program is not a plain name (a path, `NAME=value`, a `.cmd` or `.ps1`), whose git subcommand cannot be read (`git -C x status`), or whose
+  input holds a field the code does not read (`dangerouslyDisableSandbox`). Quotes group a word. In Bash a backslash outside quotes is an escape
+  (a Windows path must be quoted), and an unquoted glob or a `~` the shell would expand makes the word unknown; in PowerShell a quote must
+  enclose a whole word, a quoted `-Name` is not a parameter, and a wildcard or a comma in a path is expanded by PowerShell, so it is never wide.
+- *The path bound.* Every path a file tool names, and every path argument of an allowed program, must be inside the task's worktree: relative
+  with no `..`, or absolute under the worktree root with the same drive and the same case. Never wide: a UNC or device path (`\\server`,
+  `\\?\`), a drive-relative path (`C:x`), a path from the root of the current drive, a home path (`~`), a stream (`a.txt:s`), a short 8.3 name
+  (`PROGRA~1`), a name Windows trims (a trailing dot or space). Inside the worktree a secret is never wide (Git internals `.git`, `.env*`,
+  `.envrc`, credentials, `secrets*`, `auth.json`, keys and certificates, `.npmrc`, `.netrc`, a state file), in any case; nor, for a write,
+  configuration that runs code or steers a later run (the protected paths of `F/lib/protected-paths.ts`, and `.github`, `.husky`, `.vscode`,
+  `.idea`, `.devcontainer`, `.gitattributes`, `.gitmodules`, the pre-commit and lefthook files). A glob (Glob's `pattern`, Grep's `glob`)
+  stays below its folder and never aims at a dotfile. The worktree root is the run's (`task_runs.workspace_id` -> `workspaces.worktree_path`) and
+  is passed to the check as `PathBound`; where the worktree is on the machine that checks, links and junctions are resolved, so a link inside
+  it that points out of it (or at a secret in it) is not wide. Where it is not (the registry and the worker are different machines), the
+  text is all the check has, and the permission hook on the worker resolves the real path again before the tool runs: a file tool or a shell
+  word whose real path is a secret (or, for a write, configuration) while its own name is not (a link `notes.txt` -> `.env`, `docs` ->
+  `.github`) is refused there, by the same name list (`F/lib/secret-names.ts`). The API reads the
+  root from the row of the calling run, never from the call, and passes the same bound to both sides: the check of a call (`grantCovers`)
+  and the reading of a request (`readCall`, the widths a grant of it may have). A grant lives for the task's participant, the bound is the
+  worktree of the run that calls, so a grant given in one attempt covers paths of the next attempt's own worktree. A session, a run whose
+  workspace is not recorded yet, and a run whose workspace is cleaned have no worktree: a relative path counts as inside it (the agent's
+  working folder is its worktree) and an absolute path is exact-only.
+- *What stays outside the rule.* A wide grant cannot change what these programs read: Git starts a program from its configuration (an
+  external diff, a textconv filter, fsmonitor) only from configuration a wide grant never writes (`.git` and everything outside the worktree
+  are exact-only; `.gitattributes` is a configuration path); `rg` and the Grep tool search the worktree's content, which holds what the
+  repository and the agent's own calls put there.
+
+The width the engineer chose is never widened: if the call is not on the allowlist the code stores `exact` and the grant is still given for
+that call. The same rule runs again at every check (`grantCovers`): a `command` or `tool` grant never covers a call that is not on the
+allowlist or not inside the bound, whatever it was granted for, so a wide grant stored before a rule change, or for a call the rule no longer
+allows, covers nothing it would not grant today. The check order is unchanged: refusals, roles and records come first, the width is judged on the
+raw call (below, "A secret in a call"), and the grants of a participant are found as before. The owner reads the width in `GET /rights/grants` and ends a grant with `POST /rights/grants/{id}/revoke`,
+which ends every call it covered. A grant row from before the width existed is `exact`, and so is the owner's own grant after a `call_owner`:
+it stands on the owner's act for that request.
+
+**A secret in a call.** A tool call can hold a secret the agent typed (a token in a command line). A decision about a call is made on what
+will actually run: the raw call as the API receives it from the permission hook, held in memory and never stored. The check (refusals, roles,
+records, the tool lists, the width of a grant and the danger rule) reads the raw call; so does the request path, which reads from it, when it
+receives it, the owner's list and the width each wider scope may have (`right_requests.call_reading`, `F/rights/call-reading.ts`), and the
+later answer of the chief engineer or of the code uses that reading, never the stored row. An exact grant is matched by the keyed digest of
+the raw call (`call_digest`, HMAC-SHA256 of its canonical JSON under a key derived from the API's secret `af_api`, `F/rights/call-key.ts`):
+the request carries it, the grant copies it, and the check compares the digest of the incoming call with it. A bare hash is never stored (a
+hash of a weak password could be guessed). Two calls that differ only in the secret are therefore two calls: the second asks again, and the
+request hash includes the digest, so a refusal of one is not a refusal of the other. A grant or a request stored before the digest existed
+matches no call exactly and is granted `exact` only: it asks again. A new `af_api` password is a new key, and every exact grant asks once
+again.
+
+Masking is for storage and display only, and it hides the secret token and nothing else (the rights mask, one function in
+`F/rights/redact.ts`): it replaces only a span of token characters (letters, digits and `- _ . / + = : @ ~`), never a shell metacharacter, a
+space, a quote, a brace or a line break, and a check in the function refuses any other replacement. So the request, the grant, the audit
+rows, the answers of the API and the chief engineer's prompt show every command, separator and redirection of the call:
+`echo password=x&&rm -rf ~` is shown as `echo password=[redacted]&&rm -rf ~`. A credential value is masked up to its first metacharacter, a
+password in a URL only when it is all token characters, and a private key block only in its key material (between its header and footer, or
+on the header's own line when the footer is missing). A secret that matches no pattern, or the part of one after a metacharacter, is stored
+as typed (T12).
 
 *One statement, to which other documents point.* The prompt when the registry is unreachable is the fail-open of an
 ordinary session and is kept on purpose (G1). A Factory run (`claude -p`) has no prompt to fall back to: with the registry
@@ -247,6 +401,9 @@ has no per-call hook: its profile is a snapshot taken at the start of the run an
 process. A profile for such a run holds only role rights and grants that are not single-use and not narrower than the
 sandbox can express; a `once` record and any right narrower than the sandbox never enter it. Such an action is done by
 the worker or the control component as a step of its own, checked and consumed at that moment, or needs a new attempt.
+A grant of the chief engineer is always a call (`{ tool_input }`), narrower than any sandbox mode, so no grant ever
+enters a Codex profile, and a Codex agent cannot file a right request during its run either: a stated limit of the
+provider, not a mechanism of the factory (agent-adapters.md, What an adapter cannot do).
 Each run stores the rights its profile was built from (`task_runs.profile_rights`). When a grant ends, a permission
 record is revoked, a regulation version is replaced, a role assignment ends, or the agent is suspended, the control
 component stops by process identity every live run whose stored profile contains that right, in the same transaction as
@@ -265,7 +422,7 @@ engineer's, people in the zone, a release from quarantine, a safety limit and an
 
 **How.** The routing is code, never a prompt (rights/blocks.ts): a block enters BLOCKED with the engineer as its handler
 unless the kind or the cause is on the owner's list (quarantine, a dangerous operation the workflow names, a cost, an owner's
-own credential, a usage limit that stops every agent). The engineer's step is the Control Worker's activity `AnswerBlock`:
+own credential, a usage limit that stops every agent). The engineer's step is the Control Worker's loop step `AnswerBlock` (temporal.md "Activities"):
 the code checks the routing, the model (through the AgentAdapter, as for a right request) answers with a choice of the
 kind or, for `scope` and `agent_question`, with text, and the code checks the answer again: an answer that does a dangerous
 operation, raises a budget, or carries a secret is replaced by a `code` call to the owner, and an answer outside the kind's
@@ -387,7 +544,7 @@ are collected from the text and trigram matches; vector similarity alone does no
 | `permission-by-record` | an exact match gives the right in Factory and in a Claude session; another target, argument, project, an unreadable call, a consumed `once`, a `decision` record or a similar text gives none; a deny rule wins; the check down shows the prompt in an ordinary session, denies in a Factory `claude -p` run, and never allows; the owner's press on a native prompt is no grant; no answer of the chief engineer waits and shows no prompt | a right without an exact match, or a refusal turned into a pass |
 | `permission-second-press` | with a record and with a grant every dangerous operation still asks for the second press | one runs without it |
 | `role-rights` | a run can do what its role names and nothing else; a role is given only by the chief engineer, and its contents change only with the regulation | a right outside the role, record and grant |
-| `chief-engineer` | a grant without a clause, wider than the request, on the owner's list, for its own run, or after a refusal of the same request is not given; a request text with instructions changes nothing; an empty regulation grants nothing; an ordinary session asks the chief engineer before the owner, its run belonging to the standing task and its request row naming it; `call_owner`, from the chief engineer or from the code (a request on the owner's list), is not final: the owner's answer is its own `right_answers` row, and no request or answer row is edited; a grant of the chief engineer or of the code without a clause is refused, an owner's grant needs the recorded act (`owner_act_ref`) and no clause; while it is away requests wait, no routine message or prompt reaches the owner (a critical event of the code list still does), and after its return each is answered once | such a grant is given, an answer overwrites a row, or a run has no request that names its task |
+| `chief-engineer` | a grant without a clause, wider than the width the engineer chose, a dangerous call granted wider than exact, a grant on the owner's list, for its own run, or after a refusal of the same request is not given; a `command` or `tool` grant covers the same kind of call without a new request, and never a dangerous or compound one; a request text with instructions changes nothing; an empty regulation grants nothing; an ordinary session asks the chief engineer before the owner, its run belonging to the standing task and its request row naming it; `call_owner`, from the chief engineer or from the code (a request on the owner's list), is not final: the owner's answer is its own `right_answers` row, and no request or answer row is edited; a grant of the chief engineer or of the code without a clause is refused, an owner's grant needs the recorded act (`owner_act_ref`) and no clause; while it is away requests wait, no routine message or prompt reaches the owner (a critical event of the code list still does), and after its return each is answered once | such a grant is given, an answer overwrites a row, or a run has no request that names its task |
 | `grant-ends` | after the task, the session, a revocation or a critical suspension the right is gone, in every place it can live (role gate, grant, `permission` record, token, live session, Codex sandbox); the next attempt of the same participant keeps it only after the task or revocation, never after a restore; the search never finds a grant | it outlives them, a restore revives a grant, or it is found |
 | `rights-suspended` | an agent with an open suspension is refused at step 1 with the reason `suspended`, before role, record and grant, the chief engineer included; only the chief engineer, or the owner for the chief engineer's own suspension, restores, never the agent itself; the suspension writes one stop order for every live run of the agent (all its configurations) in its own transaction, and no new run of the agent starts until the restore | an action passes, a suspended agent restores itself, a run of the agent survives, or a new run starts |
 | `rights-snapshot` | a Codex profile holds no `once` record and no right narrower than the sandbox; the run stores the rights its profile was built from; the end of a grant, the revocation of a record, a regulation version replacing a right, the end of a role assignment and a suspension each stop (by identity, in the same transaction) exactly the live runs whose stored profile holds that right, and no other; the task continues with a fresh profile on a new attempt | a profile holds a single-use or narrower right, a run with a withdrawn right goes on, or a run without it is stopped |

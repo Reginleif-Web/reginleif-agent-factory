@@ -11,7 +11,7 @@
 //     that is gone). A runner that is still alive after the kill, or an unreadable folder, is "not confirmed": the answer says so
 //     and the order is delivered again;
 //   - the order is idempotent: a repeat finds the unit gone and the run over, kills nothing and confirms again.
-import { decide, endUnit, type Provider, type RecoveryPorts, type Waiter } from "./recovery.ts";
+import { decide, endUnit, type Provider, type RecoveryPorts, type Waiter, unitIsLive } from "./recovery.ts";
 
 export interface StopOrder {
 	/** The outbox row of the order. */
@@ -61,7 +61,9 @@ export async function stopRun(ports: StopRunPorts, executionId: string): Promise
 
 async function stopOnce(ports: StopRunPorts, executionId: string): Promise<StopOutcome> {
 	const provider = (await ports.providerOf(executionId)) ?? "claude";
-	let killed = false;
+	// `killed` is judged at the order, before the stop request is written: once it is on file the runner may end its agent on its own
+	// poll while the kill is still looking the unit up (a slow process table under load), and the order would wrongly report no kill.
+	let killed = provider === "claude" ? await unitIsLive(ports.recovery, executionId).catch(() => false) : false;
 	for (let round = 0; round < ROUNDS; round++) {
 		if (provider === "claude") {
 			// The request file is for a runner that has not started the agent yet; a folder that does not exist is no run to stop.

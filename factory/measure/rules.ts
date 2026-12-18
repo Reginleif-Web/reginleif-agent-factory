@@ -18,10 +18,15 @@
 //   restartToFirstPollS    worker restart to first poll (n = 10)
 //   worker                 worker.json values: heartbeatMs, monitorPollMs, checkHeartbeatMs, checkTimeoutSeconds
 //   gateTimeoutMs, gpuMaxSeconds, maxRunSecondsCeiling   settings the plan names as unset; absent = dependent keys pending
-//   live                   optional live samples: StartAgentExecution, CollectResults, AskChiefEngineer, AnswerBlock (S) and
-//                          chiefEngineerRunS (wall time of one chief engineer run)
+//   live                   optional live samples: AdapterStart (the real adapter's own start call, one part of StartAgentExecution),
+//                          AskChiefEngineer, AnswerBlock (S) and chiefEngineerRunS (wall time of one chief engineer run). One sample of
+//                          AskChiefEngineer / AnswerBlock is the duration of one call of the real activity (spawns of raf and claude
+//                          included), taken under the machine's working load.
+// A measured S times the WHOLE activity as the worker runs it, never a sub-call: StartAgentExecution and CollectResults are timed in the
+// machine world (machine-cases.ts, the real executor, real Git, the stand-in agent) in machineS. The one thing that world cannot time is the
+// real Claude adapter's own start (it needs a paid run), so StartAgentExecution adds that live sub-call on top of the whole-activity figure.
 import { join } from "node:path";
-import { ACTIVITIES, WORKFLOW_TASK_TIMEOUT_SECONDS, allTimeoutKeys, localTimeoutViolations, settingKey } from "../control/activity-catalog.ts";
+import { ACTIVITIES, R_C_ATTEMPTS, WORKFLOW_TASK_TIMEOUT_SECONDS, allTimeoutKeys, localTimeoutViolations, placeHasQueue, settingKey } from "../control/activity-catalog.ts";
 import type { ActivityCatalog, ActivityName, TimeoutKind } from "../control/activity-catalog.ts";
 import { p99Label, p99OrMax, maximum } from "./stats.ts";
 
@@ -79,8 +84,8 @@ export interface MeasuredInputs {
 	gpuMaxSeconds?: number;
 	maxRunSecondsCeiling?: number;
 	live?: {
-		StartAgentExecution?: readonly number[];
-		CollectResults?: readonly number[];
+		/** The real adapter's `start` call alone (a sub-call of StartAgentExecution, never its sample). */
+		AdapterStart?: readonly number[];
 		AskChiefEngineer?: readonly number[];
 		AnswerBlock?: readonly number[];
 		chiefEngineerRunS?: readonly number[];
@@ -89,12 +94,12 @@ export interface MeasuredInputs {
 
 // Numbers of the rules (plan section 2). Each has the rule that owns it in its comment.
 const LOCAL_FACTOR = 5; // R-S-local
-const LOCAL_FLOOR_S = 2; // R-S-local, R-S-live (local)
+const LOCAL_FLOOR_S = 2; // R-S-local
 const LOCAL_CEILING_S = WORKFLOW_TASK_TIMEOUT_SECONDS - 1; // R-S-local clamp top: strictly below the workflow task timeout
 const MACHINE_FACTOR = 5; // R-S-machine
-const MACHINE_FLOOR_S = 10; // R-S-machine, R-S-live (machine), margin of R-derived-by-setting
-const LIVE_FACTOR = 3; // R-S-live
-const ATTEMPTS = 3; // R-C
+export const MACHINE_FLOOR_S = 10; // R-S-machine, R-S-live (machine), margin of R-derived-by-setting
+export const LIVE_FACTOR = 3; // R-S-live
+export const ATTEMPTS = R_C_ATTEMPTS; // R-C (the count lives in control/activity-catalog.ts, shared with machine-orders.ts)
 const RESTART_FACTOR = 3; // R-Q
 const SILENCE_FACTOR_Q = 2; // R-Q
 const H_FLOOR_S = 15; // R-H
@@ -129,12 +134,19 @@ export const OWNER_VALUES: Readonly<Record<string, number | string>> = {
 	"artifacts.maxBytes": 256 * 1024 * 1024,
 };
 
-const LIVE_LOCAL: ReadonlySet<string> = new Set(["AskChiefEngineer", "AnswerBlock"]);
-const LIVE_MACHINE: ReadonlySet<string> = new Set(["StartAgentExecution", "CollectResults"]);
-const MEASURED_MACHINE: ReadonlySet<string> = new Set([
+// The chief engineer's steps: catalog place `loop`, called by a Control Worker loop, never inside a workflow task, and one call spawns programs, so
+// the workflow task timeout does not bound them. They are measured live (a call under the machine's working load) and get the rule of every
+// activity that is not bound by that timeout: R-S-live with the machine floor, R-C = 3 x S (no queue, so no Q).
+const LIVE_LOOP: ReadonlySet<string> = new Set(["AskChiefEngineer", "AnswerBlock"]);
+/** The machine activities whose S is the whole activity timed in the machine world (the real executor, real Git, the stand-in agent). */
+export const MEASURED_MACHINE: ReadonlySet<string> = new Set([
 	"PrepareWorkspace", "InspectWorkspace", "StopExecution", "UploadResults", "PublishArtifacts", "CleanupWorkspace",
-	"SweepExecutionFolders", "ReconcileMachine",
+	"SweepExecutionFolders", "ReconcileMachine", "CollectResults",
 ]);
+/** StartAgentExecution: the whole activity in the machine world plus the real adapter's own start, measured live (see the header). */
+const START_WITH_ADAPTER = "StartAgentExecution";
+/** Every activity the machine world times as a whole (the keys of machineS). */
+export const MACHINE_WORLD_ACTIVITIES: ReadonlySet<string> = new Set([...MEASURED_MACHINE, START_WITH_ADAPTER]);
 const DERIVED_S_LOCAL = "AskQuestionGate";
 const MEASURED_H: ReadonlySet<string> = new Set(["MonitorExecution", "RunAutomatedChecks"]);
 
@@ -192,7 +204,7 @@ export const checkInvariants = (values: Readonly<Record<string, unknown>>, optio
 		const c = val(values, name, "C");
 		const q = val(values, name, "Q");
 		if (s !== undefined && c !== undefined && c < s) out.push(`${settingKey(name, "C")} (${fmt(c)}) must be >= ${settingKey(name, "S")} (${fmt(s)})`);
-		if (s !== undefined && c !== undefined && q !== undefined && ACTIVITIES[name].place !== "local" && q + s > c) {
+		if (s !== undefined && c !== undefined && q !== undefined && placeHasQueue(ACTIVITIES[name].place) && q + s > c) {
 			out.push(`${settingKey(name, "Q")} + ${settingKey(name, "S")} (${fmt(q + s)}) must be <= ${settingKey(name, "C")} (${fmt(c)})`);
 		}
 	}
@@ -295,7 +307,7 @@ export const computeValues = (inputs: MeasuredInputs): KeyResult[] => {
 
 	// --- S ---
 	const live = inputs.live ?? {};
-	const liveS = (name: string, floor: number, local: boolean): KeyResult => {
+	const liveS = (name: string, floor: number): KeyResult => {
 		const key = settingKey(name as ActivityName, "S");
 		const c = check(`live samples of ${name}`, (live as Record<string, Sample>)[name]);
 		if (!c.ok) return c.missing ? pending(key, "R-S-live", c.why) : violation(key, "R-S-live", c.why);
@@ -303,9 +315,6 @@ export const computeValues = (inputs: MeasuredInputs): KeyResult[] => {
 		const raw = ceilE(LIVE_FACTOR * m);
 		const value = Math.max(floor, raw);
 		const detail = `max(${floor}, ceil(3 x max ${fmt(m)} = ${fmt(LIVE_FACTOR * m)})) = ${value}`;
-		if (local && value >= WORKFLOW_TASK_TIMEOUT_SECONDS) {
-			return violation(key, "R-S-live", `local S ${value} is not below the workflow task timeout ${WORKFLOW_TASK_TIMEOUT_SECONDS}: the activity is too slow for local`, { n: c.values.length, statistic: `3 x max of ${c.values.length}`, detail });
-		}
 		return result(key, "R-S-live", "measured", value, { n: c.values.length, statistic: `3 x max of ${c.values.length}`, detail });
 	};
 	const localMeasuredS = (name: string): KeyResult => {
@@ -331,6 +340,23 @@ export const computeValues = (inputs: MeasuredInputs): KeyResult[] => {
 		return result(key, "R-S-machine", "measured", value, {
 			n: c.values.length, statistic: p99Label(c.values.length), regime: "busy",
 			detail: `${p99Label(c.values.length)} = ${fmt(p)}; max(${MACHINE_FLOOR_S}, ceil(5 x ${fmt(p)} = ${fmt(MACHINE_FACTOR * p)})) = ${value}`,
+		});
+	};
+	const startS = (): KeyResult => {
+		const key = settingKey(START_WITH_ADAPTER as ActivityName, "S");
+		const rule = "R-S-machine+adapter";
+		const whole = check(`busy-regime samples of the whole ${START_WITH_ADAPTER} activity`, inputs.machineS[START_WITH_ADAPTER]);
+		if (!whole.ok) return fromCheck(key, rule, whole);
+		const adapter = check("live samples of the real adapter's start call", live.AdapterStart);
+		if (!adapter.ok) return fromCheck(key, rule, adapter);
+		const p = p99OrMax(whole.values);
+		const base = ceilE(MACHINE_FACTOR * p);
+		const m = maximum(adapter.values);
+		const extra = ceilE(LIVE_FACTOR * m);
+		const value = Math.max(MACHINE_FLOOR_S, base + extra);
+		return result(key, rule, "measured", value, {
+			n: whole.values.length + adapter.values.length, statistic: `${p99Label(whole.values.length)} of the whole activity + 3 x max of ${adapter.values.length} real adapter starts`, regime: "busy",
+			detail: `whole activity ${p99Label(whole.values.length)} = ${fmt(p)}; ceil(5 x ${fmt(p)} = ${fmt(MACHINE_FACTOR * p)}) = ${base}; plus the real adapter's start, ceil(3 x max ${fmt(m)} = ${fmt(LIVE_FACTOR * m)}) = ${extra}; max(${MACHINE_FLOOR_S}, ${base} + ${extra}) = ${value}`,
 		});
 	};
 	const derivedS = (name: string): KeyResult => {
@@ -367,11 +393,14 @@ export const computeValues = (inputs: MeasuredInputs): KeyResult[] => {
 	const sOf = (name: string): KeyResult => {
 		const place = ACTIVITIES[name as ActivityName].place;
 		if (place === "local") {
-			if (LIVE_LOCAL.has(name)) return liveS(name, LOCAL_FLOOR_S, true);
 			if (name === DERIVED_S_LOCAL) return derivedS(name);
 			return localMeasuredS(name);
 		}
-		if (LIVE_MACHINE.has(name)) return liveS(name, MACHINE_FLOOR_S, false);
+		if (place === "loop") {
+			if (LIVE_LOOP.has(name)) return liveS(name, MACHINE_FLOOR_S);
+			throw new Error(`activity ${name} has the place loop but has no S rule`);
+		}
+		if (name === START_WITH_ADAPTER) return startS();
 		if (MEASURED_MACHINE.has(name)) return machineMeasuredS(name);
 		if (name === "MonitorExecution" || name === "RunAutomatedChecks" || name === "RunGpuJob") return derivedS(name);
 		throw new Error(`activity ${name} is in the catalog but has no S rule`);
@@ -410,7 +439,7 @@ export const computeValues = (inputs: MeasuredInputs): KeyResult[] => {
 		const s = results.get(settingKey(name as ActivityName, "S"));
 		const sv = num(s);
 		if (sv === undefined) return pending(key, "R-C", `${settingKey(name as ActivityName, "S")} is ${s?.status ?? "missing"}: ${s?.blockedBy ?? ""}`);
-		if (ACTIVITIES[name as ActivityName].place === "local") {
+		if (!placeHasQueue(ACTIVITIES[name as ActivityName].place)) {
 			const value = Math.max(name === "PersistTaskEvent" ? PERSIST_C_MIN_S : 0, ATTEMPTS * sv);
 			return result(key, "R-C", "derived", value, { detail: `3 x S ${sv} = ${value}${name === "PersistTaskEvent" ? " (outage pace: at least 1 s)" : ""}` });
 		}

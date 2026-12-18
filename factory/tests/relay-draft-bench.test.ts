@@ -7,6 +7,7 @@ import { registerAllHandlers } from '../api/handlers/register-all.ts';
 import { migrate } from '../db/migrate.ts';
 import { createRepo } from '../db/repo/index.ts';
 import { connectBench, databaseBench, jsonb } from './database-bench.ts';
+import { TEST_CALL_KEY } from './test-call-key.ts';
 
 const benchPromise = databaseBench(import.meta.url);
 const owner = randomUUID(), draft = randomUUID(), token = randomUUID(), secret = randomUUID();
@@ -25,7 +26,7 @@ before(async () => {
     VALUES (${draft}, 'decision', 'owner', 'draft', 'global', 'security', 'Fixture question', 'Fixture answer', 'once', 'owner_message', ${jsonb({ type: 'owner', id: owner })}::text::jsonb)`;
   const repo = createRepo(drizzle(connection));
   api = createApiServer({ tokens: repo.tokens, clock: () => now });
-  registerAllHandlers(api, repo, { now: () => now });
+  registerAllHandlers(api, repo, { callKey: TEST_CALL_KEY, now: () => now });
   base = `http://127.0.0.1:${(await api.listen(0)).port}`;
 });
 after(async () => { await api?.close(); await connection?.end(); await admin?.end(); });

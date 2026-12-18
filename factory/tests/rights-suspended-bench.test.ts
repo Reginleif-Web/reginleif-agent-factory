@@ -7,6 +7,7 @@ import { registerAllHandlers } from '../api/handlers/register-all.ts';
 import { migrate } from '../db/migrate.ts';
 import { createRepo } from '../db/repo/index.ts';
 import { connectBench, databaseBench } from './database-bench.ts';
+import { TEST_CALL_KEY } from './test-call-key.ts';
 
 // rights-suspended, routes side: who may read and restore a suspension. The suspension itself, the ended grants and the stop
 // orders are written by the critical-right path of rights/blocks.ts and are tested with it.
@@ -47,7 +48,7 @@ before(async () => {
     (${randomUUID()}, 'worker', ${worker!}, ${suspendedRun!}, 'suspended', ${hash(secrets.suspended)})`;
   const repo = createRepo(drizzle(connection));
   api = createApiServer({ tokens: repo.tokens, clock: () => now });
-  registerAllHandlers(api, repo, { now: () => now });
+  registerAllHandlers(api, repo, { callKey: TEST_CALL_KEY, now: () => now });
   base = `http://127.0.0.1:${(await api.listen(0)).port}`;
 });
 after(async () => { await api?.close(); await connection?.end(); await admin?.end(); });

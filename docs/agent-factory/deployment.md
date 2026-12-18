@@ -206,14 +206,35 @@ unit: when any of them ends or fails, the others are stopped and the process exi
 It refuses to start, exit 2, naming every problem at once, when a setting of the database is unset or invalid: the `act.*`
 timeouts (measured in package 11, no defaults), the liveness and lifecycle loop bounds, the `relay.*` values that are set, and
 `stop.orderSeconds` (the wait for the worker's confirmation of a `stop_run` order before the control component ends the run itself).
-It refuses in the same pass, naming the keys, when the chief engineer cannot be wired: the settings `chiefEngineer.model` and
-`chiefEngineer.maxSeconds` (the model of the engineer's runs and the time limit of one run in seconds; like `act.*` they have no
-defaults, the numbers are the owner's) are unset or invalid, `<root>/worker.json` is missing or invalid or has no `claude` block, or
-the model is not in that block's `allowedModels`. Nothing is started in that case.
+It refuses in the same pass when the selected chief engineer cannot be wired: `chiefEngineer.maxSeconds` must be a positive
+number, `<root>/worker.json` must be valid, and the selected provider must have an explicit allowed model. Claude reads
+`chiefEngineer.model` from the database and `claude.allowedModels` from the machine. Native Codex reads its model and allowlist
+from the separate `chiefEngineerCodex` machine block; a Claude model is never mapped to a Codex model.
 
-The chief engineer is Claude (`governance.md` G14): the process runs the engineer's runs through the Claude adapter and `raf exec`
-of this machine, so how Claude runs here is read from the `claude` block of the same `<root>/worker.json` the worker uses, and
-the working folder of a run is a new empty folder under the machine's `worktreesRoot`, in `chief-engineer/`. An adapter that
+The owner selects Claude or Codex with `raf engineer [claude|codex]`; the shared selection is
+`<RAF data root>/chief-engineer.json`, beside the factory root. An absent file means Claude, an invalid file refuses a new run.
+Each new execution reads the selection and writes its provider/model binding before launch. Started executions keep that binding,
+including after a switch or Control Worker restart; legacy execution specs without bindings belong to Claude. The same role schemas
+and decision checks apply to both providers. Their empty working folders are under `worktreesRoot/chief-engineer/`.
+
+The owner assigns provider-specific database settings `chiefEngineer.claudeAgentId` and `chiefEngineer.codexAgentId`.
+Each must name an explicitly assigned agent whose `adapterType` matches the selected provider. The legacy `chiefEngineer.agentId`
+is accepted only when no provider-specific assignment exists and its adapter matches. No other agent is selected automatically.
+The principal must pass the existing enabled, quota, budget, rights suspension and matching online worker-adapter gates;
+configure both provider principals and their worker availability before expecting both switch directions to run. The native decision
+adapter does not advertise a new coding-worker capability. Block-handler availability uses the same selected principal.
+Existing runs retain `task_runs.agent_id` and their provider binding even when assignments or the selected provider change;
+the provider is pinned from the principal snapshot before launch, so a concurrent selection change cannot change that identity.
+
+For native Codex the owner configures `chiefEngineerCodex` in `worker.json`: absolute `codexPath` (the native executable), `rigPath`
+(the RAF executable), `modelsCachePath` (the owner's installed model cache), `allowedModels`, and `model`. The decision adapter
+uses `codex exec --ignore-user-config --ephemeral` with the owner's existing native authentication, a read-only sandbox, and
+an isolated no-tools configuration. It derives the selected model's metadata from the installed cache, removes shell, patch,
+REPL and search capabilities, and disables tool features, plugins, MCP, plan and user-input tools. It has no repository and does
+not enter the coding-job adapter; that adapter's private repository and single-job constraints are unchanged. Only the audited
+CLI version 0.172.0 is accepted; a CLI update needs a fresh tool audit. Native managed safety requirements remain in effect.
+
+An adapter that
 cannot run is told to the owner: the first start the adapter refuses for a reason that repeating will not change (its environment
 checks fail, a path or the model is not accepted) opens one `infrastructure_unavailable` notice, dedup key
 `infrastructure_unavailable:chief-engineer-adapter`, and the first start that works resolves it; the run stays `starting` and is
@@ -1134,7 +1155,8 @@ whole procedure, including the manual switch-over, is in `recovery.md`. It also 
 resource of a test run (container, volume, network) carries the label `af.run=<fresh run id>`, and the one function that
 removes anything, `removeOwned` in `factory/deploy/lib.ts`, selects by that label only: a project, container or volume
 is never removed for being named like a test's or being found next to it. `factory/tests/removal-guard.test.ts` fails
-when any other file under `factory/` holds a removal command. `factory/tests/first-start.test.ts` covers the first
+when any other file under `factory/` holds a removal command (the words of a pure classifier, never run, are not listed in the test: the line
+that holds them ends with the comment `// removal-guard: data-only`, which lifts the shell-text rule for that line only). `factory/tests/first-start.test.ts` covers the first
 start (no password in any process, no trust rule ever written, wrapper started as documented), and
 `factory/tests/verify-init.test.ts` covers `verify-init.ts` against a real database with a table of deliberate
 breakages. `factory/tests/temporal-bootstrap.test.ts` covers the Temporal role and databases: the isolation in both

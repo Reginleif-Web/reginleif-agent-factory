@@ -33,7 +33,7 @@ import {
 import { OwnedFolder } from "../../deploy/owned-write.ts";
 import { commonChecks } from "../common-checks.ts";
 import type { ExecutionStore, ProcessKiller, RunnerLauncher } from "../runner-boundary.ts";
-import { buildLaunchSpec, claudeFiles, settingsDocument, taskDocument } from "./launch.ts";
+import { buildLaunchSpec, claudeFiles, HOOK_SUBDIR, settingsDocument, taskDocument } from "./launch.ts";
 import { isValidHost } from "./network.ts";
 import { mapOutcome } from "./outcome.ts";
 import { buildProfile } from "./profile.ts";
@@ -147,9 +147,11 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		return version.code === 0 ? { name: CHECK_EXECUTABLE, status: "pass", detail: version.stdout.trim().slice(0, 80) } : { name: CHECK_EXECUTABLE, status: "fail", detail: `claude --version exited with ${version.code}` };
 	};
 
-	const checkRigExec = async (): Promise<EnvironmentCheck> => {
+	/** `recordsAnswered`: the launcher's probe (a `raf exec list` that must give the runs list, or it throws) has just answered, so the program is not asked again. */
+	const checkRigExec = async (recordsAnswered: boolean): Promise<EnvironmentCheck> => {
 		const info = await fs.stat(settings.rigPath).catch(() => null);
 		if (info === null || !info.isFile()) return { name: CHECK_RIG_EXEC, status: "fail", detail: "raf is not at the path of the machine settings" };
+		if (recordsAnswered) return { name: CHECK_RIG_EXEC, status: "pass", detail: "the launcher read the raf records just now" };
 		const listed = await deps.commands.run(settings.rigPath, ["exec", "list"], { timeoutMs: 20_000 });
 		if (listed.code !== 0) return { name: CHECK_RIG_EXEC, status: "fail", detail: `raf exec list exited with ${listed.code}` };
 		try {
@@ -193,15 +195,16 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		}
 	};
 
-	const validateEnvironment: AgentAdapter["validateEnvironment"] = async (request = {}) => {
-		const checks: EnvironmentCheck[] = [
-			await attempt(CHECK_EXECUTABLE, checkExecutable),
-			await attempt(CHECK_RIG_EXEC, checkRigExec),
-			await attempt(CHECK_ACCOUNT, checkAccount),
-			checkModel(request.model),
-		];
-		checks.push(
-			...(await commonChecks({
+	/**
+	 * The questions are independent, so they are asked together: each is a program start (tens to hundreds of milliseconds on the
+	 * owner's machine), and a start of a run waits for all of them. The answers keep their fixed order.
+	 */
+	const checkEnvironment = async (request: Parameters<AgentAdapter["validateEnvironment"]>[0] = {}, recordsAnswered = false): Promise<EnvironmentCheck[]> => {
+		const [executable, rigExec, account, common] = await Promise.all([
+			attempt(CHECK_EXECUTABLE, checkExecutable),
+			attempt(CHECK_RIG_EXEC, () => checkRigExec(recordsAnswered)),
+			attempt(CHECK_ACCOUNT, checkAccount),
+			(async () => commonChecks({
 				commands: deps.commands,
 				gitPath: settings.gitPath,
 				minGitVersion: settings.minGitVersion,
@@ -212,10 +215,12 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 				serverTime: deps.serverTime,
 				maxClockSkewSeconds: settings.maxClockSkewSeconds,
 				repositoryPath: request.repositoryPath,
-			})),
-		);
-		return checks;
+			}))(),
+		]);
+		return [executable, rigExec, account, checkModel(request.model), ...common];
 	};
+
+	const validateEnvironment: AgentAdapter["validateEnvironment"] = (request = {}) => checkEnvironment(request);
 
 	const getCapabilities: AgentAdapter["getCapabilities"] = async (): Promise<AdapterCapabilities> => {
 		const checks = await validateEnvironment();
@@ -288,7 +293,9 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 			return { launchId: existing.launchId, profileRights: record?.profileRights ?? [], droppedRights: record?.droppedRights ?? [] };
 		}
 
-		const checks = await validateEnvironment({ model: input.model });
+		// `lookup` found no run, and a lookup that finds none has just read the raf records through the launcher's probe: that is the
+		// `raf exec list` check, so it is not run a second time (one program start fewer in every start).
+		const checks = await checkEnvironment({ model: input.model }, true);
 		const bad = checks.filter((check) => check.status === "fail" || (check.status !== "pass" && [CHECK_EXECUTABLE, CHECK_RIG_EXEC, CHECK_ACCOUNT, CHECK_MODEL].includes(check.name)));
 		if (bad.length > 0) throw new AdapterError("EnvironmentFailed", `environment checks not passed: ${bad.map((check) => `${check.name} (${check.status}${check.detail ? `: ${check.detail}` : ""})`).join("; ")}`);
 
@@ -299,17 +306,28 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		if (protectedPaths.some((protectedPath) => isInside(protectedPath, worktree))) {
 			throw new AdapterError("PermissionDenied", "the worktree is inside a protected folder");
 		}
-		const built = buildProfile({ role: input.role, rights: input.rights, worktreePath: worktree, taskDir: files.folder, protectedText: protectedPaths, extraNetworkHosts: input.extraNetworkHosts });
+		// The text a shell command may not name: the protected folders by their absolute path, and the name of the hook folder, which a relative path
+		// (`../../<execution>/claude-hook/registry.json`) reaches without ever naming the executions root.
+		const built = buildProfile({ role: input.role, rights: input.rights, worktreePath: worktree, taskDir: files.folder, protectedText: [...protectedPaths, HOOK_SUBDIR], extraNetworkHosts: input.extraNetworkHosts });
 		const spec = buildLaunchSpec(settings, { executionId: input.executionId, worktreePath: worktree, model: input.model, maxSeconds: input.maxSeconds, extraNetworkHosts: input.extraNetworkHosts }, built.profile, files);
 		if (built.profile.allowedTools.some((rule) => rule.startsWith("-"))) throw new AdapterError("BadInput", "a tool rule would be read as an option");
 
 		const record: RunRecord = { role: input.role, agentId: input.agentId, model: input.model, sessionId: spec.args[spec.args.indexOf("--session-id") + 1] ?? "", profileRights: built.profile.rights, droppedRights: built.dropped };
 		// The files are written through the folder's ledger: run.json, written last, records the identity of the folder and of every
 		// file, and `cleanup` removes exactly those by identity (deploy/owned-write.ts).
+		// The run's registry credential goes only to the hook, in a folder the agent may not read (launch.ts HOOK_SUBDIR); it is written before
+		// the settings that name it, and never into the run record, the spec or the agent's environment.
+		let registryFile: string | null = null;
+		if (input.registry !== undefined) {
+			const hookFolder = await OwnedFolder.create(files.hookFolder, path.basename(files.hookLedger));
+			await hookFolder.write(path.basename(files.registry), JSON.stringify(input.registry));
+			await hookFolder.writeLedger({});
+			registryFile = files.registry;
+		}
 		const folder = await OwnedFolder.create(files.folder, path.basename(files.run));
 		await folder.write(path.basename(files.task), taskDocument(input.role, input.prompt, input.extraNetworkHosts));
 		await folder.write(path.basename(files.profile), JSON.stringify(built.profile, null, 2));
-		await folder.write(path.basename(files.settings), settingsDocument(settings, files.profile));
+		await folder.write(path.basename(files.settings), settingsDocument(settings, files.profile, registryFile));
 		await folder.writeLedger(record);
 		// The intent is written last and before the launch: a crash before it leaves nothing the runner could start from,
 		// a crash after it is found by `lookup` through the launcher's records, never by a second start.
@@ -503,7 +521,7 @@ export function createClaudeAdapter(deps: ClaudeAdapterDeps): AgentAdapter {
 		if (state.state === "unclear") throw new AdapterError("Unclear", `the execution folder cannot be read: ${state.reason}`);
 		// Only the adapter's own folder inside the execution folder; the worktree and the runner's files are not ours.
 		const files = claudeFiles(store.dir);
-		const problems = await OwnedFolder.remove(files.folder, path.basename(files.run));
+		const problems = [...(await OwnedFolder.remove(files.hookFolder, path.basename(files.hookLedger))), ...(await OwnedFolder.remove(files.folder, path.basename(files.run)))];
 		if (problems.length > 0) throw new AdapterError("EnvironmentFailed", `the adapter folder could not be removed: ${problems.join("; ").slice(0, 400)}`);
 	};
 

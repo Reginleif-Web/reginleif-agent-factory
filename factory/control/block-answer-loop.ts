@@ -1,7 +1,7 @@
 // The Control Worker's loop over the BLOCKED tasks of the chief engineer (temporal.md, the `AnswerBlock` row: "one bounded step per
 // call, repeated by a Control Worker loop over the BLOCKED tasks of the chief engineer"; governance.md "Blocks and questions").
 // Like the outbox relay it is a loop in the Control Worker process, not a workflow: it lists the tasks whose block waits for the
-// engineer and calls the local activity `AnswerBlock` for each, round after round, until the engineer's `resolve_block` decision
+// engineer and calls the loop step `AnswerBlock` (catalog place `loop`, not a Temporal activity) for each, round after round, until the engineer's `resolve_block` decision
 // is on its way and the workflow applies it (the task then leaves BLOCKED, or the owner is called and the handler changes).
 //
 // The loop decides nothing. What the engineer may answer, what goes to the owner and that a repeat writes nothing twice are
@@ -20,7 +20,7 @@ export const DEFAULT_BLOCK_IDLE_MS = 5000;
 
 export interface BlockLoopOptions {
 	readonly repo: { readonly tasks: Pick<TaskRepository, "blockedForEngineer"> };
-	/** The local activity `AnswerBlock`, bound to its repo, database and the engineer's wiring (control/activities/index.ts). */
+	/** The loop step `AnswerBlock`, bound to its repo, database and the engineer's wiring (`createEngineerSteps`, control/activities/index.ts). */
 	readonly answer: (input: { taskId: string }) => Promise<AnswerBlockResult>;
 	readonly timers?: RelayTimers;
 	readonly batch?: number;

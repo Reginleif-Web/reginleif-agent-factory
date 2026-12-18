@@ -23,7 +23,7 @@ describe("rig update --pending and the lock", () => {
 		harness.runtime.lock = {
 			fs: harness.fs,
 			dataRoot: "/home/test/.raf",
-			process: { pid: OWN_PID, startTime: OWN_START, ownerStartTime: async () => ok(HOLDER_START) },
+			process: { pid: OWN_PID, startTime: async () => ok(OWN_START), ownerStartTime: async () => ok(HOLDER_START) },
 			clock: { sleep: async () => { sleeps += 1; throw new Error("--pending must not wait for the lock"); }, now: () => Date.now() },
 			messages: TEST_MESSAGES,
 			pollIntervalMs: POLL_INTERVAL_MS,

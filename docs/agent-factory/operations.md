@@ -102,7 +102,14 @@ stopped process stays stopped).
   waits 5 s, then 10, 20 and 40 s; the fifth failure in a row ends the tries for that process (`supervisor.gaveUp`). When
   every process of the machine is given up, the supervisor ends with the phase `gave-up`. Nothing starts a given-up process
   again until `raf factory start`. A process that ran two minutes before it ended starts the count again.
-- **Nobody is told.** Rig has no channel to the owner's notices, so a give-up or a wait that ran out shows only in
+- **The owner is told once.** On the server, when the supervisor gives up on a process, it opens one
+  `infrastructure_unavailable` notice (key `infrastructure_unavailable:factory-supervisor`) through the factory's own notice
+  table, so it reaches the owner like the other notices. It is sent once per give-up: a second process given up on in the
+  same outage adds nothing, and `raf factory status` never sends it. A database that does not answer is asked again after
+  2 s, then 4, 8, 16 and every 30 s, for at most 30 minutes; when every process is given up on, the supervisor waits for
+  that before it ends. A new supervisor (`raf factory start`) resolves the notice at its first look, since every count starts
+  at zero. A machine that is not the server has no database to write to, and a wait for dependencies that ran out
+  (`dependencies-unavailable`) has no notice either (the database is the thing missing): both show only in
   `raf factory status`. Look at it after a restart of the machine.
 
 ## After a reboot with nobody at the PC
@@ -133,10 +140,17 @@ once and exits with 2. No `raf` command writes settings; each is a row with a va
 | `act.<Activity>.S` and `.Q` (and the other timeout kinds an activity has), `liveness.intervalSeconds`, `liveness.silenceSeconds`, `stop.orderSeconds`, `chiefEngineer.maxSeconds` | Measured (the measurement runs of phase 4); no defaults, because a guessed timeout is a defect |
 | `chiefEngineer.model`, `attempt.max`, `rework.maxRounds`, `autoFix.max`, the `retention.*` periods, `artifacts.root` | The owner's decisions (model Opus 5.5; 5 attempts, 5 rework rounds, 2 automatic fixes; retention below; `artifacts.root` is the factory's folder on the server) |
 | `artifacts.maxBytes` | The owner's decision (1 Dec): 256 MiB (268435456), the size limit of one artifact, recorded by the measurement harness with source `owner:2026-12-01`. Basis: 672 Claude agent transcripts on this machine, median 1.5 MB, p95 22 MB, max 82 MB. The route has no built-in default: while the setting is unset the upload routes store nothing (`503 unavailable`) and a machine's UploadResults blocks the run (temporal.md) |
-| `relay.*`, `history.maxEntryBytes`, and the bound of a local activity | Derived or defaulted in code from other numbers (the relay retry numbers, 8 attempts; a local activity's `S` must stay below the workflow task timeout, which a check enforces) |
+| `relay.*`, `history.maxEntryBytes`, and the bound of a local activity | Derived or defaulted in code from other numbers (the relay retry numbers, 8 attempts; a local activity's `S` must stay below the workflow task timeout, which a check enforces; the `S` of a `loop` step is not bound by it and comes from the live samples) |
 
-The chief engineer also needs `<factory root>/worker.json` with a `claude` block whose `allowedModels` lists
-`chiefEngineer.model`; without it the Control Worker does not start.
+The chief engineer needs the selected provider's machine configuration in `<factory root>/worker.json`.
+Claude uses a `claude` block whose `allowedModels` lists `chiefEngineer.model`. Codex uses a separate `chiefEngineerCodex` block
+with absolute `codexPath`, `rigPath`, `modelsCachePath`, and explicit `model` and `allowedModels` (see deployment.md).
+`raf engineer [claude|codex]` controls the shared owner selection; started executions retain their recorded provider and model.
+Set `chiefEngineer.claudeAgentId` and `chiefEngineer.codexAgentId` to the owner's explicit matching-adapter agent records.
+The old `chiefEngineer.agentId` is a fallback only for a matching adapter, never a request to find another eligible agent.
+Each principal still needs the ordinary enabled, quota, budget, rights suspension and matching online worker-adapter checks.
+Switching selects the corresponding principal for new runs and block handling; existing runs keep their original agent ID.
+Without a valid selected configuration the Control Worker does not start.
 
 ## Retention and cleanup
 

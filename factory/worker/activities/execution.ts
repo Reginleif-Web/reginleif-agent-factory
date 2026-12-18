@@ -65,6 +65,10 @@ export function executionActivities(deps: MachineDeps): {
 			return deps.gate.exclusive(entry.worktreePath, async () => {
 				const verdict = await decide(deps.recovery, input.executionId, entry.provider);
 				if (verdict.action === "start") {
+					// A Claude run has a per-call permission hook, which asks the rights check with the run's own registry token; a Codex run has
+					// no such hook and gets none. The token is minted only here, where the run really starts, so a start that finds the run
+					// already there (the branches below) never revokes the token the live run's hook holds.
+					const registry = entry.provider === "claude" ? await deps.api.runToken(input.executionId) : undefined;
 					const started = await adapter.start({
 						executionId: input.executionId,
 						role: brief.role,
@@ -77,6 +81,7 @@ export function executionActivities(deps: MachineDeps): {
 						extraNetworkHosts: brief.extraNetworkHosts,
 						// The worker's own record of the task's repository: what an adapter decides with (visibility), never read from the worktree.
 						repositoryUrl: entry.repoUrl,
+						...(registry === undefined ? {} : { registry: { apiUrl: deps.settings.api.baseUrl, token: registry.token, runId: registry.runId } }),
 					});
 					return { launchId: started.launchId };
 				}

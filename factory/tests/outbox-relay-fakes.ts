@@ -22,6 +22,10 @@ export const fakeStore = (settings: Record<string, unknown> = {}) => {
 	/** Orders whose confirmation row is on record, and the worktrees per task that no machine has answered for yet. */
 	const confirmedStops = new Set<string>();
 	const unanswered = new Map<string, number>();
+	/** The machines: the status of each worker, the worker that holds each execution, and the worktrees (with their workers) a cleanup of a task still has to remove. */
+	const workerStatus = new Map<string, string>();
+	const executionWorker = new Map<string, string>();
+	const trees = new Map<string, { id: string; worktreePath: string; workerId: string }[]>();
 	const hooks = { beforeMarkSent: undefined as undefined | (() => void) };
 
 	const finish = (id: string, owner: string, patch: Partial<FakeRow>): boolean => {
@@ -45,7 +49,8 @@ export const fakeStore = (settings: Record<string, unknown> = {}) => {
 		markSent: async (id: string, owner: string) => { hooks.beforeMarkSent?.(); return finish(id, owner, { state: "sent", lastError: null }); },
 		markDone: async (id: string, owner: string) => finish(id, owner, { state: "done", lastError: null }),
 		markFailed: async (id: string, owner: string, error: string) => finish(id, owner, { state: "failed", lastError: error }),
-		release: async (id: string, owner: string, error: string, retryAfterSeconds: number) => finish(id, owner, { lastError: error, nextAttemptAt: now + retryAfterSeconds * 1000 }),
+		release: async (id: string, owner: string, error: string, retryAfterSeconds: number, options: { refundAttempt?: boolean } = {}) =>
+			finish(id, owner, { lastError: error, nextAttemptAt: now + retryAfterSeconds * 1000, ...(options.refundAttempt ? { attempts: Math.max((rows.get(id)?.attempts ?? 0) - 1, 0) } : {}) }),
 		// The sent sweep: `sent` rows whose check time has come, closed to `done` once the effect is seen in PostgreSQL.
 		listSent: async (limit: number) => [...rows.values()].filter((row) => row.state === "sent" && (row.nextAttemptAt === null || row.nextAttemptAt <= now))
 			.sort((a, b) => (a.seq < b.seq ? -1 : 1)).slice(0, limit).map((row) => ({ ...row })),
@@ -68,9 +73,13 @@ export const fakeStore = (settings: Record<string, unknown> = {}) => {
 	const repo = {
 		outbox,
 		notifications: notificationRepo,
-		tasks: { get: async (id: string) => tasks.get(id), worktreesUnanswered: async (id: string) => unanswered.get(id) ?? 0 },
+		tasks: { get: async (id: string) => tasks.get(id), worktreesUnanswered: async (id: string) => unanswered.get(id) ?? 0, cleanupWorktrees: async (id: string) => trees.get(id) ?? [] },
 		// The one answer of a `stop_run` order: the audit row `worker.stop_run` (confirmStop).
-		workers: { confirmedStop: async (orderId: string) => confirmedStops.has(orderId) },
+		workers: {
+				confirmedStop: async (orderId: string) => confirmedStops.has(orderId),
+				workerOfExecution: async (executionId: string) => executionWorker.get(executionId),
+				get: async (id: string) => (workerStatus.has(id) ? { id, status: workerStatus.get(id) } : undefined),
+			},
 		decisions: {
 			// A read is a snapshot (a later change of the row does not reach it), and the write honors `from` like the SQL does.
 			get: async (id: string) => { const row = decisions.get(id); return row ? { ...row } : undefined; },
@@ -85,7 +94,7 @@ export const fakeStore = (settings: Record<string, unknown> = {}) => {
 	} as unknown as RelayRepo;
 
 	return {
-		repo, rows, tasks, decisions, extended, hooks, notifications, confirmedStops, unanswered,
+		repo, rows, tasks, decisions, extended, hooks, notifications, confirmedStops, unanswered, workerStatus, executionWorker, trees,
 		addTask: (id: string, status = "RUNNING", workflowRunId: string | null = null) => { tasks.set(id, { id, status, workflowRunId }); },
 		addDecision: (id: string, taskId: string, kind = "approve", deliveryState = "recorded") => { decisions.set(id, { id, taskId, kind, deliveryState, refusalReason: null, deliveredAt: null, resolvedAt: null }); },
 		addRow: (id: string, kind: string, fields: Partial<FakeRow> = {}) => {

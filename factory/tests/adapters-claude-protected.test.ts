@@ -34,6 +34,22 @@ const bash = (profile: ClaudeProfile, worktree: string, command: string): string
 /** What an agent must not author: a hook or setting of the agents, Git internals, instruction files. */
 const PROTECTED_TARGETS = [".claude/settings.json", ".claude/settings.local.json", ".git/config", ".git/hooks/pre-commit", ".codex/config.toml", "CLAUDE.md", "AGENTS.md", "sub/dir/CLAUDE.md", ".mcp.json", ".CLAUDE/settings.json"];
 
+test("owner engineer selection cannot be changed through RAF commands or detached command bridges", async () => {
+	await withPlace(async (worktree, taskDir) => {
+		const profile = shell(worktree, taskDir);
+		for (const command of [
+			"raf engineer codex", "rig engineer claude", "raf engineer --json codex", "C:/tools/raf.exe engineer codex",
+			"env -u AF_TASK_RUN_ID raf engineer codex", "command raf engineer codex", "sudo -u owner rig engineer codex",
+			"raf exec start raf -- engineer codex", "rig exec start rig -- exec start raf -- engineer claude",
+			"echo raf | raf exec start bash --cwd .", "raf exec start pwsh --cwd .", "raf exec start cmd --cwd .",
+			"pwsh -Command 'raf engineer codex'", "bash -c 'raf engineer codex'",
+		]) assert.equal(bash(profile, worktree, command), "deny", command);
+		for (const command of ["raf engineer", "rig engineer --json", "raf exec start raf -- engineer", "raf exec status abc", "echo raf engineer codex"]) {
+			assert.equal(bash(profile, worktree, command), "allow", command);
+		}
+	});
+});
+
 test("Edit, Write and NotebookEdit refuse every protected target and allow an ordinary one", async () => {
 	await withPlace(async (worktree, taskDir) => {
 		const profile = shell(worktree, taskDir);

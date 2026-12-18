@@ -130,6 +130,21 @@ describe("every non-dangerous block and agent question is answered by the engine
 		assert.equal((await engineerRuns(task)).length, 2);
 	});
 
+	it("a write of the answer that fails (the database is away) leaves the finished run collectable: the next call writes the same answer, with no second run", async () => {
+		const task = await makeBlocked("execution");
+		adapter.say({ choice: "retry", reason: "the fault was a lost link" });
+		let broken = true;
+		const away: Repo = { ...control, transaction: (operation) => broken ? Promise.reject(Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" })) : control.transaction(operation) };
+		const starts = adapter.starts.length;
+		await assert.rejects(AnswerBlock(away, db, wiring(), { taskId: task }, new Date()), /connection refused/);
+		broken = false;
+		const second = await answer(task);
+		assert.equal(second.outcome, "answered", JSON.stringify(second));
+		assert.equal(adapter.starts.length - starts, 1, "the engineer's run was collected again, not launched again");
+		assert.equal((await engineerRuns(task)).length, 1);
+		assert.equal((await ledger(task)).length, 1);
+	});
+
 	it("a block handled by the owner is never asked of the engineer: a dangerous cause, a usage limit that stops everything", async () => {
 		const before = adapter.starts.length;
 		for (const kind of ["execution", "usage_limit", "scope"] as const) {

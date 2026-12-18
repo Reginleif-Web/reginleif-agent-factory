@@ -98,8 +98,13 @@ export const outboxRepo = (db: PostgresJsDatabase<any>) => ({
 		markDone: async (id: string, owner: string): Promise<boolean> => finishOutbox(db, id, owner, { state: "done", doneAt: sql`now()`, lastError: null }),
 		markFailed: async (id: string, owner: string, error: string): Promise<boolean> => finishOutbox(db, id, owner, { state: "failed", lastError: error }),
 		// A retryable failure: the row stays `pending`, the lease is dropped, and the row is due again after `retryAfterSeconds`.
-		release: async (id: string, owner: string, error: string, retryAfterSeconds: number): Promise<boolean> =>
-			finishOutbox(db, id, owner, { lastError: error, nextAttemptAt: sql`now() + make_interval(secs => ${retryAfterSeconds}::double precision)` }),
+		// `refundAttempt`: the claim that was just released is given back (attempts - 1, never below 0), because the delivery's outcome is unknown
+		// (deadline, transport failure): it must not count toward relay.maxAttempts (temporal.md "Retry limit").
+		release: async (id: string, owner: string, error: string, retryAfterSeconds: number, options: { readonly refundAttempt?: boolean } = {}): Promise<boolean> =>
+			finishOutbox(db, id, owner, {
+				lastError: error, nextAttemptAt: sql`now() + make_interval(secs => ${retryAfterSeconds}::double precision)`,
+				...(options.refundAttempt ? { attempts: sql`greatest(coalesce(${outboxEvents.attempts}, 0) - 1, 0)` } : {}),
+			}),
 		// The sent sweep. `sent` rows whose check time has come, oldest first; the relay closes a row once PostgreSQL shows its effect.
 		listSent: async (limit: number): Promise<OutboxEvent[]> =>
 			db.select().from(outboxEvents).where(and(eq(outboxEvents.state, "sent"), or(isNull(outboxEvents.nextAttemptAt), sql`${outboxEvents.nextAttemptAt} <= now()`))).orderBy(asc(outboxEvents.seq)).limit(limit),

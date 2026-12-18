@@ -1,3 +1,5 @@
+import { afterAll, setDefaultTimeout } from "bun:test";
+
 import type { RuntimePorts } from "../../src/ports.js";
 import type { MapRuntime } from "../../src/map/runtime.js";
 import type { MapStore } from "../../src/map/store.js";
@@ -17,11 +19,51 @@ import { removeWithRetry } from "./isolated-home.js";
 
 const YIELD_MS = 1;
 
+// A map test builds a real repository and calls real git many times; every call is a process start of about 0.2 s on the owner's
+// machine while other runs are going (measured: `git init` 183 ms, `git commit` 476 ms with its add and write), so one test of a
+// couple of dozen calls passes bun's 5 s default only on an idle machine. When a test does time out, the next test's cleanup removes
+// the folder under it and the failure shows as "git failed" or "unable to open database". 60 s is the bound the map's CLI tests
+// already use. The default is put back after the file, so other files keep bun's.
+const MAP_TEST_TIMEOUT_MS = 60_000;
+const BUN_DEFAULT_TIMEOUT_MS = 5_000;
+
+export const useMapTestTimeout = (): void => {
+	setDefaultTimeout(MAP_TEST_TIMEOUT_MS);
+	afterAll(() => { setDefaultTimeout(BUN_DEFAULT_TIMEOUT_MS); });
+};
+
 export const runGit = (directory: string, args: readonly string[]): string => {
 	const result = spawnSync("git", [...args], { cwd: directory, encoding: "utf8" });
 	if (result.error !== undefined) throw result.error;
 	if (result.status !== 0) throw new Error(result.stderr || `git ${args.join(" ")} failed`);
 	return result.stdout.trim();
+};
+
+// A folder guaranteed to lie outside any git repository, whatever the temporary folder is: on a machine where TEMP points inside a
+// project's working tree (this one does: `.tmp/` of the project), git walks up from the folder and finds that project's repository.
+// GIT_CEILING_DIRECTORIES names the folder's parent, so git stops before leaving the folder; the production runner passes the
+// process environment on to git, so every git call under test obeys it. `restore` puts the previous value back and is called in
+// a `finally`. The guarantee is checked here, not assumed: when git still finds a repository, the helper throws.
+export const outsideAnyRepository = async (prefix = "rig-map-nogit-"): Promise<{ folder: string; restore: () => void }> => {
+	const folder = (await mkdtemp(join(tmpdir(), prefix))).replaceAll("\\", "/");
+	return { folder, restore: ensureOutsideAnyRepository(folder) };
+};
+
+// The same guarantee for a folder a test already made (it must hold no `.git` of its own).
+export const ensureOutsideAnyRepository = (folder: string): (() => void) => {
+	const previous = process.env.GIT_CEILING_DIRECTORIES;
+	process.env.GIT_CEILING_DIRECTORIES = join(folder, "..").replaceAll("\\", "/");
+	const restore = (): void => {
+		if (previous === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+		else process.env.GIT_CEILING_DIRECTORIES = previous;
+	};
+	try {
+		runGit(folder, ["rev-parse", "--git-dir"]);
+	} catch {
+		return restore;
+	}
+	restore();
+	throw new Error(`${folder} is inside a git repository even with the ceiling set`);
 };
 
 export type MapWorld = {
