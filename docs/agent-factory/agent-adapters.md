@@ -204,7 +204,9 @@ event.
    shared by concurrent jobs, enforced in `start`), is a limit of the machine to routing: an adapter type listed in
    `F/adapters/machine-exclusive.ts` holds one claim for each machine, so a second Codex task is not routed to a machine
    that holds a Codex job (filter `adapter_exclusive`); it goes to another machine, or waits for one like any task with no
-   eligible agent.
+   eligible agent. A start that is not routed (the reviewer, planner or settler of a task) can still meet the live job: the
+   adapter refuses it with the `Busy` code, a retried kind, so the task waits in its state and the start is repeated, never
+   failed.
 2. Ranking among the eligible by: owner preference for the project (`routing_rules`), then estimated cost, then current
    load of the machine and queue; past outcomes break a tie (call: preference is the owner's word, cost is what the
    owner pays, load only orders equals).

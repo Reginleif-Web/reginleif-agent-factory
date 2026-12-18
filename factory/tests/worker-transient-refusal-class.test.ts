@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { AdapterError } from "../adapters/api.ts";
+import { busyRefusal } from "../adapters/codex/adapter.ts";
 import { ActivityError, ERROR_CLASS_OF, MACHINE_ACTIVITY_NAMES, contractOf } from "../contracts/machine-activities.ts";
 import { WorkerApiRefused } from "../worker/client.ts";
 import { asTemporalFailure, toActivityError } from "../worker/activities/wrap.ts";
@@ -23,6 +24,9 @@ const transientCauses: [string, unknown][] = [
 	["Git failed for a reason that is not the caller's (a lock, a busy disk)", new GitLayerError("GitFailed", "index.lock exists")],
 	["an adapter answer that is unclear", new AdapterError("Unclear", "the adapter could not tell")],
 	["the server is unreachable", new WorkerApiRefused(503, "the server does not answer")],
+	// One Codex job at a time on a machine (agent-adapters.md "Routing"): a start that meets a live job is refused until that job ends. A review or a
+	// settling run is started on the machine of its task and is not routed, so it can meet one; it waits, it never ends the task.
+	["a start of a machine-exclusive adapter while another job of it has not ended", busyRefusal(["job-1"])],
 ];
 
 /** What Temporal does with the failure the worker raises: the flag the worker sets, and the list the workflow adds. */

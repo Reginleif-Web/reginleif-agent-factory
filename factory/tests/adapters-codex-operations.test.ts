@@ -209,7 +209,7 @@ test("start refuses a repository that is not known to be private, and writes and
 test("start allows one Codex job at a time: a second start is refused while any job has not ended, whoever started it", async () => {
 	await withWorld(async (world) => {
 		const first = await world.adapter.start(startInput(world));
-		await rejectsWith(world.adapter.start(startInput(world, { executionId: "exec-2" })), "EnvironmentFailed", new RegExp(`^${BUSY_PREFIX}.*${first.launchId}`, "u"));
+		await rejectsWith(world.adapter.start(startInput(world, { executionId: "exec-2" })), "Busy", new RegExp(`^${BUSY_PREFIX}.*${first.launchId}`, "u"));
 		assert.equal(world.jobs.startInputs.length, 1);
 		await assert.rejects(fs.readdir(path.join(world.store("exec-2").dir, "codex")), "the refused run left no files");
 
@@ -219,7 +219,7 @@ test("start allows one Codex job at a time: a second start is refused while any 
 
 		await world.jobs.finish(second.launchId, { status: "done" });
 		await world.jobs.addForeign("interactive-1", { status: "running", recorded_status: "running" });
-		await rejectsWith(world.adapter.start(startInput(world, { executionId: "exec-3" })), "EnvironmentFailed", /codex busy:.*interactive-1/u);
+		await rejectsWith(world.adapter.start(startInput(world, { executionId: "exec-3" })), "Busy", /codex busy:.*interactive-1/u);
 		world.jobs.jobs.delete("interactive-1");
 
 		world.jobs.unreadable = ["broken-job"];

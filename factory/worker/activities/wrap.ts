@@ -46,7 +46,7 @@ export function toActivityError(name: MachineActivityName, error: unknown): unkn
 		return make(fitKind(name, "retry", "HeartbeatTimeout"), error.message);
 	}
 	if (error instanceof AdapterError) {
-		if (error.code === "Unclear") return make(fitKind(name, "retry", "HeartbeatTimeout"), error.message);
+		if (error.code === "Unclear" || error.code === "Busy") return make(fitKind(name, "retry", "HeartbeatTimeout"), error.message);
 		return make(fitKind(name, "invalid", error.activityKind ?? "BadInput"), error.message);
 	}
 	if (error instanceof WorkerApiRefused) return make(fitKind(name, "retry", "ApiUnavailable"), error.message);

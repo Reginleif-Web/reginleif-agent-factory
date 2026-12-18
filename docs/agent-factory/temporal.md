@@ -258,7 +258,9 @@ infrastructure faults. A new agent attempt is a workflow loop bounded by `attemp
 **A transient cause is never a non-retryable kind.** A worker raises a retried kind (`infra` or `workerLost`) for what
 may pass by itself: a refusal of the Git gate (a run of the worktree still alive, a process table that cannot be read, a
 unit not yet verified dead: "Git waits", `worker/git-gate.ts`), a Git failure that is not the caller's (a lock, a busy
-disk), an unclear adapter answer, an unreachable server. Only `GitGateRefused` for a worktree the worker never prepared is
+disk), an unclear adapter answer, a start of a machine-exclusive adapter while another job of it has not ended (`Busy`: the
+reviewer, planner or settler of a task is not routed, so it can meet the live Codex job of another task and waits for it),
+an unreachable server. Only `GitGateRefused` for a worktree the worker never prepared is
 permanent (`ValidationError`). The kind is picked from the activity's error list in its contract (`fitKind`,
 `worker/activities/wrap.ts`): the cause's own kind when listed, else `HeartbeatTimeout`, else another retried kind, and
 never `external` (`PublishFailed`), which the lifecycle does not retry. So every machine activity lists at least one

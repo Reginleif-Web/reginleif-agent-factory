@@ -59,6 +59,10 @@ export const USAGE_SOURCE = "estimated" as const;
 /** The message of the refusal of a second job; the worker's retry logic names the cause by it. */
 export const BUSY_PREFIX = "codex busy:";
 
+/** The refusal of a start while another Codex job has not ended: the one place that says it (the adapter, and the fake of a test that stands for it). */
+export const busyRefusal = (names: readonly string[]): AdapterError =>
+	new AdapterError("Busy", `${BUSY_PREFIX} one Codex job at a time, and ${names.slice(0, 3).join(", ")} ${names.length === 1 ? "has" : "have"} not ended`);
+
 const STREAM_CHUNK_BYTES = 1 << 20;
 /** Usage needs the whole event file; a job that wrote more than this is reported without usage, not guessed at. */
 const MAX_EVENTS_BYTES = 64 << 20;
@@ -335,7 +339,7 @@ export function createCodexAdapter(deps: CodexAdapterDeps): AgentAdapter {
 			const active = await reading(() => client.list({ active: true }));
 			if (active.jobs.length > 0 || active.unreadable.length > 0) {
 				const names = [...active.jobs.map((job) => job.job), ...active.unreadable];
-				throw new AdapterError("EnvironmentFailed", `${BUSY_PREFIX} one Codex job at a time, and ${names.slice(0, 3).join(", ")} ${names.length === 1 ? "has" : "have"} not ended`);
+				throw busyRefusal(names);
 			}
 			// The files are written through the folder's ledger: run.json, written last, records the identity of the folder and of
 			// every file, and `cleanup` removes exactly those by identity (deploy/owned-write.ts).
