@@ -343,9 +343,10 @@ test('project, routing, task, revision, and dependency routes preserve wire shap
   const reviewRun = await newRun(task.id, worker, 'reviewer', 3);
   const review = randomUUID(), outcome = randomUUID();
   await sql`INSERT INTO task_reviews (id, task_id, run_id, reviewer_id, round, verdict, findings)
-    VALUES (${review}, ${task.id}, ${reviewRun}, ${reviewer}, 1, 'pass', '[]')`;
+    VALUES (${review}, ${task.id}, ${reviewRun}, ${reviewer}, 1, 'fail', '[]')`;
+  // Migration 0025: only a review with findings (verdict not pass) is answered, and an answer ('accepted') comes from an implementer run.
   await sql`INSERT INTO review_finding_outcomes (id, review_id, finding_key, outcome, run_id)
-    VALUES (${outcome}, ${review}, 'fixture', 'confirmed', ${reviewRun})`;
+    VALUES (${outcome}, ${review}, 'fixture', 'accepted', ${ownRun})`;
   assert.equal(success('GET', '/tasks/{id}/reviews', await call('GET', `${taskPath}/reviews`), 200).items[0].outcomes[0].id, outcome);
   assert.equal(success('GET', '/tasks/{id}/decisions', await call('GET', `${taskPath}/decisions`), 200).items[0].id, revision.id);
   const decision = success('GET', '/decisions/{id}', await call('GET', `/decisions/${revision.id}`), 200);
