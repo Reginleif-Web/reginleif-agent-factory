@@ -9,7 +9,8 @@
 // what it must answer with differs: a right request or a block of a task.
 //
 // This file imports nothing: workflow code and the permission hook program both read it.
-export const MACHINE_RUN_ROLES = ["implement", "review", "settle", "plan"] as const;
+// `generate` is a run that makes text or files for a generation task (a model API or a generator), never a change of the repository.
+export const MACHINE_RUN_ROLES = ["implement", "review", "settle", "plan", "generate"] as const;
 export type MachineRunRole = (typeof MACHINE_RUN_ROLES)[number];
 
 export const ENGINEER_RUN_ROLES = ["decide_right", "decide_block"] as const;

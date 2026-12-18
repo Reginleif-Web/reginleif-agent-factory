@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 
 import { writeFileExclusive } from "../deploy/owned-write.ts";
+import { PROVIDERS } from "../contracts/providers.ts";
 import { MACHINE_RUN_ROLES, type MachineRunRole } from "../contracts/run-roles.ts";
 
 const isAbsent = (error: unknown): boolean => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
@@ -57,7 +58,7 @@ export const WorktreeEntrySchema = z.object({
 	worktreePath: z.string().min(1),
 	branch: z.string().min(1),
 	repoUrl: z.string().min(1),
-	provider: z.enum(["claude", "codex"]),
+	provider: z.enum(PROVIDERS),
 	role: z.enum(MACHINE_RUN_ROLES),
 	runId: z.string().min(1),
 	taskId: z.string().min(1),

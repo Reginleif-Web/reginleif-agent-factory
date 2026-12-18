@@ -12,6 +12,7 @@
 // `ensureUnitDead` ends whatever is left of a run that is over and says so only when it checked (the rule of the Git gate,
 // git-gate.ts), and `inspectUnclear` is the read-only inspection of an unclear state, which settles it or hands it on.
 import type { AgentAdapter } from "../adapters/api.ts";
+import type { Provider } from "../contracts/providers.ts";
 import { identityReading, killReading, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
 import type { ExecutionState, ExecutionStore, RunnerLauncher } from "../adapters/runner-boundary.ts";
 import type { ExecutionFolder } from "../runner/execution-folder.ts";
@@ -33,12 +34,10 @@ export interface RecoveryPorts {
 	/**
 	 * The adapters that are set up. A Claude run lives in the runner's execution folder, which this module reads itself. A Codex run
 	 * is a job of the supervisor, and only its adapter can tell what became of it: its `attach` is the lookup table, its `cancel`
-	 * the kill by identity.
+	 * the kill by identity. Every other provider (the model APIs and the generator run as units of the runner too) is read as Claude's is.
 	 */
-	readonly adapters?: Readonly<Partial<Record<"claude" | "codex", AgentAdapter>>>;
+	readonly adapters?: Readonly<Partial<Record<Provider, AgentAdapter>>>;
 }
-
-export type Provider = "claude" | "codex";
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 

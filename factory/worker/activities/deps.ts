@@ -1,6 +1,7 @@
 // Everything the machine activities stand on, as ports: a test builds the same activities over real runner processes and
 // scripted adapters, the executor builds them over the real adapters, Git and API.
 import type { AgentAdapter, Clock, CommandRunner } from "../../adapters/api.ts";
+import type { Provider } from "../../contracts/providers.ts";
 import type { ExecutionStore } from "../../adapters/runner-boundary.ts";
 import type { ProcessControl, ProcessTable } from "../../runner/identity.ts";
 import type { ExecutionFolder } from "../../runner/execution-folder.ts";
@@ -45,7 +46,7 @@ export interface MachineDeps {
 	readonly results: ResultStore;
 	readonly recovery: RecoveryPorts;
 	readonly open: (executionId: string) => ExecutionStore & { readonly folder: ExecutionFolder };
-	readonly adapters: Readonly<Partial<Record<"claude" | "codex", AgentAdapter>>>;
+	readonly adapters: Readonly<Partial<Record<Provider, AgentAdapter>>>;
 	readonly table: ProcessTable;
 	readonly control: ProcessControl;
 	readonly clock: Clock;

@@ -19,6 +19,7 @@ export const ROLE_INPUTS: Readonly<Record<(typeof runBriefRoles)[number], readon
   review: ['base_ref'],
   settle: ['findings_to_settle'],
   plan: [],
+  generate: [],
 };
 
 /** One labelled data section of the prompt. */

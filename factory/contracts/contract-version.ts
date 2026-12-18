@@ -6,4 +6,6 @@
 // or a settling run gets its own agent and worktree instead of the implementer's. A worker on 2 stays supported.
 // 4: a planner proposal may carry `dependsOn` (ids of earlier proposals of the same plan it waits for), which CreateChildTasks writes
 // as requires_accepted dependency rows. A worker on 3 stays supported (it states no order).
-export const CONTRACT_VERSION = 4;
+// 5: RunGpuJob names a preset of the machine with its parameters, the number of outputs and a time limit, and answers with the files
+// it made and the usage; the run role `generate` exists. A worker on 4 stays supported for every other activity (it has no generator).
+export const CONTRACT_VERSION = 5;

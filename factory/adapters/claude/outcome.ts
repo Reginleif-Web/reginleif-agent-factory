@@ -9,6 +9,7 @@
 //     implement / plan: the report of spec 10.1 (or a question)         -> collected | question | schemaFinding
 //     review: verdict and findings                                      -> review
 //     settle: one outcome per finding                                   -> settled
+//     generate: the generated text and the files it made                -> collected (the text in report.generatedText)
 //     decide_right / decide_block: the chief engineer's decision        -> decision
 // The schema a role's answer is read with is the one its instruction was generated from (`answerInstructions`), so the parser
 // asks for nothing the agent was not told.
@@ -46,6 +47,10 @@ const OUTCOME_OF: { readonly [R in RunRole]: (answer: RoleAnswerOf<R>) => Adapte
 	plan: (report) => ({ status: "collected", report }),
 	review: (review) => ({ status: "review", verdict: review.verdict, findings: review.findings }),
 	settle: (settled) => ({ status: "settled", outcomes: settled.outcomes }),
+	generate: ({ text, ...made }) => ({
+		status: "collected",
+		report: { actions: [], changedFiles: [], commits: [], testResults: [], uncheckedScenarios: [], requirementDeviations: [], ...made, generatedText: text },
+	}),
 	decide_right: (decision) => ({ status: "decision", decision }),
 	decide_block: (decision) => ({ status: "decision", decision }),
 };

@@ -31,6 +31,7 @@ const GOLDEN_FIELDS: Readonly<Record<RunRole, readonly string[]>> = {
 	plan: [...REPORT_FIELDS, "proposals"],
 	review: ["verdict", "findings"],
 	settle: ["outcomes"],
+	generate: ["text", "artifacts", "problems", "finalStatus"],
 	decide_right: ["answer", "clause_id", "reason", "right?", "scope?"],
 	decide_block: ["choice?", "answer?", "reason", "clause_ids?", "operation?"],
 };
@@ -43,6 +44,7 @@ const SAMPLES: Readonly<Record<RunRole, { readonly answer: unknown; readonly sta
 	plan: { answer: { ...report, proposals }, status: "collected" },
 	review: { answer: { verdict: "fail", findings: [{ key: "f1", kind: "defect", text: "Off by one." }] }, status: "review" },
 	settle: { answer: { outcomes: [{ key: "f1", outcome: "confirmed", reason: "reproduced" }] }, status: "settled" },
+	generate: { answer: { text: "A short generated text.", artifacts: [{ kind: "image", path: "out/1.png", hash: "sha256-a" }], problems: [], finalStatus: "done" }, status: "collected" },
 	decide_right: { answer: { answer: "refuse", reason: "no clause covers it" }, status: "decision" },
 	decide_block: { answer: { choice: "retry", reason: "the fault was a lost link" }, status: "decision" },
 };
@@ -163,6 +165,22 @@ test("the chief engineer's decision: the role's schema, the adapter and the code
 	// a final message with no decision in it
 	assert.equal(fromFinalMessage("decide_right", "I think you should grant it.", null).status, "schemaFinding");
 	assert.equal(fromFinalMessage("decide_block", "", null).status, "schemaFinding");
+});
+
+test("a generate run's answer is the generated text and the files it made; it reaches the workflow as a collected report with `generatedText`", () => {
+	const outcome = fromFinalMessage("generate", fenced(SAMPLES.generate.answer), null);
+	assert.equal(outcome.status, "collected");
+	assert.equal(outcome.status === "collected" && outcome.report.generatedText, "A short generated text.");
+	assert.deepEqual(outcome.status === "collected" && outcome.report.artifacts, [{ kind: "image", path: "out/1.png", hash: "sha256-a" }]);
+	// the text may be empty (an image run), but a missing text, an unknown status and a report-shaped answer are findings
+	const noText = fromFinalMessage("generate", fenced({ text: "", artifacts: [], problems: [], finalStatus: "failed" }), null);
+	assert.equal(noText.status, "collected");
+	for (const bad of [{ artifacts: [], problems: [], finalStatus: "done" }, { text: "x", artifacts: [], problems: [], finalStatus: "ok" }, report]) {
+		assert.equal(fromFinalMessage("generate", fenced(bad), null).status, "schemaFinding", JSON.stringify(bad));
+	}
+	// only a generate run fills `generatedText`: the implementer's and the planner's answers do not state it
+	assert.equal(fromFinalMessage("implement", fenced({ ...report, generatedText: "x" }), null).status, "schemaFinding");
+	assert.equal(fromFinalMessage("plan", fenced({ ...report, proposals, generatedText: "x" }), null).status, "schemaFinding");
 });
 
 test("the planner's report states its proposals: none, or an empty list, is a finding with the reason", () => {

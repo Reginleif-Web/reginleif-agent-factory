@@ -7,6 +7,7 @@ import { systemClock, nodeCommandRunner, freeDiskBytes } from "../adapters/node-
 import type { AgentAdapter, Clock, CommandRunner } from "../adapters/api.ts";
 import { createClaudeAdapter } from "../adapters/claude/index.ts";
 import { createCodexAdapter, createCodexRunClient, createGitHubVisibility, parseCodexSettings } from "../adapters/codex/index.ts";
+import type { Provider } from "../contracts/providers.ts";
 import type { ProcessKiller, RunnerLauncher } from "../adapters/runner-boundary.ts";
 import { systemProcessControl, systemProcessTable, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
 import type { ActivityRuntime, CheckRunner, MachineDeps } from "./activities/deps.ts";
@@ -30,7 +31,7 @@ export interface MachinePorts {
 	readonly api?: WorkerApi;
 	readonly launcher?: RunnerLauncher;
 	readonly killer?: ProcessKiller;
-	readonly adapters?: Readonly<Partial<Record<"claude" | "codex", AgentAdapter>>>;
+	readonly adapters?: Readonly<Partial<Record<Provider, AgentAdapter>>>;
 	readonly gitOps?: GitOps;
 	/** The pull request of a published branch; production opens it with the GitHub command line of the settings. */
 	readonly pullRequests?: PullRequests;
@@ -55,7 +56,7 @@ export interface Machine {
 	readonly api: WorkerApi;
 	readonly recovery: RecoveryPorts;
 	/** The adapters that are set up on this machine, by provider. */
-	readonly adapters: Readonly<Partial<Record<"claude" | "codex", AgentAdapter>>>;
+	readonly adapters: Readonly<Partial<Record<Provider, AgentAdapter>>>;
 	/** Records the server time of a heartbeat answer, for the adapters' clock check. */
 	noteServerTime(serverTime: Date): void;
 }
@@ -112,7 +113,7 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 	const launcher: RunnerLauncher = ports.launcher ?? launcherFor(settings, layout, options.releaseDir);
 	const killer = ports.killer ?? createProcessKiller(table, control);
 
-	const adapters: Partial<Record<"claude" | "codex", AgentAdapter>> = { ...ports.adapters };
+	const adapters: Partial<Record<Provider, AgentAdapter>> = { ...ports.adapters };
 	if (ports.adapters === undefined) {
 		const claude = claudeSettingsFor(settings, layout, options.releaseDir);
 		if (claude !== null) {

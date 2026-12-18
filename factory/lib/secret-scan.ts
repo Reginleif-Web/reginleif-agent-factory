@@ -14,6 +14,9 @@ export const SECRET_PATTERNS: readonly SecretPattern[] = [
 	{ name: "private_key_block", pattern: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/ },
 	{ name: "aws_access_key_id", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
 	{ name: "github_token", pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b/ },
+	// OpenAI keys: `sk-proj-`, `sk-svcacct-`, `sk-admin-` (body of base64url characters) and the legacy `sk-` plus 48 alphanumerics. Listed
+	// before the general provider pattern so a hit names the provider; the general one still catches any other `sk-` key.
+	{ name: "openai_api_key", pattern: /\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{48}\b)/ },
 	{ name: "provider_api_key", pattern: /\bsk-[A-Za-z0-9_-]{20,}/ },
 	{ name: "slack_token", pattern: /\bxox[abprs]-[A-Za-z0-9-]{10,}/ },
 	{ name: "telegram_bot_token", pattern: /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/ },

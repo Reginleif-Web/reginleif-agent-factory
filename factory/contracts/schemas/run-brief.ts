@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PROVIDERS } from '../providers.ts';
 import { MACHINE_RUN_ROLES } from '../run-roles.ts';
 
 // `GET /runs/{execution_id}/brief` (api.md, "Worker and artifact endpoints"): what the machine that holds an execution needs to
@@ -18,7 +19,7 @@ export const briefCheckSchema = z.strictObject({
 
 export const runBriefSchema = z.strictObject({
   /** The id of the run row: the key of the artifact routes. */
-  run_id: z.uuid(), task_id: z.uuid(), role: z.enum(runBriefRoles), agent_id: z.uuid(), provider: z.enum(['claude', 'codex']),
+  run_id: z.uuid(), task_id: z.uuid(), role: z.enum(runBriefRoles), agent_id: z.uuid(), provider: z.enum(PROVIDERS),
   /** The Git branch of the run's worktree (contracts/branches.ts). */
   branch: z.string().min(1),
   /** What the agent works on, by role (api/run-brief.ts): the task text, and for a review or settling run what it reviews or settles. */

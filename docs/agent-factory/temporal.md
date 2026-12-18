@@ -74,7 +74,7 @@ Main path by state (all moves follow the architecture's table; each arrow is one
 ### Runs, their roles and their ids
 
 Every run is a first-class run: an implementer run, a review run, a settling run and a planner run each have a `role`
-in the machine contract (`StartAgentExecution` carries `role`: `implement`, `review`, `settle` or `plan` (contracts/run-roles.ts; the chief engineer's runs have their own roles, `decide_right` and `decide_block`, and never cross this contract), and the
+in the machine contract (`StartAgentExecution` carries `role`: `implement`, `review`, `settle`, `plan` or `generate` (contracts/run-roles.ts; the chief engineer's runs have their own roles, `decide_right` and `decide_block`, and never cross this contract), and the
 `agentId` it runs as), their own execution id and their own record in the workflow state. The implementer's run is the
 `executionId` and machine above; a review or settling run lives in `sideRuns` (execution id to role, agent and machine)
 from its start to its confirmed end, written as a lifecycle event (`side_run_started`, `side_run_ended`). The review run
@@ -156,8 +156,8 @@ filters of routing (the same functions `SelectAgent` uses: enabled, usage-limit 
 machine that runs its adapter) and has no open rights suspension. A spent usage limit or no online machine for the adapter
 makes it unavailable until the gate resets (`gateResetAt` passes, see "Run outcomes") or the machine returns; task load and concurrency are not availability. An empty setting means unavailable. A
 chief-engineer block with no available engineer is `waiting`. Review findings reach the workflow by a read of PostgreSQL
-(D25); the spec asks for no other delivery. The contract version is 4 (3 added `role` and `agentId` to
-`StartAgentExecution`; 4 added the planner's `dependsOn`); a machine of version 3 is still accepted (current and previous, api.md).
+(D25); the spec asks for no other delivery. The contract version is 5 (5 added the `generate` role and the new `RunGpuJob` input and output, see "GPU queue" in agent-adapters.md; 3 added `role` and `agentId` to
+`StartAgentExecution`; 4 added the planner's `dependsOn`); a machine of version 4 is still accepted (current and previous, api.md) for every activity except `RunGpuJob` and a `generate` run, which need 5.
 
 ### Verification, review and mandatory checks (D20, D25, D26)
 
@@ -626,7 +626,7 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
 | `CheckBaseMerge` | machine (credentials stay with the worker) | none (not remembered: the target moves, the answer is for the tip it names) | S Q C | workerLost for a transient cause (a remote that cannot be read, a target branch it does not have); `conflict` is an answer, not an error | `invalid` (no worktree holds the branch) | BLOCKED `execution` |
 | `CleanupWorkspace` | machine | worktree path | S Q | workerLost | unpublished changes | stays, notice |
 | `SweepExecutionFolders` | machine | none (not remembered) | S Q | workerLost | none: a folder it cannot remove is answered `kept` | asked again at the next sweep |
-| `RunGpuJob` | `machine-<id>-gpu`, one slot | job key in the generator's queue | S Q H | workerLost | `invalid` | BLOCKED `execution` |
+| `RunGpuJob` (input: job key, execution id, preset id, whitelisted `params` of scalars, `count`, `maxSeconds`; output: `succeeded`, `failed` or `died`, the `outputs` with name, sha256, size, mime, width, height and seed, and the usage in `gpuSeconds` and `waitSeconds`) | `machine-<id>-gpu`, one slot | job key in the generator's queue | S Q H | workerLost | `invalid` | BLOCKED `execution` |
 | `ReconcileMachine` | machine, at worker start before polling | none, read mostly | S | infra | none | machine not registered |
 | `LoadSettings` | local | read only | S | infra | none | none |
 | `RecordPersonnelFact` | local; phase 5 | event key | S C | infra | none | none; a lost write is repeated by its key. Written by the server from a recorded run, check or review, never from an agent's report |

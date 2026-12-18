@@ -845,7 +845,7 @@ Every error is `application/problem+json` with `type`, `title`, `status`, `code`
   carries the expiry so an unrotated token is noticed before it fails. Revocation is immediate. Using a revoked token is
   an audit row and a notice.
 - Temporal access is separate (mTLS; the worker may not start workflows or send Updates).
-- `X-Factory-Contract` on worker calls carries the contract version; the current and the previous are supported. The current version is 3: `StartAgentExecution` carries the run's `role` (`implement`, `review`, `settle`, `plan`) and the `agentId` it runs as; the typed run outcome came with 2.
+- `X-Factory-Contract` on worker calls carries the contract version; the current and the previous are supported. The current version is 5: `StartAgentExecution` carries the run's `role` (`implement`, `review`, `settle`, `plan`, `generate`) and the `agentId` it runs as (3; `generate` came with 5); the typed run outcome came with 2; the planner's `dependsOn` with 4; with 5 `RunGpuJob` names a preset of the machine with its parameters and answers with the files it made. The activities that did not change take an input of the previous version as well. The run brief names the agent's `provider` from one list: `claude`, `codex`, `openai`, `lmstudio`, `comfyui`.
 
 ## Endpoints an agent can never call
 

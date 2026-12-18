@@ -8,6 +8,7 @@ const SAMPLES: Record<string, string> = {
   private_key_block: '-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n-----END RSA PRIVATE KEY-----',
   aws_access_key_id: 'AKIA' + 'ABCDEFGHIJKLMNOP',
   github_token: 'ghp_' + 'aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5',
+  openai_api_key: 'sk-' + 'proj-Ab3dE5gH7jK9mN1pQ3sT5vX7zA9cE1fG3hJ5kL7mN9pQ',
   provider_api_key: 'sk-' + 'Qw3rTy7uIo9pAs1dFg5h',
   slack_token: 'xoxb-' + '1234567890-abcdefghij',
   telegram_bot_token: '123456789:' + 'AAH_abcdefghijklmnopqrstuvwxyz01234',
