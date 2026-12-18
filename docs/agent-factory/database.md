@@ -605,7 +605,7 @@ Names in the other documents map to one place:
 | Setting name (temporal.md, adapters) | Where it lives |
 |---|---|
 | `attempt.max`, `autoFix.max`, `rework.maxRounds`, `run.maxSeconds`, `child.maxDepth`, `child.maxPerParent` | Policy columns `max_attempts`, `max_auto_fixes`, `max_rework_rounds`, `max_run_seconds`, `max_child_depth`, `max_children_per_task` |
-| Budgets (tokens, cost) | Policy columns `max_tokens`, `max_cost`; unset is no limit. Counted over the root task's tree from `task_runs.usage_metrics` (`tokens_in + tokens_out`, `cost_estimate` of priced agents only); a run that lacks a figure makes that figure unknown, never zero (temporal.md "Run budgets") |
+| Budgets (tokens, cost) | Policy columns `max_tokens`, `max_cost`; unset is no limit. Counted over the root task's tree from `task_runs.usage_metrics` (`tokens_in + tokens_out`, `cost_estimate` of priced agents only); a run that lacks a figure makes that figure unknown, never zero (temporal.md "Run budgets"). A start is granted what is left after the spend and after the allowances the live priced runs of the tree hold (`capacity_claims.reserved_*`, "Capacity claims") |
 | `retry.*`, `act.*`, `liveness.intervalSeconds`, `liveness.silenceSeconds`, `limit.maxWait`, `gpu.maxSeconds`, `history.maxEvents`, `disk.minFreeGb`, `clock.maxSkew`, `confirm.windowSeconds`, `stop.orderSeconds`, `token.overlapSeconds`, `rate.*`, `page.*`, `notice.repeatHours` | Table `settings`, global |
 | `history.maxEntryBytes` (history.md rule (c); not the Temporal `history.maxEvents` above) | Table `settings`, global; the size cap of one history row or chronicle entry in bytes, default 8192 in code while unset |
 | `artifacts.root`, `artifacts.maxBytes` | Table `settings`, global; the folder of the artifact files (an absolute path) and the size limit of one artifact in bytes (a positive whole number). Neither has a default: while either is unset or invalid the upload routes answer `503 unavailable` and store nothing (api.md "Worker and artifact endpoints") |
@@ -627,7 +627,9 @@ followed by a write somewhere else (migration 0022). `capacity_claims` has one r
 `decision_key` (the `select-agent:<task>:<attempt>` key of the decision that made it); `task_id`; `project_id` nullable;
 `agent_id` and `worker_id` (the pair the decision chose); `exclusive_key` (`<adapter type>@<worker id>` when the agent's adapter
 allows one job at a time on a machine, else null; the adapter types are the data list `F/adapters/machine-exclusive.ts`, today
-`codex`); `created_at`; `released_at` and `release_reason` (null while the claim is live). `task_id` and `project_id` carry no
+`codex`); `reserved_tokens` and `reserved_cost` (migration 0028: the token and cost allowance the claim's run was granted, the
+reservation of "Budget reservations" below; null where no limit of that figure applies or the agent has no price);
+`created_at`; `released_at` and `release_reason` (null while the claim is live). `task_id` and `project_id` carry no
 foreign key: a write of a task locks the task and project rows, and a key check from this table would take the same locks in the
 opposite order to the release trigger.
 
@@ -644,7 +646,17 @@ opposite order to the release trigger.
   `concurrency_limit` those on it; the adapter rule "one job at a time on a machine" the tasks that occupy a place of such an
   adapter on that machine (the same `exclusive_key`). A refused task gets the filter that refused it (`project_limit`, `agent_task_limit`,
   `agent_concurrency`, `worker_concurrency`, `adapter_exclusive`) and waits like any task with no eligible agent. (A task whose
-  budget is spent is refused by `run_budget` and is PAUSED, not made to wait: temporal.md "Run budgets".)
+  budget is spent is refused by `run_budget` and is PAUSED, not made to wait: temporal.md "Run budgets". A task whose budget is not
+  spent but wholly reserved by live runs of its tree is refused by `run_budget_reserved` and waits: "Budget reservations".)
+- **Budget reservations.** The same claim carries the budget of the task tree (`policy.max_tokens`, `max_cost`; "Policies, limits and
+  budgets"). The allowance a priced run is granted is computed in the same transaction and under the same lock as the claim: the limit
+  less the tree's spend (`task_runs.usage_metrics`) less the `reserved_tokens` and `reserved_cost` of the live claims of the other
+  tasks of the tree, never below zero. It is written with the claim, so a routing that starts later sees it, and the allowances granted
+  together never exceed what is left. The reservation lives exactly as long as the claim: the end of the run releases the claim
+  (below), and from then on the run's actual spend counts, not its reservation (a run that reported no figure is unknown, never zero).
+  A subscription agent has no price and reserves nothing. A stored decision that is claimed again is granted again, under the
+  reservations of that moment. The spend and the reservations are read by one statement (one snapshot). `RequestReview` claims
+  reserve nothing: the reviewer and the settler are no routed start, and their spend is counted when it is recorded.
 - **Release.** Three things end a claim, each in the transaction of its cause, so no caller can end something and forget the
   place. A trigger on `tasks` releases it with the status write that takes the task out of PLANNING, ASSIGNED, RUNNING and
   VERIFYING (a failure that blocks, a pause, a stop, a cancel, a final state, a deletion). A trigger on `task_runs` (migration
@@ -909,6 +921,7 @@ poll, takes the `pending` rows of `poll_answer_requests` and confirms or refuses
   | 0020 | no table: the columns `right_requests.call_digest`, `right_requests.call_reading`, `right_grants.call_digest` (an expand step; no key) | the tables exist since 0007; a decision about a call is made on the raw call (governance.md "A secret in a call") |
   | 0021 | no table: a trigger on `task_runs` that revokes the run's `registry` tokens when its status becomes `finished`, `failed`, `died` or `cancelled` (no key) | the tables exist since 0001 and 0004; the registry token is the run's own for the run's life (security.md T5) |
   | 0023 | no table: the triggers and functions that write the `wake` outbox rows of waiting tasks (see Wake rows), and `af_0023_settle_expired_gates()` (granted to `af_control`) | the tables exist since 0001 to 0004 and `capacity_claims` since 0022; the outbox kind `wake` since 0003 |
+  | 0028 | no table: the columns `capacity_claims.reserved_tokens`, `capacity_claims.reserved_cost` (an expand step; no key); live claims are filled from the allowance of their routing decision | the table exists since 0022; the budget reservation of a granted allowance ("Capacity claims") |
   | next free number | the robotics tables (D34, 18 tables, not counted in the 55) point to `agents`, `tasks`, `task_runs`, `task_artifacts`; the four physical `block_kind` values and their `task_transitions` rows | all targets exist since 0001 to 0004; order as in Robotics tables; independent of 0016 (each depends only on 0001 to 0014, the one built first takes the next free number, see Robotics tables); built when robotics starts |
 
   A test applies the migrations one by one to an empty database and checks the schema after each file; it fails when a

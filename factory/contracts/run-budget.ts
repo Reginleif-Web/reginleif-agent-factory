@@ -24,12 +24,23 @@ export interface BudgetSpend {
 	readonly costUnknown: boolean;
 }
 
+/**
+ * What the live priced runs of a task tree may still spend: the sum of the allowances they were granted (control/run-budget.ts `readRunBudget`).
+ * A granted allowance is a reservation from its routing decision until its run ends; then the run's actual spend replaces it.
+ */
+export interface BudgetReserved {
+	readonly tokens: number;
+	readonly cost: number;
+}
+
 /** The budget of one task as the check before a start reads it. */
 export interface RunBudgetState {
 	/** The policy version the limits come from (the notice of a crossing is one per task and policy). */
 	readonly policyId: string | null;
 	readonly limits: BudgetLimits;
 	readonly spent: BudgetSpend;
+	/** Absent in a decision stored before reservations existed: read as nothing reserved. */
+	readonly reserved?: BudgetReserved;
 }
 
 export type BudgetKind = "tokens" | "cost";
@@ -64,11 +75,27 @@ export const crossedBy = (limits: BudgetLimits, spent: Pick<BudgetSpend, "tokens
 	return out;
 };
 
-/** What a run may still spend: the limit less the spend, never below zero; null where there is no limit. */
+/**
+ * What a run may still spend: the limit less the spend and less what the live priced runs of the tree may still spend (their reservations),
+ * never below zero; null where there is no limit. The budget bounds the whole tree, so the allowances granted together never exceed it.
+ */
 export const allowanceOf = (state: RunBudgetState): BudgetLimits => ({
-	tokens: state.limits.tokens === null ? null : Math.max(0, state.limits.tokens - state.spent.tokens),
-	cost: state.limits.cost === null ? null : Math.max(0, state.limits.cost - state.spent.cost),
+	tokens: state.limits.tokens === null ? null : Math.max(0, state.limits.tokens - state.spent.tokens - (state.reserved?.tokens ?? 0)),
+	cost: state.limits.cost === null ? null : Math.max(0, state.limits.cost - state.spent.cost - (state.reserved?.cost ?? 0)),
 });
+
+/**
+ * The limits that are not spent yet but whose whole remainder live priced runs of the tree have reserved: a start waits for one of them to end
+ * (its spend replaces its reservation), it is not the pause of an exhausted budget. A limit the spend has reached is `crossedBy`, not this.
+ */
+export const reservedOut = (state: RunBudgetState): BudgetKind[] => {
+	const crossed = crossedBy(state.limits, state.spent);
+	const allowance = allowanceOf(state);
+	const out: BudgetKind[] = [];
+	if (allowance.tokens !== null && allowance.tokens <= 0 && !crossed.includes("tokens")) out.push("tokens");
+	if (allowance.cost !== null && allowance.cost <= 0 && !crossed.includes("cost")) out.push("cost");
+	return out;
+};
 
 /**
  * The limits a run has reached with the usage it reported so far, against its allowance. A figure the run has not reported proves nothing:

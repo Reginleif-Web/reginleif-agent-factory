@@ -23,7 +23,7 @@ const OCCUPYING_RUNS = sql.join(OCCUPYING_RUN_STATUSES.map((status) => sql`${sta
 export const ROUTING_LOCK_KEY = "factory:routing:capacity";
 
 export type CapacityClaim = typeof capacityClaims.$inferSelect;
-export type NewCapacityClaim = Pick<typeof capacityClaims.$inferInsert, "id" | "decisionKey" | "taskId" | "projectId" | "agentId" | "workerId" | "exclusiveKey">;
+export type NewCapacityClaim = Pick<typeof capacityClaims.$inferInsert, "id" | "decisionKey" | "taskId" | "projectId" | "agentId" | "workerId" | "exclusiveKey" | "reservedTokens" | "reservedCost">;
 
 type Occupied = { taskId: string; projectId: string | null; agentId: string | null; workerId: string | null; adapterType: string | null; exclusiveKey: string | null };
 
