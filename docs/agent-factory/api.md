@@ -815,6 +815,18 @@ Every error is `application/problem+json` with `type`, `title`, `status`, `code`
 - **Audit.** Every mutation, and every denied or failed one, writes an `audit_log` row in the same transaction (actor,
   token id, request id, route, target, outcome, request hash; never the body). Token, policy, agent, project and worker
   changes are the administrative ones, read from `/system/audit`.
+  **Every refusal of authority (`401`, `403`) is audited by the server itself, for every route**, whichever check made it (the
+  credential, the role of the route, the worker's own-id scope, a scope grant, or a handler's own `403`): one `denied` row with
+  action `<METHOD> <route template>` (a handler that audits its own refusal with a name of its own, `run.brief`, `artifact.*`,
+  `device.enroll`, `worker.join`, is not audited twice), the principal (token or device session id; none when the credential is
+  unknown), the target (the uuid of the path, or the `run_id` of a body already read), the request hash, and `details`
+  `{route, status, code, reason, credential}`. `reason` is why (`no_credential`, `malformed_credential`, `unknown_credential`,
+  `credential_revoked`, `credential_expired`, `role_not_allowed`, `worker_scope`, `scope_refused`, or the handler's own, such as
+  `not_assigned`); `credential` is the kind of what was presented (`none`, `malformed`, `unknown`, or the role of the token found),
+  never its text. A request with no credential has no actor: the row has none. The code is one place (`api/denial-audit.ts`,
+  called from the server's one refusal path), so a new route cannot forget it. Other refusals (`409`, `422`, `429`) are not
+  refusals of authority; the `409` and `422` of task mutations keep their `failed` row. A caller that sends many unauthenticated
+  requests is bounded only by the failed-authentication rate limit (`429` writes no row); no further flood limit is specified.
 
 ## Authentication and token rotation
 

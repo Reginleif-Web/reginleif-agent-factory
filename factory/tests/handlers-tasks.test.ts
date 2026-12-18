@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { DecisionKind } from '../api/decisions.ts';
 import { registerTasks } from '../api/handlers/tasks.ts';
 import { createApiServer } from '../api/server.ts';
+import { denialAuditSink } from '../api/denial-audit.ts';
 import { CONTRACT_VERSION } from '../contracts/contract-version.ts';
 import { routes } from '../contracts/routes.ts';
 import { blockedKindTargets, canTransition, phaseTwoBlockKinds, taskStates, type BlockKind, type TaskState } from '../contracts/states.ts';
@@ -63,6 +64,7 @@ before(async () => {
     const parent = row.deviceId && await repo.devices.get(row.deviceId);
     return parent && !parent.revokedAt ? { ...row, role: 'device', workerId: null, validUntil: null, ownerId: parent.ownerId } : undefined;
   } } });
+  api.useDenialAudit(denialAuditSink(repo));
   registerTasks(api, repo, { clock: () => now });
   base = `http://127.0.0.1:${(await api.listen(0)).port}`;
 });

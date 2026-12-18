@@ -76,6 +76,12 @@ describe("phase 5a: the powers of the roles are kept apart while two agents work
 			});
 			assert.equal(filed.status, 403, "a request of a right in another run's name is refused");
 			assert.equal((await sql`SELECT 1 FROM right_requests WHERE run_id = ${blueRun.id}`).length, 0);
+			// Every refusal of authority is audited (api.md "Audit"), the routes of the rights included; the row names the token, never its text.
+			const refusals = await sql`SELECT action, target_id, token_id, details FROM audit_log WHERE outcome = 'denied' AND action IN ('POST /rights/check', 'POST /rights/requests') AND target_id IN (${blueRun.id}, ${greenPlanner.id})`;
+			assert.equal(refusals.filter((row) => row.action === "POST /rights/check").length, 2, "the two checks of other runs' rights are audited");
+			assert.equal(refusals.filter((row) => row.action === "POST /rights/requests" && row.target_id === blueRun.id).length, 1, "the request in another run's name is audited");
+			assert.ok(refusals.every((row) => row.token_id !== null), "the rows name the token that was presented");
+			assert.equal(JSON.stringify(refusals).includes(redRegistry.token), false, "no token text in the audit");
 
 			// ---- the Claude run ends: its token ends with it.
 			await adapters.release("red");
