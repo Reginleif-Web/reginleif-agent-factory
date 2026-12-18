@@ -143,6 +143,13 @@ export async function ensureUnitDead(folder: ExecutionFolder, table: ProcessTabl
 	return { dead: false, reason: after === "alive" ? "the unit leader is still alive after the kill" : "process table unreadable" };
 }
 
+/** True only when the runner's unit leader is seen alive by identity; any doubt (no unit, unreadable file or table) is false. */
+export async function unitIsLive(ports: RecoveryPorts, executionId: string): Promise<boolean> {
+	const unit = await ports.open(executionId).folder.readUnit();
+	if (unit.kind !== "ok") return false;
+	return (await identityState(ports.table, { pid: unit.value.leader.pid, createdAt: unit.value.leader.createdAt })) === "alive";
+}
+
 /** `ensureUnitDead` for a run of either provider: the runner's unit for Claude, the adapter's own kill by identity for Codex. */
 export async function endUnit(ports: RecoveryPorts, executionId: string, provider: Provider, wait?: Waiter): Promise<UnitEnd> {
 	if (provider === "codex") {
