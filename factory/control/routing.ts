@@ -58,19 +58,20 @@ export interface RoutingTask {
 	constraints: unknown;
 }
 /**
- * The capacity other tasks hold now: their live claims (capacity_claims, database.md "Capacity claims"), this task's own excluded, plus the
- * runs no claim accounts for. `route` only compares; it is called under the routing lock, in the transaction that then writes the claim.
+ * What occupies a place now (database.md "Occupancy"): the live runs, and the live claims of the other tasks that no run has taken over yet (a claim
+ * covers only the gap between a decision and its run). One task counts once in each scope. `route` only compares; it is called under the routing
+ * lock, in the transaction that then writes the claim.
  */
 export interface RoutingLoad {
-	/** Claims of the project's other tasks. */
+	/** The project's other tasks that occupy a place. */
 	projectActive: number;
-	/** Claims per agent inside the project: what `maxTasksPerAgent` counts. */
+	/** Tasks per agent inside the project: what `maxTasksPerAgent` counts. */
 	projectAgentActive: Readonly<Record<string, number>>;
-	/** Claims per agent over all projects: what the agent's own `concurrencyLimit` counts. */
+	/** Tasks per agent over all projects: what the agent's own `concurrencyLimit` counts. */
 	agentActive: Readonly<Record<string, number>>;
-	/** Claims, and runs outside any claim, per machine. */
+	/** Tasks per machine. */
 	workerActive: Readonly<Record<string, number>>;
-	/** Jobs per machine-exclusive adapter on a machine, by `exclusiveKey(adapterType, workerId)`. */
+	/** Tasks per machine-exclusive adapter on a machine, by `exclusiveKey(adapterType, workerId)`. */
 	exclusiveActive: Readonly<Record<string, number>>;
 }
 export interface RoutingInput {

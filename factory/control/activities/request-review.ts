@@ -120,7 +120,8 @@ type Placement = { readonly kind: "placed"; readonly agentId: string } | { reado
 /**
  * One try to take the place of a reviewer, in one transaction under the routing lock (database.md "Capacity claims"): the first candidate that the
  * limits admit on the machine gets the task's claim, which replaces the place the task held (a review needs the reviewer's place, not the
- * implementer's; the implementer's run is over). A retry of the same step finds its claim by the key and returns it, so the claim is made once.
+ * implementer's; the implementer's run is over, so the load already counts nothing for it, and a task that has to wait holds nothing: database.md
+ * "Occupancy"). A retry of the same step finds its claim by the key and returns it, so the claim is made once.
  */
 const tryPlace = async (db: PostgresJsDatabase<any>, taskId: string, machineId: string, key: string, ids: readonly string[]): Promise<Placement> =>
 	db.transaction(async (tx) => {
@@ -141,12 +142,13 @@ const tryPlace = async (db: PostgresJsDatabase<any>, taskId: string, machineId: 
 			if (!agent) continue;
 			const full = capacityFilter(agent, worker, policy, load);
 			if (full !== null) { refused.add(full); continue; }
+			// The wait row first, the claim after: the order the status trigger of the task takes them in (migration 0027), so the two cannot deadlock.
+			await capacityWaitRepo(tx).clear(taskId);
 			await claims.release(taskId, "replaced");
 			await claims.insert({
 				id: randomUUID(), decisionKey: key, taskId, projectId: task.projectId, agentId: agent.id, workerId: worker.id,
 				exclusiveKey: isMachineExclusive(agent.adapterType) ? exclusiveKey(agent.adapterType!, worker.id) : null,
 			});
-			await capacityWaitRepo(tx).clear(taskId);
 			return { kind: "placed", agentId: agent.id };
 		}
 		return { kind: "full", filters: [...refused] };

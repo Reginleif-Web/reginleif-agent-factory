@@ -8,8 +8,9 @@
 // The capacity limits are enforced by an atomic claim (database.md "Capacity claims"): one transaction takes the routing lock, reads the load
 // other tasks hold, decides, stores the decision and writes the task's claim (project, agent, machine, and the machine-exclusive adapter's
 // key). Two routings at once are serialized by the lock, so each sees the other's claim: at most `limit` tasks hold a place, and when a place
-// is free one of the competitors always gets it. The claim is released by a trigger when the task leaves the states that hold an agent
-// (migration 0022), or replaced by this task's next decision. A retry whose claim was released meanwhile claims the stored pair again when
+// is free one of the competitors always gets it. The claim covers the gap between this decision and the task's run (the run is counted from
+// then on, database.md "Occupancy"); it is released by a trigger when the task leaves the states that hold an agent (migration 0022) or its run
+// ends (migration 0027), or replaced by this task's next decision. A retry whose claim was released meanwhile claims the stored pair again when
 // it still fits; when it no longer fits, the task is refused (`NoEligibleAgent`) and routes afresh at its next attempt.
 import { randomUUID } from "node:crypto";
 import { ApplicationFailure } from "@temporalio/activity";

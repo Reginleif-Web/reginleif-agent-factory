@@ -78,11 +78,19 @@ const insertRun = async (taskId: string, agentId: string, workerId: string, role
 const insertClaim = async (taskId: string, s: Scene, agentId: string, exclusive: string | null = null): Promise<void> => {
 	await admin`INSERT INTO capacity_claims(id, decision_key, task_id, project_id, agent_id, worker_id, exclusive_key) VALUES (${randomUUID()}, ${`test:${randomUUID()}`}, ${taskId}, ${s.projectId}, ${agentId}, ${s.worker}, ${exclusive})`;
 };
-/** A task in VERIFYING whose implementer (a run that ended) held `implementer` on the machine; `claimed`: the implementer's place is still its claim. */
+/**
+ * The implementer's run of a task: routed (its place claimed first, when `claimed`), run, and ended. The end of the run ends the claim (migration 0027), so
+ * the task goes on to its review holding no place of the implementer's: a place is held while a run uses it.
+ */
+const implemented = async (taskId: string, s: Scene, implementer: string, claimed = true): Promise<void> => {
+	if (claimed) await insertClaim(taskId, s, s.agents[implementer]!);
+	await insertRun(taskId, s.agents[implementer]!, s.worker, "implementer", "running");
+	await admin`UPDATE task_runs SET status = 'finished' WHERE task_id = ${taskId}`;
+};
+/** A task in VERIFYING whose implementer (a run that ended) was on the machine; `claimed`: it was routed (its place was claimed while the run lived). */
 const verifying = async (s: Scene, implementer: string, claimed = true): Promise<string> => {
 	const taskId = await insertTask(s.projectId, "VERIFYING");
-	await insertRun(taskId, s.agents[implementer]!, s.worker, "implementer", "finished");
-	if (claimed) await insertClaim(taskId, s, s.agents[implementer]!);
+	await implemented(taskId, s, implementer, claimed);
 	return taskId;
 };
 /** Another task's Codex job: the task runs, holds the machine's one Codex place, and its run is live. */
@@ -231,7 +239,7 @@ describe("independence holds under the capacity rule", () => {
 		await codexJob(s, "codex");
 		const task = await verifying(s, "implementer");
 		assert.equal((await review({ taskId: task, machineId: s.worker })).kind, "wait");
-		assert.deepEqual((await live(task)).map((c) => c.agent_id), [s.agents.implementer], "the task keeps the implementer's place; the same-provider sibling, free as it is, was not claimed");
+		assert.deepEqual(await live(task), [], "the task holds nothing while it waits: not the implementer's place, whose run is over, and not the same-provider sibling's, free as it is");
 	});
 });
 
@@ -239,8 +247,7 @@ describe("the settling run of a dispute takes the place of the reviewer that rai
 	test("the only candidate is that reviewer, under a key of its own; another free reviewer is not a substitute", async () => {
 		const s = await scene([IMPLEMENTER, { name: "codex", provider: "openai", adapter: "codex" }, { name: "other", provider: "google" }]);
 		const task = await insertTask(s.projectId, "RUNNING");
-		await insertRun(task, s.agents.implementer!, s.worker, "implementer", "finished");
-		await insertClaim(task, s, s.agents.implementer!);
+		await implemented(task, s, "implementer");
 		const settle = { reviewerId: s.agents.codex! };
 		const answer = await review({ taskId: task, machineId: s.worker, checks: [], settle });
 		assert.equal(reviewerOf(answer), s.agents.codex);
@@ -251,7 +258,7 @@ describe("the settling run of a dispute takes the place of the reviewer that rai
 		const s = await scene([IMPLEMENTER, { name: "codex", provider: "openai", adapter: "codex" }, { name: "other", provider: "google" }]);
 		const holder = await codexJob(s, "codex");
 		const task = await insertTask(s.projectId, "RUNNING");
-		await insertRun(task, s.agents.implementer!, s.worker, "implementer", "finished");
+		await implemented(task, s, "implementer", false);
 		const answer = await review({ taskId: task, machineId: s.worker, checks: [], settle: { reviewerId: s.agents.codex! } });
 		assert.deepEqual(answer, { kind: "wait", filters: ["adapter_exclusive"] });
 		assert.deepEqual(await waitRows(task), ["settle"]);
