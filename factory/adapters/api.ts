@@ -162,12 +162,15 @@ export interface AgentAdapter {
 /** The nine operations by name, for tests and wiring. */
 export const AGENT_ADAPTER_OPERATIONS = ["getCapabilities", "validateEnvironment", "start", "attach", "getStatus", "streamOutput", "cancel", "collectResult", "cleanup"] as const;
 
-export type AdapterErrorCode = "BadInput" | "PermissionDenied" | "EnvironmentFailed" | "Unclear";
+export type AdapterErrorCode = "BadInput" | "PermissionDenied" | "EnvironmentFailed" | "Busy" | "Unclear";
 
 const ACTIVITY_KIND_OF: Record<AdapterErrorCode, ActivityErrorKind | null> = {
 	BadInput: "BadInput",
 	PermissionDenied: "PermissionDenied",
 	EnvironmentFailed: "ValidationError",
+	// A start refused for now, because the machine holds a job of an adapter that allows one at a time: no input and no environment is wrong, the
+	// job ends by itself. The worker decides, as for `Unclear`: a retried kind (temporal.md "Retry classes", a transient cause is never a non-retryable kind).
+	Busy: null,
 	// The folder or the process table cannot be read: the answer is unknown, never a guess (D16). The worker decides.
 	Unclear: null,
 };
