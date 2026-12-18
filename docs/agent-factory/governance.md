@@ -278,7 +278,9 @@ the reason the owner reads; the decision is the allowlist.
   that print file content (`diff`, `show`, `log` and `diff-tree` with a patch, `grep`, `blame`, `cat-file -p`) read tracked files and history,
   so a secret-named file that is tracked now or was once (an `.env`, a key) would be printed by a command-width `git show`; they follow the
   same rule: wide only when the call provably cannot print a file with a secret name (`F/rights/git-reads.ts`). The code asks git itself,
-  names only, in the task's worktree (hidden process, the worker's inert git configuration, a time and size bound): for a diff-family call
+  names only, in the task's worktree (hidden process, the worker's inert git configuration, a time and size bound; the API never waits for a
+  child process with its event loop, so the asking is asynchronous end to end, at most as many git processes at once as the cores less one,
+  and a call is asked once per request): for a diff-family call
   the paths the same call lists with `--name-only --no-renames` (same revisions, same pathspecs, renames not folded so the old name of a
   renamed secret counts); for `git grep` the files `git ls-files` (no tree named) or `git ls-tree -r` (each named tree, whole) lists. Wide
   when no listed path has a secret name in any segment; so `git show HEAD` is wide when HEAD touched no secret file, `git grep KEY -- src` is

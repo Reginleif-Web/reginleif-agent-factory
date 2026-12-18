@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { GRANT_SCOPES, type GrantScope } from '../contracts/grant-scopes.ts';
 import { isSecretName, isWriteConfigPath } from '../lib/secret-names.ts';
 import type { Right } from './check.ts';
-import { gitReadProblem, newGitParsed, type GitFlagSets, type GitParsed } from './git-reads.ts';
+import { gitReadProblem, newGitParsed, type GitFlagSets, type GitParsed, type GitRunner } from './git-reads.ts';
 
 // How wide a grant of the chief engineer is (governance.md "Rights", "The width of a grant"; the owner's product decision: the chief
 // engineer chooses, so the same kind of call does not cost a new paid request each time). Three widths:
@@ -26,9 +26,10 @@ const isShellTool = (tool: string): tool is ShellTool => SHELL_TOOLS.has(tool);
 /**
  * Where the task's worktree is, from the run's record (`task_runs.workspace_id` -> `workspaces.worktree_path`). With no worktree known, a
  * relative path counts as inside it (the agent's working folder is its worktree, and the hook on the machine resolves the path again) and
- * an absolute path is exact-only. When the worktree exists on this machine, links and junctions are resolved too.
+ * an absolute path is exact-only. When the worktree exists on this machine, links and junctions are resolved too. `git` is how git is asked
+ * where a call needs it (rights/git-reads.ts): the API's own runner when absent, a fake one in tests.
  */
-export type PathBound = { worktree?: string | null };
+export type PathBound = { worktree?: string | null; git?: GitRunner };
 
 /** modules.md, the permission hook: `action` `tool`, `target` the tool name, `conditions` exactly `{ tool_input }`, the tool's whole input. */
 export function toolCallOf(call: Right): { tool: string; input: Record<string, unknown> } | undefined {
@@ -386,7 +387,7 @@ export const SHELL_ALLOWLIST: Readonly<Record<ShellTool, Readonly<Record<string,
 // The danger families: only the words of the reason a call is exact-only. The decision is the allowlist; a program missing here is still
 // exact-only when it is not on the allowlist.
 const DANGER_FAMILIES: Readonly<Record<string, readonly string[]>> = {
-  'deletes or overwrites': ['rm', 'rmdir', 'del', 'erase', 'rd', 'unlink', 'shred', 'rimraf', 'remove-item', 'ri', 'mv', 'move', 'move-item', 'mi', 'rename-item', 'ren', 'rni', 'dd', 'truncate', 'mkfs', 'format', 'diskpart', 'tee', 'cp', 'copy', 'copy-item', 'cpi', 'set-content', 'sc', 'add-content', 'ac', 'out-file', 'clear-content', 'clc', 'new-item', 'ni', 'robocopy', 'xcopy', 'tar', 'unzip', 'expand-archive', 'ln', 'mklink', 'sed', 'sort'],
+  'deletes or overwrites': ['rm', 'rmdir', 'del', 'erase', 'rd', 'unlink', 'shred', 'rimraf', 'remove-item', 'ri', 'mv', 'move', 'move-item', 'mi', 'rename-item', 'ren', 'rni', 'dd', 'truncate', 'mkfs', 'format', 'diskpart', 'tee', 'cp', 'copy', 'copy-item', 'cpi', 'set-content', 'sc', 'add-content', 'ac', 'out-file', 'clear-content', 'clc', 'new-item', 'ni', 'robocopy', 'xcopy', 'tar', 'unzip', 'expand-archive', 'ln', 'mklink', 'sed', 'sort'], // removal-guard: data-only
   'changes rights or runs as another user': ['chmod', 'chown', 'chgrp', 'icacls', 'takeown', 'cacls', 'sudo', 'su', 'doas', 'runas', 'passwd', 'reg', 'crontab', 'schtasks'],
   'touches credentials': ['gpg', 'ssh-keygen', 'ssh-add', 'keytool', 'cmdkey', 'security', 'pass', 'op', 'aws', 'gcloud', 'az'],
   'stops processes or the machine': ['kill', 'killall', 'pkill', 'taskkill', 'stop-process', 'spps', 'shutdown', 'reboot', 'restart-computer', 'stop-computer'],
@@ -521,7 +522,7 @@ function argsProblem(rule: ProgramRule, args: readonly Word[], shell: ShellTool,
   return problem;
 }
 
-function shellCallProblem(shell: ShellTool, command: unknown, bound: PathBound): string | undefined {
+async function shellCallProblem(shell: ShellTool, command: unknown, bound: PathBound): Promise<string | undefined> {
   const line = readShell(command, shell);
   if (!line.ok) return line.reason;
   const rule = Object.hasOwn(SHELL_ALLOWLIST[shell], line.program) ? SHELL_ALLOWLIST[shell][line.program] : undefined;
@@ -533,7 +534,7 @@ function shellCallProblem(shell: ShellTool, command: unknown, bound: PathBound):
   if (!sub) return `${line.key} is not on the allowlist of the wide widths`;
   if (line.program !== 'git' || line.subcommand === null) return argsProblem(sub, line.args, shell, bound);
   const parsed = newGitParsed();
-  return argsProblem(sub, line.args, shell, bound, parsed) ?? gitReadProblem(line.subcommand, parsed, visibleWorktree(bound), GIT_FLAG_SETS);
+  return argsProblem(sub, line.args, shell, bound, parsed) ?? await gitReadProblem(line.subcommand, parsed, visibleWorktree(bound), GIT_FLAG_SETS, bound.git);
 }
 
 /** The worktree as a folder git can be asked in, or undefined where it is not on this machine (the same visibility as `linkProblem` and `isRegularFile`). */
@@ -548,8 +549,26 @@ const SHELL_INPUT_FIELDS = new Set(['command', 'description', 'timeout', 'run_in
 /**
  * Why the call may be covered by an exact grant only, or undefined when a wider grant may cover it: a shell line whose every part is on the
  * allowlist, or a file-tool call whose every path is inside the task's worktree and is not a secret (or, for a write, configuration).
+ * Asynchronous because judging a git call may ask git (rights/git-reads.ts), and the API never waits for a child process with its event loop.
+ *
+ * The answer is kept per call object and worktree for as long as the call object lives, so that the one request that reads the call several
+ * times (the reading of its widths, then the check against each live grant) asks git once, and calls that run at the same time share one asking.
+ * A call object is made per request (api/handlers/rights.ts) and never changed after it is read, so nothing outlives its request.
  */
-export function exactOnlyBecause(call: Right, bound: PathBound = {}): string | undefined {
+export function exactOnlyBecause(call: Right, bound: PathBound = {}): Promise<string | undefined> {
+  const where = bound.worktree ?? '';
+  let known = settled.get(call);
+  if (!known) settled.set(call, known = new Map());
+  let answer = known.get(where);  if (!answer) {
+    const mine = known;
+    known.set(where, answer = judge(call, bound).catch(error => { mine.delete(where); throw error; }));
+  }
+  return answer;
+}
+
+const settled = new WeakMap<Right, Map<string, Promise<string | undefined>>>();
+
+async function judge(call: Right, bound: PathBound): Promise<string | undefined> {
   const tool = toolCallOf(call);
   if (!tool) return 'not a tool call';
   if (!WIDE_TOOLS.has(tool.tool)) return `${tool.tool} is judged call by call`;
@@ -571,9 +590,9 @@ const exact = (narrowedBecause?: string): ResolvedScope => ({ scope: 'exact', ke
  * is `exact` whenever the call is not positively known to be safe (`exactOnlyBecause`), and for a command width on a tool that has no command
  * line. Narrowing is not a refusal: the grant is still given, for the call itself.
  */
-export function resolveScope(call: Right, chosen: GrantScope | undefined, bound: PathBound = {}): ResolvedScope {
+export async function resolveScope(call: Right, chosen: GrantScope | undefined, bound: PathBound = {}): Promise<ResolvedScope> {
   if (chosen === undefined || chosen === 'exact') return exact();
-  const why = exactOnlyBecause(call, bound);
+  const why = await exactOnlyBecause(call, bound);
   if (why !== undefined) return exact(why);
   const tool = toolCallOf(call)!;
   if (chosen === 'tool') return { scope: 'tool', key: tool.tool };
@@ -583,13 +602,13 @@ export function resolveScope(call: Right, chosen: GrantScope | undefined, bound:
 }
 
 /** Whether a stored scope with its key covers the call; the same allowlist and path bound as `resolveScope`, applied to the call itself. */
-export function grantCovers(grant: { right: Right; scope: string | null | undefined; scopeKey: string | null | undefined }, call: Right, bound: PathBound = {}): boolean {
+export async function grantCovers(grant: { right: Right; scope: string | null | undefined; scopeKey: string | null | undefined }, call: Right, bound: PathBound = {}): Promise<boolean> {
   if (grant.scope !== 'command' && grant.scope !== 'tool') return false;
   const held = toolCallOf(grant.right), asked = toolCallOf(call);
   if (!held || !asked || held.tool !== asked.tool || grant.scopeKey == null) return false;
   // The width is compared first: judging a call may ask git (rights/git-reads.ts), which a grant of another tool or program never needs.
-  if (grant.scope === 'tool') return grant.scopeKey === asked.tool && exactOnlyBecause(call, bound) === undefined;
+  if (grant.scope === 'tool') return grant.scopeKey === asked.tool && await exactOnlyBecause(call, bound) === undefined;
   if (!isShellTool(asked.tool)) return false;
   const line = readShell(asked.input.command, asked.tool);
-  return line.ok && line.key === grant.scopeKey && exactOnlyBecause(call, bound) === undefined;
+  return line.ok && line.key === grant.scopeKey && await exactOnlyBecause(call, bound) === undefined;
 }

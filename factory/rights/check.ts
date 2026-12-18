@@ -2,6 +2,7 @@ import { canonicalJson } from '../api/second-press.ts';
 import { routes } from '../contracts/routes.ts';
 import type { Repo } from '../db/repo/index.ts';
 import type { CallKey } from './call-key.ts';
+import type { GitRunner } from './git-reads.ts';
 import { grantCovers, toolCallOf, type PathBound } from './grant-scope.ts';
 
 export type Right = { action: string; target: string; conditions: unknown };
@@ -38,9 +39,9 @@ export function isToolCall(call: Right): boolean {
 // calls that mask alike are not one call). A grant without a digest, stored before the digest existed, matches nothing: the call asks again.
 // `command` and `tool` are decided by the grant's key, the tool, and the allowlist applied to the raw call itself with the calling run's
 // worktree as the path bound, so a call that is not known safe, or a path outside that worktree, needs an exact grant.
-function grantMatches(grant: GrantRight, call: unknown, digest: string | null | undefined, bound: PathBound): boolean {
+async function grantMatches(grant: GrantRight, call: unknown, digest: string | null | undefined, bound: PathBound): Promise<boolean> {
   if (!grant.scope || grant.scope === 'exact') return typeof grant.callDigest === 'string' && grant.callDigest !== '' && grant.callDigest === digest;
-  return readable(grant.right) && readable(call) && grantCovers({ right: grant.right, scope: grant.scope, scopeKey: grant.scopeKey }, call, bound);
+  return readable(grant.right) && readable(call) && await grantCovers({ right: grant.right, scope: grant.scope, scopeKey: grant.scopeKey }, call, bound);
 }
 export async function checkRights(input: CheckInput): Promise<CheckAnswer> {
   if (input.suspended) return { allowed: false, source: 'refused', reason: 'suspended' };
@@ -51,8 +52,11 @@ export async function checkRights(input: CheckInput): Promise<CheckAnswer> {
     if (matches(record.right, call) && (!record.once || await input.consume(record.id))) return { allowed: true, source: 'record', ref: record.number };
   }
   const digest = input.key && readable(call) ? input.key.digest(call) : null;
-  const grant = input.grants.find(item => grantMatches(item, call, digest, input.bound ?? {}));
-  return grant ? { allowed: true, source: 'grant', ref: grant.id } : { allowed: false, source: 'none' };
+  // One grant after the other, in the order given: the first that covers decides, as before; a call judged for one grant is not judged again for the next.
+  for (const grant of input.grants) {
+    if (await grantMatches(grant, call, digest, input.bound ?? {})) return { allowed: true, source: 'grant', ref: grant.id };
+  }
+  return { allowed: false, source: 'none' };
 }
 
 type Store = Pick<Repo, 'agents' | 'policies' | 'registry' | 'rightsSuspensions' | 'roleAssignments' | 'roles' | 'rightGrants'>;
@@ -60,7 +64,8 @@ type Store = Pick<Repo, 'agents' | 'policies' | 'registry' | 'rightsSuspensions'
 // none yet: it is the path bound of a wide grant (rights/grant-scope.ts), at the check and in the reading of a request.
 export type RightSubject = { projectId: string | null; taskId: string | null; participant: string | null; agentId: string | null; sessionRef: string | null; worktree: string | null };
 // `key` makes the digest of the call for the exact grants; the API always passes it (api/handlers/rights.ts). Without it no exact grant matches.
-export type CheckOptions = { key?: CallKey; guard?: boolean };
+// `git` is how git is asked for a wide grant's call (rights/git-reads.ts); the API passes none, tests pass a fake.
+export type CheckOptions = { key?: CallKey; guard?: boolean; git?: GitRunner };
 
 // The caller supplies the subject from trusted run/session state, never from the requested right. `call` is the raw call as received: every
 // rule here reads it (the tool lists, the record filters, the guards, the matches, the width and danger rule); it is never stored.
@@ -116,5 +121,5 @@ export async function checkForSubject(tx: Store, subject: RightSubject, call: Ri
   const grantRows = subject.taskId && subject.participant ? await tx.rightGrants.list({ taskId: subject.taskId, participant: subject.participant, state: 'live' }) :
     subject.sessionRef ? await tx.rightGrants.list({ sessionRef: subject.sessionRef, state: 'live' }) : [];
   const grants = grantRows.filter(row => row.endedAt === null && (subject.taskId ? row.taskId === subject.taskId && row.participant === subject.participant : row.taskId === null && row.sessionRef === subject.sessionRef)).map(row => ({ id: row.id, right: row.right, scope: row.scope, scopeKey: row.scopeKey, callDigest: row.callDigest }));
-  return checkRights({ call, ...(options.key ? { key: options.key } : {}), bound: { worktree: subject.worktree }, suspended: false, guard: false, deny: [], roles: [], records: [], grants, consume: async () => false });
+  return checkRights({ call, ...(options.key ? { key: options.key } : {}), bound: { worktree: subject.worktree, ...(options.git ? { git: options.git } : {}) }, suspended: false, guard: false, deny: [], roles: [], records: [], grants, consume: async () => false });
 }

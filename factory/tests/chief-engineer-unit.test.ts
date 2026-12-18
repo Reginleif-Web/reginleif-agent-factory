@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { routes } from "../contracts/routes.ts";
 import {
@@ -73,12 +73,16 @@ describe("chief-engineer: the engineer's answer is data until the code accepts i
 		}
 	});
 
-	const base: GrantCheckInput = {
-		request: { action: "read", target: "doc", conditions: null }, reading: readCall({ action: "read", target: "doc", conditions: null }, {}),
-		answer: { answer: "grant", clauseId: C1, reason: "covered" },
-		clause: { id: C1, kind: "rule", status: "active", scopeType: "global", projectId: null, action: "read", target: null, reuse: "standing" },
-		clauseInRegulation: true, projectId: "p1", requesterRole: "implementer", requesterRunId: "r1", engineerRunId: "e1",
-	};
+	// The reading of the call is asynchronous (it may ask git), so the input is made once before the cases run.
+	let base!: GrantCheckInput;
+	before(async () => {
+		base = {
+			request: { action: "read", target: "doc", conditions: null }, reading: await readCall({ action: "read", target: "doc", conditions: null }, {}),
+			answer: { answer: "grant", clauseId: C1, reason: "covered" },
+			clause: { id: C1, kind: "rule", status: "active", scopeType: "global", projectId: null, action: "read", target: null, reuse: "standing" },
+			clauseInRegulation: true, projectId: "p1", requesterRole: "implementer", requesterRunId: "r1", engineerRunId: "e1",
+		};
+	});
 	const refuse = (reason: string) => ({ ok: false, outcome: "refuse", reason: `grant check failed: ${reason}` });
 	it("a grant passes only with an active, covering clause that is no wider than the request and is not for the engineer's own run", () => {
 		assert.deepEqual(checkGrantAnswer(base), { ok: true, scope: "exact", scopeKey: null });
@@ -167,8 +171,8 @@ describe("chief-engineer: recordEngineerAnswer is the one writer and decides wha
 describe("chief-engineer: the width of a grant is the engineer's choice and the code's check", () => {
 	const toolRequest = (tool: string, input: Record<string, unknown>) => ({ action: "tool", target: tool, conditions: { tool_input: input } });
 	// The request as the API received it: its reading is what the code read from that raw call (rights/call-reading.ts).
-	const scoped = (request: ReturnType<typeof toolRequest>, scope?: "exact" | "command" | "tool"): GrantCheckInput => ({
-		request, reading: readCall(request, {}), answer: { answer: "grant", clauseId: C1, reason: "covered", ...(scope ? { scope } : {}) },
+	const scoped = async (request: ReturnType<typeof toolRequest>, scope?: "exact" | "command" | "tool"): Promise<GrantCheckInput> => ({
+		request, reading: await readCall(request, {}), answer: { answer: "grant", clauseId: C1, reason: "covered", ...(scope ? { scope } : {}) },
 		clause: { id: C1, kind: "rule", status: "active", scopeType: "global", projectId: null, action: "tool", target: null, reuse: "standing" },
 		clauseInRegulation: true, projectId: "p1", requesterRole: "implementer", requesterRunId: "r1", engineerRunId: "e1",
 	});
@@ -179,28 +183,29 @@ describe("chief-engineer: the width of a grant is the engineer's choice and the 
 		assert.deepEqual(parseEngineerAnswer('{"answer":"grant","clause_id":"A","reason":"r","scope":"exact"}'), { answer: "grant", clauseId: "a", reason: "r", scope: "exact" });
 		for (const text of ['{"answer":"grant","clause_id":"a","reason":"r","scope":"everything"}', '{"answer":"grant","clause_id":"a","reason":"r","scope":null}', '{"answer":"grant","clause_id":"a","reason":"r","scope":"Command"}', '{"answer":"refuse","reason":"r","scope":"tool"}']) assert.equal(parseEngineerAnswer(text), undefined, text);
 	});
-	it("a covered, plain call keeps the width the engineer chose; no width is exact", () => {
-		assert.deepEqual(checkGrantAnswer(scoped(toolRequest("Bash", { command: "git diff --stat" }), "command")), { ok: true, scope: "command", scopeKey: "git diff" });
-		assert.deepEqual(checkGrantAnswer(scoped(toolRequest("Bash", { command: "git diff --stat" }), "tool")), { ok: true, scope: "tool", scopeKey: "Bash" });
-		assert.deepEqual(checkGrantAnswer(scoped(toolRequest("Read", { file_path: "docs/a.md" }), "tool")), { ok: true, scope: "tool", scopeKey: "Read" });
-		assert.deepEqual(checkGrantAnswer(scoped(toolRequest("Bash", { command: "git diff --stat" }))), { ok: true, scope: "exact", scopeKey: null });
-		assert.deepEqual(checkGrantAnswer(scoped(toolRequest("Bash", { command: "git diff --stat" }), "exact")), { ok: true, scope: "exact", scopeKey: null });
+	it("a covered, plain call keeps the width the engineer chose; no width is exact", async () => {
+		assert.deepEqual(checkGrantAnswer(await scoped(toolRequest("Bash", { command: "git diff --stat" }), "command")), { ok: true, scope: "command", scopeKey: "git diff" });
+		assert.deepEqual(checkGrantAnswer(await scoped(toolRequest("Bash", { command: "git diff --stat" }), "tool")), { ok: true, scope: "tool", scopeKey: "Bash" });
+		assert.deepEqual(checkGrantAnswer(await scoped(toolRequest("Read", { file_path: "docs/a.md" }), "tool")), { ok: true, scope: "tool", scopeKey: "Read" });
+		assert.deepEqual(checkGrantAnswer(await scoped(toolRequest("Bash", { command: "git diff --stat" }))), { ok: true, scope: "exact", scopeKey: null });
+		assert.deepEqual(checkGrantAnswer(await scoped(toolRequest("Bash", { command: "git diff --stat" }), "exact")), { ok: true, scope: "exact", scopeKey: null });
 	});
-	it("a dangerous call is granted exact whatever the model said: the grant is still given, narrowed", () => {
-		for (const command of ["git push origin task", "rm -rf build", "curl https://example.invalid/x", "npm install left-pad", "cat .env", "git reset --hard HEAD~1", "ls && rm x", "echo $(id)"]) {
+	it("a dangerous call is granted exact whatever the model said: the grant is still given, narrowed", async () => {
+		for (const command of ["git push origin task", "rm -rf build", "curl https://example.invalid/x", "npm install left-pad", "cat .env", "git reset --hard HEAD~1", "ls && rm x", "echo $(id)"]) { // removal-guard: data-only
 			for (const scope of ["command", "tool"] as const) {
-				const checked = checkGrantAnswer(scoped(toolRequest("Bash", { command }), scope));
+				const checked = checkGrantAnswer(await scoped(toolRequest("Bash", { command }), scope));
 				assert.equal(checked.ok, true, command);
 				if (checked.ok) assert.deepEqual([checked.scope, checked.scopeKey], ["exact", null], `${scope} ${command}`);
 			}
 		}
 	});
-	it("a width does not widen what the other checks refuse: no clause, owner's list, own run and a wider right stay refused", () => {
+	it("a width does not widen what the other checks refuse: no clause, owner's list, own run and a wider right stay refused", async () => {
 		const request = toolRequest("Bash", { command: "ls" });
-		assert.deepEqual(checkGrantAnswer({ ...scoped(request, "tool"), clause: undefined }), { ok: false, outcome: "refuse", reason: "grant check failed: no active clause" });
-		assert.deepEqual(checkGrantAnswer({ ...scoped(request, "tool"), requesterRunId: "e1" }), { ok: false, outcome: "refuse", reason: "grant check failed: own run" });
-		assert.deepEqual(checkGrantAnswer({ ...scoped(request, "tool"), answer: { answer: "grant", clauseId: C1, reason: "r", scope: "tool", right: { action: "tool", target: "Bash", conditions: null } } }), { ok: false, outcome: "refuse", reason: "grant check failed: wider than the request" });
-		assert.deepEqual(checkGrantAnswer({ ...scoped(request, "tool"), request: { action: "merge", target: "main", conditions: null } }), { ok: false, outcome: "call_owner", reason: "owner list" });
+		const asked = await scoped(request, "tool");
+		assert.deepEqual(checkGrantAnswer({ ...asked, clause: undefined }), { ok: false, outcome: "refuse", reason: "grant check failed: no active clause" });
+		assert.deepEqual(checkGrantAnswer({ ...asked, requesterRunId: "e1" }), { ok: false, outcome: "refuse", reason: "grant check failed: own run" });
+		assert.deepEqual(checkGrantAnswer({ ...asked, answer: { answer: "grant", clauseId: C1, reason: "r", scope: "tool", right: { action: "tool", target: "Bash", conditions: null } } }), { ok: false, outcome: "refuse", reason: "grant check failed: wider than the request" });
+		assert.deepEqual(checkGrantAnswer({ ...asked, request: { action: "merge", target: "main", conditions: null } }), { ok: false, outcome: "call_owner", reason: "owner list" });
 	});
 	it("the prompt explains the three widths with examples and the danger rule, in prose, before the data", () => {
 		const prompt = buildEngineerPrompt({ request: { action: "tool", target: "Bash", conditions: { tool_input: { command: "ls" } }, reason: "r", tried: "t" }, task: { title: "t" }, role: null, clauses: [] });
@@ -215,9 +220,9 @@ describe("chief-engineer: the width of a grant is the engineer's choice and the 
 	it("the writer stores the width the code confirmed, not the model's word", async () => {
 		const request = { action: "tool", target: "Bash", conditions: { tool_input: { command: "git diff --stat" } } };
 		const clause = { id: C1, kind: "rule", status: "active", scopeType: "global", projectId: null, action: "tool", target: null, reuse: "standing" };
-		for (const [command, said, stored] of [["git diff --stat", "command", ["command", "git diff"]], ["git diff --stat", "tool", ["tool", "Bash"]], ["git diff --stat", undefined, ["exact", null]], ["git push origin x", "tool", ["exact", null]], ["ls; rm x", "command", ["exact", null]]] as const) {
+		for (const [command, said, stored] of [["git diff --stat", "command", ["command", "git diff"]], ["git diff --stat", "tool", ["tool", "Bash"]], ["git diff --stat", undefined, ["exact", null]], ["git push origin x", "tool", ["exact", null]], ["ls; rm x", "command", ["exact", null]]] as const) { // removal-guard: data-only
 			const asked = { ...request, conditions: { tool_input: { command } } };
-			const { tx, rows } = store({ ...asked, callReading: readCall(asked, {}) }, { clause });
+			const { tx, rows } = store({ ...asked, callReading: await readCall(asked, {}) }, { clause });
 			await recordEngineerAnswer(tx, { requestId: "request", engineerRunId: "engineer", answer: "grant", clauseId: C1, reason: "covered", ...(said ? { scope: said } : {}) });
 			assert.deepEqual(rows.map((row) => [row.stepKind, row.answer, row.scope, row.scopeKey]), [["chief_engineer", "grant", stored[0], stored[1]]], `${command} ${said}`);
 			// The reason the owner reads says when a wider width was asked for and not stored; it is untouched otherwise.

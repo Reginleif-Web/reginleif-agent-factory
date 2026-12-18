@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSyncHidden as spawnSync } from "../process-hygiene/hidden-process.ts";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { after, describe, it } from "node:test";
+import { disposeScratch, makeScratch } from "./scratch.ts";
 import { exactOnlyBecause, grantCovers, readShell, resolveScope, type PathBound } from "../rights/grant-scope.ts";
 import type { Right } from "../rights/check.ts";
 
@@ -15,8 +15,10 @@ const call = (tool: string, input: Record<string, unknown>): Right => ({ action:
 const bash = (command: string): Right => call("Bash", { command });
 const ps = (command: string): Right => call("PowerShell", { command });
 
-const base = fs.mkdtempSync(path.join(os.tmpdir(), "search-secrets-"));
-after(() => fs.rmSync(base, { recursive: true, force: true }));
+// A private scratch directory, removed by identity entry by entry (tests/scratch.ts); nothing here deletes by path.
+const scratch = await makeScratch("search-secrets-");
+const base = scratch.path;
+after(async () => { await disposeScratch(scratch); });
 const worktree = path.join(base, "wt");
 const write = (relative: string, text: string): void => {
 	fs.mkdirSync(path.dirname(path.join(worktree, relative)), { recursive: true });
@@ -32,7 +34,7 @@ write("docs/b.md", `${CANARY}-docs\n`);
 write("one/.env", `API_KEY=${CANARY}-one\n`);
 write("two/.env", `API_KEY=${CANARY}-two\n`);
 const bound: PathBound = { worktree };
-const wide = (right: Right): boolean => exactOnlyBecause(right, bound) === undefined;
+const wide = async (right: Right): Promise<boolean> => await exactOnlyBecause(right, bound) === undefined;
 
 // A real rg: from PATH, or from RG_BIN. Without one the cases that run it are skipped (and say so); the rest of the file needs none.
 const rgPath = ((): string | null => {
@@ -58,56 +60,56 @@ const FOLDER_SEARCHES = ["rg canary", "rg -n canary .", "rg canary src", "rg can
 
 describe("rg: a search below a folder is exact-only, whatever glob it carries", () => {
 	for (const line of LEAKS) {
-		it(`${line} is exact-only`, () => {
-			assert.ok(exactOnlyBecause(bash(line), bound), line);
-			assert.ok(exactOnlyBecause(ps(line), bound), `PowerShell ${line}`);
-			assert.deepEqual(resolveScope(bash(line), "command", bound).scope, "exact");
-			assert.deepEqual(resolveScope(bash(line), "tool", bound).scope, "exact");
+		it(`${line} is exact-only`, async () => {
+			assert.ok(await exactOnlyBecause(bash(line), bound), line);
+			assert.ok(await exactOnlyBecause(ps(line), bound), `PowerShell ${line}`);
+			assert.deepEqual((await resolveScope(bash(line), "command", bound)).scope, "exact");
+			assert.deepEqual((await resolveScope(bash(line), "tool", bound)).scope, "exact");
 		});
-		it(`${line}: the premise, with a real rg`, { skip: skipNoRg }, () => {
+		it(`${line}: the premise, with a real rg`, { skip: skipNoRg }, async () => {
 			assert.match(runRg(line), /canary-(?:env|nested|one|two|credentials)/u, `${line} prints a secret`);
 		});
 	}
-	for (const line of FOLDER_SEARCHES) it(`${line} is exact-only`, () => {
-		assert.ok(exactOnlyBecause(bash(line), bound), line);
-		assert.ok(exactOnlyBecause(bash(line), {}), `${line}, no worktree known`);
+	for (const line of FOLDER_SEARCHES) it(`${line} is exact-only`, async () => {
+		assert.ok(await exactOnlyBecause(bash(line), bound), line);
+		assert.ok(await exactOnlyBecause(bash(line), {}), `${line}, no worktree known`);
 	});
-	it("a folder search with a secret reachable is never covered by a wide grant of an ordinary rg call", () => {
+	it("a folder search with a secret reachable is never covered by a wide grant of an ordinary rg call", async () => {
 		const held = { right: bash("rg -n canary src/a.ts"), scope: "command", scopeKey: "rg" };
-		assert.ok(wide(bash("rg -n canary src/a.ts")), "the ordinary call is wide");
-		assert.equal(grantCovers(held, bash("rg -n canary src/a.ts docs/b.md"), bound), true);
-		for (const line of [...LEAKS, ...FOLDER_SEARCHES]) assert.equal(grantCovers(held, bash(line), bound), false, line);
+		assert.ok(await wide(bash("rg -n canary src/a.ts")), "the ordinary call is wide");
+		assert.equal(await grantCovers(held, bash("rg -n canary src/a.ts docs/b.md"), bound), true);
+		for (const line of [...LEAKS, ...FOLDER_SEARCHES]) assert.equal(await grantCovers(held, bash(line), bound), false, line);
 		const tool = { right: bash("ls src"), scope: "tool", scopeKey: "Bash" };
-		for (const line of [...LEAKS, ...FOLDER_SEARCHES]) assert.equal(grantCovers(tool, bash(line), bound), false, `tool width: ${line}`);
+		for (const line of [...LEAKS, ...FOLDER_SEARCHES]) assert.equal(await grantCovers(tool, bash(line), bound), false, `tool width: ${line}`);
 	});
-	it("rg over named, existing, non-secret files is still wide, and so is a listing of names", () => {
+	it("rg over named, existing, non-secret files is still wide, and so is a listing of names", async () => {
 		const safe = ["rg canary src/a.ts", "rg -n -i canary src/a.ts docs/b.md", "rg -g '*.ts' canary src/a.ts", "rg -e canary -e other src/a.ts", "rg --files src", "rg --files -g '*.ts' .", "rg --files", "rg --type-list"];
-		for (const line of safe) assert.equal(exactOnlyBecause(bash(line), bound), undefined, line);
-		assert.deepEqual(resolveScope(bash("rg -n canary src/a.ts"), "command", bound), { scope: "command", key: "rg" });
+		for (const line of safe) assert.equal(await exactOnlyBecause(bash(line), bound), undefined, line);
+		assert.deepEqual(await resolveScope(bash("rg -n canary src/a.ts"), "command", bound), { scope: "command", key: "rg" });
 	});
-	it("rg over named files does not print a secret, with a real rg", { skip: skipNoRg }, () => {
+	it("rg over named files does not print a secret, with a real rg", { skip: skipNoRg }, async () => {
 		for (const line of ["rg canary src/a.ts", "rg -g '*' canary src/a.ts docs/b.md", "rg --files src"]) {
 			const out = runRg(line);
 			assert.doesNotMatch(out, /canary-(?:env|nested|one|two|credentials)/u, line);
 		}
 	});
-	it("a file that is not there, a folder, a link to a folder or a name the code cannot stat is not a provable file", () => {
-		assert.ok(exactOnlyBecause(bash("rg canary missing.ts"), bound), "not there");
-		assert.ok(exactOnlyBecause(bash("rg canary src"), bound), "a folder");
-		assert.ok(exactOnlyBecause(bash("rg canary src/a.ts"), { worktree: path.join(base, "nowhere") }), "a worktree that is not on this machine");
-		assert.ok(exactOnlyBecause(bash("rg canary src/a.ts"), {}), "no worktree known");
+	it("a file that is not there, a folder, a link to a folder or a name the code cannot stat is not a provable file", async () => {
+		assert.ok(await exactOnlyBecause(bash("rg canary missing.ts"), bound), "not there");
+		assert.ok(await exactOnlyBecause(bash("rg canary src"), bound), "a folder");
+		assert.ok(await exactOnlyBecause(bash("rg canary src/a.ts"), { worktree: path.join(base, "nowhere") }), "a worktree that is not on this machine");
+		assert.ok(await exactOnlyBecause(bash("rg canary src/a.ts"), {}), "no worktree known");
 	});
-	it("rg keeps its other bars: a secret operand, a path out of the worktree, an unlisted flag", () => {
-		for (const line of ["rg canary .env", "rg canary src/.env", "rg canary ../x", "rg --hidden canary src/a.ts", "rg -uu canary src/a.ts", "rg --pre sh canary src/a.ts"]) assert.ok(exactOnlyBecause(bash(line), bound), line);
+	it("rg keeps its other bars: a secret operand, a path out of the worktree, an unlisted flag", async () => {
+		for (const line of ["rg canary .env", "rg canary src/.env", "rg canary ../x", "rg --hidden canary src/a.ts", "rg -uu canary src/a.ts", "rg --pre sh canary src/a.ts"]) assert.ok(await exactOnlyBecause(bash(line), bound), line);
 	});
 });
 
 describe("diff: two folders are compared file by file, hidden files included", () => {
-	it("diff of two folders is exact-only, of two files is wide", () => {
-		for (const line of ["diff one two", "diff -u one two", "diff src docs", "diff one/ two/", "diff src/a.ts two"]) assert.ok(exactOnlyBecause(bash(line), bound), line);
-		for (const line of ["diff src/a.ts docs/b.md", "diff -u src/a.ts docs/b.md"]) assert.equal(exactOnlyBecause(bash(line), bound), undefined, line);
+	it("diff of two folders is exact-only, of two files is wide", async () => {
+		for (const line of ["diff one two", "diff -u one two", "diff src docs", "diff one/ two/", "diff src/a.ts two"]) assert.ok(await exactOnlyBecause(bash(line), bound), line);
+		for (const line of ["diff src/a.ts docs/b.md", "diff -u src/a.ts docs/b.md"]) assert.equal(await exactOnlyBecause(bash(line), bound), undefined, line);
 	});
-	it("diff of two same-named files below two folders prints a secret (the premise)", { skip: process.platform === "win32" && spawnSync("diff", ["--version"], { windowsHide: true }).status !== 0 ? "no diff" : false }, () => {
+	it("diff of two same-named files below two folders prints a secret (the premise)", { skip: process.platform === "win32" && spawnSync("diff", ["--version"], { windowsHide: true }).status !== 0 ? "no diff" : false }, async () => {
 		const result = spawnSync("diff", ["one", "two"], { cwd: worktree, windowsHide: true, encoding: "utf8" });
 		assert.match(result.stdout, /canary-one/u);
 	});
@@ -118,36 +120,36 @@ describe("Grep tool: it runs rg with --hidden, so it is wide only for one provab
 		{ pattern: "KEY=", output_mode: "content" }, { pattern: "x" }, { pattern: "x", glob: "*" }, { pattern: "x", glob: "*.ts" }, { pattern: "x", path: "." }, { pattern: "x", path: "src" },
 		{ pattern: "x", path: "src", glob: "*.ts", "-n": true }, { pattern: "x", path: worktree }, { pattern: "x", path: "one" }, { pattern: "x", path: "missing.ts" }, { pattern: "x", path: 7 },
 	];
-	for (const input of leaks) it(`Grep ${JSON.stringify(input).replaceAll(worktree.replaceAll("\\", "\\\\"), "<worktree>")} is exact-only`, () => {
-		assert.ok(exactOnlyBecause(call("Grep", input), bound));
-		assert.equal(resolveScope(call("Grep", input), "tool", bound).scope, "exact");
+	for (const input of leaks) it(`Grep ${JSON.stringify(input).replaceAll(worktree.replaceAll("\\", "\\\\"), "<worktree>")} is exact-only`, async () => {
+		assert.ok(await exactOnlyBecause(call("Grep", input), bound));
+		assert.equal((await resolveScope(call("Grep", input), "tool", bound)).scope, "exact");
 	});
-	it("a tool-width Grep grant never covers a search with no path", () => {
+	it("a tool-width Grep grant never covers a search with no path", async () => {
 		const grant = { right: call("Grep", { pattern: "todo", path: "src/a.ts" }), scope: "tool", scopeKey: "Grep" };
-		assert.equal(grantCovers(grant, call("Grep", { pattern: "KEY=", output_mode: "content" }), bound), false);
-		assert.equal(grantCovers(grant, call("Grep", { pattern: "KEY=", path: "." }), bound), false);
-		assert.equal(grantCovers(grant, call("Grep", { pattern: "x", path: "docs/b.md" }), bound), true);
+		assert.equal(await grantCovers(grant, call("Grep", { pattern: "KEY=", output_mode: "content" }), bound), false);
+		assert.equal(await grantCovers(grant, call("Grep", { pattern: "KEY=", path: "." }), bound), false);
+		assert.equal(await grantCovers(grant, call("Grep", { pattern: "x", path: "docs/b.md" }), bound), true);
 	});
-	it("one existing file inside the worktree is wide, by a relative or an absolute path", () => {
-		assert.deepEqual(resolveScope(call("Grep", { pattern: "x", path: "src/a.ts" }), "tool", bound), { scope: "tool", key: "Grep" });
-		assert.ok(wide(call("Grep", { pattern: "x", path: path.join(worktree, "src", "a.ts"), "-n": true, glob: "*.ts" })));
+	it("one existing file inside the worktree is wide, by a relative or an absolute path", async () => {
+		assert.deepEqual(await resolveScope(call("Grep", { pattern: "x", path: "src/a.ts" }), "tool", bound), { scope: "tool", key: "Grep" });
+		assert.ok(await wide(call("Grep", { pattern: "x", path: path.join(worktree, "src", "a.ts"), "-n": true, glob: "*.ts" })));
 	});
-	it("a secret file or a path out of the worktree stays exact", () => {
-		for (const file of [".env", "src/.env", "credentials.json", "../x", path.join(base, "other.ts")]) assert.ok(exactOnlyBecause(call("Grep", { pattern: "x", path: file }), bound), file);
+	it("a secret file or a path out of the worktree stays exact", async () => {
+		for (const file of [".env", "src/.env", "credentials.json", "../x", path.join(base, "other.ts")]) assert.ok(await exactOnlyBecause(call("Grep", { pattern: "x", path: file }), bound), file);
 	});
 });
 
 describe("the tools and programs checked for the same hole, and why each is as it is", () => {
-	it("names-only calls stay wide: Glob, LS, ls, find, Get-ChildItem, git ls-files", () => {
+	it("names-only calls stay wide: Glob, LS, ls, find, Get-ChildItem, git ls-files", async () => {
 		for (const right of [call("Glob", { pattern: "**/*.ts" }), call("Glob", { pattern: "src/*.ts", path: "src" }), call("LS", { path: "src" }), bash("ls -la src"), bash("find src -name '*.ts'"), ps("Get-ChildItem -Recurse src"), bash("git ls-files")]) {
-			assert.equal(exactOnlyBecause(right, bound), undefined, JSON.stringify(right.conditions));
+			assert.equal(await exactOnlyBecause(right, bound), undefined, JSON.stringify(right.conditions));
 		}
 	});
-	it("the programs that read content take files only: cat, head, tail, wc, grep without -r, Get-Content, Select-String", () => {
+	it("the programs that read content take files only: cat, head, tail, wc, grep without -r, Get-Content, Select-String", async () => {
 		// With a folder operand and no recursion flag these programs fail ("Is a directory", "Access denied": checked on this machine) and read nothing below it;
 		// the recursion flags are not on the allowlist, so they are exact-only.
-		for (const line of ["grep -r canary .", "grep -R canary src", "grep -d recurse canary src", "grep --recursive canary src", "grep --directories=recurse canary src"]) assert.ok(exactOnlyBecause(bash(line), bound), line);
-		for (const line of ["grep canary src", "cat src", "head -n 3 src", "wc -l src"]) assert.equal(exactOnlyBecause(bash(line), bound), undefined, line);
-		for (const line of ["Select-String -Pattern canary -Path src", "gc src", "Get-Content -Path src"]) assert.equal(exactOnlyBecause(ps(line), bound), undefined, line);
+		for (const line of ["grep -r canary .", "grep -R canary src", "grep -d recurse canary src", "grep --recursive canary src", "grep --directories=recurse canary src"]) assert.ok(await exactOnlyBecause(bash(line), bound), line);
+		for (const line of ["grep canary src", "cat src", "head -n 3 src", "wc -l src"]) assert.equal(await exactOnlyBecause(bash(line), bound), undefined, line);
+		for (const line of ["Select-String -Pattern canary -Path src", "gc src", "Get-Content -Path src"]) assert.equal(await exactOnlyBecause(ps(line), bound), undefined, line);
 	});
 });

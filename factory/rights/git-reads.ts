@@ -1,6 +1,8 @@
+import type { ExecFileOptions } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { inertGitArgs } from '../lib/git-inert.ts';
 import { isSecretName } from '../lib/secret-names.ts';
-import { spawnSyncHidden } from '../process-hygiene/hidden-process.ts';
+import { execFileHidden } from '../process-hygiene/hidden-process.ts';
 
 // "A secret inside the worktree is never covered by a wide grant" (governance.md "The width of a grant"), for the git subcommands that print
 // the CONTENT of tracked files and of history: `diff`, `grep`, `show`, `log -p`, `diff-tree -p`, `blame`, `cat-file -p`. Such a call is wide
@@ -34,16 +36,67 @@ const TIMEOUT_MS = 10_000;
 const MAX_BUFFER = 32 * 1024 * 1024;
 const LOCATION_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES'];
 
-type Run = { ok: true; lines: string[] } | { ok: false; status: number | null };
+/**
+ * How many git processes the replay starts at once, in the whole API process. Derived from the core count, not tuned to a case: one core is
+ * always left to the API's own event loop and the database (the same rule the test runs follow), and no fewer than one process may run.
+ */
+export const REPLAY_CONCURRENCY = Math.max(1, availableParallelism() - 1);
 
-/** One read-only git call in the worktree: the worker's inert configuration, no pager, no prompt, no lock; a failure, a timeout or a too big output is `ok: false`. */
-function run(worktree: string, args: readonly string[]): Run {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' };
-  for (const name of LOCATION_ENV) delete env[name];
-  const result = spawnSyncHidden('git', [...inertGitArgs(), ...args], { cwd: worktree, env, encoding: 'utf8', timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'pipe'] });
-  if (result.error || result.status !== 0) return { ok: false, status: result.error ? null : result.status };
-  return { ok: true, lines: String(result.stdout).split(/[\0\n]/u).filter(line => line !== '') };
+export type GitRun = { ok: true; lines: string[] } | { ok: false; status: number | null };
+/** One read-only git call in the worktree. It never throws: a failure, a timeout or a too big output is `ok: false`. */
+export type GitRunner = (worktree: string, args: readonly string[]) => Promise<GitRun>;
+
+/** What the runner asks of the operating system: one process, its whole output, or the exit status (`null`: it did not run to an end by itself). */
+export type GitExec = (file: string, args: readonly string[], options: ExecFileOptions) => Promise<{ ok: true; stdout: string } | { ok: false; status: number | null }>;
+
+/** The process of a replay: hidden window, recorded in the run's ledger, stdin closed at once (git is never to wait for input). */
+const execGit: GitExec = (file, args, options) => new Promise(resolve => {
+  try {
+    const child = execFileHidden(file, args, options, (error, stdout) => {
+      if (error === null) resolve({ ok: true, stdout: String(stdout) });
+      else resolve({ ok: false, status: typeof error.code === 'number' ? error.code : null });
+    });
+    child.stdin?.end();
+  } catch {
+    resolve({ ok: false, status: null });
+  }
+});
+
+/** At most `limit` of the given asynchronous jobs at once; the rest wait in the order they came. */
+export function limiter(limit: number): <T>(job: () => Promise<T>) => Promise<T> {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  return async job => {
+    // A finished job hands its place straight to the next waiting one (`running` stays), so a newcomer cannot slip in between and pass the bound.
+    if (running >= limit) await new Promise<void>(resume => waiting.push(resume));
+    else running += 1;
+    try { return await job(); } finally {
+      const next = waiting.shift();
+      if (next) next(); else running -= 1;
+    }
+  };
 }
+
+// One limiter for every runner of the process, so that the bound holds across requests and not only inside one call.
+const shared = limiter(REPLAY_CONCURRENCY);
+
+/**
+ * The runner of the API: the worker's inert configuration, no pager, no prompt, no lock, asynchronous (the API never blocks its event loop on a
+ * child process: a synchronous git of up to TIMEOUT_MS would stall every other request and the heartbeats), at most REPLAY_CONCURRENCY at once.
+ * `exec`, `file` and `prefixArgs` are for tests (a fake git, a slow one); `limit` replaces the shared bound for a runner of its own.
+ */
+export function createGitRunner(options: { exec?: GitExec; file?: string; prefixArgs?: readonly string[]; limit?: number } = {}): GitRunner {
+  const exec = options.exec ?? execGit;
+  const gate = options.limit === undefined ? shared : limiter(options.limit);
+  return (worktree, args) => gate(async () => {
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' };
+    for (const name of LOCATION_ENV) delete env[name];
+    const result = await exec(options.file ?? 'git', [...(options.prefixArgs ?? []), ...inertGitArgs(), ...args], { cwd: worktree, env, encoding: 'utf8', timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER });
+    return result.ok ? { ok: true, lines: result.stdout.split(/[\0\n]/u).filter(line => line !== '') } : result;
+  });
+}
+
+const defaultRunner = createGitRunner();
 
 /** The first listed path that has a secret name in any segment. */
 const secretAmong = (lines: readonly string[]): string | undefined => lines.find(line => line.split(/[\\/]/u).some(isSecretName));
@@ -53,16 +106,16 @@ const secretAmong = (lines: readonly string[]): string | undefined => lines.find
  * A word git does not know as a revision is a path (the call asked again decides what git makes of it). A blob or a tree where a commit is
  * needed (or a blob where a tree is) is the one way to print a file by its hash, which no name vouches for.
  */
-function operandProblem(worktree: string, text: string, kind: 'tree' | 'commit'): string | undefined {
+async function operandProblem(run: GitRunner, worktree: string, text: string, kind: 'tree' | 'commit'): Promise<string | undefined> {
   for (const side of text.split(/\.{2,3}/u)) {
     if (side === '') continue;
     if (side.startsWith('-')) return `${side}: not a revision`;
-    const plain = run(worktree, ['rev-parse', '--verify', '--quiet', side]);
+    const plain = await run(worktree, ['rev-parse', '--verify', '--quiet', side]);
     if (!plain.ok) {
       if (plain.status === 1) continue;
       return `${side}: git could not resolve it`;
     }
-    if (!run(worktree, ['rev-parse', '--verify', '--quiet', `${side}^{${kind}}`]).ok) return `${side} is not a ${kind}: an object named by its hash is printed whatever its name`;
+    if (!(await run(worktree, ['rev-parse', '--verify', '--quiet', `${side}^{${kind}}`])).ok) return `${side} is not a ${kind}: an object named by its hash is printed whatever its name`;
   }
   return undefined;
 }
@@ -70,7 +123,7 @@ function operandProblem(worktree: string, text: string, kind: 'tree' | 'commit')
 const beforeSeparator = (parsed: GitParsed): string[] => parsed.operands.slice(0, parsed.separatorAt ?? parsed.operands.length);
 
 /** The same call, asked for names only: what a diff-family call can print is the content of exactly these paths (old and new names both, renames not folded). */
-function changedPaths(worktree: string, sub: string, parsed: GitParsed, sets: GitFlagSets): Run {
+function changedPaths(run: GitRunner, worktree: string, sub: string, parsed: GitParsed, sets: GitFlagSets): Promise<GitRun> {
   const kept = parsed.flags.filter(flag => sets.keep.has(flag.name) || /^-\d+$/u.test(flag.name)).flatMap(flag => flag.words);
   const head = sub === 'diff' ? ['diff', '--name-only'] : sub === 'diff-tree' ? ['diff-tree', '-r', '--name-only', '-m', '--no-commit-id'] : [sub, '--name-only', '-m', '--format='];
   // A `revision:path` operand of `show` is a blob, printed whole: it is judged by its name, and asked with names it would print the blob.
@@ -80,22 +133,22 @@ function changedPaths(worktree: string, sub: string, parsed: GitParsed, sets: Gi
 }
 
 /** The files `git grep` can search: the tracked files (index and working tree) when no tree is named, the whole of each named tree when one is. */
-function searchedPaths(worktree: string, parsed: GitParsed): Run | string {
+async function searchedPaths(run: GitRunner, worktree: string, parsed: GitParsed): Promise<GitRun | string> {
   const before = beforeSeparator(parsed);
   const trees: string[] = [];
   for (const text of before) {
-    const plain = run(worktree, ['rev-parse', '--verify', '--quiet', text]);
+    const plain = await run(worktree, ['rev-parse', '--verify', '--quiet', text]);
     if (!plain.ok) {
       if (plain.status === 1) break;
       return `${text}: git could not resolve it`;
     }
-    if (!run(worktree, ['rev-parse', '--verify', '--quiet', `${text}^{tree}`]).ok) return `${text} is not a tree: an object named by its hash is searched whatever its name`;
+    if (!(await run(worktree, ['rev-parse', '--verify', '--quiet', `${text}^{tree}`])).ok) return `${text} is not a tree: an object named by its hash is searched whatever its name`;
     trees.push(text);
   }
   if (trees.length === 0) return run(worktree, ['ls-files', '-z', '--cached', '--', ...parsed.operands]);
   const lines: string[] = [];
   for (const tree of trees) {
-    const listed = run(worktree, ['ls-tree', '-r', '--name-only', '-z', tree]);
+    const listed = await run(worktree, ['ls-tree', '-r', '--name-only', '-z', tree]);
     if (!listed.ok) return listed;
     lines.push(...listed.lines);
   }
@@ -106,9 +159,10 @@ const SELECTS_NO_CONTENT = new Set(['shortlog', 'rev-list', 'rev-parse', 'ls-fil
 
 /**
  * Why a git call that was already found to be on the allowlist may be covered by an exact grant only, or undefined when it provably cannot
- * print a secret file. `worktree` is the folder git is asked in, or undefined where the worktree is not on this machine.
+ * print a secret file. `worktree` is the folder git is asked in, or undefined where the worktree is not on this machine. Asynchronous end to
+ * end: git runs as a child process that the event loop does not wait for (`createGitRunner`).
  */
-export function gitReadProblem(sub: string, parsed: GitParsed, worktree: string | undefined, sets: GitFlagSets): string | undefined {
+export async function gitReadProblem(sub: string, parsed: GitParsed, worktree: string | undefined, sets: GitFlagSets, run: GitRunner = defaultRunner): Promise<string | undefined> {
   const flags = parsed.flags.map(flag => flag.name);
   if (SELECTS_NO_CONTENT.has(sub)) return undefined;
   if (parsed.unreadable) return `git ${sub}: its operands cannot be read`;
@@ -120,13 +174,13 @@ export function gitReadProblem(sub: string, parsed: GitParsed, worktree: string 
   if (sub === 'blame') return parsed.operands.length > 0 ? undefined : 'git blame names no file';
   if (sub === 'cat-file') {
     if (flags.some(name => name === '-t' || name === '-s' || name === '-e')) return undefined;
-    return objectOperands(sub, operands, worktree, 'commit', whereIsGit);
+    return objectOperands(run, sub, operands, worktree, 'commit', whereIsGit);
   }
   if (sub === 'grep') {
     if (worktree === undefined) return whereIsGit;
     const magic = parsed.operands.find(text => text.startsWith(':'));
     if (magic !== undefined) return `${magic}: a pathspec with magic is not read`;
-    const searched = searchedPaths(worktree, parsed);
+    const searched = await searchedPaths(run, worktree, parsed);
     if (typeof searched === 'string') return `git grep: ${searched}`;
     if (!searched.ok) return `git grep: git could not list the files it searches`;
     const secret = secretAmong(searched.lines);
@@ -137,7 +191,7 @@ export function gitReadProblem(sub: string, parsed: GitParsed, worktree: string 
   const patch = flags.some(name => !sets.namesOk.has(name) && !/^-\d+$/u.test(name)) || ((sub === 'diff' || sub === 'show') && !flags.some(name => sets.namesFormat.has(name)));
   if (sub === 'show') {
     // `git show` of a blob prints the blob whatever the format flags say: its operands are checked even when it prints names only.
-    const problem = objectOperands(sub, operands, worktree, 'commit', whereIsGit);
+    const problem = await objectOperands(run, sub, operands, worktree, 'commit', whereIsGit);
     if (problem !== undefined || !patch) return problem;
     // Only `revision:path` operands: what is printed is those paths, whose names the operand check of grant-scope.ts has already judged.
     if (parsed.separatorAt === null && operands.length > 0 && operands.every(colon)) return undefined;
@@ -150,23 +204,23 @@ export function gitReadProblem(sub: string, parsed: GitParsed, worktree: string 
   if (magic !== undefined) return `${magic}: a pathspec with magic is not read`;
   if (sub !== 'show') {
     for (const text of operands) {
-      const problem = colon(text) ? `${text}: a revision:path operand of a ${sub} is not read` : operandProblem(worktree, text, sub === 'log' ? 'commit' : 'tree');
+      const problem = colon(text) ? `${text}: a revision:path operand of a ${sub} is not read` : await operandProblem(run, worktree, text, sub === 'log' ? 'commit' : 'tree');
       if (problem !== undefined) return `git ${sub}: ${problem}`;
     }
   }
-  const paths = changedPaths(worktree, sub, parsed, sets);
+  const paths = await changedPaths(run, worktree, sub, parsed, sets);
   if (!paths.ok) return `git ${sub}: git could not list the files the call prints`;
   const secret = secretAmong(paths.lines);
   return secret === undefined ? undefined : `git ${sub} would print ${secret}, a secret by name`;
 }
 
 /** `show` and `cat-file`: every operand is `revision:path` (the path already checked by name) or a commit (a tag that points at one is fine). */
-function objectOperands(sub: string, operands: readonly string[], worktree: string | undefined, kind: 'commit', whereIsGit: string): string | undefined {
+async function objectOperands(run: GitRunner, sub: string, operands: readonly string[], worktree: string | undefined, kind: 'commit', whereIsGit: string): Promise<string | undefined> {
   const plain = operands.filter(text => !text.includes(':'));
   if (plain.length === 0) return undefined;
   if (worktree === undefined) return whereIsGit;
   for (const text of plain) {
-    const problem = operandProblem(worktree, text, kind);
+    const problem = await operandProblem(run, worktree, text, kind);
     if (problem !== undefined) return `git ${sub}: ${problem}`;
   }
   return undefined;

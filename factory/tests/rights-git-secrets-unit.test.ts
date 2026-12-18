@@ -76,17 +76,17 @@ after(async () => {
 	await Promise.all([tracked, clean, deleted, dirty, renamed].map(fixture => fixture?.dispose()));
 });
 
-const why = (right: Right, bound: PathBound): string | undefined => exactOnlyBecause(right, bound);
-const wide = (line: string, bound: PathBound, tool: "Bash" | "PowerShell" = "Bash"): boolean => why(tool === "Bash" ? bash(line) : ps(line), bound) === undefined;
+const why = (right: Right, bound: PathBound): Promise<string | undefined> => exactOnlyBecause(right, bound);
+const wide = async (line: string, bound: PathBound, tool: "Bash" | "PowerShell" = "Bash"): Promise<boolean> => await why(tool === "Bash" ? bash(line) : ps(line), bound) === undefined;
 const eachWide = (lines: readonly string[], bound: () => PathBound): void => {
-	for (const line of lines) it(`${line} may be wide`, () => assert.equal(why(bash(line), bound()), undefined, line));
+	for (const line of lines) it(`${line} may be wide`, async () => assert.equal(await why(bash(line), bound()), undefined, line));
 };
 const eachExact = (lines: readonly string[], bound: () => PathBound): void => {
-	for (const line of lines) it(`${line} is exact-only`, () => assert.ok(why(bash(line), bound()), line));
+	for (const line of lines) it(`${line} is exact-only`, async () => assert.ok(await why(bash(line), bound()), line));
 };
 
 describe("the premise: with real git these calls print the secret", () => {
-	it("show, grep, log -p and diff print the tracked .env", () => {
+	it("show, grep, log -p and diff print the tracked .env", async () => {
 		assert.match(tracked.git("show", "HEAD:.env"), /canary-env/u);
 		assert.match(tracked.git("show", "HEAD"), /canary-env/u);
 		assert.match(tracked.git("grep", "API_KEY"), /canary-env/u);
@@ -96,12 +96,12 @@ describe("the premise: with real git these calls print the secret", () => {
 		assert.match(deleted.git("grep", "API_KEY", "HEAD~1"), /canary-env/u);
 		assert.match(dirty.git("diff"), /canary-fourth/u);
 	});
-	it("a blob named by its hash is printed whole, whatever the flags say", () => {
+	it("a blob named by its hash is printed whole, whatever the flags say", async () => {
 		const blob = tracked.git("rev-parse", "HEAD:.env");
 		assert.match(tracked.git("show", "--stat", blob), /canary-env/u);
 		assert.match(tracked.git("cat-file", "-p", blob), /canary-env/u);
 	});
-	it("a rename that is folded shows the old file's lines", () => {
+	it("a rename that is folded shows the old file's lines", async () => {
 		assert.match(renamed.git("diff", "HEAD~1", "HEAD"), /API_KEY=canary-env/u);
 	});
 });
@@ -125,21 +125,21 @@ describe("a repository with a tracked .env (the commit that adds it is HEAD)", (
 		"git status", "git status --short -b", "git log --oneline", "git log --stat", "git log --name-only", "git log --name-status", "git ls-files", "git ls-tree -r HEAD", "git rev-parse HEAD",
 		"git show-ref", "git describe --always", "git shortlog -sn HEAD", "git rev-list --count HEAD", "git merge-base HEAD HEAD~1", "git diff --stat", "git diff --name-only HEAD~2", "git diff --cached --name-status",
 	], bound);
-	it("an object named by its hash is exact: a blob, a tree, whatever the flags say", () => {
+	it("an object named by its hash is exact: a blob, a tree, whatever the flags say", async () => {
 		const blob = blobOf(), tree = tracked.git("rev-parse", "HEAD^{tree}"), other = tracked.git("rev-parse", "HEAD:src/a.ts");
 		for (const line of [`git show ${blob}`, `git show --stat ${blob}`, `git show --name-only ${blob}`, `git show ${tree}`, `git cat-file -p ${blob}`, `git cat-file -p ${tree}`, `git cat-file blob ${other}`, `git diff ${blob} ${other}`, `git diff --patch ${other} ${blob}`, `git grep API_KEY ${blob}`]) {
-			assert.ok(why(bash(line), boundTracked), line);
+			assert.ok(await why(bash(line), boundTracked), line);
 		}
 	});
-	it("PowerShell reads the same", () => {
-		assert.equal(wide("git show HEAD", boundTracked, "PowerShell"), false);
-		assert.equal(wide("git grep API_KEY", boundTracked, "PowerShell"), false);
-		assert.equal(wide("git show HEAD~1", boundTracked, "PowerShell"), true);
-		assert.equal(wide("git log --oneline", boundTracked, "PowerShell"), true);
+	it("PowerShell reads the same", async () => {
+		assert.equal(await wide("git show HEAD", boundTracked, "PowerShell"), false);
+		assert.equal(await wide("git grep API_KEY", boundTracked, "PowerShell"), false);
+		assert.equal(await wide("git show HEAD~1", boundTracked, "PowerShell"), true);
+		assert.equal(await wide("git log --oneline", boundTracked, "PowerShell"), true);
 	});
-	it("the reason names the secret", () => {
-		assert.match(why(bash("git show HEAD"), boundTracked) ?? "", /\.env/u);
-		assert.match(why(bash("git grep API_KEY"), boundTracked) ?? "", /\.env/u);
+	it("the reason names the secret", async () => {
+		assert.match(await why(bash("git show HEAD"), boundTracked) ?? "", /\.env/u);
+		assert.match(await why(bash("git grep API_KEY"), boundTracked) ?? "", /\.env/u);
 	});
 });
 
@@ -150,17 +150,17 @@ describe("a repository without a secret: the calls keep their width", () => {
 		"git log -S export", "git log -G export", "git log --oneline", "git grep export", "git grep -n export HEAD", "git grep -e export -- src", "git cat-file -p HEAD", "git cat-file -p HEAD~1",
 		"git diff-tree -p HEAD", "git blame src/a.ts", "git status",
 	], bound);
-	it("a call whose revision git does not know, or that fails, is exact", () => {
-		for (const line of ["git show nosuchrev", "git log -p nosuch..HEAD", "git diff nosuchrev", "git diff HEAD..--version", "git blame", "git diff HEAD~9"]) assert.ok(why(bash(line), boundClean), line);
+	it("a call whose revision git does not know, or that fails, is exact", async () => {
+		for (const line of ["git show nosuchrev", "git log -p nosuch..HEAD", "git diff nosuchrev", "git diff HEAD..--version", "git blame", "git diff HEAD~9"]) assert.ok(await why(bash(line), boundClean), line);
 	});
-	it("a pathspec with magic is exact even where nothing is secret: the code reads no form it does not know", () => {
-		for (const line of ["git diff -- ':!docs'", "git diff -- ':/src'", "git log -p -- ':!docs'", "git grep export -- ':!docs'", "git grep export -- ':/src'", "git show HEAD -- ':!docs'"]) assert.ok(why(bash(line), boundClean), line);
+	it("a pathspec with magic is exact even where nothing is secret: the code reads no form it does not know", async () => {
+		for (const line of ["git diff -- ':!docs'", "git diff -- ':/src'", "git log -p -- ':!docs'", "git grep export -- ':!docs'", "git grep export -- ':/src'", "git show HEAD -- ':!docs'"]) assert.ok(await why(bash(line), boundClean), line);
 	});
-	it("a patch that follows a file under its earlier names is exact: the earlier name is not asked", () => {
-		assert.ok(why(bash("git log -p --follow src/a.ts"), boundClean));
-		assert.equal(wide("git log --oneline --follow src/a.ts", boundClean), true, "without a patch it prints names only");
+	it("a patch that follows a file under its earlier names is exact: the earlier name is not asked", async () => {
+		assert.ok(await why(bash("git log -p --follow src/a.ts"), boundClean));
+		assert.equal(await wide("git log --oneline --follow src/a.ts", boundClean), true, "without a patch it prints names only");
 	});
-	it("status -v prints the staged diff, so it is exact even here", () => assert.ok(why(bash("git status -v"), boundClean)));
+	it("status -v prints the staged diff, so it is exact even here", async () => assert.ok(await why(bash("git status -v"), boundClean)));
 });
 
 describe("a secret that is in history only", () => {
@@ -190,42 +190,42 @@ describe("where the worktree cannot be asked", () => {
 	const noGitNeeded = ["git status", "git log --oneline", "git log --stat", "git diff --stat", "git diff --name-only HEAD~2", "git show HEAD:src/a.ts", "git show HEAD:src/a.ts HEAD:docs/b.md", "git blame src/a.ts", "git cat-file -p HEAD:src/a.ts", "git cat-file -t HEAD", "git ls-files", "git rev-parse HEAD", "git shortlog -sn"];
 	eachWide(noGitNeeded, none);
 	eachWide(noGitNeeded, away);
-	it("a secret named in the call is exact whatever the worktree", () => {
+	it("a secret named in the call is exact whatever the worktree", async () => {
 		for (const line of ["git show HEAD:.env", "git blame .env", "git cat-file -p HEAD:.env", "git log -p -- .env", "git grep KEY -- .env", "git diff -- config/secrets.yml"]) {
-			for (const bound of [{}, boundTracked, boundClean]) assert.ok(why(bash(line), bound), line);
+			for (const bound of [{}, boundTracked, boundClean]) assert.ok(await why(bash(line), bound), line);
 		}
 	});
 });
 
 describe("what a stored width covers is judged again against the repository", () => {
-	const cover = (scope: "command" | "tool", scopeKey: string, held: string, asked: string, bound: PathBound): boolean => grantCovers({ right: bash(held), scope, scopeKey }, bash(asked), bound);
-	it("a command width on git show covers a commit that holds no secret and never the one that adds it, nor the secret by name", () => {
-		assert.equal(cover("command", "git show", "git show HEAD~1", "git show HEAD~2", boundTracked), true);
-		assert.equal(cover("command", "git show", "git show HEAD~1", "git show HEAD", boundTracked), false);
-		assert.equal(cover("command", "git show", "git show HEAD~1", "git show HEAD:.env", boundTracked), false);
-		assert.equal(cover("command", "git show", "git show HEAD~1", "git show", boundTracked), false);
-		assert.equal(cover("command", "git show", "git show HEAD~1", "git show HEAD", boundClean), true);
+	const cover = (scope: "command" | "tool", scopeKey: string, held: string, asked: string, bound: PathBound): Promise<boolean> => grantCovers({ right: bash(held), scope, scopeKey }, bash(asked), bound);
+	it("a command width on git show covers a commit that holds no secret and never the one that adds it, nor the secret by name", async () => {
+		assert.equal(await cover("command", "git show", "git show HEAD~1", "git show HEAD~2", boundTracked), true);
+		assert.equal(await cover("command", "git show", "git show HEAD~1", "git show HEAD", boundTracked), false);
+		assert.equal(await cover("command", "git show", "git show HEAD~1", "git show HEAD:.env", boundTracked), false);
+		assert.equal(await cover("command", "git show", "git show HEAD~1", "git show", boundTracked), false);
+		assert.equal(await cover("command", "git show", "git show HEAD~1", "git show HEAD", boundClean), true);
 	});
-	it("a command width on git grep covers a search of non-secret files and never one that reaches the secret", () => {
-		assert.equal(cover("command", "git grep", "git grep API_KEY -- src", "git grep API_KEY -- docs", boundTracked), true);
-		assert.equal(cover("command", "git grep", "git grep API_KEY -- src", "git grep API_KEY", boundTracked), false);
-		assert.equal(cover("command", "git grep", "git grep API_KEY -- src", "git grep API_KEY HEAD", boundTracked), false);
-		assert.equal(cover("command", "git grep", "git grep API_KEY -- src", "git grep API_KEY", boundClean), true);
+	it("a command width on git grep covers a search of non-secret files and never one that reaches the secret", async () => {
+		assert.equal(await cover("command", "git grep", "git grep API_KEY -- src", "git grep API_KEY -- docs", boundTracked), true);
+		assert.equal(await cover("command", "git grep", "git grep API_KEY -- src", "git grep API_KEY", boundTracked), false);
+		assert.equal(await cover("command", "git grep", "git grep API_KEY -- src", "git grep API_KEY HEAD", boundTracked), false);
+		assert.equal(await cover("command", "git grep", "git grep API_KEY -- src", "git grep API_KEY", boundClean), true);
 	});
-	it("a tool width on a shell tool covers names calls and not a content call that reaches the secret", () => {
-		assert.equal(cover("tool", "Bash", "ls", "git log --oneline", boundTracked), true);
-		assert.equal(cover("tool", "Bash", "ls", "git log --stat", boundTracked), true);
-		assert.equal(cover("tool", "Bash", "ls", "git log -p", boundTracked), false);
-		assert.equal(cover("tool", "Bash", "ls", "git diff", boundTracked), true);
-		assert.equal(cover("tool", "Bash", "ls", "git diff", boundDirty), false);
-		assert.equal(cover("tool", "Bash", "ls", "git grep KEY", boundTracked), false);
+	it("a tool width on a shell tool covers names calls and not a content call that reaches the secret", async () => {
+		assert.equal(await cover("tool", "Bash", "ls", "git log --oneline", boundTracked), true);
+		assert.equal(await cover("tool", "Bash", "ls", "git log --stat", boundTracked), true);
+		assert.equal(await cover("tool", "Bash", "ls", "git log -p", boundTracked), false);
+		assert.equal(await cover("tool", "Bash", "ls", "git diff", boundTracked), true);
+		assert.equal(await cover("tool", "Bash", "ls", "git diff", boundDirty), false);
+		assert.equal(await cover("tool", "Bash", "ls", "git grep KEY", boundTracked), false);
 	});
-	it("resolveScope stores exact for a call that reaches the secret and says why, and the width for one that does not", () => {
-		const reached = resolveScope(bash("git show HEAD"), "command", boundTracked);
+	it("resolveScope stores exact for a call that reaches the secret and says why, and the width for one that does not", async () => {
+		const reached = await resolveScope(bash("git show HEAD"), "command", boundTracked);
 		assert.equal(reached.scope, "exact");
 		assert.match(reached.narrowedBecause ?? "", /\.env/u);
-		assert.deepEqual(resolveScope(bash("git show HEAD~1"), "command", boundTracked), { scope: "command", key: "git show" });
-		assert.equal(resolveScope(bash("git grep KEY"), "tool", boundTracked).scope, "exact");
-		assert.deepEqual(resolveScope(bash("git grep KEY -- src"), "tool", boundTracked), { scope: "tool", key: "Bash" });
+		assert.deepEqual(await resolveScope(bash("git show HEAD~1"), "command", boundTracked), { scope: "command", key: "git show" });
+		assert.equal((await resolveScope(bash("git grep KEY"), "tool", boundTracked)).scope, "exact");
+		assert.deepEqual(await resolveScope(bash("git grep KEY -- src"), "tool", boundTracked), { scope: "tool", key: "Bash" });
 	});
 });

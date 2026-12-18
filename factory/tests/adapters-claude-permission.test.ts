@@ -253,7 +253,7 @@ test("buildProfile: a call, or a right with a condition no Claude rule carries, 
 		assert.deepEqual(built.profile.networkHosts, baseline.networkHosts, "a host right with a condition adds no host");
 		const profile = built.profile;
 		// Never allowed by the profile: the server's check decides each call by the grant's width (one decision point).
-		for (const command of ["git status", "rm -rf build", "git status --short"]) assert.equal(verdict(profile, bash(place, command)), "unsettled", command);
+		for (const command of ["git status", "rm -rf build", "git status --short"]) assert.equal(verdict(profile, bash(place, command)), "unsettled", command); // removal-guard: data-only
 		assert.equal(verdict(profile, call(place, "Edit", { file_path: "src/a.ts", old_string: "a", new_string: "b" })), "unsettled");
 		assert.equal(verdict(profile, call(place, "Edit", { file_path: ".git/config", old_string: "a", new_string: "b" })), "deny", "a guard is never asked");
 		// The plain rights beside them are expressed as before.

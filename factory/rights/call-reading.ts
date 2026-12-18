@@ -30,10 +30,10 @@ const stored = (resolved: ResolvedScope): WidthReading => {
  * The reading of the raw call. Call it on the call as received, never on a stored or masked one. `bound` is the worktree of the run that asks
  * (`task_runs.workspace_id` -> `workspaces.worktree_path`), the same bound the check passes to `grantCovers`; `{}` for a session with none.
  */
-export function readCall(raw: Right, bound: PathBound): CallReading {
+export async function readCall(raw: Right, bound: PathBound): Promise<CallReading> {
   const masked = redactRight(raw);
   const widths: Partial<Record<GrantScope, WidthReading>> = {};
-  for (const scope of GRANT_SCOPES) if (scope !== 'exact') widths[scope] = stored(resolveScope(raw, scope, bound));
+  for (const scope of GRANT_SCOPES) if (scope !== 'exact') widths[scope] = stored(await resolveScope(raw, scope, bound));
   return { ownerList: isDangerousOperation(raw), plainName: masked.action === raw.action && masked.target === raw.target, widths };
 }
 
