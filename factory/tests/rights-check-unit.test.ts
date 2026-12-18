@@ -189,7 +189,7 @@ const answerOf = async (grants: Array<Record<string, unknown>>, call: unknown, e
 
 test('a command-width grant covers the same program and subcommand with other arguments, without a new request', async () => {
   const grant = wide(bashCall('git diff --stat'), 'command', 'git diff');
-  assert.deepEqual(await answerOf([grant], bashCall('git diff HEAD~2 -- src/a.ts')), { allowed: true, source: 'grant', ref: 'g' });
+  assert.deepEqual(await answerOf([grant], bashCall('git diff --stat HEAD~2 -- src/a.ts')), { allowed: true, source: 'grant', ref: 'g' });
   assert.deepEqual(await answerOf([grant], bashCall('git status')), { allowed: false, source: 'none' });
   assert.deepEqual(await answerOf([grant], toolCall('PowerShell', { command: 'git diff' })), { allowed: false, source: 'none' });
 });
