@@ -674,6 +674,21 @@ gate sweep lifts it (above) and the lifting is the write. A task that is about t
 (or READY) in PostgreSQL before it reads, so a cause committed after its read finds it and the Signal reaches it in a later workflow
 task than the one that parked it.
 
+**A wake during the check is never lost.** The check of a wait is an activity that reads PostgreSQL and answers "wait"; a cause can
+commit after its read and its Signal reach the workflow before the answer does (the Signal is delivered in a workflow task, and a
+local activity that outlives most of the task timeout is run across tasks, so a Signal can come while it still runs). The answer is
+then stale, and the wake is the only thing that says so. Two rules keep it: the handler of `wake` counts every Signal whatever the
+state of the workflow (it never looks at the status, so a wake before the park or in a state that does not wait is still counted), and
+a wait compares the count to the value taken **before** its check began. In the driver loop that value is `nudges`, read before each
+step (a wake that arrives during `ResolveDependencies`, or any step, makes the park return at once and the step run again). The
+no-agent waits (ASSIGNED, PLANNING) keep their own count, `wakes` at the moment the check began, taken before `SelectAgent` is called
+(not after it answers; patch `wake-before-check`): a wake that arrived during the call is already counted when the answer says
+"wait", so the task selects again under a new attempt number with no second wake. The relay never decides that a task "is not
+waiting": it sends the Signal to the workflow that exists and closes the row `done` only after the send, or when the workflow is
+closed or not started (a workflow not started reads PostgreSQL at its first check, so the cause is in that read). The test is
+`tests/task-lost-wake.test.ts` (the check held by the test, the Signal delivered while it runs). Waits that end on a decision Update
+(AWAITING_APPROVAL, BLOCKED, PAUSED) have the same shape and the same guarantee: the Update handler raises `nudges` after it changed the state.
+
 One row per task and transaction: the row's id is derived from the transaction id and the task, so several causes of one transaction
 (or a repeat of one) write one row. A row that is behind an older pending row of the same task waits for it ("Delivery order").
 The cost of a wake is one selection of the task, bounded by the number of waiting tasks of the scope; tasks parked for a reason the cause
@@ -895,7 +910,8 @@ continuation`.
   Live patch ids are the list `PATCHES` in `factory/workflows/patch-gate.ts`. Now: `decision-durable-outcome` (the
   durable decision handler above), `infra-backoff` (the wait schedule and the data-conflict notice of "An exhausted
   activity never ends the workflow"), `infra-stretch` (the history-pressure stretch of that wait) and `base-check` (the
-  `CheckBaseMerge` step of "The base moved": a history recorded before it passes from the review to AWAITING_APPROVAL without it). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
+  `CheckBaseMerge` step of "The base moved": a history recorded before it passes from the review to AWAITING_APPROVAL without it) and
+  `wake-before-check` (the wake count of a no-agent wait is read before `SelectAgent`, "Wake-ups"). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
   drop the id from the list after the histories that carry it have closed.
 - Replay of saved histories (one per state path, from integration tests) runs against new code by hand before a release
   (there is no CI, see testing.md); a failed replay stops the release.

@@ -126,6 +126,11 @@ export const BLOCK_FACTS_PATCH = "block-facts-read";
 /** The base check between a passed review and AWAITING_APPROVAL (temporal.md "The base moved"; an added step on a live path: histories recorded before it replay without it). */
 export const BASE_CHECK_PATCH = "base-check";
 /**
+ * The wake count a no-agent wait compares against is read before the SelectAgent check begins, not after it answers (temporal.md "Wake-ups",
+ * "A wake during the check"): a history recorded before read it after the answer, so a wake that arrived during the check was swallowed.
+ */
+export const WAKE_BEFORE_CHECK_PATCH = "wake-before-check";
+/**
  * The wait doubles from one pace up to this many paces. Source: a measured failed PersistTaskEvent round writes 6 history events (workflow
  * task, timer start and fire, local activity markers; tests/task-infra-outage-unbounded.test.ts), on a baseline of 41, so a fixed pace spends
  * the 51,200 events of the server's limit in 8,526 rounds, about 2.4 hours at the 1 s minimum pace. A cap of 16 paces cuts the growth to 6
@@ -763,11 +768,14 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				return true;
 			}
 			let chosen;
+			// A wake counts for this wait when it arrived after the check began: the check reads PostgreSQL once, and a cause that committed after
+			// that read is in no answer of it. The count is taken before the call, so such a wake is already in the count when the answer says "wait".
+			const wakesAtCheck = host.wakes();
 			try {
 				chosen = (await control.SelectAgent({ taskId, attempt: s.selectionSeq })).chosen;
 			} catch (error) {
 				if (failureType(error) !== NO_ELIGIBLE_AGENT) throw error;
-				noAgentWakes = host.wakes();
+				noAgentWakes = patchGate.isNew(WAKE_BEFORE_CHECK_PATCH) ? wakesAtCheck : host.wakes();
 				if (s.noAgentNoticeAttempt !== s.attempt) {
 					const dedupKey = `no_eligible_agent:${taskId}`;
 						await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "no_eligible_agent", dedupKey, taskId });
@@ -856,11 +864,12 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		}
 		const repo = task.repositoryUrl;
 		let chosen;
+		const wakesAtCheck = host.wakes(); // before the check, as in `assign`: a wake during SelectAgent must still end the wait it parks
 		try {
 			chosen = (await control.SelectAgent({ taskId, attempt: -(s.planSelectionSeq + 1) })).chosen;
 		} catch (error) {
 			if (failureType(error) !== NO_ELIGIBLE_AGENT) throw error;
-			planWakes = host.wakes();
+			planWakes = patchGate.isNew(WAKE_BEFORE_CHECK_PATCH) ? wakesAtCheck : host.wakes();
 			const dedupKey = `no_eligible_agent:${taskId}:plan`;
 			await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "no_eligible_agent", dedupKey, taskId });
 			await host.commit(planning, null, note("no_eligible_agent", { role: "plan" }));
