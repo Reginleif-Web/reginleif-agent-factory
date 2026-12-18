@@ -10,7 +10,6 @@ import { ApplicationFailure, Context } from "@temporalio/activity";
 import { Worker } from "@temporalio/worker";
 import type { TestWorkflowEnvironment } from "@temporalio/testing";
 import type { WorkflowHandle } from "@temporalio/client";
-import { allTimeoutKeys } from "../control/activity-catalog.ts";
 import { AnswerBlock } from "../control/activities/answer-block.ts";
 import { createBlockAnswerLoop } from "../control/block-answer-loop.ts";
 import { DANGEROUS_OPERATIONS } from "../rights/chief-engineer.ts";
@@ -31,6 +30,7 @@ import { createMachineFakes, type MachineFakes } from "./fakes/machine-activitie
 import { scriptPlannerRun } from "./fakes/planner.ts";
 import { CHIEF_ENGINEER_AGENT_KEY } from "../control/activities/run-outcomes.ts";
 import { startTimeSkipping } from "./temporal/bench.ts";
+import { TEST_WORKFLOW_TASK_TIMEOUT_SECONDS, seedTestTimeouts } from "./temporal/timeouts.ts";
 import { controlBundle, sendUpdate } from "./temporal/task-stub.ts";
 import { MACHINE_WORKER_ID, insertMachineWorker } from "./fakes/machine-worker.ts";
 
@@ -183,7 +183,7 @@ const withWorkers = async <T>(h: Harness, body: () => Promise<T>): Promise<T> =>
 };
 
 const startLifecycle = async (h: Harness): Promise<Handle> => {
-	h.handle = await env.client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(h.taskId), args: [{ taskId: h.taskId }] });
+	h.handle = await env.client.workflow.start("TaskWorkflow", { taskQueue: CONTROL_QUEUE, workflowId: taskWorkflowId(h.taskId), args: [{ taskId: h.taskId }], workflowTaskTimeout: `${TEST_WORKFLOW_TASK_TIMEOUT_SECONDS} seconds` });
 	return h.handle;
 };
 
@@ -234,7 +234,7 @@ before(async () => {
 	await migratorClient`INSERT INTO agents (id, provider, capabilities, enabled) VALUES (${reviewerB}, 'provB', ${roles(["reviewer"])}::text::jsonb, true)`;
 	await migratorClient`INSERT INTO agents (id, provider, capabilities, enabled) VALUES (${reviewerC}, 'provC', ${roles(["reviewer"])}::text::jsonb, true)`;
 	await migratorRepo.projects.create({ id: project, name: "offpath-test", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
-	for (const key of allTimeoutKeys()) await migratorRepo.settings.set(key, 7, null);
+	await seedTestTimeouts(migratorRepo.settings);
 	// The chief engineer is the agent this setting names (a phase-5 placeholder, run-outcomes.ts); with it set and enabled, a block's handler is the chief engineer.
 	await migratorRepo.settings.set(CHIEF_ENGINEER_AGENT_KEY, agent, null);
 	env =await startTimeSkipping();
