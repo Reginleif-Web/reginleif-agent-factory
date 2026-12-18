@@ -206,7 +206,7 @@ chief-engineer block with no available engineer is `waiting`. Review findings re
 
 Tasks of one project run in parallel, each on its own branch started at the project's default branch. The target moves when
 another task's pull request is merged, so a result that passed its review may no longer merge. The owner's decision is "to
-rework" ("На доработку"): both tasks run, the factory finds the conflict before the owner is asked, the implementer carries its
+rework": both tasks run, the factory finds the conflict before the owner is asked, the implementer carries its
 work over itself, and the owner never merges by hand. Nothing is overwritten: no reset, no force push, no deleted work.
 
 - **Where it runs.** In VERIFYING, right after a review passes and before the move to AWAITING_APPROVAL (`runReview`, behind the

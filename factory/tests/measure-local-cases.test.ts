@@ -251,6 +251,22 @@ describe("the set of cases", () => {
 	});
 });
 
+// The routing activities hold a capacity claim for every task they route (nothing in a measurement releases it), so the fixture limits
+// must cover every call of both regimes of both cases together, or the later samples fail with "no agent allowed by profile".
+describe("the fixture limits cover every call of the claiming cases", () => {
+	test("SelectAgent and RequestReview answer all calls of both regimes in one database", async () => {
+		for (const name of ["SelectAgent", "RequestReview"] as const) {
+			const kase = caseOf(name);
+			await prepare(kase);
+			const call = activityFunction(env, kase) as (input: Json) => Promise<Json>;
+			for (let i = 0; i < 2 * kase.samples; i++) {
+				const result = await call(kase.input(i) as Json);
+				assert.ok(name === "SelectAgent" ? result.chosen : result.kind === "reviewer", `${name} call ${i} was refused`);
+			}
+		}
+	});
+});
+
 describe("each case runs its real activity on a fresh input", () => {
 	for (const name of EXPECTED_NAMES) {
 		test(name, async () => {

@@ -23,7 +23,7 @@ import { openExecutionStore } from "../worker/runner-wiring.ts";
 import { systemProcessTable } from "../runner/identity.ts";
 import { layoutOf, parseWorkerSettings } from "../worker/settings.ts";
 import { ENGINEER_TEST_MODEL, writeMachineFile } from "./engineer-machine-fixture.ts";
-import { createParallelAdapters, type ParallelAdapters, type StartRecord } from "./parallel-adapters.ts";
+import { HOLD_BOUND_MS, createParallelAdapters, type ParallelAdapters, type StartRecord } from "./parallel-adapters.ts";
 import { testTimeouts } from "./temporal/timeouts.ts";
 import { FakePullRequests } from "./worker-helpers.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
@@ -45,7 +45,7 @@ const OWNER_RIGHTS = [
 export const CHECKS = [{ checkId: "unit", command: process.execPath.replaceAll("\\", "/"), args: ["--test"], timeoutSeconds: 120 }];
 /** A wait ends before the test's own timeout, so a stuck scenario is reported with the state of its tasks, never as a bare timeout. */
 const WAIT_MS = 420_000;
-export const TEST_TIMEOUT_MS = 900_000;
+export const TEST_TIMEOUT_MS = HOLD_BOUND_MS;
 /** The one capability only the Codex-type agent verifies: a task that asks for it can be taken by that agent alone. */
 export const CODEX_ONLY = "codex-only";
 const DOOMED = ["FAILED", "CANCELLED", "REJECTED", "BLOCKED"];
