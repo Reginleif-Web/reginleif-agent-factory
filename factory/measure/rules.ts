@@ -140,7 +140,7 @@ export const OWNER_VALUES: Readonly<Record<string, number | string>> = {
 const LIVE_LOOP: ReadonlySet<string> = new Set(["AskChiefEngineer", "AnswerBlock"]);
 /** The machine activities whose S is the whole activity timed in the machine world (the real executor, real Git, the stand-in agent). */
 export const MEASURED_MACHINE: ReadonlySet<string> = new Set([
-	"PrepareWorkspace", "InspectWorkspace", "StopExecution", "UploadResults", "PublishArtifacts", "CleanupWorkspace",
+	"PrepareWorkspace", "InspectWorkspace", "StopExecution", "UploadResults", "PublishArtifacts", "CheckBaseMerge", "CleanupWorkspace",
 	"SweepExecutionFolders", "ReconcileMachine", "CollectResults",
 ]);
 /** StartAgentExecution: the whole activity in the machine world plus the real adapter's own start, measured live (see the header). */

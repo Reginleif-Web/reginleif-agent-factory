@@ -67,6 +67,8 @@ export const ACTIVITIES = {
 	UploadResults: machine(["S", "Q", "C"]),
 	RunAutomatedChecks: machine(["S", "Q", "H"]),
 	PublishArtifacts: machine(["S", "Q", "C"]),
+	// The base check before a publication (temporal.md "The base moved"): a fetch and an in-memory merge, bounded by C like the push it guards.
+	CheckBaseMerge: machine(["S", "Q", "C"]),
 	CleanupWorkspace: machine(["S", "Q"]),
 	// The retention order of one machine (database.md "Retention"): S and Q as CleanupWorkspace, which also removes on a machine.
 	SweepExecutionFolders: machine(["S", "Q"]),

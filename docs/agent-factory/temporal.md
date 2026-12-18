@@ -63,7 +63,8 @@ Main path by state (all moves follow the architecture's table; each arrow is one
    `limit` to BLOCKED `usage_limit`; `question` to BLOCKED `agent_question` after the question gate (below); a
    non-retryable error to FAILED. The outcome is a typed value of `CollectResults` (below), not an exception.
 7. VERIFYING: `RunAutomatedChecks`, then `RequestReview` (picks a reviewer of another provider than the implementer, D20;
-   the review run is the same activities). Pass goes to AWAITING_APPROVAL; confirmed findings to REWORK_REQUIRED;
+   the review run is the same activities). Pass goes, after the base check (`CheckBaseMerge`, "The base moved" below: a base
+   that moved with a conflict is REWORK_REQUIRED "base changed"), to AWAITING_APPROVAL; confirmed findings to REWORK_REQUIRED;
    `rework.maxRounds` reached to BLOCKED `rework_limit`. Details below. Input no attempt can make valid goes to FAILED.
 8. AWAITING_APPROVAL: waits for a decision Update. `PublishArtifacts` runs only after ACCEPT, on the machine, by key,
    with the second press of D23 already recorded where the publication is the owner's (G15).
@@ -180,6 +181,47 @@ chief-engineer block with no available engineer is `waiting`. Review findings re
   The review is a run of the `review` outcome; the settling run returns `settled`. A technical dispute is settled once; all
   dismissed goes on to VERIFYING, a confirmed one to REWORK_REQUIRED (or BLOCKED `rework_limit` at the bound). The answers and the
   outcomes are rows of `review_finding_outcomes` (`accepted`, `disputed`, `confirmed`, `dismissed`, `owner`).
+
+### The base moved (spec 9.2, governance.md G20)
+
+Tasks of one project run in parallel, each on its own branch started at the project's default branch. The target moves when
+another task's pull request is merged, so a result that passed its review may no longer merge. The owner's decision is "to
+rework" ("На доработку"): both tasks run, the factory finds the conflict before the owner is asked, the implementer carries its
+work over itself, and the owner never merges by hand. Nothing is overwritten: no reset, no force push, no deleted work.
+
+- **Where it runs.** In VERIFYING, right after a review passes and before the move to AWAITING_APPROVAL (`runReview`, behind the
+  patch `base-check`), the workflow calls `CheckBaseMerge {branch, target}` on the machine that holds the branch; `target` is the
+  project's default branch, the base of the pull request. This is the last moment a task can still go to rework: ACCEPTED is final.
+- **What the worker does** (`checkBaseMerge`, worker/git/workspace.ts, behind the gated Git and the config guard). It fetches
+  `refs/heads/<target>` of the repository's default remote with the worker's own credential (`runRemoteGit`, the sealed shell
+  repository: no repository config is read; the objects go into the repository's store) and merges the task's head onto the
+  fetched tip in memory with `git merge-tree --write-tree` (`runShellGit`, attributes pinned to an empty tree). The merge is the one a
+  pull request makes. It touches no worktree, index, branch or remote.
+- **Result kinds.** `clean {tip}`: the commits merge onto `tip`. `conflict {tip, paths}`: they do not; `paths` are the files Git could
+  not merge (content, modify/delete, add/add), sorted. A remote that cannot be read, or a target the remote does not have, is not a
+  result: it is a Git failure raised as the retried kind (`HeartbeatTimeout`, class workerLost), bounded by the activity's
+  schedule-to-close; exhausted, it is BLOCKED `execution` like any machine failure, never a rework round and never an approval.
+  On a conflict the tip is also kept in the repository under `refs/factory/base/<branch>`, so the implementer, which has no network
+  of its own, can merge it.
+- **Into the lifecycle.** A conflict commits the event `base_changed {round, target, tip, paths, limit}` and moves the task from
+  VERIFYING to REWORK_REQUIRED with `rework` + 1 (the round counts against `rework.maxRounds` like a failed review). When the
+  limit is spent the same event (`limit: true`) is written by the move to BLOCKED `rework_limit` with the reason "the base
+  `<target>` changed (conflicts: ...)": the existing limit behaviour, the chief engineer first, `raise_limit` as before. REWORK_REQUIRED
+  goes to ASSIGNED and the rework run works in the same worktree and branch as every later run of the task.
+- **What the reworking agent gets.** The brief of an implementer run holds the section "Base changed" while the newest of the
+  round's events (`base_changed`, `rework_required`, `check_repair`, `review_passed`, `run_finished`, `run_unclear_settled`) is
+  `base_changed`: the target, the tip, the ref that holds it and the conflicting paths, and the instruction to merge that commit into
+  its own branch (`git merge`, never a rebase, a reset or a force push), resolve those paths keeping what both sides meant, and
+  commit. The run answers by the usual report. A dying run of the round gets the same section again.
+- **The review after the rework.** Unchanged rule: the rework run ends in VERIFYING, which is a whole round (the checks, then a
+  fresh reviewer run, `round = rework + 1`). The pass of the first review was for a commit that is no longer the head; the merge
+  the implementer made is new work and is read by a new review. The check runs again after that pass, so a base that moved again
+  sends the task to rework again, within the limit.
+- **What it does not cover.** The owner's approval can come long after the check, and ACCEPTED is final, so a target that
+  moves between the check and the publication is not found by the lifecycle: the publication pushes without force and opens
+  the pull request, which shows the conflict. Open (a decision of the owner: a check at the approval itself).
+- **Measure.** `act.CheckBaseMerge.S`, `.Q` and `.C` are settings like every machine activity's; the measurement program times the
+  call (measure/machine-cases.ts) and the Control Worker does not start without them.
 
 ## Retry classes (spec 5.5)
 
@@ -455,6 +497,7 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
 | `UploadResults` | machine, via API | execution id + file hash | S Q C | infra; `ValidationError` (a file over `artifacts.maxBytes`, the server's 413) | none | BLOCKED `execution`; files stay on the machine |
 | `RunAutomatedChecks` | machine (also H when a check is long) | execution id + check id | S Q H | workerLost | tool missing becomes `not_run` | repair run (D26), then BLOCKED `check_environment` |
 | `PublishArtifacts` | machine (credentials stay with the worker) | branch + target, checked first | S Q C | workerLost for a transient cause (gate refusal, Git failure, unreachable server); external (`PublishFailed`) for a refusal of the remote or of `gh` | `invalid` | BLOCKED `execution` |
+| `CheckBaseMerge` | machine (credentials stay with the worker) | none (not remembered: the target moves, the answer is for the tip it names) | S Q C | workerLost for a transient cause (a remote that cannot be read, a target branch it does not have); `conflict` is an answer, not an error | `invalid` (no worktree holds the branch) | BLOCKED `execution` |
 | `CleanupWorkspace` | machine | worktree path | S Q | workerLost | unpublished changes | stays, notice |
 | `SweepExecutionFolders` | machine | none (not remembered) | S Q | workerLost | none: a folder it cannot remove is answered `kept` | asked again at the next sweep |
 | `RunGpuJob` | `machine-<id>-gpu`, one slot | job key in the generator's queue | S Q H | workerLost | `invalid` | BLOCKED `execution` |
@@ -817,7 +860,8 @@ continuation`.
   (audit 8.5). Until confirmed, a code change on a live path uses `patched()`, removed by `deprecatePatch()` later.
   Live patch ids are the list `PATCHES` in `factory/workflows/patch-gate.ts`. Now: `decision-durable-outcome` (the
   durable decision handler above), `infra-backoff` (the wait schedule and the data-conflict notice of "An exhausted
-  activity never ends the workflow") and `infra-stretch` (the history-pressure stretch of that wait). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
+  activity never ends the workflow"), `infra-stretch` (the history-pressure stretch of that wait) and `base-check` (the
+  `CheckBaseMerge` step of "The base moved": a history recorded before it passes from the review to AWAITING_APPROVAL without it). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
   drop the id from the list after the histories that carry it have closed.
 - Replay of saved histories (one per state path, from integration tests) runs against new code by hand before a release
   (there is no CI, see testing.md); a failed replay stops the release.

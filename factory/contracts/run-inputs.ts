@@ -9,12 +9,13 @@ export const RUN_INPUTS = {
   base_ref: 'Base ref',
   findings_to_answer: 'Findings to answer',
   findings_to_settle: 'Disputed findings to settle',
+  base_changed: 'Base changed',
 } as const;
 export type RunInput = keyof typeof RUN_INPUTS;
 
-/** The inputs each role's instructions name. `findings_to_answer` is present only in a rework run; the instruction says "if". */
+/** The inputs each role's instructions name. `findings_to_answer` and `base_changed` are present only in a rework run; the instruction says "if". */
 export const ROLE_INPUTS: Readonly<Record<(typeof runBriefRoles)[number], readonly RunInput[]>> = {
-  implement: ['findings_to_answer'],
+  implement: ['findings_to_answer', 'base_changed'],
   review: ['base_ref'],
   settle: ['findings_to_settle'],
   plan: [],

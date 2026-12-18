@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { planBranch, taskBranch } from '../contracts/branches.ts';
+import { baseRef, planBranch, taskBranch } from '../contracts/branches.ts';
 import { briefCheckSchema, runBriefSchema, type RunBrief } from '../contracts/schemas/run-brief.ts';
 import type { Repo } from '../db/repo/index.ts';
 import { refuseSecrets } from '../lib/secret-scan.ts';
@@ -89,6 +89,9 @@ const checksOf = (settings: unknown): z.output<typeof briefCheckSchema>[] | { er
   return parsed.data.map(({ checkId, command, args, timeoutSeconds }) => ({ check_id: checkId, command, args, ...(timeoutSeconds === undefined ? {} : { timeout_seconds: timeoutSeconds }) }));
 };
 
+/** The payload of the workflow's event `lifecycle_base_changed` (workflows/task-lifecycle.ts): the target, the tip that was fetched and the paths Git could not merge. */
+const baseChangeSchema = z.object({ target: z.string().min(1), tip: z.string().min(1), paths: z.array(z.string().min(1)).min(1) });
+
 const findingSchema = z.object({ key: z.string().min(1), kind: z.enum(['defect', 'requirement_change', 'suggestion']), text: z.string().min(1) });
 type Review = Awaited<ReturnType<Store['taskReads']['reviews']>>[number];
 
@@ -114,6 +117,15 @@ async function roleInputs(tx: Store, role: MachineRole, taskId: string, project:
     // The same base the workflow starts the worktree from (workflows/task-lifecycle.ts PrepareWorkspace).
     if (!project) return { incomplete: 'the task has no project, so the review has no base ref' };
     sections.push(inputSection('base_ref', present(project.defaultBranch) ? project.defaultBranch.trim() : 'main'));
+  }
+  if (role === 'implement') {
+    // The base moved under the task's result (temporal.md "The base moved"): the round was opened by the base check, not by a review.
+    const last = await tx.taskReads.lastRoundEvent(taskId);
+    if (last?.eventType === 'lifecycle_base_changed') {
+      const parsed = baseChangeSchema.safeParse(last.payload);
+      if (!parsed.success) return { incomplete: 'the base change of the task names no conflicting path' };
+      sections.push(inputSection('base_changed', JSON.stringify({ target: parsed.data.target, tip: parsed.data.tip, ref: baseRef(taskBranch(taskId)), conflicting_paths: parsed.data.paths }, null, 2)));
+    }
   }
   if (role === 'settle' || role === 'implement') {
     const open = openReviewOf(await tx.taskReads.reviews(taskId));

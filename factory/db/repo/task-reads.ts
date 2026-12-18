@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { MACHINE_RUN_ROLES } from '../../contracts/run-roles.ts';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { reviewFindingOutcomes, taskReviews } from '../schema/reviews.ts';
@@ -7,6 +7,9 @@ import { taskArtifacts, taskEvents, taskRuns, workspaces } from '../schema/runs.
 /** The run roles of the machine contract (contracts/run-roles.ts). */
 const MACHINE_ROLES = MACHINE_RUN_ROLES;
 export type MachineRole = (typeof MACHINE_ROLES)[number];
+
+/** The lifecycle events after which the next implementer run belongs to a new round (see `lastRoundEvent`). */
+const ROUND_EVENTS = ['lifecycle_base_changed', 'lifecycle_rework_required', 'lifecycle_check_repair', 'lifecycle_review_passed', 'lifecycle_run_finished', 'lifecycle_run_unclear_settled'];
 
 export const taskReadRepo = (db: PostgresJsDatabase<any>) => ({
 	getRun: async (id: string) => (await db.select().from(taskRuns).where(eq(taskRuns.id, id)).limit(1))[0],
@@ -29,6 +32,14 @@ export const taskReadRepo = (db: PostgresJsDatabase<any>) => ({
 		const role = row.eventType === 'lifecycle_agent_assigned' ? 'implement' : payload.role;
 		return (MACHINE_ROLES as readonly unknown[]).includes(role) ? { machineId: payload.machineId, role: role as MachineRole } : undefined;
 	},
+	/**
+	 * The newest event that closes or opens a round of the implementer's work (a move to rework, a pass, the end of a run). A rework run's
+	 * brief reads it to know why the round was opened: `lifecycle_base_changed` means the base moved under the task's result (temporal.md
+	 * "The base moved"). A run that died and is replaced adds no such event, so the replacement reads the same one.
+	 */
+	lastRoundEvent: async (taskId: string): Promise<{ eventType: string | null; payload: unknown } | undefined> =>
+		(await db.select({ eventType: taskEvents.eventType, payload: taskEvents.payload }).from(taskEvents)
+			.where(and(eq(taskEvents.taskId, taskId), inArray(taskEvents.eventType, ROUND_EVENTS))).orderBy(desc(taskEvents.seq)).limit(1))[0],
 	/**
 	 * The worktree of a run (`task_runs.workspace_id` -> `workspaces.worktree_path`): the path bound of a wide grant (rights/grant-scope.ts).
 	 * Null while the run has no workspace yet, and once its workspace is cleaned (the path may then belong to another task's worktree).

@@ -21,7 +21,7 @@ const LOCAL_MEASURED = [
 	"CaptureRegulationVersion", "MachineLiveness",
 ];
 const MACHINE_MEASURED = [
-	"PrepareWorkspace", "InspectWorkspace", "StopExecution", "UploadResults", "PublishArtifacts", "CleanupWorkspace",
+	"PrepareWorkspace", "InspectWorkspace", "StopExecution", "UploadResults", "PublishArtifacts", "CheckBaseMerge", "CleanupWorkspace",
 	"SweepExecutionFolders", "ReconcileMachine",
 ];
 
@@ -308,22 +308,22 @@ test("completeness: every catalog key and every start-required key has a result;
 	const r = computeValues(fullInputs());
 	const map = byKey(r);
 	for (const key of allTimeoutKeys()) assert.ok(map.has(key), `no result for ${key}`);
-	assert.equal(allTimeoutKeys().length, 70);
+	assert.equal(allTimeoutKeys().length, 73);
 	const startRequired = [
 		...allTimeoutKeys(), "liveness.silenceSeconds", "liveness.intervalSeconds", "stop.orderSeconds", "chiefEngineer.model",
 		"chiefEngineer.maxSeconds", "attempt.max", "rework.maxRounds", "autoFix.max",
 	];
-	assert.equal(startRequired.length, 78);
+	assert.equal(startRequired.length, 81);
 	for (const key of startRequired) assert.ok(map.has(key), `no result for ${key}`);
 	for (const key of ["retention.logSeconds", "retention.artifactSeconds", "retention.executionSeconds", "retention.sweepSeconds", "artifacts.root", "artifacts.maxBytes"]) {
 		assert.ok(map.has(key), `no result for ${key}`);
 	}
-	assert.equal(r.length, 86, "78 start-required + 6 owner keys + registry.gateTimeoutMs and gpu.maxSeconds (owner decision of 2 Dec)");
+	assert.equal(r.length, 89, "81 start-required + 6 owner keys + registry.gateTimeoutMs and gpu.maxSeconds (owner decision of 2 Dec)");
 	const startResults = startRequired.map((k) => map.get(k) as KeyResult);
 	const count = (status: string): number => startResults.filter((x) => x.status === status).length;
-	// plan section 3.5: T 29 (28 and ReadBlockFacts, the read split off ChooseBlockHandler) + L 5 measured, D 40 derived, O 4 owner; all full inputs, nothing pending
-	assert.equal(count("measured"), 34);
-	assert.equal(count("derived"), 40);
+	// plan section 3.5: T 30 (28, ReadBlockFacts, the read split off ChooseBlockHandler, and CheckBaseMerge) + L 5 measured, D 42 derived (CheckBaseMerge.Q and .C), O 4 owner; all full inputs, nothing pending
+	assert.equal(count("measured"), 35);
+	assert.equal(count("derived"), 42);
 	assert.equal(count("owner"), 4);
 	assert.equal(count("pending") + count("violation"), 0);
 	assert.equal(r.filter((x) => x.status === "owner").length, 12, "4 start-required + 6 owner keys + the 2 settings of the owner's decision of 2 Dec");

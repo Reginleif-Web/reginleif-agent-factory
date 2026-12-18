@@ -11,6 +11,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { OwnedDir } from "../../deploy/owned.ts";
+import { baseRef } from "../../contracts/branches.ts";
 import { refusedPaths } from "../../lib/protected-paths.ts";
 import {
 	type GitCredential,
@@ -20,6 +21,7 @@ import {
 	runGit,
 	runRemoteGit,
 	runRollbackGit,
+	runShellGit,
 	validateBranch,
 	validateKey,
 	validateRemoteName,
@@ -541,6 +543,53 @@ export async function publishBranch(
 	}
 	return { branch: req.branch, target: req.target, remoteHead: head, created: before === null, pushed: true };
 }
+
+/** The ref of the repository under which the base check keeps the tip of the target that a task's work conflicts with (a ref of the factory, not a branch). */
+export const baseRefOf = (branch: string): string => baseRef(validateBranch(branch));
+
+/**
+ * The answer of the base check: `clean` (the task's commits merge onto the tip) or `conflict` (they do not: the paths Git could not merge,
+ * sorted). `tip` is the commit of the target the answer is for.
+ */
+export type BaseCheck =
+	| { readonly status: "clean"; readonly tip: string }
+	| { readonly status: "conflict"; readonly tip: string; readonly paths: readonly string[] };
+
+/**
+ * Do the commits of the task branch merge onto the current tip of `target` on the remote `remote`? The tip is fetched (`runRemoteGit`: the
+ * worker's credential, no repository config) into the repository's object store under a ref of the shell repository, and the merge is
+ * made in memory by `git merge-tree --write-tree`, the same merge a pull request makes. Nothing of the task is touched: not its worktree,
+ * its index, its branch or the remote. A remote that cannot be read, or a target it does not have, is a `GitFailed` (retried, never an
+ * answer). On a conflict the tip is kept under `baseRefOf(branch)` in the repository, so the implementer can merge it in its own
+ * worktree without a network of its own; a clean answer leaves no ref.
+ */
+export async function checkBaseMerge(
+	paths: GitLayerPaths,
+	req: { worktreePath: string; branch: string; target: string; remote: string },
+	credentials?: GitCredentialProvider,
+): Promise<BaseCheck> {
+	validateBranch(req.branch);
+	validateBranch(req.target);
+	validateRemoteName(req.remote);
+	const info = await resolveWorktree(paths, req.worktreePath);
+	if (!info) throw new GitLayerError("WorktreeMismatch", "worktree does not exist");
+	if (info.branch !== req.branch) throw new GitLayerError("WorktreeMismatch", `worktree is on ${info.branch ?? "a detached HEAD"}, not ${req.branch}`);
+	const head = (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim();
+	const cred = await credentialForRemote(paths, req.remote, credentials);
+	const shellRef = baseRefOf(req.branch);
+	await runRemoteGit(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", remoteUrl(paths, req.remote), `+refs/heads/${req.target}:${shellRef}`], { policy: paths, credential: cred });
+	const tip = (await runShellGit(["rev-parse", "--verify", "--end-of-options", `${shellRef}^{commit}`], { policy: paths })).stdout.trim();
+	if (!FULL_COMMIT.test(tip)) throw new GitLayerError("GitFailed", `the fetched tip of ${req.target} is not a commit id`);
+	const merged = await runShellGit(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "--allow-unrelated-histories", tip, head], { policy: paths, okCodes: [1] });
+	if (merged.code === 0) return { status: "clean", tip };
+	// The output of a conflict is `<tree>\0` and then the conflicting paths, each ended by `\0`.
+	const conflicting = [...new Set(nul(merged.stdout).slice(1))].sort();
+	if (conflicting.length === 0) throw new GitLayerError("GitFailed", "git merge-tree reported a conflict and named no path");
+	await repoGit(paths, ["update-ref", shellRef, tip]);
+	return { status: "conflict", tip, paths: conflicting };
+}
+
+const FULL_COMMIT = /^[0-9a-f]{40,64}$/;
 
 async function lookupRemote(paths: GitLayerPaths, target: string, branch: string, cred: GitCredential | null): Promise<string | null> {
 	try {

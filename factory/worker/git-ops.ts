@@ -4,7 +4,7 @@
 import { join } from "node:path";
 
 import { readGitCredential, type CredentialStore } from "./credentials.ts";
-import { captureBaseline, cleanupWorktree, commitLeftovers, computeChanges, createDetachedWorktree, createWorktree, GitLayerError, publishBranch, resolveInside, type GitCredential, type GitCredentialProvider, type GitLayerPaths } from "./git/index.ts";
+import { captureBaseline, checkBaseMerge, cleanupWorktree, commitLeftovers, computeChanges, createDetachedWorktree, createWorktree, GitLayerError, publishBranch, resolveInside, type GitCredential, type GitCredentialProvider, type GitLayerPaths } from "./git/index.ts";
 import { assertNotUnderSystemTemp } from "./git/system-temp.ts";
 import type { GitOps } from "./git-gate.ts";
 import type { RepositorySetting } from "./settings.ts";
@@ -50,6 +50,7 @@ export function createGitOps(options: { readonly repositories: readonly Reposito
 		baseline: (repoUrl, worktreePath) => captureBaseline(worktreePath, pathsOf(repoUrl)),
 		changes: (repoUrl, worktreePath, baseline) => computeChanges(worktreePath, baseline, pathsOf(repoUrl)),
 		publish: (repoUrl, request) => publishBranch(pathsOf(repoUrl), request, provider),
+		checkBase: (repoUrl, request) => checkBaseMerge(pathsOf(repoUrl), { ...request, remote: repo(repoUrl).defaultTarget }, provider),
 		async cleanup(repoUrl, worktreePath) {
 			try {
 				// resolveInside refuses a path outside the worktrees root before anything else happens.
