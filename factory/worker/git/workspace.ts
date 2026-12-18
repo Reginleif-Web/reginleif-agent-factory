@@ -359,7 +359,7 @@ export async function resolveWorktree(paths: GitLayerPaths, worktreePath: string
 	if (path.relative(paths.worktreesRoot, resolved) === "") throw new GitLayerError("PathEscape", "the worktrees root itself is not a worktree");
 	if (!(await fs.lstat(resolved).then(() => true, () => false))) return null;
 	const entry = [...(await listWorktrees(paths))].find(([p]) => path.relative(p, resolved) === "");
-	if (!entry) throw new GitLayerError("WorktreeMismatch", `${worktreePath} is not a worktree of this repository`);
+	if (!entry) throw new GitLayerError("WorktreeMissing", `${worktreePath} is not a worktree of this repository`);
 	return { path: entry[0], branch: entry[1] };
 }
 
@@ -392,7 +392,7 @@ export async function computeChanges(worktreePath: string, baseline: Baseline, p
 	let commits: { sha: string; subject: string }[] = [];
 	if (after.head !== baseline.head) {
 		const known = (await wtGit(paths, wt, ["cat-file", "-e", `${baseline.head}^{commit}`], [1, 128])).code === 0;
-		if (!known) throw new GitLayerError("WorktreeMismatch", "baseline commit no longer exists");
+		if (!known) throw new GitLayerError("WorktreeMissing", "baseline commit no longer exists");
 		const log = await wtGit(paths, wt, ["log", "--reverse", "--format=%H%x09%s", `${baseline.head}..HEAD`]);
 		commits = lines(log.stdout).map((l) => {
 			const [sha = "", ...rest] = l.split("\t");
@@ -438,7 +438,7 @@ export async function commitLeftovers(
 	req: { message: string; authorName: string; authorEmail: string; allowProtected?: readonly string[] },
 ): Promise<{ committed: boolean; head: string; refused?: readonly string[] }> {
 	const info = await resolveWorktree(paths, worktreePath);
-	if (!info) throw new GitLayerError("WorktreeMismatch", "worktree does not exist");
+	if (!info) throw new GitLayerError("WorktreeMissing", "worktree does not exist");
 	if (!info.branch) throw new GitLayerError("WorktreeMismatch", "a detached worktree is read-only: nothing is committed in it");
 	// Nothing is committed while a protected path is changed: the result is a finding for the caller, and the paths stay in the worktree for the owner to see.
 	const refused = await protectedChanges(paths, info.path, info.branch, req.allowProtected ?? []);
@@ -471,7 +471,7 @@ async function remoteBranchHead(paths: GitLayerPaths, target: string, branch: st
 /** "Has unpublished work": uncommitted changes, or commits the remote branch `target` lacks. Fails closed if the remote cannot be read. */
 export async function hasUnpublishedWork(paths: GitLayerPaths, worktreePath: string, target: string, credentials?: GitCredentialProvider): Promise<UnpublishedWork> {
 	const info = await resolveWorktree(paths, worktreePath);
-	if (!info) throw new GitLayerError("WorktreeMismatch", "worktree does not exist");
+	if (!info) throw new GitLayerError("WorktreeMissing", "worktree does not exist");
 	if (!info.branch) throw new GitLayerError("WorktreeMismatch", "worktree has a detached HEAD");
 	const uncommitted = await status(paths, info.path);
 	const head = (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim();
@@ -525,7 +525,7 @@ export async function publishBranch(
 	validateBranch(req.branch);
 	validateRemoteName(req.target);
 	const info = await resolveWorktree(paths, req.worktreePath);
-	if (!info) throw new GitLayerError("WorktreeMismatch", "worktree does not exist");
+	if (!info) throw new GitLayerError("WorktreeMissing", "worktree does not exist");
 	if (info.branch !== req.branch) throw new GitLayerError("WorktreeMismatch", `worktree is on ${info.branch ?? "a detached HEAD"}, not ${req.branch}`);
 	const head = (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim();
 	const cred = await credentialForRemote(paths, req.target, credentials);
@@ -572,7 +572,7 @@ export async function checkBaseMerge(
 	validateBranch(req.target);
 	validateRemoteName(req.remote);
 	const info = await resolveWorktree(paths, req.worktreePath);
-	if (!info) throw new GitLayerError("WorktreeMismatch", "worktree does not exist");
+	if (!info) throw new GitLayerError("WorktreeMissing", "worktree does not exist");
 	if (info.branch !== req.branch) throw new GitLayerError("WorktreeMismatch", `worktree is on ${info.branch ?? "a detached HEAD"}, not ${req.branch}`);
 	const head = (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim();
 	const cred = await credentialForRemote(paths, req.remote, credentials);

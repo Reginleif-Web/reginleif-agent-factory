@@ -50,6 +50,7 @@ export type GitErrorCode =
 	| "PathEscape"
 	| "BadInput"
 	| "RepoMissing"
+	| "WorktreeMissing"
 	| "WorktreeMismatch"
 	| "UnpublishedWork"
 	| "ForbiddenGitOperation"
@@ -60,7 +61,10 @@ export type GitErrorCode =
 const RETRY_OF: Record<GitErrorCode, "invalid" | "external" | "infra"> = {
 	PathEscape: "invalid",
 	BadInput: "invalid",
-	RepoMissing: "invalid",
+	// A missing or unreadable state of the machine (repository, worktree, commit gone) is not the task's fault: it is retried and ends
+	// the task BLOCKED, never FAILED. Only a wrong argument or a refused request is `invalid`.
+	RepoMissing: "infra",
+	WorktreeMissing: "infra",
 	WorktreeMismatch: "invalid",
 	UnpublishedWork: "invalid",
 	ForbiddenGitOperation: "invalid",
