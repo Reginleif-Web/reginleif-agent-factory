@@ -217,11 +217,12 @@ export function registerTasks(api: Api, repo: Repo, { clock = () => new Date(), 
     if (!(schema instanceof z.ZodType)) throw new Error('Missing route response schema');
     return { ...result, body: schema.parse(result.body), headers: { 'Content-Type': 'application/json', ...result.headers } };
   }, { authorizeScope, onProblem: async (context, status, code) => {
-    if (context.route.method === 'GET' || code === 'confirmation_required') return;
+    // A 401 or 403 is audited by the server for every route (api/denial-audit.ts); this hook keeps the failed mutations.
+    if (context.route.method === 'GET' || code === 'confirmation_required' || status === 401 || status === 403) return;
     const targetId = uuid.safeParse(context.params.id);
     const hash = requestFingerprint(context.route.method, pathname(context), context.body);
     await repo.audit.append({ ...auditOf(context, context.identity?.ownerId ?? undefined, hash,
-      status === 401 || status === 403 ? 'denied' : 'failed', targetId.success ? targetId.data : undefined), details: { code } });
+      'failed', targetId.success ? targetId.data : undefined), details: { code } });
   } });
 
   register('GET', '/projects', async context => {
