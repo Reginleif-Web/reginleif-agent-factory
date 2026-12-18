@@ -44,6 +44,18 @@ export class ActivityError extends Error {
 }
 
 /**
+ * A condition of this machine that an activity found missing or unusable (a worktree gone, no adapter or registered repository,
+ * a setting absent). It is not the task's fault, so it is never `invalid`: `toActivityError` (worker/activities/wrap.ts) sends it
+ * out as a retried kind, and the lifecycle ends up BLOCKED, never FAILED. A wrong argument stays `ActivityError("ValidationError")`.
+ */
+export class MachineStateError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "MachineStateError";
+	}
+}
+
+/**
  * Machine activities: every activity of the catalog whose place is not `local` (`machine` queue or the `gpu` queue). Written
  * out as literals because the catalog's helpers widen `place` to ActivityPlace (control/activity-catalog.ts), so a type cannot
  * be derived from the catalog. contracts.test.ts checks this list against the catalog at run time.

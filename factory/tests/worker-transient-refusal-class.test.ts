@@ -10,7 +10,7 @@ import { describe, test } from "node:test";
 
 import { AdapterError } from "../adapters/api.ts";
 import { busyRefusal } from "../adapters/codex/adapter.ts";
-import { ActivityError, ERROR_CLASS_OF, MACHINE_ACTIVITY_NAMES, contractOf } from "../contracts/machine-activities.ts";
+import { ActivityError, ERROR_CLASS_OF, MachineStateError, MACHINE_ACTIVITY_NAMES, contractOf } from "../contracts/machine-activities.ts";
 import { WorkerApiRefused } from "../worker/client.ts";
 import { asTemporalFailure, toActivityError } from "../worker/activities/wrap.ts";
 import { GitGateRefused } from "../worker/git-gate.ts";
@@ -26,6 +26,12 @@ const transientCauses: [string, unknown][] = [
 	["the server is unreachable", new WorkerApiRefused(503, "the server does not answer")],
 	// One Codex job at a time on a machine (agent-adapters.md "Routing"): a start that meets a live job is refused until that job ends. A review or a
 	// settling run is started on the machine of its task and is not routed, so it can meet one; it waits, it never ends the task.
+	// A missing or unreadable state of the machine is not the task's fault: never `invalid`, so never FAILED (the class of the review-pass base check).
+	["the gate: a worktree the worker never prepared", new GitGateRefused("unknown-worktree", null, "/x is not a worktree this worker prepared")],
+	["no worktree of this machine holds the branch", new MachineStateError("no worktree of this machine holds the branch task/x")],
+	["the Git layer: the worktree is gone", new GitLayerError("WorktreeMissing", "worktree does not exist")],
+	["the Git layer: the repository is missing", new GitLayerError("RepoMissing", "repository directory is missing")],
+	["an adapter whose environment is unusable", new AdapterError("EnvironmentFailed", "the program is not installed")],
 	["a start of a machine-exclusive adapter while another job of it has not ended", busyRefusal(["job-1"])],
 ];
 
@@ -53,8 +59,8 @@ describe("every machine activity: a transient cause is a retried failure", () =>
 			// contracts, reported in the fix's notes, not a rule of this test).
 			const listsInvalid = contractOf(name).errors.some((kind) => ERROR_CLASS_OF[kind] === "invalid");
 			if (listsInvalid) {
-				test("a worktree the worker never prepared is permanent: non-retryable, a kind of the invalid class", () => {
-					const error = toActivityError(name, new GitGateRefused("unknown-worktree", null, "/x is not a worktree this worker prepared"));
+				test("a wrong argument is permanent: non-retryable, a kind of the invalid class", () => {
+					const error = toActivityError(name, new GitLayerError("BadInput", "invalid branch name: -x"));
 					assert.ok(error instanceof ActivityError);
 					assert.equal(error.errorClass, "invalid");
 					assert.equal(retried(error), false);

@@ -40,9 +40,9 @@ describe("CheckBaseMerge", () => {
 		assert.equal(MACHINE_CONTRACTS.CheckBaseMerge.key({} as never), undefined);
 	});
 
-	test("a branch no worktree of this machine holds is a permanent refusal", async (t) => {
+	test("a branch no worktree of this machine holds is a machine condition: retried, never an invalid-input kind", async (t) => {
 		const { acts } = await prepared(t);
-		await assert.rejects(acts.CheckBaseMerge({ contractVersion: V, branch: "task/unknown", target: "main" }), (e: unknown) => e instanceof ActivityError && e.kind === "ValidationError" && !e.retryable);
+		await assert.rejects(acts.CheckBaseMerge({ contractVersion: V, branch: "task/unknown", target: "main" }), (e: unknown) => e instanceof ActivityError && e.kind === "HeartbeatTimeout" && e.errorClass !== "invalid" && e.retryable);
 	});
 
 	test("a remote that cannot be read is a retried failure of the activity (the class of every transient Git cause), never an answer", async (t) => {

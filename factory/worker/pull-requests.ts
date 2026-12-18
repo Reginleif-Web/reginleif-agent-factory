@@ -9,7 +9,7 @@ import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { mkdir } from "node:fs/promises";
 
 import { githubRepository } from "../adapters/codex/repository.ts";
-import { ActivityError } from "../contracts/machine-activities.ts";
+import { ActivityError, MachineStateError } from "../contracts/machine-activities.ts";
 import { errorTail } from "../lib/process-output.ts";
 import { readGitCredential, type CredentialStore } from "./credentials.ts";
 import type { RepositorySetting } from "./settings.ts";
@@ -102,12 +102,12 @@ export function createGitHubPullRequests(deps: {
 	return {
 		async ensure(request) {
 			const repository = deps.repositories.find((item) => item.url === request.repoUrl);
-			if (repository === undefined) throw new ActivityError("ValidationError", "this machine has no registered repository for the address the server named");
+			if (repository === undefined) throw new MachineStateError("this machine has no registered repository for the address the server named");
 			const remoteUrl = repository.remotes[repository.defaultTarget];
 			const github = remoteUrl === undefined ? null : githubRepository(remoteUrl);
 			if (remoteUrl === undefined || github === null) return null;
 			for (const ref of [request.branch, request.base]) if (!validRef(ref)) throw new ActivityError("ValidationError", `invalid branch name: ${ref}`);
-			if (deps.ghPath === null) throw new ActivityError("ValidationError", "the machine settings name no GitHub command line (ghPath), so the pull request cannot be opened");
+			if (deps.ghPath === null) throw new MachineStateError("the machine settings name no GitHub command line (ghPath), so the pull request cannot be opened");
 			const name = `${github.owner}/${github.repo}`;
 			const urlOfRequest = new RegExp(`^https://github\\.com/${escapeRegExp(name)}/pull/\\d+$`, "u");
 			const credential = await readGitCredential(deps.credentials, remoteUrl);

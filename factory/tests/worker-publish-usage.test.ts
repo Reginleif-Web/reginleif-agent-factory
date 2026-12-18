@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 
 import type { AgentAdapter, CollectedRun, UsageReport } from "../adapters/api.ts";
-import { ActivityError, CollectOutcome, CONTRACT_VERSION, RunUsage } from "../contracts/machine-activities.ts";
+import { ActivityError, CollectOutcome, MachineStateError, CONTRACT_VERSION, RunUsage } from "../contracts/machine-activities.ts";
 import { createMachineActivities } from "../worker/activities/index.ts";
 import { estimatedUsage } from "../worker/activities/execution.ts";
 import { memoryCredentials } from "../worker/credentials.ts";
@@ -184,7 +184,8 @@ describe("the GitHub command line: looked up first, only with the worker's own e
 		const state = fresh();
 		const elsewhere = createGitHubPullRequests({ ghPath: null, repositories: [{ url: "u", path: "/r", remotes: { origin: "https://gitlab.com/o/r.git" }, defaultTarget: "origin" }], credentials, configDir: "/x", run: fakeGh(state) });
 		assert.equal(await elsewhere.ensure({ ...request, repoUrl: "u" }), null);
-		await assert.rejects(make(state, null).ensure(request), /ghPath/u);
+		await assert.rejects(make(state, null).ensure(request), (error: unknown) => error instanceof MachineStateError && /ghPath/u.test(error.message));
+		await assert.rejects(make(state).ensure({ ...request, repoUrl: "https://github.com/other/unregistered.git" }), (error: unknown) => error instanceof MachineStateError && /no registered repository/u.test(error.message));
 		await assert.rejects(make(state).ensure({ ...request, branch: "--head=x" }), /invalid branch/u);
 		await assert.rejects(make(state).ensure({ ...request, base: "-x" }), /invalid branch/u);
 		await assert.rejects(make({ ...fresh(), list: JSON.stringify([{ url: "https://evil.example/owner/repo/pull/1" }]) }).ensure(request), /not a pull request of this repository/u);
