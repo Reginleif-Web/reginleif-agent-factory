@@ -157,11 +157,13 @@ const isUniqueViolation = (error: unknown): boolean => [error, (error as { cause
  * away from what the decision was decided against) or `DedupeKeyConflict` (an event key already holds other content). The SDK
  * wraps the workflow's ApplicationFailure in WorkflowUpdateFailedError (`cause`); both are matched by name, so the relay needs no SDK import.
  */
-export const dataConflictRefusal = (error: unknown): "stale_projection" | "dedupe_conflict" | undefined => {
+export const dataConflictRefusal = (error: unknown): "stale_projection" | "dedupe_conflict" | "not_allowed_in_state" | undefined => {
 	if ((error as { name?: string } | null)?.name !== "WorkflowUpdateFailedError") return undefined;
 	switch ((error as { cause?: { type?: string } }).cause?.type) {
 		case "StaleProjection": return "stale_projection";
 		case "DedupeKeyConflict": return "dedupe_conflict";
+		// An approval of a task with no passing, independent review of its latest round: the owner's accept is refused, the state does not allow it.
+		case "ApprovalEvidenceMissing": return "not_allowed_in_state";
 		default: return undefined;
 	}
 };

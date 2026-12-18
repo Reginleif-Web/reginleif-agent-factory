@@ -131,7 +131,7 @@ export const infraPaceOf = (catalog: ActivityCatalog): number => {
 };
 
 /** Failure types of a write whose cause is the data, not the infrastructure: the same call asks the same question of the same rows, so a repeat cannot cure it. */
-export const DATA_CONFLICT_TYPES = ["StaleProjection", "DedupeKeyConflict"];
+export const DATA_CONFLICT_TYPES = ["StaleProjection", "DedupeKeyConflict", "ApprovalEvidenceMissing"];
 
 /** Patch id of the backoff and of the data-conflict notice (patch-gate.ts): a history recorded before waited a fixed pace and sent no notice. */
 export const INFRA_BACKOFF_PATCH = "infra-backoff";
@@ -665,7 +665,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			if (!(error instanceof ActivityFailure)) throw error;
 			return onMachineFailure(s, error, "approval base check");
 		}
-		await host.commit(still, (cur) => moveTo(cur, "ACCEPTED"), note("approval_confirmed", { decisionId }));
+		await host.commit(still, (cur) => moveTo(cur, "ACCEPTED"), { ...note("approval_confirmed", { decisionId }), effect: { kind: "approval", decisionId } });
 		return true;
 	};
 

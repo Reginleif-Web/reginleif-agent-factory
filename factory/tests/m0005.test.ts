@@ -26,7 +26,7 @@ it("requires an independent reviewer and protects review records", async () => {
 		await sql`INSERT INTO task_reviews (id, task_id, run_id, reviewer_id) VALUES (${review}, ${task}, ${reviewRun}, ${reviewer})`;
 		await assert.rejects(sql`INSERT INTO task_reviews (id, task_id, run_id, reviewer_id, disputes_review_id) VALUES (${randomUUID()}, ${task}, ${reviewRun}, ${reviewer}, ${review})`, /fresh run/i);
 		const outcome = randomUUID(), approval = randomUUID(), proposal = randomUUID();
-		await sql`INSERT INTO review_finding_outcomes (id, review_id) VALUES (${outcome}, ${review})`;
+		await sql`INSERT INTO review_finding_outcomes (id, review_id, run_id) VALUES (${outcome}, ${review}, ${implementation})`;
 		await sql`INSERT INTO task_approvals (id) VALUES (${approval})`;
 		await sql`INSERT INTO task_proposals (id, title, state) VALUES (${proposal}, 'initial', 'open')`;
 		await assert.rejects(sql`UPDATE task_reviews SET verdict = 'pass' WHERE id = ${review}`, /immutable/i);

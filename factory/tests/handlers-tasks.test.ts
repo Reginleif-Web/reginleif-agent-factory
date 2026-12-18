@@ -14,6 +14,7 @@ import { migrate } from '../db/migrate.ts';
 import { createRepo, type Repo } from '../db/repo/index.ts';
 import { TransitionRefusedError } from '../db/repo/tasks.ts';
 import { connectBench, databaseBench } from './database-bench.ts';
+import { seedAcceptance, seedPassingReview } from './review-evidence.ts';
 
 type Role = 'owner' | 'reader' | 'relay' | 'worker' | 'otherWorker' | 'registry' | 'hub' | 'device' | 'none';
 const owner = randomUUID(), worker = randomUUID(), otherWorker = randomUUID(), agent = randomUUID(), reviewer = randomUUID();
@@ -188,6 +189,9 @@ const toState: Record<TaskState, readonly TaskState[]> = {
 };
 
 async function transition(task: string, to: TaskState, patch: Parameters<Repo['tasks']['transition']>[3] = {}) {
+  // Migration 0028: the database refuses AWAITING_APPROVAL and ACCEPTED without the review (and for ACCEPTED the acceptance row) the production path writes.
+  if (to === 'AWAITING_APPROVAL') await seedPassingReview(sql, task);
+  if (to === 'ACCEPTED') await seedAcceptance(sql, task);
   const current = (await control.tasks.get(task))!;
   const row = await control.tasks.transition(task, current.rowVersion, to, patch);
   assert.equal(row?.status, to);
