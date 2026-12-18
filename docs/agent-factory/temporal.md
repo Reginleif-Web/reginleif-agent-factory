@@ -196,6 +196,20 @@ infrastructure faults. A new agent attempt is a workflow loop bounded by `attemp
 | `external` | only after checking the target by idempotency key | `PublishFailed` | BLOCKED `execution` |
 | `physical` (D34) | **never**: maximum attempts 1, no activity or workflow retry | a command to a robot, a stop request, a lease change | an unknown outcome is BLOCKED `physical_unknown`; a refusal by the runtime is a typed result, not an error |
 
+**A transient cause is never a non-retryable kind.** A worker raises a retried kind (`infra` or `workerLost`) for what
+may pass by itself: a refusal of the Git gate (a run of the worktree still alive, a process table that cannot be read, a
+unit not yet verified dead: "Git waits", `worker/git-gate.ts`), a Git failure that is not the caller's (a lock, a busy
+disk), an unclear adapter answer, an unreachable server. Only `GitGateRefused` for a worktree the worker never prepared is
+permanent (`ValidationError`). The kind is picked from the activity's error list in its contract (`fitKind`,
+`worker/activities/wrap.ts`): the cause's own kind when listed, else `HeartbeatTimeout`, else another retried kind, and
+never `external` (`PublishFailed`), which the lifecycle does not retry. So every machine activity lists at least one
+retried kind (`PublishArtifacts` lists `HeartbeatTimeout` for this); `tests/worker-transient-refusal-class.test.ts` checks
+every activity against every transient cause. The retries are bounded by the activity's schedule-to-close (`act.<Activity>.C`)
+and, when set, by `retry.infra.maxAttempts`; when they run out the activity fails with the last refusal as its reason
+(`PublishArtifacts`: the `publish_failed` event and a failed run row, the task stays ACCEPTED). A repeated `PublishArtifacts`
+is safe: it looks the remote branch and the pull request up by key first, pushes without force, and a repeat after a partial
+publication finds what was done.
+
 Every exhaustion into BLOCKED goes to the handler of its kind first (below): the chief engineer, unless the cause needs
 the owner.
 
@@ -438,7 +452,7 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
 | `CollectResults` | machine | execution id | S Q C | workerLost | returns the typed run outcome (contract 2); a report schema invalid becomes a `schemaFinding`, not an error | per outcome, see Run outcome |
 | `UploadResults` | machine, via API | execution id + file hash | S Q C | infra; `ValidationError` (a file over `artifacts.maxBytes`, the server's 413) | none | BLOCKED `execution`; files stay on the machine |
 | `RunAutomatedChecks` | machine (also H when a check is long) | execution id + check id | S Q H | workerLost | tool missing becomes `not_run` | repair run (D26), then BLOCKED `check_environment` |
-| `PublishArtifacts` | machine (credentials stay with the worker) | branch + target, checked first | S Q C | external | `invalid` | BLOCKED `execution` |
+| `PublishArtifacts` | machine (credentials stay with the worker) | branch + target, checked first | S Q C | workerLost for a transient cause (gate refusal, Git failure, unreachable server); external (`PublishFailed`) for a refusal of the remote or of `gh` | `invalid` | BLOCKED `execution` |
 | `CleanupWorkspace` | machine | worktree path | S Q | workerLost | unpublished changes | stays, notice |
 | `SweepExecutionFolders` | machine | none (not remembered) | S Q | workerLost | none: a folder it cannot remove is answered `kept` | asked again at the next sweep |
 | `RunGpuJob` | `machine-<id>-gpu`, one slot | job key in the generator's queue | S Q H | workerLost | `invalid` | BLOCKED `execution` |

@@ -18,7 +18,9 @@ import { stableId } from "../workflows/stable-id.ts";
 import { stateQuery, wakeSignal } from "../workflows/task.ts";
 import type { TaskState, UpdateKind } from "../workflows/task-state.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
-import { ActivityError, MACHINE_ACTIVITY_NAMES } from "../contracts/machine-activities.ts";
+import { ActivityError, MACHINE_ACTIVITY_NAMES, type ActivityErrorKind } from "../contracts/machine-activities.ts";
+import { toActivityError } from "../worker/activities/wrap.ts";
+import { GitGateRefused } from "../worker/git-gate.ts";
 import { createMachineFakes, type MachineFakes } from "./fakes/machine-activities.ts";
 import { collected, reviewPass } from "./fakes/outcomes.ts";
 import { scriptPlannerRun } from "./fakes/planner.ts";
@@ -278,6 +280,60 @@ describe("TaskWorkflow lifecycle", () => {
 		for (const name of ["StartAgentExecution", "CollectResults"] as const) {
 			assert.equal(h.fakes[name].executed(), 3, `${name} ran three times: the planner, the implementer and the reviewer`);
 		}
+	});
+
+	// A refusal of the Git gate at publication ("Git waits": the previous run's process unit is not yet verified dead). The kind the
+	// scripted PublishArtifacts fails with is the one the production wrapper picks for it (worker/activities/wrap.ts), never a kind
+	// written by hand here, so the test follows what the worker really raises. Time is Temporal's skipped clock (retry backoff and
+	// schedule-to-close are the server's); no sleep.
+	const gateRefusal = (): { kind: ActivityErrorKind; message: string } => {
+		const mapped = toActivityError("PublishArtifacts", new GitGateRefused("unverified", "run-1", "the process unit of run run-1 is not verified dead: powershell timed out after 20000 ms"));
+		assert.ok(mapped instanceof ActivityError);
+		return { kind: mapped.kind, message: mapped.message };
+	};
+	const publishEvents = async (taskId: string): Promise<{ type: string; payload: { type?: string | null; message?: string; url?: string } }[]> =>
+		(await migratorClient<{ event_type: string; payload: { type?: string | null; message?: string; url?: string } }[]>`SELECT event_type, payload FROM task_events WHERE task_id = ${taskId} AND event_type IN ('lifecycle_published', 'lifecycle_publish_failed') ORDER BY seq`)
+			.map((row) => ({ type: row.event_type.slice("lifecycle_".length), payload: row.payload }));
+	/** The task is accepted and its publication runs through `behaviors`; resolves when the lifecycle ended (the workflow's result). */
+	const acceptAndPublish = async (h: Harness, ...behaviors: Parameters<MachineFakes["PublishArtifacts"]["script"]>): Promise<void> => {
+		monitorExits(h);
+		h.fakes.PublishArtifacts.script(...behaviors);
+		await withWorkers(h, async () => {
+			const handle = await startLifecycle(h);
+			await until(handle, "awaiting approval", (s) => s.status === "AWAITING_APPROVAL");
+			const approve = await seedDecision(h.taskId, "approve", { revisionNumber: 1 });
+			assert.equal((await sendUpdate(handle as never, "approve", approve)).status, "ACCEPTED");
+			await handle.result();
+		});
+	};
+
+	test("a transient gate refusal at publication does not end the lifecycle: the publication is retried and succeeds", async () => {
+		const h = await harness();
+		const refusal = gateRefusal();
+		await acceptAndPublish(h, { outcome: { kind: "fail", error: refusal.kind, message: refusal.message } }, { outcome: { kind: "fail", error: refusal.kind, message: refusal.message } });
+		assert.deepEqual((await publishEvents(h.taskId)).map((event) => event.type), ["published"], "published, and no publish_failed");
+		assert.equal(h.fakes.PublishArtifacts.calls().length, 3, "two refused deliveries, then the publication");
+		assert.equal((await dbRow(h.taskId)).status, "ACCEPTED");
+	});
+
+	test("a refusal that never lifts ends the publication bounded by the activity's schedule-to-close, with the reason of the last refusal", async () => {
+		const h = await harness();
+		const refusal = gateRefusal();
+		await acceptAndPublish(h, ...Array.from({ length: 50 }, () => ({ outcome: { kind: "fail", error: refusal.kind, message: refusal.message } }) as const));
+		const events = await publishEvents(h.taskId);
+		assert.deepEqual(events.map((event) => event.type), ["publish_failed"]);
+		assert.ok(h.fakes.PublishArtifacts.calls().length > 1, "it was retried first");
+		assert.ok(h.fakes.PublishArtifacts.calls().length < 50, "and the retries stopped at the bound, not when the script ran out");
+		assert.match(JSON.stringify(events[0]!.payload), /not verified dead/u, "the event names the refusal");
+	});
+
+	test("a permanent failure of the publication ends it at once, without a retry", async () => {
+		const h = await harness();
+		await acceptAndPublish(h, { outcome: { kind: "fail", error: "ValidationError", message: "no worktree of this machine holds the branch" } });
+		const events = await publishEvents(h.taskId);
+		assert.deepEqual(events.map((event) => event.type), ["publish_failed"]);
+		assert.equal(events[0]!.payload.type, "ValidationError");
+		assert.equal(h.fakes.PublishArtifacts.calls().length, 1);
 	});
 
 	test("no agent: the task stays ASSIGNED, the notice goes out once, and a wake after a worker restart selects again", async () => {
