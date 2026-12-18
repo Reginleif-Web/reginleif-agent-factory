@@ -3,7 +3,8 @@ import * as path from 'node:path';
 import { GRANT_SCOPES, type GrantScope } from '../contracts/grant-scopes.ts';
 import { isSecretName, isWriteConfigPath } from '../lib/secret-names.ts';
 import type { Right } from './check.ts';
-import { gitReadProblem, newGitParsed, type GitFlagSets, type GitParsed, type GitRunner } from './git-reads.ts';
+import { GIT_FLAG_VERDICTS, verdictGaps } from './git-flags.ts';
+import { gitReadProblem, newGitParsed, type GitParsed, type GitRunner } from './git-reads.ts';
 
 // How wide a grant of the chief engineer is (governance.md "Rights", "The width of a grant"; the owner's product decision: the chief
 // engineer chooses, so the same kind of call does not cost a new paid request each time). Three widths:
@@ -311,20 +312,13 @@ const GIT_REVS = '--all --branches --tags --remotes --first-parent --merges --no
 const GIT_DIFF = '-p -u --patch --no-patch -s --raw --stat?=word --shortstat --numstat --dirstat?=word --compact-summary --summary --name-only --name-status --patch-with-stat --patch-with-raw -z --color?=word --no-color --word-diff?=word --color-words?=word --color-moved?=word --no-renames -M?=word --find-renames?=word -C?=word --find-copies?=word -B?=word --break-rewrites?=word -D --irreversible-delete -l=number -U=number --unified=number --minimal --patience --histogram --diff-algorithm=word --indent-heuristic --no-indent-heuristic -w --ignore-all-space -b --ignore-space-change --ignore-space-at-eol --ignore-blank-lines --ignore-cr-at-eol --ignore-submodules?=word --no-ext-diff --no-textconv --abbrev?=number --full-index --binary --no-prefix --src-prefix=word --dst-prefix=word --relative?=word --exit-code --quiet --check --diff-filter=word -S=word -G=word --pickaxe-all --pickaxe-regex -R -a --text -W --function-context --inter-hunk-context=number --cached --staged --merge-base';
 const GIT_FORMAT = '--oneline --graph --decorate?=word --no-decorate --abbrev-commit --no-abbrev-commit --format=word --pretty?=word --date=word --relative-date --source --log-size --use-mailmap --no-mailmap --mailmap --no-notes -m -c --cc --combined-all-paths --root --follow -t -r --full-diff';
 
-// What the git subcommands that print file content need to know about their flags (rights/git-reads.ts): which flags only choose what is
-// read, which cannot make a call print content, which choose a names-only output. A flag of the allowlist outside the second set (`-p`, `-U`,
-// `-S`, `--check`, `-c`, `--word-diff`...) makes the call a content reader, so a flag added to the lists above is judged content until named here.
+// Every flag of the lists above that a wide `log`, `show`, `diff` or `diff-tree` may carry has a verdict in rights/git-flags.ts: what the replay
+// of the call does with it (rights/git-reads.ts). A flag added to a list above without a verdict is not loaded, so none can be exact-only by luck.
 const namesOf = (spec: string): string[] => Object.keys(flagsOf(spec));
-const GIT_NAMES_FORMAT = ['--no-patch', '-s', '--raw', '--stat', '--shortstat', '--numstat', '--dirstat', '--compact-summary', '--summary', '--name-only', '--name-status'];
-const GIT_FLAG_SETS: GitFlagSets = {
-  keep: new Set([...namesOf(GIT_REVS), '--cached', '--staged', '--merge-base', '--root']),
-  namesFormat: new Set(GIT_NAMES_FORMAT),
-  namesOk: new Set([
-    ...namesOf(GIT_REVS), ...namesOf(GIT_FORMAT).filter(name => !['-c', '--cc', '--combined-all-paths'].includes(name)), ...GIT_NAMES_FORMAT,
-    '-z', '--color', '--no-color', '--no-renames', '-M', '--find-renames', '-C', '--find-copies', '-B', '--break-rewrites', '-D', '--irreversible-delete', '-l', '--abbrev', '--full-index',
-    '--diff-filter', '--no-ext-diff', '--no-textconv', '--ignore-submodules', '--cached', '--staged', '--merge-base', '--exit-code', '--quiet', '--no-commit-id',
-  ]),
-};
+{
+  const { unclassified, stale } = verdictGaps(GIT_FLAG_VERDICTS, [...namesOf(GIT_REVS), ...namesOf(GIT_DIFF), ...namesOf(GIT_FORMAT), '--no-commit-id']);
+  if (unclassified.length > 0 || stale.length > 0) throw new Error(`rights/git-flags.ts and the git flag lists of grant-scope.ts differ: no verdict for [${unclassified.join(' ')}], a verdict for no flag [${stale.join(' ')}]`);
+}
 
 const GIT: ProgramRule = rule('git', 'none', '', {
   subcommands: {
@@ -534,7 +528,7 @@ async function shellCallProblem(shell: ShellTool, command: unknown, bound: PathB
   if (!sub) return `${line.key} is not on the allowlist of the wide widths`;
   if (line.program !== 'git' || line.subcommand === null) return argsProblem(sub, line.args, shell, bound);
   const parsed = newGitParsed();
-  return argsProblem(sub, line.args, shell, bound, parsed) ?? await gitReadProblem(line.subcommand, parsed, visibleWorktree(bound), GIT_FLAG_SETS, bound.git);
+  return argsProblem(sub, line.args, shell, bound, parsed) ?? await gitReadProblem(line.subcommand, parsed, visibleWorktree(bound), GIT_FLAG_VERDICTS, bound.git);
 }
 
 /** The worktree as a folder git can be asked in, or undefined where it is not on this machine (the same visibility as `linkProblem` and `isRegularFile`). */
