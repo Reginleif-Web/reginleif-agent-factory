@@ -211,6 +211,27 @@
       "when": 1797608862593,
       "tag": "0030_run_end_definition_review_evidence",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797617589781,
+      "tag": "0031_generation_kind_and_role_ceiling",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797617659446,
+      "tag": "0032_gpu_leases",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797617707632,
+      "tag": "0033_agent_versions_and_facts",
+      "breakpoints": true
     }
   ]
 }

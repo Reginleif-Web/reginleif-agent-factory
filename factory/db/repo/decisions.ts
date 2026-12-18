@@ -240,8 +240,10 @@ const applyApproval = async (tx: PostgresJsDatabase<any>, taskId: string, decisi
 	if (existing.length > 0) return;
 	const decision = (await tx.select().from(taskDecisions).where(eq(taskDecisions.id, decisionId)).limit(1))[0];
 	if (!decision || decision.taskId !== taskId || decision.kind !== "approve") throw new ApprovalEvidenceMissing(taskId, ["decision", decisionId, "is not an approval of the task"].join(" "));
-	const latest = (await tx.execute<{ id: string | null }>(sql`select af_0029_latest_review(${taskId}::uuid) as id`))[0]?.id ?? null;
-	if (latest === null) throw new ApprovalEvidenceMissing(taskId, "the task has no review");
+	// A generation task is accepted by the owner on its files, with no review (database.md "Task kind"); a code task relies on the review of its latest round.
+	const generation = (await tx.select({ kind: tasks.kind }).from(tasks).where(eq(tasks.id, taskId)).limit(1))[0]?.kind === "generation";
+	const latest = generation ? null : (await tx.execute<{ id: string | null }>(sql`select af_0029_latest_review(${taskId}::uuid) as id`))[0]?.id ?? null;
+	if (latest === null && !generation) throw new ApprovalEvidenceMissing(taskId, "the task has no review");
 	try {
 		await tx.insert(taskApprovals).values({
 			id: randomUUID(), taskId, revisionNumber: decision.revisionNumber, approvalType: "manual", decision: "accept", decisionId, actorId: decision.actorId, reviewId: latest,

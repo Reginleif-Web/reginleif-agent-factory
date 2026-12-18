@@ -222,7 +222,7 @@ before(async () => {
 	controlRepo = createRepo(drizzle(controlClient));
 	const roles = (names: string[]): string => jsonb({ roles: names });
 	await migratorClient`INSERT INTO agents (id, name, provider, adapter_type, capabilities, enabled) VALUES (${agent}, 'implementer', 'provA', 'cli', ${roles(["implementer"])}::text::jsonb, true)`;
-	await migratorClient`INSERT INTO agents (id, name, provider, adapter_type, capabilities, enabled) VALUES (${codexReviewer}, 'codex-reviewer', 'provB', 'codex', ${roles(["reviewer"])}::text::jsonb, true)`;
+	await migratorClient`INSERT INTO agents (id, name, provider, adapter_type, capabilities, enabled) VALUES (${codexReviewer}, 'codex-reviewer', 'provB', 'codex', ${roles(["implementer", "reviewer"])}::text::jsonb, true)`;
 	await migratorRepo.projects.create({ id: project, name: "review-wait-test", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
 	await seedTestTimeouts(migratorRepo.settings);
 	await migratorRepo.settings.set("attempt.max", 3, null);

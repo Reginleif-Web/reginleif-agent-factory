@@ -190,7 +190,7 @@ before(async () => {
 	controlRepo = createRepo(drizzle(controlClient));
 	const roles = (names: string[]): string => jsonb({ roles: names });
 	await migratorClient`INSERT INTO agents (id, name, provider, adapter_type, capabilities, enabled) VALUES (${agent}, 'implementer', 'provA', 'cli', ${roles(["implementer"])}::text::jsonb, true)`;
-	await migratorClient`INSERT INTO agents (id, name, provider, adapter_type, capabilities, enabled) VALUES (${codexReviewer}, 'codex-reviewer', 'provB', 'codex', ${roles(["reviewer"])}::text::jsonb, true)`;
+	await migratorClient`INSERT INTO agents (id, name, provider, adapter_type, capabilities, enabled) VALUES (${codexReviewer}, 'codex-reviewer', 'provB', 'codex', ${roles(["implementer", "reviewer"])}::text::jsonb, true)`;
 	await migratorRepo.projects.create({ id: project, name: "review-capacity-test", repositoryUrl: "https://example.invalid/repo.git", defaultBranch: "main", workspacePolicy: "worktree" });
 	// Timeouts that no load reaches (tests/temporal/timeouts.ts); the limits fail closed at 0, so they are set. The infra retries are bounded at 2
 	// attempts: the bound that ends a review start's retries early on the old behavior, whatever the clock.

@@ -1,6 +1,6 @@
 # Agent Factory: personnel, assessment and discipline
 
-Design, nothing is built. Binding: [architecture.md](architecture.md), [governance.md](governance.md) (roles, rights, the
+Design. Built so far (phase 5b, database.md "Personnel tables"): the versions of an agent's configuration and the facts of its work, read only; the rest (positions, scores, incidents, measures) is built in phase 8. Binding: [architecture.md](architecture.md), [governance.md](governance.md) (roles, rights, the
 chief engineer). Tables: [database.md](database.md). Source: the owner's document on assessment and discipline. "Call" marks
 a choice made here, open to veto. Numbers and weights are starting values, calibrated later.
 
