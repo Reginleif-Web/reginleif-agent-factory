@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { baseRef, planBranch, taskBranch } from '../contracts/branches.ts';
+import { isCliProvider } from '../contracts/providers.ts';
 import { briefCheckSchema, runBriefSchema, type RunBrief } from '../contracts/schemas/run-brief.ts';
 import type { Repo } from '../db/repo/index.ts';
 import { refuseSecrets } from '../lib/secret-scan.ts';
@@ -171,7 +172,7 @@ export async function buildRunBrief(tx: Store, input: { executionId: string; wor
   if (!revision) return incomplete('the current revision of the task is missing');
   const agent = run.agentId ? await tx.agents.get(run.agentId) : undefined;
   if (!agent) return incomplete('the run has no agent');
-  if (agent.provider !== 'claude' && agent.provider !== 'codex') return incomplete('the agent is not a Claude or Codex agent');
+  if (agent.provider === null || !isCliProvider(agent.provider)) return incomplete('the agent is not a Claude or Codex agent');
   const configuration = isObject(agent.configuration) ? agent.configuration : {};
   const model = typeof configuration.model === 'string' ? configuration.model.trim() : '';
   if (model === '') return incomplete('the agent has no model in its configuration');

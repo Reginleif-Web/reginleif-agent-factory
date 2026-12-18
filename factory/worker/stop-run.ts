@@ -11,7 +11,8 @@
 //     that is gone). A runner that is still alive after the kill, or an unreadable folder, is "not confirmed": the answer says so
 //     and the order is delivered again;
 //   - the order is idempotent: a repeat finds the unit gone and the run over, kills nothing and confirms again.
-import { decide, endUnit, type Provider, type RecoveryPorts, type Waiter, unitIsLive } from "./recovery.ts";
+import type { Provider } from "../contracts/providers.ts";
+import { decide, endUnit, type RecoveryPorts, type Waiter, unitIsLive } from "./recovery.ts";
 
 export interface StopOrder {
 	/** The outbox row of the order. */

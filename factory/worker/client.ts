@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { StartInputSchema } from "../adapters/api.ts";
 import { ActivityError, CONTRACT_VERSION } from "../contracts/machine-activities.ts";
+import { PROVIDERS } from "../contracts/providers.ts";
 import { MACHINE_RUN_ROLES } from "../contracts/run-roles.ts";
 import { artifactUploadRequestSchema } from "../contracts/schemas/index.ts";
 import { runBriefSchema } from "../contracts/schemas/run-brief.ts";
@@ -21,7 +22,7 @@ export const RunBriefSchema = StartInputSchema.pick({ role: true, agentId: true,
 	/** The server's run id: the key of the artifact routes. */
 	runId: z.string().min(1),
 	taskId: z.string().min(1),
-	provider: z.enum(["claude", "codex"]),
+	provider: z.enum(PROVIDERS),
 	/** The task branch of this run's worktree. The server names it, so PrepareWorkspace and PublishArtifacts agree. */
 	branch: z.string().min(1),
 	/** Automated checks of the project's policy, by id. Commands are data of the server, never of the agent. */
