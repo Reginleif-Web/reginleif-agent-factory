@@ -14,7 +14,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { allowedByBrief, globCouldBeProtected, isProtectedPath, PROTECTED_PATH_RIGHT } from "../../lib/protected-paths.ts";
+import { allowedByBrief, globCouldBeProtected, isProtectedPath, PROTECTED_PATH_RIGHT, segmentsOf } from "../../lib/protected-paths.ts";
+import { hasSecretName, isWriteConfigPath } from "../../lib/secret-names.ts";
 import { ROLE_CEILING, type ClaudeProfile } from "./profile.ts";
 import { hostAllowed, hostOfReference, hostsInText } from "./network.ts";
 
@@ -90,6 +91,34 @@ export function protectedWriteReason(profile: ClaudeProfile, target: string): st
 	return isProtectedPath(relative) && !allowedByBrief(relative, lifted) ? "a write into Git internals, agent policy files or instruction files" : null;
 }
 
+/**
+ * THE rule of a link (governance.md "The width of a grant": a secret inside the worktree is never covered by a wide grant). The server judges
+ * a call by the text of its path, and by the real path only where it sees the worktree on its own file system; here the real path is always
+ * known. A path that is not a secret (or, for a write, configuration) by its own name but whose real path is, through a link or a junction
+ * inside the worktree (`notes.txt` -> `.env`, `docs` -> `.github`), is refused: no right is asked about it, because the name a person sees
+ * in the request is not what the call reads or writes. A path that names the secret itself is not decided here (the server's check never
+ * covers it by a wide grant). The names are lib/secret-names.ts, the list of the server's check. `dirs` are the directories the call may reach
+ * (the profile's `readDirs` or `writeDirs`); the names are judged below the one that holds the path, never above it.
+ */
+export function linkedSecretReason(dirs: readonly string[], target: string, writes: boolean): string | null {
+	const written = path.resolve(target);
+	const real = realish(written);
+	if (norm(real) === norm(written)) return null;
+	const dir = dirs.find((candidate) => isInside(candidate, written));
+	if (dir === undefined) return null;
+	const below = (root: string, full: string): string[] | null => {
+		const relative = path.relative(norm(root), norm(full));
+		return relative.startsWith("..") || path.isAbsolute(relative) ? null : segmentsOf(relative);
+	};
+	const realRoot = realish(dir);
+	const realSegments = below(realRoot, real);
+	if (realSegments === null) return null;
+	const writtenSegments = below(path.resolve(dir), written) ?? below(realRoot, written) ?? [];
+	const problem = (segments: readonly string[]): boolean => hasSecretName(segments) || (writes && isWriteConfigPath(segments));
+	if (!problem(realSegments) || problem(writtenSegments)) return null;
+	return writes ? "a link to a secret or to configuration that runs code or steers a later run" : "a link to a secret (credentials, keys, Git internals)";
+}
+
 const stringOf = (value: unknown): string | null => (typeof value === "string" && value.length > 0 ? value : null);
 
 /** The guards of a file tool first (directories, protected paths); then the profile's tool rule, or the server's check when the profile has none. */
@@ -106,9 +135,13 @@ function fileDecision(profile: ClaudeProfile, tool: string, input: Record<string
 		if (!insideAny(profile.writeDirs, target)) return deny(`${tool} outside the directories this run may change`);
 		const protectedReason = protectedWriteReason(profile, target);
 		if (protectedReason !== null) return deny(`${tool}: ${protectedReason}`);
+		const linkedWrite = linkedSecretReason(profile.writeDirs, target, true);
+		if (linkedWrite !== null) return deny(`${tool}: ${linkedWrite}`);
 		return covered(`${tool} inside the worktree`);
 	}
-	return insideAny(profile.readDirs, target) ? covered(`${tool} inside the run's directories`) : deny(`${tool} outside the directories this run may read`);
+	if (!insideAny(profile.readDirs, target)) return deny(`${tool} outside the directories this run may read`);
+	const linked = linkedSecretReason(profile.readDirs, target, false);
+	return linked !== null ? deny(`${tool}: ${linked}`) : covered(`${tool} inside the run's directories`);
 }
 
 // ---------------------------------------------------------------- shell commands
@@ -329,6 +362,8 @@ function segmentDecision(profile: ClaudeProfile, segment: Segment, cwd: string):
 		if (globCouldBeProtected(target)) return deny("redirect to a target that may expand to a protected path");
 		const protectedReason = protectedWriteReason(profile, resolved);
 		if (protectedReason !== null) return deny(`redirect: ${protectedReason}`);
+		const linkedRedirect = linkedSecretReason(profile.writeDirs, resolved, true);
+		if (linkedRedirect !== null) return deny(`redirect: ${linkedRedirect}`);
 	}
 	const program = stripName(words[0] ?? "");
 	if (program === "") return null;
@@ -348,6 +383,14 @@ function segmentDecision(profile: ClaudeProfile, segment: Segment, cwd: string):
 	if (WRITE_PROGRAMS.has(program)) {
 		const refused = writeArgumentsDecision(profile, words.slice(1), cwd);
 		if (refused !== null) return refused;
+	}
+	// A word that is a link to a secret reads (or, for a writing program, writes) the secret: the same rule as a file tool.
+	for (const word of words.slice(1)) {
+		const value = pathOfWord(word);
+		if (value === null || /[*?[{$~]/u.test(value)) continue;
+		const target = path.resolve(cwd, value);
+		const linked = linkedSecretReason(profile.readDirs, target, false) ?? (WRITE_PROGRAMS.has(program) ? linkedSecretReason(profile.writeDirs, target, true) : null);
+		if (linked !== null) return deny(`${program}: ${linked}`);
 	}
 	if (program === "git") {
 		const git = gitSubcommand(words);

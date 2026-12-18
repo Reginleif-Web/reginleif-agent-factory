@@ -268,8 +268,12 @@ the reason the owner reads; the decision is the allowlist.
 
 - *The shell allowlist.* Bash: `git` with the subcommands `status`, `diff`, `log`, `show`, `diff-tree`, `shortlog`, `rev-list`, `rev-parse`,
   `ls-files`, `ls-tree`, `blame`, `merge-base`, `grep`, `describe`, `cat-file`, `show-ref`; `rg`, `grep` (no `-r`: it would read every dotfile
-  below a folder; `rg` skips hidden and ignored files), `find` (name, type and depth tests only), `ls`, `cat`, `head`, `tail` (no `-f`), `wc`,
-  `diff` (no `-r`), `echo`, `pwd`. PowerShell: `Get-ChildItem`, `Get-Content`, `Select-String`, `Get-Location`, `Test-Path`, `Write-Output`
+  below a folder), `find` (name, type and depth tests only), `ls`, `cat`, `head`, `tail` (no `-f`), `wc`, `diff` (no `-r`), `echo`, `pwd`.
+  A program that reads a folder below it (`rg`; `diff` of two folders, which compares the same-named files of both) reads the hidden and
+  credential files too, and `rg`'s own include glob (`-g .env`) switches its hidden-file filter off, so it is wide only when every operand is
+  provably one existing file of the worktree (the code stats it where the worktree is on its machine) or the call only lists names (`rg --files`);
+  with no operand, a folder, or a path it cannot stat, it is exact. The Grep tool runs `rg --hidden`, so it is wide only for a `path` that is one
+  provable file, never with no path. Glob, LS, `ls`, `find` and `Get-ChildItem` list names, not content, and stay wide. PowerShell: `Get-ChildItem`, `Get-Content`, `Select-String`, `Get-Location`, `Test-Path`, `Write-Output`
   with their aliases, and `git` and `rg` as above. Each program and git subcommand lists its flags and the kind of each value (a number, a word,
   a pattern, a path); a flag not on the list (`--output`, `--ext-diff`, `--textconv`, `--no-index`, `-O`, `--pre`, `--hidden`, `-u`, `-L`,
   `-Stream`), a PowerShell parameter written in any form but its full name, or a value of the wrong kind makes the call exact. No program that
@@ -291,7 +295,9 @@ the reason the owner reads; the decision is the allowlist.
   stays below its folder and never aims at a dotfile. The worktree root is the run's (`task_runs.workspace_id` -> `workspaces.worktree_path`) and
   is passed to the check as `PathBound`; where the worktree is on the machine that checks, links and junctions are resolved, so a link inside
   it that points out of it (or at a secret in it) is not wide. Where it is not (the registry and the worker are different machines), the
-  text is all the check has, and the permission hook on the worker resolves the real path again before the tool runs. The API reads the
+  text is all the check has, and the permission hook on the worker resolves the real path again before the tool runs: a file tool or a shell
+  word whose real path is a secret (or, for a write, configuration) while its own name is not (a link `notes.txt` -> `.env`, `docs` ->
+  `.github`) is refused there, by the same name list (`F/lib/secret-names.ts`). The API reads the
   root from the row of the calling run, never from the call, and passes the same bound to both sides: the check of a call (`grantCovers`)
   and the reading of a request (`readCall`, the widths a grant of it may have). A grant lives for the task's participant, the bound is the
   worktree of the run that calls, so a grant given in one attempt covers paths of the next attempt's own worktree. A session, a run whose

@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { GRANT_SCOPES, type GrantScope } from '../contracts/grant-scopes.ts';
-import { isProtectedPath } from '../lib/protected-paths.ts';
+import { isSecretName, isWriteConfigPath } from '../lib/secret-names.ts';
 import type { Right } from './check.ts';
 
 // How wide a grant of the chief engineer is (governance.md "Rights", "The width of a grant"; the owner's product decision: the chief
@@ -44,12 +44,7 @@ export function toolCallOf(call: Right): { tool: string; input: Record<string, u
 // a name Windows trims (a trailing dot or space). Inside it, a secret (Git internals, `.env*`, credentials, keys) is never wide, and a write
 // into configuration that runs code or steers a later run (lib/protected-paths.ts and the folders of CI, hooks and editors) is never wide.
 
-const SECRET_NAMES: readonly RegExp[] = [
-  /^\.git$/iu, /^\.env(?:\..*)?$/iu, /^\.envrc$/iu, /^\.ssh$/iu, /^\.aws$/iu, /^\.azure$/iu, /^\.gnupg$/iu, /^\.kube$/iu, /^\.docker$/iu, /^\.config$/iu,
-  /^[._]netrc$/iu, /^\.npmrc$/iu, /^\.yarnrc(?:\.yml)?$/iu, /^\.pypirc$/iu, /^\.git-credentials$/iu, /^\.gitconfig$/iu, /^\.htpasswd$/iu, /^auth\.json$/iu,
-  /^\.?credentials?(?:\..*)?$/iu, /^\.?secrets?(?:\..*)?$/iu, /^id_(?:rsa|dsa|ecdsa|ed25519)/iu, /\.(?:pem|pfx|p12|key|kdbx|keystore|jks|ppk|tfstate)$/iu,
-];
-const WRITE_CONFIG_NAMES: ReadonlySet<string> = new Set(['.github', '.gitlab-ci.yml', '.husky', '.vscode', '.idea', '.devcontainer', '.gitattributes', '.gitmodules', '.pre-commit-config.yaml', 'lefthook.yml', '.lefthook.yml']);
+// The names themselves (SECRET_NAMES, WRITE_CONFIG_NAMES) are in lib/secret-names.ts: the worker's permission hook applies the same list.
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 
 type ParsedPath = { absolute: false; segments: string[] } | { absolute: true; style: 'win' | 'posix'; drive: string; segments: string[] };
@@ -79,9 +74,9 @@ function segmentsProblem(segments: readonly string[], writes: boolean): string |
     if (segment === '..') return 'a path that climbs out with ..';
     if (segment.includes('~')) return 'a short (8.3) name or a home path';
     if (/[. ]$/u.test(segment)) return 'a name that ends with a dot or a space';
-    if (SECRET_NAMES.some(name => name.test(segment))) return 'names a credential or a secret';
+    if (isSecretName(segment)) return 'names a credential or a secret';
   }
-  if (writes && (isProtectedPath(segments.join('/')) || segments.some(segment => WRITE_CONFIG_NAMES.has(segment.toLowerCase())))) return 'writes configuration that runs code or steers a later run';
+  if (writes && isWriteConfigPath(segments)) return 'writes configuration that runs code or steers a later run';
   return undefined;
 }
 
@@ -133,6 +128,21 @@ function pathProblem(value: string, bound: PathBound, writes: boolean): string |
   return segmentsProblem(relative, writes) ?? (root ? linkProblem(root, relative, writes) : undefined);
 }
 
+/**
+ * Whether the code can PROVE from the file system that a path (already judged by `pathProblem`) is one regular file and not a folder. A program
+ * that reads a folder reads every file below it, hidden and credential files included, and an include glob of its own can switch its
+ * hidden-file filter off, so a search over a folder is never wide. Only where the worktree is on this machine with the same path style is
+ * there anything to prove with; anywhere else (and for a name that does not exist yet) the answer is no, and the call is exact-only.
+ */
+function isRegularFile(value: string, bound: PathBound): boolean {
+  const root = rootOf(bound), parsed = parsePath(value);
+  if (!root || typeof parsed === 'string' || (root.style === 'win') !== (process.platform === 'win32')) return false;
+  const relative = parsed.absolute ? parsed.segments.slice(root.segments.length) : parsed.segments;
+  try { return fs.statSync(path.join(root.text, ...relative)).isFile(); } catch { return false; }
+}
+
+const FOLDER_SEARCH = 'a search reads every file below a folder, hidden and credential files too, so it is wide only for named files';
+
 /** A glob pattern below a folder (Glob `pattern`, Grep `glob`, LS `ignore`): never absolute, never climbing out, never aimed at a dotfile or a secret. */
 function globProblem(value: string): string | undefined {
   const parsed = parsePath(value);
@@ -146,13 +156,16 @@ function globProblem(value: string): string | undefined {
 // File tools: the input fields each one has, and which of them are paths. A field the code does not know makes the call exact-only.
 
 type FieldKind = 'path' | 'glob' | 'globs' | 'text' | 'number' | 'boolean' | 'any';
-type FileTool = { fields: Readonly<Record<string, FieldKind>>; required: string | null; writes: boolean };
+/** `searches`: the tool reads the content of every file below its `path` (or the worktree), so only a `path` that is provably one file is wide. */
+type FileTool = { fields: Readonly<Record<string, FieldKind>>; required: string | null; writes: boolean; searches?: boolean };
 const FILE_TOOLS: Readonly<Record<string, FileTool>> = {
   Read: { fields: { file_path: 'path', offset: 'number', limit: 'number', pages: 'text' }, required: 'file_path', writes: false },
   NotebookRead: { fields: { notebook_path: 'path', cell_id: 'text' }, required: 'notebook_path', writes: false },
-  // Glob and Grep may omit the folder: they search the working folder, which is the worktree.
+  // Glob lists names only (a secret's name is not its content) and may omit the folder: it searches the working folder, which is the worktree.
   Glob: { fields: { pattern: 'glob', path: 'path' }, required: null, writes: false },
-  Grep: { fields: { pattern: 'text', path: 'path', glob: 'glob', type: 'text', output_mode: 'text', '-i': 'boolean', '-n': 'boolean', '-A': 'number', '-B': 'number', '-C': 'number', context: 'number', head_limit: 'number', offset: 'number', multiline: 'boolean' }, required: null, writes: false },
+  // Grep runs `rg --hidden` (Claude Code: only the Git folders are left out), so over a folder it reads `.env` and the like whatever `glob` says:
+  // wide only for a `path` that is provably one file, never without a `path`.
+  Grep: { fields: { pattern: 'text', path: 'path', glob: 'glob', type: 'text', output_mode: 'text', '-i': 'boolean', '-n': 'boolean', '-A': 'number', '-B': 'number', '-C': 'number', context: 'number', head_limit: 'number', offset: 'number', multiline: 'boolean' }, required: null, writes: false, searches: true },
   LS: { fields: { path: 'path', ignore: 'globs' }, required: 'path', writes: false },
   TodoWrite: { fields: { todos: 'any' }, required: null, writes: false },
   Edit: { fields: { file_path: 'path', old_string: 'text', new_string: 'text', replace_all: 'boolean' }, required: 'file_path', writes: true },
@@ -179,6 +192,11 @@ function fileCallProblem(spec: FileTool, input: Record<string, unknown>, bound: 
     if (typeof value !== 'string') return `${field} is not text`;
     const problem = kind === 'path' ? pathProblem(value, bound, spec.writes) : kind === 'glob' ? globProblem(value) : undefined;
     if (problem) return `${field}: ${problem}`;
+  }
+  if (spec.searches) {
+    const target = input.path;
+    if (typeof target !== 'string') return `${FOLDER_SEARCH}: no path is named`;
+    if (!isRegularFile(target, bound)) return `path: ${FOLDER_SEARCH}: this path is not provably one file`;
   }
   return undefined;
 }
@@ -253,7 +271,7 @@ export function readShell(command: unknown, shell: ShellTool = 'Bash'): ShellLin
 // flag names the kind of its value; an operand is a path, a pattern, a git revision or path, or a plain word, as the program reads it.
 
 type ValueKind = 'number' | 'word' | 'pattern' | 'path';
-type Flag = { value: ValueKind | null; optional: boolean; givesPattern: boolean };
+type Flag = { value: ValueKind | null; optional: boolean; givesPattern: boolean; namesOnly: boolean };
 type Operands = 'none' | 'words' | 'paths' | 'pattern-paths' | 'git' | 'git-pattern';
 export type ProgramRule = {
   key: string; operands: Operands; flags: Readonly<Record<string, Flag>>;
@@ -264,17 +282,24 @@ export type ProgramRule = {
   /** PowerShell cmdlet parameters: `-Name value` or `-Name:value`, any case, the full name only. */
   parameters?: boolean;
   subcommands?: Readonly<Record<string, ProgramRule>>;
+  /**
+   * The program reads the content of every file below a folder operand (`rg`), or of the same-named files of two folders (`diff a b`), and
+   * the hidden and credential files with them: it is wide only when every operand is provably one file (`isRegularFile`), or when a flag
+   * that lists names only is given (`--files`). With no operand it searches the working folder: exact-only.
+   */
+  traverses?: boolean;
 };
 
 // A compact list: `--name` takes no value, `--name=kind` takes one (attached or the next word), `--name?=kind` takes one only attached,
-// a trailing `+` means the flag gives the pattern, so every operand is a path.
+// a trailing `+` means the flag gives the pattern, so every operand is a path, and a trailing `^` that the flag lists names only, so the
+// program reads no content (`rg --files`).
 function flagsOf(...specs: string[]): Record<string, Flag> {
   const flags: Record<string, Flag> = {};
   for (const item of specs.join(' ').trim().split(/\s+/u)) {
     if (item === '') continue;
-    const match = /^([^=?+]+)(\?)?(?:=(number|word|pattern|path))?(\+)?$/u.exec(item);
+    const match = /^([^=?+^]+)(\?)?(?:=(number|word|pattern|path))?(\+)?(\^)?$/u.exec(item);
     if (!match) throw new Error(`bad flag spec ${item}`);
-    flags[match[1]!] = { value: (match[3] as ValueKind | undefined) ?? null, optional: match[2] === '?', givesPattern: match[4] === '+' };
+    flags[match[1]!] = { value: (match[3] as ValueKind | undefined) ?? null, optional: match[2] === '?', givesPattern: match[4] === '+', namesOnly: match[5] === '^' };
   }
   return flags;
 }
@@ -304,7 +329,7 @@ const GIT: ProgramRule = rule('git', 'none', '', {
     'show-ref': rule('git show-ref', 'git', '--heads --tags --branches --head -d --dereference -s --hash?=number --abbrev?=number --verify -q --quiet --exists'),
   },
 });
-const RG = rule('rg', 'pattern-paths', '-e=pattern+ -f=path+ -g=pattern -t=word -T=word -A=number -B=number -C=number -m=number -M=number -d=number -j=number --regexp=pattern+ --file=path+ --glob=pattern --iglob=pattern --type=word --type-not=word --after-context=number --before-context=number --context=number --max-count=number --max-columns=number --max-depth=number --threads=number --sort=word --sortr=word --files+ --type-list+ --count --count-matches --files-with-matches --files-without-match --line-number --no-line-number --ignore-case --smart-case --case-sensitive --fixed-strings --word-regexp --line-regexp --invert-match --only-matching --json --vimgrep --heading --no-heading --with-filename --no-filename --multiline --trim --stats --column --byte-offset --null --text --pcre2 --no-messages --quiet --color=word', { clusters: 'inlcwvxFSsoUNaqHIbP0' });
+const RG = rule('rg', 'pattern-paths', '-e=pattern+ -f=path+ -g=pattern -t=word -T=word -A=number -B=number -C=number -m=number -M=number -d=number -j=number --regexp=pattern+ --file=path+ --glob=pattern --iglob=pattern --type=word --type-not=word --after-context=number --before-context=number --context=number --max-count=number --max-columns=number --max-depth=number --threads=number --sort=word --sortr=word --files+^ --type-list+^ --count --count-matches --files-with-matches --files-without-match --line-number --no-line-number --ignore-case --smart-case --case-sensitive --fixed-strings --word-regexp --line-regexp --invert-match --only-matching --json --vimgrep --heading --no-heading --with-filename --no-filename --multiline --trim --stats --column --byte-offset --null --text --pcre2 --no-messages --quiet --color=word', { clusters: 'inlcwvxFSsoUNaqHIbP0', traverses: true });
 
 const BASH: Readonly<Record<string, ProgramRule>> = {
   git: GIT,
@@ -316,10 +341,11 @@ const BASH: Readonly<Record<string, ProgramRule>> = {
   head: rule('head', 'paths', '-n=number -c=number --lines=number --bytes=number -q -v --quiet --silent --verbose', { countShort: true }),
   tail: rule('tail', 'paths', '-n=number -c=number --lines=number --bytes=number -q -v --quiet --silent --verbose', { countShort: true }),
   wc: rule('wc', 'paths', '--lines --words --bytes --chars --max-line-length', { clusters: 'lwcmL' }),
-  // No -r or -R: grep would read every file below a folder, dotfiles (`.env`) included. `rg` skips hidden and ignored files.
+  // No -r or -R: grep would read every file below a folder, dotfiles (`.env`) included, and a folder operand alone is an error. `rg` and `diff` read a
+  // folder (rg skips hidden files only until a glob of its own includes them, and not `credentials.json`), so they are `traverses` rules.
   grep: rule('grep', 'pattern-paths', '-e=pattern+ -f=path+ -m=number -A=number -B=number -C=number --regexp=pattern+ --file=path+ --max-count=number --after-context=number --before-context=number --context=number --ignore-case --line-number --files-with-matches --files-without-match --count --word-regexp --invert-match --line-regexp --with-filename --no-filename --only-matching --extended-regexp --fixed-strings --basic-regexp --no-messages --quiet --silent --text', { clusters: 'inlLcwvxHhoEFGsqZa' }),
   find: rule('find', 'paths', '-name=pattern -iname=pattern -path=pattern -ipath=pattern -wholename=pattern -iwholename=pattern -regex=pattern -iregex=pattern -type=word -maxdepth=number -mindepth=number -newer=path -size=word -mtime=word -mmin=word -atime=word -amin=word -ctime=word -cmin=word -empty -print -print0 -not ! -a -o -and -or -prune -true -false -readable -writable -executable -depth -xdev -mount'),
-  diff: rule('diff', 'paths', '-U=number --unified=number --brief --report-identical-files --ignore-case --ignore-all-space --ignore-space-change --ignore-blank-lines --text --side-by-side --new-file', { clusters: 'uqswbBiNaty' }),
+  diff: rule('diff', 'paths', '-U=number --unified=number --brief --report-identical-files --ignore-case --ignore-all-space --ignore-space-change --ignore-blank-lines --text --side-by-side --new-file', { clusters: 'uqswbBiNaty', traverses: true }),
 };
 
 const GET_CHILD_ITEM = rule('get-childitem', 'paths', '-path=path -literalpath=path -filter=pattern -include=pattern -exclude=pattern -recurse -depth=number -file -directory -hidden -force -name -readonly -system -attributes=word', { parameters: true });
@@ -378,7 +404,7 @@ function gitOperandProblem(word: Word, shell: ShellTool, bound: PathBound): stri
   if (/^(?:[A-Za-z]:|[\\/])/u.test(word.text)) { const problem = pathProblem(word.text, bound, false); return problem ? `${word.text}: ${problem}` : undefined; }
   for (const segment of word.text.split(/[\\/:]+/u)) {
     if (segment === '..') return `${word.text}: a path that climbs out with ..`;
-    if (SECRET_NAMES.some(name => name.test(segment))) return `${word.text}: names a credential or a secret`;
+    if (isSecretName(segment)) return `${word.text}: names a credential or a secret`;
   }
   return undefined;
 }
@@ -395,7 +421,7 @@ function valueProblem(kind: ValueKind, word: Word, attached: boolean, shell: She
   return undefined;
 }
 
-function operandsProblem(rule: ProgramRule, operands: readonly Word[], patternGiven: boolean, shell: ShellTool, bound: PathBound): string | undefined {
+function operandsProblem(rule: ProgramRule, operands: readonly Word[], patternGiven: boolean, namesOnly: boolean, shell: ShellTool, bound: PathBound): string | undefined {
   if (rule.operands === 'none') return operands.length === 0 ? undefined : `${rule.key} takes no operand`;
   let rest = operands;
   if ((rule.operands === 'pattern-paths' || rule.operands === 'git-pattern') && !patternGiven && rest.length > 0) {
@@ -409,13 +435,20 @@ function operandsProblem(rule: ProgramRule, operands: readonly Word[], patternGi
         : shellPathProblem(word, shell, bound);
     if (problem) return problem;
   }
+  if (rule.traverses && !namesOnly) {
+    // Every operand is already inside the worktree and not a secret by name; what is left is that it is not a folder (the folder's own
+    // hidden and credential files) and that there is one at all (with none the program reads the working folder).
+    if (rest.length === 0) return `${rule.key}: ${FOLDER_SEARCH}, and no file is named`;
+    const folder = rest.find(word => !isRegularFile(word.text, bound));
+    if (folder) return `${folder.text}: ${FOLDER_SEARCH}, and this is not provably one file`;
+  }
   return undefined;
 }
 
 function argsProblem(rule: ProgramRule, args: readonly Word[], shell: ShellTool, bound: PathBound): string | undefined {
   const parameters = rule.parameters === true;
   const operands: Word[] = [];
-  let patternGiven = false, flagsEnded = false;
+  let patternGiven = false, namesOnly = false, flagsEnded = false;
   for (let index = 0; index < args.length; index += 1) {
     const word = args[index]!;
     const text = word.text;
@@ -438,6 +471,7 @@ function argsProblem(rule: ProgramRule, args: readonly Word[], shell: ShellTool,
     }
     if (!flag) return `${name}: not on the allowlist of ${rule.key}`;
     if (flag.givesPattern) patternGiven = true;
+    if (flag.namesOnly) namesOnly = true;
     if (flag.value === null) {
       if (attached !== undefined) return `${name} takes no value`;
       continue;
@@ -454,7 +488,7 @@ function argsProblem(rule: ProgramRule, args: readonly Word[], shell: ShellTool,
     const problem = valueProblem(flag.value, value, false, shell, bound);
     if (problem) return `${name}: ${problem}`;
   }
-  return operandsProblem(rule, operands, patternGiven, shell, bound);
+  return operandsProblem(rule, operands, patternGiven, namesOnly, shell, bound);
 }
 
 function shellCallProblem(shell: ShellTool, command: unknown, bound: PathBound): string | undefined {

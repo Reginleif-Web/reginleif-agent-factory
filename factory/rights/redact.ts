@@ -40,7 +40,13 @@ const CREDENTIAL = /(\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?toke
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[A-Za-z0-9\-_.+=~]+:)([A-Za-z0-9\-_.+=~]{3,})(?=@)/giu;
 const KEY_HEADER = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/gu;
 const KEY_FOOTER = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/gu;
-const MATERIAL_RUN = /[A-Za-z0-9+/]+={0,2}/gu;
+// Key material is base64, whose alphabet holds `/`, so a path between the markers (`C:/Windows/System32/x`) would be cut into runs and its
+// segments masked. A PATH is therefore read first, and kept: it starts a word with a drive, `~/`, `./`, `../` or `/`, and every segment of it is
+// a short name (up to 32 characters of name characters) ending at a word boundary. A line of key material is 64 characters or more in one run, so
+// no segment of it is short enough to end the path at a boundary; a run that is not wholly a path stays material.
+const PATH_SEGMENT = '[A-Za-z0-9._~-]{1,32}';
+const PATH_RUN = `(?<![A-Za-z0-9+/=])(?:[A-Za-z]:[\\\\/]|~[\\\\/]|\\.{1,2}[\\\\/]|[\\\\/])${PATH_SEGMENT}(?:[\\\\/]${PATH_SEGMENT})*(?![A-Za-z0-9+/=_.~-])`;
+const MATERIAL_RUN = new RegExp(`(${PATH_RUN})|[A-Za-z0-9+/]+={0,2}`, 'gu');
 const OWN_FORM: ReadonlySet<string> = new Set(['credential_assignment', 'url_with_password', 'private_key_block']);
 const MIN_CREDENTIAL = 8; // the general pattern's own length of a credential value
 
@@ -60,7 +66,7 @@ const maskKeyBlocks = (text: string): string => {
     const footer = KEY_FOOTER.exec(text);
     const lineEnd = text.slice(start).search(/[\r\n]/u);
     const end = footer ? footer.index : lineEnd === -1 ? text.length : start + lineEnd;
-    out += text.slice(at, start) + text.slice(start, end).replace(MATERIAL_RUN, run => (isMaterial(run) ? mask(run) : run));
+    out += text.slice(at, start) + text.slice(start, end).replace(MATERIAL_RUN, (run, pathRun: string | undefined) => (pathRun === undefined && isMaterial(run) ? mask(run) : run));
     at = end;
   }
   return out + text.slice(at);
