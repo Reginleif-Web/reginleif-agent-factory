@@ -8,7 +8,7 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
 import { randomBytes } from "node:crypto";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { StringDecoder } from "node:string_decoder";
 import { OwnedDir } from "./owned.ts";
 
@@ -302,6 +302,58 @@ export const waitHealthy = async (container: string, timeoutMs = HEALTHY_BOUND_M
 	throw new Error(`container ${container} not healthy after ${timeoutMs} ms (last status: ${status})`);
 };
 
+// "Healthy" is judged inside the container (pg_isready); the tests connect through 127.0.0.1:<published port>, and postgres.js does
+// not retry a refused connection. A stack is ready for a host client only when the published port accepts a connection too: this
+// checks that readiness, it does not sleep. The cause of the one ECONNREFUSED seen (tool-grants.test.ts, gone on a rerun, no log
+// kept) is NOT proven: a probe of four fresh stacks found the port accepting at the first attempt after "healthy", so a lag of the
+// host's port relay was not reproduced. This is a guard, not a fix of a proven cause.
+// The bound is three healthcheck intervals: the container is already healthy when this runs, so only the publish can still be late;
+// a port still refused after three intervals is a broken publish.
+export const PORT_ACCEPT_BOUND_MS = HEALTH_INTERVAL_MS * 3;
+
+export type PortConnect = (port: number) => Promise<void>;
+
+const connectLocal: PortConnect = (port) =>
+	new Promise((resolvePromise, reject) => {
+		const socket = createConnection({ host: "127.0.0.1", port });
+		socket.once("connect", () => {
+			socket.destroy();
+			resolvePromise();
+		});
+		socket.once("error", (error) => {
+			socket.destroy();
+			reject(error);
+		});
+	});
+
+export interface PortWaitDeps {
+	readonly clock?: Clock;
+	readonly connect?: PortConnect;
+}
+
+const NOT_YET = new Set(["ECONNREFUSED", "ECONNRESET"]);
+
+// Tries a TCP connection to 127.0.0.1:<port> until one is accepted; a refused or reset connection means "not yet". Any other
+// error is a real failure and is thrown at once.
+export const waitPortAccepts = async (port: number, timeoutMs = PORT_ACCEPT_BOUND_MS, deps: PortWaitDeps = {}): Promise<void> => {
+	const clock = deps.clock ?? realClock;
+	const connect = deps.connect ?? connectLocal;
+	const deadline = clock.now() + timeoutMs;
+	let last = "";
+	while (clock.now() < deadline) {
+		try {
+			await connect(port);
+			return;
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code ?? "";
+			if (!NOT_YET.has(code)) throw error;
+			last = code;
+		}
+		await clock.sleep(100);
+	}
+	throw new Error(`port ${port} on 127.0.0.1 does not accept connections after ${timeoutMs} ms (last error: ${last})`);
+};
+
 export interface StackOptions {
 	readonly project: string;
 	readonly secretsDir: string;
@@ -337,6 +389,7 @@ export const startStack = async (options: StackOptions): Promise<string> => {
 	await runChecked("docker", stackArgs(options, "up", "-d", "postgres"), { env: stackEnv(options) });
 	const container = await findContainer(options.project);
 	await waitHealthy(container);
+	await waitPortAccepts(options.port);
 	return container;
 };
 

@@ -29,7 +29,7 @@ import { currentOwner, reapDeadOwnersOnce } from "./dead-owners.ts";
 import { disposeScratch, makeScratch } from "./scratch.ts";
 import { TEST_COMPOSE_FILES } from "./compose-files.ts";
 import { claimPort, upOnFreePort } from "../deploy/port-retry.ts";
-import { findContainer, newRunId, ownedResources, removeOwned, run, runChecked, stackArgs, stackEnv, startStack, waitHealthy, type RunResult } from "../deploy/lib.ts";
+import { findContainer, newRunId, ownedResources, removeOwned, run, runChecked, stackArgs, stackEnv, startStack, waitHealthy, waitPortAccepts, type RunResult } from "../deploy/lib.ts";
 
 // Every stack this process creates is labelled with this owner (compose.run.yml, read from the environment by compose).
 process.env.AF_OWNER = currentOwner();
@@ -209,6 +209,7 @@ export const sharedStack = async (): Promise<TestStack> => {
 	const info = JSON.parse(text) as SharedStackInfo;
 	const container = await findContainer(info.project);
 	await waitHealthy(container);
+	await waitPortAccepts(info.port);
 	return {
 		...info,
 		container,
@@ -240,6 +241,7 @@ export const startBenchStack = async (info: SharedStackInfo): Promise<string> =>
 	await upOnFreePort(info, () => runChecked("docker", stackArgs(info, "-f", BENCH_COMPOSE_FILE, "up", "-d", "postgres"), { env: benchStackEnv(info) }));
 	const container = await findContainer(info.project);
 	await waitHealthy(container);
+	await waitPortAccepts(info.port);
 	return container;
 };
 
@@ -251,6 +253,7 @@ export const benchStack = async (): Promise<TestStack> => {
 		const info = JSON.parse(text) as SharedStackInfo;
 		const container = await findContainer(info.project);
 		await waitHealthy(container);
+		await waitPortAccepts(info.port);
 		return { ...info, container, dispose: async () => {}, secret: (name) => readFile(join(info.secretsDir, name), "utf8") };
 	}
 	const cleanups = new Cleanups();
