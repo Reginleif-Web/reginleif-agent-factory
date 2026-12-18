@@ -37,5 +37,11 @@ export const fakeAcceptanceSettings = (report: Readonly<Record<string, unknown>>
 			missing[key] = (queue as number) + ATTEMPTS * sOf(name);
 		} else missing[key] = bench[key];
 	}
-	return { ...missing, ...(report["chiefEngineer.maxSeconds"] === undefined ? { "chiefEngineer.maxSeconds": report["act.AskChiefEngineer.S"] ?? bench["act.AskChiefEngineer.S"] } : {}) };
+	// CollectResults is set whatever the report holds. The report's sample timed only the adapter's collectResult (measure/live/driver.ts), while the
+	// activity also verifies the run's unit three times behind the Git gate, commits what the implementer left and reads the changes: 5.7 s alone, 9.5 s
+	// with two other git-heavy test files running (e2e-lifecycle, Windows, 24 logical cores). The report's S of 10 s was crossed three attempts in a row in
+	// the full suite, so the activity ran four times for one run ("one collect per run").
+	const collectQueue = (report[settingKey("CollectResults", "Q")] ?? bench[settingKey("CollectResults", "Q")]) as number;
+	const collect = { [settingKey("CollectResults", "S")]: machineS, [settingKey("CollectResults", "C")]: collectQueue + ATTEMPTS * machineS };
+	return { ...missing, ...collect, ...(report["chiefEngineer.maxSeconds"] === undefined ? { "chiefEngineer.maxSeconds": report["act.AskChiefEngineer.S"] ?? bench["act.AskChiefEngineer.S"] } : {}) };
 };

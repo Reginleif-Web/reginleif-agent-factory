@@ -9,6 +9,9 @@ import { stubSettings } from "./temporal/task-stub.ts";
 
 const releaseDir = fileURLToPath(new URL("../..", import.meta.url));
 
+/** The two CollectResults timeouts the fake-agent lifecycle sets itself, whatever the report holds (see the test below). */
+const COLLECT_KEYS: readonly string[] = ["act.CollectResults.S", "act.CollectResults.C"];
+
 /** The report with the S and C of every activity taken out: what a report with every live measurement still pending looks like (Q, H and the owner's values stay). */
 const withEveryLiveKeyPending = (report: Readonly<Record<string, unknown>>): Record<string, unknown> =>
 	Object.fromEntries(Object.entries(report).filter(([key]) => !/^act\.[A-Za-z]+\.[SC]$/u.test(key) && key !== "chiefEngineer.maxSeconds"));
@@ -46,7 +49,7 @@ test("fake-agent acceptance seeds every required timeout without inventing pendi
 	assert.equal(settings["chiefEngineer.maxSeconds"], report["chiefEngineer.maxSeconds"] ?? settings["act.AskChiefEngineer.S"]);
 	for (const [key, value] of Object.entries(report)) {
 		// Model/artifact path are explicit acceptance-run inputs, not timeout overrides.
-		if (key !== "chiefEngineer.model" && key !== "artifacts.root") assert.equal(settings[key], value, key);
+		if (key !== "chiefEngineer.model" && key !== "artifacts.root" && !COLLECT_KEYS.includes(key)) assert.equal(settings[key], value, key);
 	}
 	const live = acceptanceSettings({ releaseDir, model: "real", artifactsRoot: "artifacts" });
 	assert.equal(live["chiefEngineer.maxSeconds"], report["chiefEngineer.maxSeconds"]);
@@ -59,7 +62,7 @@ test("fake-agent acceptance fixture fills only what the report leaves pending", 
 	const report = reportSettings(releaseDir);
 	const pending = invalidTimeoutKeys(report);
 	const own = fakeAcceptanceSettings(report);
-	for (const key of Object.keys(own)) assert.ok(pending.includes(key) || key === "chiefEngineer.maxSeconds", `${key} is set by the fixture although the report holds it`);
+	for (const key of Object.keys(own)) assert.ok(pending.includes(key) || key === "chiefEngineer.maxSeconds" || COLLECT_KEYS.includes(key), `${key} is set by the fixture although the report holds it`);
 	if (report["chiefEngineer.maxSeconds"] !== undefined) assert.equal("chiefEngineer.maxSeconds" in own, false, "a measured ceiling is never replaced");
 	const bare = withEveryLiveKeyPending(report);
 	const bareOwn = fakeAcceptanceSettings(bare);
@@ -76,6 +79,21 @@ test("fake-agent acceptance gives every pending activity room for a slow attempt
 	const bare = withEveryLiveKeyPending(report);
 	assert.ok(invalidTimeoutKeys(bare).includes("act.CollectResults.S") && invalidTimeoutKeys(bare).includes("act.CollectResults.C"), "the stripped report has CollectResults pending");
 	assert.deepEqual(roomProblems(bare, fakeAcceptanceSettings(bare)), []);
+});
+
+// The class behind the second e2e-lifecycle flake in the full suite ("one collect per run": CollectResults ran 4 times for one implementer run, every
+// attempt past the report's S of 10 s). The report's CollectResults sample (max 0.102 s) timed only the adapter's collectResult (measure/live/driver.ts),
+// while the activity also verifies the run's unit three times behind the Git gate, commits what the implementer left and reads the changes: 5.7 s
+// alone on this machine for the fake lifecycle's implementer, over 10 s with other test files running. So the S of the report is not a bound for
+// the work the lifecycle test does, however it is measured or pending; the fake-agent settings give the activity its own S by the live rule.
+test("fake-agent acceptance gives CollectResults room for the work of an implementer's collect even when the report holds a smaller S", () => {
+	const report = reportSettings(releaseDir);
+	const measuredSmall = { ...report, "act.CollectResults.S": 10, "act.CollectResults.C": 350 };
+	const settings: Record<string, unknown> = { ...measuredSmall, ...fakeAcceptanceSettings(measuredSmall) };
+	const s = settings["act.CollectResults.S"] as number;
+	assert.ok(s >= Math.ceil(LOADED_COLLECT_RESULTS_SECONDS * LIVE_FACTOR), `S ${s} does not cover 3 x the slowest loaded sample`);
+	assert.equal(settings["act.CollectResults.C"], (settings["act.CollectResults.Q"] as number) + ATTEMPTS * s, "C follows R-C");
+	assert.deepEqual(invalidTimeoutKeys(settings), []);
 });
 
 // The guard fails on values that break the rules: C of the flat bench (S = C, no room for a retry, below Q) and an S below the loaded sample.
