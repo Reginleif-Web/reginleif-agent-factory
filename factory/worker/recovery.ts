@@ -12,7 +12,7 @@
 // `ensureUnitDead` ends whatever is left of a run that is over and says so only when it checked (the rule of the Git gate,
 // git-gate.ts), and `inspectUnclear` is the read-only inspection of an unclear state, which settles it or hands it on.
 import type { AgentAdapter } from "../adapters/api.ts";
-import { identityReading, killReading, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
+import { identityReading, identityState, killReading, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
 import type { ExecutionState, ExecutionStore, RunnerLauncher } from "../adapters/runner-boundary.ts";
 import type { ExecutionFolder } from "../runner/execution-folder.ts";
 
