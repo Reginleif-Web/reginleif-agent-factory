@@ -225,6 +225,13 @@
       "when": 1797617659446,
       "tag": "0032_gpu_leases",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797617707632,
+      "tag": "0033_agent_versions_and_facts",
+      "breakpoints": true
     }
   ]
 }
