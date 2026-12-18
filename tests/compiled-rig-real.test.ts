@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { LEDGER_ENV, spawnHidden } from "../src/hidden-process.js";
-import { withIsolatedHome } from "./helpers/isolated-home.js";
+import { removeWithRetry, withIsolatedHome } from "./helpers/isolated-home.js";
 
 // The factory starts every agent run through `raf exec start bash`, and the worker's raf is a compiled program (`bun build --compile`). The
 // compiled raf starts its exec runner as itself; given the path of cli.ts it read it as an unknown command and the run died before it began
@@ -52,7 +52,9 @@ beforeAll(async () => {
 }, BUILD_BOUND_MS);
 
 afterAll(async () => {
-	if (buildDirectory !== "") await rm(buildDirectory, { recursive: true, force: true });
+	// The 144 MB program that just ran is held for a moment after its processes ended (the scanner): the folder was removable 0.1 to 0.2 s after
+	// the EPERM in 8 of 17 runs, with no live process holding it (Bun's own maxRetries did not retry). The helper retries a transient refusal.
+	if (buildDirectory !== "") await removeWithRetry(buildDirectory, (target) => rm(target, { recursive: true, force: true }), { now: () => Date.now(), sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
 });
 
 test.skipIf(!runnable)("a compiled raf starts a run's runner, and the shell command runs and ends", async () => {
