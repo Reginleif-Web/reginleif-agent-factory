@@ -9,6 +9,7 @@ import { createRepo } from "../db/repo/index.ts";
 import { DependencyRefusedError, TaskDeleteRefusedError, TransitionRefusedError } from "../db/repo/tasks.ts";
 import { taskRevisions } from "../db/schema/decisions.ts";
 import { connectBench, databaseBench } from "./database-bench.ts";
+import { seedAcceptance, seedPassingReview } from "./review-evidence.ts";
 
 const benchPromise = databaseBench(import.meta.url);
 let client: ReturnType<typeof postgres>;
@@ -62,7 +63,10 @@ describe("migration 0002 and 0003 repositories", () => {
 		await repo.tasks.transition(task.id, 4n, "ASSIGNED");
 		await repo.tasks.transition(task.id, 5n, "RUNNING");
 		await repo.tasks.transition(task.id, 6n, "VERIFYING");
+		// Migration 0028: AWAITING_APPROVAL and ACCEPTED need the review and the acceptance row the production path writes.
+		await seedPassingReview(client, task.id);
 		await repo.tasks.transition(task.id, 7n, "AWAITING_APPROVAL");
+		await seedAcceptance(client, task.id);
 		await repo.tasks.transition(task.id, 8n, "ACCEPTED");
 		assert.equal((await repo.tasks.softDelete(task.id, 9n))?.rowVersion, 10n);
 		assert.equal(await repo.tasks.get(task.id), undefined);

@@ -184,6 +184,8 @@ export async function TaskWorkflow(input: TaskWorkflowInput): Promise<TaskState>
 						actorType: read.actorId === null ? "system" : "owner", actorId: read.actorId,
 						payload: { decisionId, kind, from: before.status, to: next.status, effect: applied.effect, revision: next.revision },
 						correlationId: decisionId, dedupeKey: `decision:${decisionId}`,
+						// An approval that makes the task ACCEPTED here (no lifecycle, or a history before the base check) writes its acceptance row in the same transaction.
+						...(kind === "approve" && next.status === "ACCEPTED" ? { effect: { kind: "approval" as const, decisionId } } : {}),
 						projection: projectionOf(next), expect: projectionOf(before),
 					}));
 					// The event and the row are committed: the memory follows them at once, before the outcome write, so it never lags the row

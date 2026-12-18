@@ -249,7 +249,12 @@ work over itself, and the owner never merges by hand. Nothing is overwritten: no
   is written with `from` and `to` AWAITING_APPROVAL, the decision's outcome is `applied`, and the memory holds the decision id in
   `pendingApproval` (a second `approve` meanwhile is refused `not_allowed_in_state`; any move out of AWAITING_APPROVAL, such as a
   reject, a request for changes or a pause, clears it). The driver then runs `CheckBaseMerge` as before the owner:
-  - clean, or nothing to check (no machine, no repository): event `approval_confirmed {decisionId}`, ACCEPTED, then the publication;
+  - clean, or nothing to check (no machine, no repository): event `approval_confirmed {decisionId}`, ACCEPTED, then the publication.
+    The commit of this event carries the effect `approval`: in its transaction `PersistTaskEvent` writes the `task_approvals` row of the
+    decision, naming the review of the task's latest round, before the status change, and the database refuses ACCEPTED without a row whose
+    review is still a passing, independent, latest review (database.md "One rule for every review a decision relies on"). A task with no
+    such review fails the write with `ApprovalEvidenceMissing`, a data conflict the lifecycle waits out with the notice of "Operations";
+    the same effect rides on the decision handler's immediate `approve` of a history without the base check;
   - conflict: the approval does not take effect. The same event `base_changed` (`from` AWAITING_APPROVAL), the same rework round and
     limit as before the owner, the same brief section; at the limit BLOCKED `rework_limit`. The owner gets one `decision_refused` notice
     (dedup key `decision-refused:<decision id>`, the existing notice of a decision that did not take effect), written after the move;

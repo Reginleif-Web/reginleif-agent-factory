@@ -17,6 +17,7 @@ import { migrate } from "../db/migrate.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { stateQuery } from "../workflows/task.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
+import { seedAcceptance } from "./review-evidence.ts";
 import { ActivityError, MACHINE_ACTIVITY_NAMES } from "../contracts/machine-activities.ts";
 import { createMachineFakes, type MachineFakes } from "./fakes/machine-activities.ts";
 import { scriptPlannerRun } from "./fakes/planner.ts";
@@ -187,6 +188,7 @@ describe("a waiting task is woken by the change that frees it, through the outbo
 			assert.equal(await dbStatus(dependent), "WAITING_DEPENDENCIES", "nothing has changed: the dependency is not ACCEPTED");
 			assert.deepEqual(await wakeRows(dependent), []);
 			// The dependency is accepted (the owner's approval, as far as this task can see): one statement, and the row comes with it.
+			await seedAcceptance(migratorClient, dependency);
 			await migratorClient`UPDATE tasks SET status = 'ACCEPTED', completed_at = now() WHERE id = ${dependency}`;
 			assert.deepEqual((await wakeRows(dependent)).map((r) => r.state), ["pending"]);
 			await relay.pressOnce();
@@ -236,6 +238,7 @@ describe("a waiting task is woken by the change that frees it, through the outbo
 			await start(dependent);
 			await untilRow("the dependent waits", async () => (await dbStatus(dependent)) === "WAITING_DEPENDENCIES");
 			const relay = relayOf();
+			await seedAcceptance(migratorClient, dependency);
 			await migratorClient`UPDATE tasks SET status = 'ACCEPTED', completed_at = now() WHERE id = ${dependency}`;
 			await relay.pressOnce();
 			await untilRow("the dependent is through", async () => (await dbStatus(dependent)) === "AWAITING_APPROVAL", lookOf(dependent));

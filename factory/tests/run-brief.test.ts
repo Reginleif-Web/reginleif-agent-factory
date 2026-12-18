@@ -78,8 +78,21 @@ async function review(taskId: string, { round = 1, verdict = 'fail', findings = 
   return id;
 }
 
+// An outcome is the answer of a run to a review (migration 0025, 0028): an answer comes from an implementer run of the task, a settling from the
+// reviewer run of a settling review of that review. The run is the task's own implementer run, or a new one when it has none.
 async function outcome(reviewId: string, key: string, kind: string, reason: string) {
-  await sql`INSERT INTO review_finding_outcomes(id,review_id,finding_key,outcome,reason) VALUES (${randomUUID()},${reviewId},${key},${kind},${reason})`;
+  const taskId = (await sql`SELECT task_id FROM task_reviews WHERE id = ${reviewId}`)[0]!.task_id as string;
+  let run: string;
+  if (kind === 'confirmed' || kind === 'dismissed') {
+    run = randomUUID();
+    await sql`INSERT INTO task_runs(id,task_id,role,agent_id,execution_id,status) VALUES (${run},${taskId},'reviewer',${ids.reviewer},${randomUUID()},'finished')`;
+    await sql`INSERT INTO task_reviews(id,task_id,run_id,reviewer_id,round,disputes_review_id,verdict,findings) VALUES (${randomUUID()},${taskId},${run},${ids.reviewer},1,${reviewId},'fail','[]'::jsonb)`;
+  } else {
+    const own = await sql`SELECT id FROM task_runs WHERE task_id = ${taskId} AND role = 'implementer' ORDER BY attempt_number LIMIT 1`;
+    run = (own[0]?.id as string | undefined) ?? randomUUID();
+    if (own.length === 0) await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status,attempt_number) VALUES (${run},${taskId},'implementer',${ids.agent},${ids.machineA},${randomUUID()},'finished',1)`;
+  }
+  await sql`INSERT INTO review_finding_outcomes(id,review_id,finding_key,outcome,run_id,reason) VALUES (${randomUUID()},${reviewId},${key},${kind},${run},${reason})`;
 }
 
 const incompleteReason = async (executionId: string) => {

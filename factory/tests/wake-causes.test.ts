@@ -12,6 +12,7 @@ import { migrate } from "../db/migrate.ts";
 import { MACHINE_EXCLUSIVE_ADAPTER_TYPES } from "../adapters/machine-exclusive.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { connectBench, databaseBench, jsonb } from "./database-bench.ts";
+import { seedAcceptance } from "./review-evidence.ts";
 
 const bench = databaseBench(import.meta.url);
 let sql: ReturnType<typeof connectBench>;
@@ -92,6 +93,7 @@ describe("a dependency settles: the dependents that wait are woken", () => {
 	for (const [final, from] of Object.entries(reachedFrom)) {
 		test(`the dependency ends ${final}: its dependents in WAITING_DEPENDENCIES and READY get a row, nobody else`, async () => {
 			const dependency = await insertTask(project, from);
+			if (final === "ACCEPTED") await seedAcceptance(sql, dependency);
 			const waiting = await insertTask(project, "WAITING_DEPENDENCIES");
 			const ready = await insertTask(project, "READY");
 			const running = await insertTask(project, "RUNNING");
@@ -319,6 +321,7 @@ describe("the machines, the agents, the policy and the project change what a sel
 describe("one row per task and transaction; the row belongs to its cause", () => {
 	test("several causes of one transaction give one wake row for a task; a later transaction gives another", async () => {
 		const dependency = await insertTask(project, "AWAITING_APPROVAL");
+		await seedAcceptance(sql, dependency);
 		const holder = await holding(project, "RUNNING");
 		const waiter = await insertTask(project, "ASSIGNED");
 		await dependsOn(waiter, dependency);
@@ -336,6 +339,7 @@ describe("one row per task and transaction; the row belongs to its cause", () =>
 
 	test("a cause that is rolled back writes no row; the row is visible inside the transaction and gone after the rollback", async () => {
 		const dependency = await insertTask(project, "AWAITING_APPROVAL");
+		await seedAcceptance(sql, dependency);
 		const waiter = await insertTask(project, "WAITING_DEPENDENCIES");
 		await dependsOn(waiter, dependency);
 		const since = await mark();
@@ -353,6 +357,7 @@ describe("one row per task and transaction; the row belongs to its cause", () =>
 
 	test("the row is a pending `wake` of the task with ids only in its payload, written under the Control Worker's own role", async () => {
 		const dependency = await insertTask(project, "AWAITING_APPROVAL");
+		await seedAcceptance(sql, dependency);
 		const waiter = await insertTask(project, "WAITING_DEPENDENCIES");
 		await dependsOn(waiter, dependency);
 		const since = await mark();
