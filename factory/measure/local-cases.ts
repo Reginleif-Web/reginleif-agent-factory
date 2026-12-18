@@ -373,7 +373,8 @@ export const localCases = (env: LocalEnv): LocalCase[] => {
 				const taskIds = await freshTasks(seed, projectId, n, { status: "VERIFYING" });
 				await seedRuns(seed, taskIds.map((taskId) => ({ taskId, role: "implementer" as const, agentId: rosterAgentId(0), attemptNumber: 1 })));
 				const checks = [{ name: "unit tests", mandatory: true, status: "passed" }, { name: "lint", mandatory: true, status: "passed" }, { name: "coverage", mandatory: false, status: "not_run" }];
-				return taskIds.map((taskId) => ({ taskId, round: 1, checks, repairAttempted: false }));
+				// The reviewer's place is claimed on the machine of the implementer's run: the roster machine, as the activity measures in production (pick and claim).
+				return taskIds.map((taskId) => ({ taskId, round: 1, checks, repairAttempted: false, machineId: ROSTER_WORKER_ID }));
 			},
 		}),
 		makeCase({

@@ -62,8 +62,8 @@ Main path by state (all moves follow the architecture's table; each arrow is one
    differs from the run's `baseCommit`; otherwise (or when the inspection fails) it goes to BLOCKED `execution`;
    `limit` to BLOCKED `usage_limit`; `question` to BLOCKED `agent_question` after the question gate (below); a
    non-retryable error to FAILED. The outcome is a typed value of `CollectResults` (below), not an exception.
-7. VERIFYING: `RunAutomatedChecks`, then `RequestReview` (picks a reviewer of another provider than the implementer, D20;
-   the review run is the same activities). Pass goes, after the base check (`CheckBaseMerge`, "The base moved" below: a base
+7. VERIFYING: `RunAutomatedChecks`, then `RequestReview` (picks a reviewer of another provider than the implementer, D20, and
+   takes its place on the machine; with every such reviewer full the task waits in VERIFYING, "Reviewer (D20)"; the review run is the same activities). Pass goes, after the base check (`CheckBaseMerge`, "The base moved" below: a base
    that moved with a conflict is REWORK_REQUIRED "base changed"), to AWAITING_APPROVAL; confirmed findings to REWORK_REQUIRED;
    `rework.maxRounds` reached to BLOCKED `rework_limit`. Details below. Input no attempt can make valid goes to FAILED.
 8. AWAITING_APPROVAL: waits for a decision Update. `PublishArtifacts` runs only after ACCEPT, on the machine, by key,
@@ -168,8 +168,27 @@ chief-engineer block with no available engineer is `waiting`. Review findings re
 - **Reviewer (D20).** `RequestReview` selects an enabled agent whose provider differs from the providers of the
   implementer runs, that is not itself an agent of an implementer run, and whose declared `capabilities.roles`
   (agent-adapters.md, `getCapabilities`) lists `reviewer`. No spec line settled whether a planner may review; the rule is
-  that any agent, a planner included, reviews only when its `capabilities.roles` lists `reviewer`. The lowest agent id
-  of the eligible ones is picked. When the reviewer's usage limit is spent, the task stays VERIFYING with the reason "waiting for the
+  that any agent, a planner included, reviews only when its `capabilities.roles` lists `reviewer`. The eligible ones are
+  ordered by agent id, and the first that **fits now** is picked (below).
+- **A review is admitted like a routing.** The reviewer and the settler of a dispute are not routed by `SelectAgent`, but they
+  occupy what a routed run occupies: the agent's concurrency, the machine's, and a machine-exclusive adapter (one Codex job per
+  machine, `F/adapters/machine-exclusive.ts`). The review runs on the implementer's machine (its worktree is there), so
+  `RequestReview` takes the reviewer's place on that machine in one transaction under the routing lock, the way `SelectAgent`
+  does (database.md "Capacity claims"): it reads the load, applies the same capacity filters (`capacityFilter` of
+  `F/control/routing.ts`: project, agent, machine, machine-exclusive) to each eligible reviewer in order, and the first that
+  fits gets the task's claim, which **replaces** the implementer's (the implementer's run is over; a task holds one place). The
+  claim key is `review:<task>:<round>`, so a retry of the step finds its claim and claims once. Independence (D20) is applied
+  before the capacity: a same-provider agent with room is never a substitute for an independent one that is full. When
+  reviewers exist but none fits, the answer is `wait` and the task **parks in VERIFYING**, with no run started and no activity
+  retried: it gets one notice (`no_eligible_agent`, key `…:review`), and the workflow waits for a wake or a decision Update and asks
+  again; it also leaves the wait when the task is stopped, paused or cancelled. A wait is not a block and has no timeout: a
+  Codex job of another task that lasts hours costs the waiting task hours of waiting, never BLOCKED. The settling run of a dispute
+  (D25) takes its place the same way before it starts (`RequestReview` with `settle`, key `settle:<task>:<round>`, the only
+  candidate being the reviewer that raised the dispute, so the same reviewer settles) and waits in RUNNING (patch `review-capacity`).
+  The adapter's own refusal (`Busy`, retried as above) remains for what no claim covers (a job the factory does not know of, a run
+  whose row ended before its process did); it is bounded by the start's schedule-to-close and `retry.infra.maxAttempts` like any
+  retried machine error. The chief engineer's runs are outside this rule on purpose: they run on the control side, in an empty
+  folder, with no worker machine and no row in the machine's load (`F/control/activities/engineer-run.ts`). When the reviewer's usage limit is spent, the task stays VERIFYING with the reason "waiting for the
   reviewer's limit" and one notice to the chief engineer, and the workflow sleeps until the known reset time (`limit.maxWait` caps one sleep;
   without a known reset time the task goes to BLOCKED `usage_limit`). When no such agent exists the task goes to BLOCKED
   `check_environment`.
@@ -258,8 +277,9 @@ infrastructure faults. A new agent attempt is a workflow loop bounded by `attemp
 **A transient cause is never a non-retryable kind.** A worker raises a retried kind (`infra` or `workerLost`) for what
 may pass by itself: a refusal of the Git gate (a run of the worktree still alive, a process table that cannot be read, a
 unit not yet verified dead: "Git waits", `worker/git-gate.ts`), a Git failure that is not the caller's (a lock, a busy
-disk), an unclear adapter answer, a start of a machine-exclusive adapter while another job of it has not ended (`Busy`: the
-reviewer, planner or settler of a task is not routed, so it can meet the live Codex job of another task and waits for it),
+disk), an unclear adapter answer, a start of a machine-exclusive adapter while another job of it has not ended (`Busy`: a race
+that no capacity claim covers, such as a job the factory does not know of; the reviewer and the settler meet the live Codex job
+of another task not here but in their claim, "A review is admitted like a routing" below, and wait for it without a start),
 an unreachable server. Only `GitGateRefused` for a worktree the worker never prepared is
 permanent (`ValidationError`). The kind is picked from the activity's error list in its contract (`fitKind`,
 `worker/activities/wrap.ts`): the cause's own kind when listed, else `HeartbeatTimeout`, else another retried kind, and
@@ -550,7 +570,7 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
 | `PersistTaskEvent` | local | event id, expected and new projection | S C | infra | version conflict is re-read, not failed; a row that is neither the expected nor the new state is `StaleProjection` (non-retryable, nothing written) | BLOCKED `execution` |
 | `NotifyUser` | local, writes a notice via API; Telegram client delivers | notice key | S C | infra | none | none (a lost notice is shown in the client) |
 | `CreateChildTasks` | local | origin task + proposal id | S C | infra | depth, count, budget, scope limit | the proposal stays `open` for the owner |
-| `RequestReview` | local (selects reviewer, creates review record) | task + round | S C | infra | no agent of another provider | BLOCKED `check_environment` |
+| `RequestReview` | local (selects the reviewer and claims its place; settling run: `settle`) | task + round (+ settle) | S C | infra | no agent of another provider; every eligible reviewer full is the answer `wait`, not an error | BLOCKED `check_environment`; `wait`: the task waits in VERIFYING (RUNNING for a settler), one notice |
 | `RecordRun` | local | execution id | S C | infra | none | none; an upsert by execution id |
 | `RecordReview` | local | review id (step `review`, `answers` or `settled`) | S C | infra | the review-independence trigger refuses a same-agent or same-provider review | BLOCKED `check_environment` |
 | `AskQuestionGate` | local | task + inquiry id | S C | infra | registry search unavailable: the gate fails open | none; the result picks BLOCKED `agent_question` or a return to the agent |
@@ -717,7 +737,8 @@ none is a dead end. CANCELLING waits for the machine and has `force_close` for a
 
 ## Wake-ups
 
-A task that waits has no timer and no poll: WAITING_DEPENDENCIES, and ASSIGNED or PLANNING after `NoEligibleAgent`, end only on the
+A task that waits has no timer and no poll: WAITING_DEPENDENCIES, ASSIGNED or PLANNING after `NoEligibleAgent`, and VERIFYING or RUNNING
+while a reviewer's or a settler's place is full ("Reviewer (D20)"), end only on the
 Signal `wake` (or a decision Update). The Signal is the outbox kind `wake`, and **the database writes the row, not the code that makes
 the change**: a trigger on every write that can free a wait inserts a `wake` row for the waiting tasks it can free, in the same
 transaction as the change (migration 0024; database.md "Wake rows"). A caller cannot make such a change and forget the wake, a change
@@ -730,11 +751,18 @@ at once), changes nothing.
 |---|---|
 | a task reaches ACCEPTED, REJECTED, CANCELLED or FAILED; a dependency edge gets `removed_at` | its dependents in READY or WAITING_DEPENDENCIES (the dependents of that task, no others) |
 | a capacity claim is released (database.md "Capacity claims": the task left PLANNING, ASSIGNED, RUNNING or VERIFYING or was deleted, or its next decision replaced the claim) | the tasks in ASSIGNED or PLANNING of the claim's project, other than its own task; of every project when the claim was on an agent or machine with a `concurrency_limit` or on a machine-exclusive adapter (those limits are counted over all projects) |
-| a run leaves `created`, `starting`, `running` or `cancelling`, no live claim of its task is on that machine, and the machine has a `concurrency_limit` or the run is of a machine-exclusive adapter (a reviewer's run, say) | the tasks in ASSIGNED or PLANNING of every project (a machine is shared) |
+| a run leaves `created`, `starting`, `running` or `cancelling`, no live claim of its task is on that machine, and the machine has a `concurrency_limit` or the run is of a machine-exclusive adapter (a run whose task's claim is gone, say) | the tasks in ASSIGNED or PLANNING of every project (a machine is shared) |
 | a machine is added online, comes back online, or changes capabilities, platform or limit while online | the same, every project |
 | an enabled agent is added, enabled or restored, or changes adapter, provider, capabilities or limit; its gate is lifted or its reset time moves earlier | the same, every project |
 | a new `execution_policies` row | the same, of its project (every project for the global policy) |
 | a project gets its `repository_url` | the same, of that project |
+
+Every row above says "the tasks in ASSIGNED or PLANNING" and, with them, **the tasks that wait for a reviewer's place**: a task in
+VERIFYING (a review) or RUNNING (a settling run) that has a row in `capacity_waits` (database.md "Capacity claims"), which
+`RequestReview` writes when no eligible reviewer fits. The row is written in a transaction of its own and the check is made once more
+after it commits, so a release that commits between the first check and the park finds the row and wakes the task (the same guarantee
+as "A wake during the check"). The claim that ends the wait deletes the row, and any change of the task's status does too, so no row
+outlives the wait.
 
 Not causes: a gate that is set or moves later, a machine or an agent that goes away, and a change that does not move a column the router
 reads make the choice no wider and write nothing; a routing rule only ranks the agents that already passed the filters; an
@@ -980,7 +1008,8 @@ continuation`.
   durable decision handler above), `infra-backoff` (the wait schedule and the data-conflict notice of "An exhausted
   activity never ends the workflow"), `infra-stretch` (the history-pressure stretch of that wait) and `base-check` (the
   `CheckBaseMerge` step of "The base moved": a history recorded before it passes from the review to AWAITING_APPROVAL without it), `wake-before-check` (the wake count of a no-agent wait is read before `SelectAgent`, "Wake-ups") and
-  `approval-base-check` (the check at the approval: a history recorded before it accepts in the `approve` Update itself). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
+  `approval-base-check` (the check at the approval: a history recorded before it accepts in the `approve` Update itself) and
+  `review-capacity` (the settling run's `RequestReview`, "Reviewer (D20)": a history recorded before it starts the settler without that call). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
   drop the id from the list after the histories that carry it have closed.
 - Replay of saved histories (one per state path, from integration tests) runs against new code by hand before a release
   (there is no CI, see testing.md); a failed replay stops the release.

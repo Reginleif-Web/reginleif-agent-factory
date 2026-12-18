@@ -250,10 +250,10 @@ test("RequestReview: picks another provider; the trigger still refuses a same-pr
 		{ id: id(75), taskId, attemptNumber: 2, role: "reviewer", agentId: sameProvider, status: "finished" },
 	]);
 	const checks = [{ name: "tests", mandatory: true, status: "passed" as const }];
-	const choice = await RequestReview(control, { taskId, round: 1, checks, repairAttempted: false });
+	const choice = await RequestReview(control, { taskId, round: 1, checks, repairAttempted: false, machineId: null });
 	assert.equal(choice.kind, "reviewer");
 	assert.equal(choice.kind === "reviewer" ? choice.agentId : null, other);
-	assert.equal((await RequestReview(control, { taskId, round: 1, checks, repairAttempted: false })).kind, "reviewer");
+	assert.equal((await RequestReview(control, { taskId, round: 1, checks, repairAttempted: false, machineId: null })).kind, "reviewer");
 	await assert.rejects(control.insert(taskReviews).values({ id: id(76), taskId, runId: id(75), reviewerId: sameProvider, round: 1, verdict: "pass", findings: [] }), (error: Error) => /independent/.test(String((error as { cause?: unknown }).cause)));
 });
 
@@ -267,9 +267,9 @@ test("RequestReview: a round that has a review returns its reviewer; a not-run m
 	]);
 	await control.insert(taskReviews).values({ id: id(85), taskId, runId: id(84), reviewerId: reviewer, round: 1, verdict: "pass", findings: [] });
 	const ok = [{ name: "tests", mandatory: true, status: "passed" as const }];
-	const replay = await RequestReview(control, { taskId, round: 1, checks: ok, repairAttempted: false });
+	const replay = await RequestReview(control, { taskId, round: 1, checks: ok, repairAttempted: false, machineId: null });
 	assert.equal(replay.kind === "reviewer" ? replay.existingReviewId : null, id(85));
 	const notRun = [{ name: "tests", mandatory: true, status: "not_run" as const }];
-	assert.equal((await RequestReview(control, { taskId, round: 2, checks: notRun, repairAttempted: false })).kind, "repair");
-	assert.equal((await RequestReview(control, { taskId, round: 2, checks: notRun, repairAttempted: true })).kind, "blocked");
+	assert.equal((await RequestReview(control, { taskId, round: 2, checks: notRun, repairAttempted: false, machineId: null })).kind, "repair");
+	assert.equal((await RequestReview(control, { taskId, round: 2, checks: notRun, repairAttempted: true, machineId: null })).kind, "blocked");
 });
