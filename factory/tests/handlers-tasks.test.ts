@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { DecisionKind } from '../api/decisions.ts';
 import { registerTasks } from '../api/handlers/tasks.ts';
 import { createApiServer } from '../api/server.ts';
+import { denialAuditSink } from '../api/denial-audit.ts';
 import { CONTRACT_VERSION } from '../contracts/contract-version.ts';
 import { routes } from '../contracts/routes.ts';
 import { blockedKindTargets, canTransition, phaseTwoBlockKinds, taskStates, type BlockKind, type TaskState } from '../contracts/states.ts';
@@ -13,6 +14,7 @@ import { migrate } from '../db/migrate.ts';
 import { createRepo, type Repo } from '../db/repo/index.ts';
 import { TransitionRefusedError } from '../db/repo/tasks.ts';
 import { connectBench, databaseBench } from './database-bench.ts';
+import { seedAcceptance, seedPassingReview } from './review-evidence.ts';
 
 type Role = 'owner' | 'reader' | 'relay' | 'worker' | 'otherWorker' | 'registry' | 'hub' | 'device' | 'none';
 const owner = randomUUID(), worker = randomUUID(), otherWorker = randomUUID(), agent = randomUUID(), reviewer = randomUUID();
@@ -63,6 +65,7 @@ before(async () => {
     const parent = row.deviceId && await repo.devices.get(row.deviceId);
     return parent && !parent.revokedAt ? { ...row, role: 'device', workerId: null, validUntil: null, ownerId: parent.ownerId } : undefined;
   } } });
+  api.useDenialAudit(denialAuditSink(repo));
   registerTasks(api, repo, { clock: () => now });
   base = `http://127.0.0.1:${(await api.listen(0)).port}`;
 });
@@ -186,6 +189,9 @@ const toState: Record<TaskState, readonly TaskState[]> = {
 };
 
 async function transition(task: string, to: TaskState, patch: Parameters<Repo['tasks']['transition']>[3] = {}) {
+  // Migration 0028: the database refuses AWAITING_APPROVAL and ACCEPTED without the review (and for ACCEPTED the acceptance row) the production path writes.
+  if (to === 'AWAITING_APPROVAL') await seedPassingReview(sql, task);
+  if (to === 'ACCEPTED') await seedAcceptance(sql, task);
   const current = (await control.tasks.get(task))!;
   const row = await control.tasks.transition(task, current.rowVersion, to, patch);
   assert.equal(row?.status, to);
@@ -341,9 +347,10 @@ test('project, routing, task, revision, and dependency routes preserve wire shap
   const reviewRun = await newRun(task.id, worker, 'reviewer', 3);
   const review = randomUUID(), outcome = randomUUID();
   await sql`INSERT INTO task_reviews (id, task_id, run_id, reviewer_id, round, verdict, findings)
-    VALUES (${review}, ${task.id}, ${reviewRun}, ${reviewer}, 1, 'pass', '[]')`;
+    VALUES (${review}, ${task.id}, ${reviewRun}, ${reviewer}, 1, 'fail', '[]')`;
+  // Migration 0025: only a review with findings (verdict not pass) is answered, and an answer ('accepted') comes from an implementer run.
   await sql`INSERT INTO review_finding_outcomes (id, review_id, finding_key, outcome, run_id)
-    VALUES (${outcome}, ${review}, 'fixture', 'confirmed', ${reviewRun})`;
+    VALUES (${outcome}, ${review}, 'fixture', 'accepted', ${ownRun})`;
   assert.equal(success('GET', '/tasks/{id}/reviews', await call('GET', `${taskPath}/reviews`), 200).items[0].outcomes[0].id, outcome);
   assert.equal(success('GET', '/tasks/{id}/decisions', await call('GET', `${taskPath}/decisions`), 200).items[0].id, revision.id);
   const decision = success('GET', '/decisions/{id}', await call('GET', `/decisions/${revision.id}`), 200);

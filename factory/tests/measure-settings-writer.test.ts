@@ -26,7 +26,7 @@ const full = (): MeasuredInputs => {
 	const localS: Record<string, number[]> = {};
 	for (const name of ["PrepareTask", "ResolveDependencies", "SelectAgent", "ReadDecision", "RecordDecisionOutcome", "PersistTaskEvent", "NotifyUser", "CreateChildTasks", "RequestReview", "RecordRun", "RecordReview", "LoadSettings", "RecordPrecedent", "ReadBlockFacts", "ChooseBlockHandler", "CaptureRegulationVersion", "MachineLiveness"]) localS[name] = rising(0.02);
 	const machineS: Record<string, number[]> = {};
-	for (const name of ["PrepareWorkspace", "InspectWorkspace", "StopExecution", "UploadResults", "PublishArtifacts", "CleanupWorkspace", "SweepExecutionFolders", "ReconcileMachine"]) machineS[name] = rising(0.3);
+	for (const name of ["PrepareWorkspace", "InspectWorkspace", "StopExecution", "UploadResults", "PublishArtifacts", "CheckBaseMerge", "CleanupWorkspace", "SweepExecutionFolders", "ReconcileMachine"]) machineS[name] = rising(0.3);
 	return {
 		factoryRoot: "C:/factory-root-for-the-test",
 		localS,

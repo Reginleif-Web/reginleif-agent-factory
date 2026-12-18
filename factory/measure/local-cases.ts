@@ -96,9 +96,13 @@ const seedProject = async (seed: Seed, label: string): Promise<string> => {
 
 // Fixture limits of the project policy, not production defaults: wide enough that no call is refused by a limit, every one set (an unset
 // limit leaves a child proposal open, CreateChildTasks), the cost ceiling above every agent's declared cost (SelectAgent budget filter).
+// SelectAgent and RequestReview write a capacity claim for every task they route, and nothing in a measurement releases it (production releases it when
+// the task leaves the states that hold an agent). So every limit that counts claims is set above all the calls the two claiming cases make:
+// 2 cases x capacityOf(200) inputs, times 2 for a case prepared again. Limits of 50, 10 and 100 refused SelectAgent from its 51st call (phase 5a).
+const CLAIM_ROOM = 2 * 2 * capacityOf(200);
 const seedPolicy = async (seed: Seed, projectId: string): Promise<void> => {
 	await seed.insert(executionPolicies).values({
-		id: randomUUID(), projectId, version: 1, network: { mode: "restricted" }, maxConcurrentTasks: 50, maxTasksPerAgent: 10, maxRunSeconds: 3600,
+		id: randomUUID(), projectId, version: 1, network: { mode: "restricted" }, maxConcurrentTasks: CLAIM_ROOM, maxTasksPerAgent: CLAIM_ROOM, maxRunSeconds: 3600,
 		maxTokens: 10_000_000, maxCost: "1000", currency: "USD", maxAutoFixes: 1, maxAttempts: 3, maxReworkRounds: 2, maxChildDepth: 3, maxChildrenPerTask: 20,
 	});
 };
@@ -159,11 +163,11 @@ const ensureRoster = (seed: Seed, key: object): Promise<void> => {
 			await seed.insert(agents).values(Array.from({ length: ROSTER_SIZE }, (_, k) => ({
 				id: rosterAgentId(k), name: `measure-agent-${k}`, provider: PROVIDERS[k % PROVIDERS.length]!, adapterType: "cli",
 				capabilities: { verified: ["code", "review"], tools: ["read", "edit", "shell"], needsNetwork: false, platforms: ["linux"], cost: 1 + k, roles: ["implementer", "reviewer", "planner"] },
-				enabled: true, concurrencyLimit: 10, configuration: {},
+				enabled: true, concurrencyLimit: CLAIM_ROOM, configuration: {},
 			}))).onConflictDoNothing();
 			await seed.insert(workers).values({
 				id: ROSTER_WORKER_ID, name: "measure-roster-worker", platform: "linux", capabilities: { adapters: ["cli"] }, version: "measure", contractVersion: CONTRACT_VERSION,
-				lastSeenAt: HEARTBEAT_AT, status: "online", concurrencyLimit: 100,
+				lastSeenAt: HEARTBEAT_AT, status: "online", concurrencyLimit: CLAIM_ROOM,
 			}).onConflictDoNothing();
 		})();
 		rosters.set(key, ready);
@@ -373,7 +377,8 @@ export const localCases = (env: LocalEnv): LocalCase[] => {
 				const taskIds = await freshTasks(seed, projectId, n, { status: "VERIFYING" });
 				await seedRuns(seed, taskIds.map((taskId) => ({ taskId, role: "implementer" as const, agentId: rosterAgentId(0), attemptNumber: 1 })));
 				const checks = [{ name: "unit tests", mandatory: true, status: "passed" }, { name: "lint", mandatory: true, status: "passed" }, { name: "coverage", mandatory: false, status: "not_run" }];
-				return taskIds.map((taskId) => ({ taskId, round: 1, checks, repairAttempted: false }));
+				// The reviewer's place is claimed on the machine of the implementer's run: the roster machine, as the activity measures in production (pick and claim).
+				return taskIds.map((taskId) => ({ taskId, round: 1, checks, repairAttempted: false, machineId: ROSTER_WORKER_ID }));
 			},
 		}),
 		makeCase({

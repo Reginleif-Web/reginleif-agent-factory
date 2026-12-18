@@ -50,7 +50,7 @@ is written in Drizzle (D27): the table definitions live in `factory/db/schema/` 
 | `task_artifacts` | `id`; `task_id` FK; `run_id` FK; `artifact_type` enum (`log`, `result`, `report`, `check_log`, `screenshot`, `file`); `storage_backend` enum (`fs`); `storage_key`, unique with `storage_backend`; `checksum` (sha-256 hex); `size bigint`; `metadata jsonb`; `upload_state` enum (`pending`, `confirmed`, `removed`); `client_upload_id`, unique with `run_id`; `created_at`; `confirmed_at`; `removed_at`; `removed_by`. Immutable once `confirmed`, except the removal mark set by a cleanup on command (the row, key and checksum stay, the file goes). |
 | `task_reviews` | `id`; `task_id` FK; `run_id` FK (the reviewer's run); `reviewer_id` FK agents; `round int`; `disputes_review_id` FK nullable (set on the third, settling run of D25); `verdict` enum (`pass`, `fail`, `inconclusive`); `findings jsonb` (each finding has a `key` and a `kind`: `defect`, `requirement_change`, `suggestion`); `created_at`. Immutable. |
 | `review_finding_outcomes` | One row per step of a finding: `id`; `review_id` FK; `finding_key`; `outcome` enum (`accepted`, `disputed`, `confirmed`, `dismissed`, `owner`); `run_id` FK (the implementer's or the settling reviewer's run); `reason`; `created_at`. Immutable. A finding is confirmed when its last outcome is `accepted` or `confirmed` (D25); `owner` marks a dispute about requirements, scope or cost. |
-| `task_approvals` | `id`; `task_id` FK; `revision_number int`; `approval_type` enum (`manual`, `policy_auto`); `decision` enum (`accept`, `reject`, `request_changes`); `decision_id` FK nullable; `policy_id` FK nullable; `actor_id`; `created_at`. Immutable. Written by the workflow when it applies such a decision (the press itself, refused ones too, is in `task_decisions`). `check ((approval_type = 'manual') = (decision_id is not null))`; a `policy_auto` row names the policy the owner switched on. Unique `(task_id, decision_id)`. Call: it stays a table of its own as in spec 4.1. |
+| `task_approvals` | `id`; `task_id` FK; `revision_number int`; `approval_type` enum (`manual`, `policy_auto`); `decision` enum (`accept`, `reject`, `request_changes`); `decision_id` FK nullable; `policy_id` FK nullable; `actor_id`; `review_id` FK `task_reviews` (the review the decision relies on; required for `accept`, `check (decision is distinct from 'accept' or review_id is not null)`; migration 0025); `created_at`. Immutable. Written by the workflow when it applies such a decision (the press itself, refused ones too, is in `task_decisions`). `check ((approval_type = 'manual') = (decision_id is not null))`; a `policy_auto` row names the policy the owner switched on. Unique `(task_id, decision_id)`. Call: it stays a table of its own as in spec 4.1. |
 | `execution_policies` | See Policies. |
 | `outbox_events` | See the next table (it is one table, counted once). |
 
@@ -61,7 +61,7 @@ is written in Drizzle (D27): the table definitions live in `factory/db/schema/` 
 | `owners` | The actor of every decision; maps a Telegram user to an owner (relay role) | `id`; `name`; `telegram_user_id bigint` nullable unique; `created_at`; `disabled_at`. Call: one row per human, usually one. The first row is made by `raf factory install --server` (owner's decision of 1 Dec); no API route creates one. |
 | `task_decisions` | Every owner operation of spec 5.3 and 11 is a decision, and every press is recorded, refused ones too (architecture, state ownership). `task_approvals` is the acceptance record and points here. | `id`; `task_id` FK; `kind` enum (`approve`, `reject`, `request_changes`, `cancel`, `pause`, `resume`, `revise_requirements`, `add_feedback`, `change_priority`, `resolve_block`, `force_close`, `allow_agent`, `physical_decision`); `actor_id` FK owners nullable; `engineer_run_id` FK `task_runs` nullable (the run of the chief engineer; exactly one of `actor_id` and `engineer_run_id` is set, and a row with `engineer_run_id` is only a `resolve_block` of channel `api` on a task whose `block_handler` is `chief_engineer` (see Block handler), or a `physical_decision` of channel `api` on the standing task or on the physical task of the platform it names (see Run roles and independence); a `physical_decision` is never written with `actor_id`); `channel` enum (`client`, `telegram`, `api`); `device_session_id` FK nullable (the session of the client that pressed; D33); `press_id text` nullable (the hub's press id, unique where not null); `revision_number int` nullable (the revision the owner saw; required for `approve`, `reject`, `request_changes`, `resolve_block`; for `revise_requirements` the revision it builds on); `payload jsonb`; `confirmation_id` FK nullable (the second press of D23); `idempotency_key`, unique with `actor_id`, and with `engineer_run_id` for an engineer's row; `request_hash`; `delivery_state` enum (`recorded`, `delivering`, `applied`, `refused`); `refusal_reason text` (a code from the list in [temporal.md](temporal.md), required when `refused`); `outbox_id` FK (not null, except for a `physical_decision`, which has none: it is `applied` at insert, with its effect written in the same transaction); `recorded_at`; `delivered_at`; `resolved_at`. Only the delivery columns change after insert; `kind`, `payload`, `revision_number`, key, actor (or engineer run) and press are immutable. |
 | `confirmations` | The second press of D23, in the same channel | `id`; `actor_id` FK owners; `channel` (the same enum as `task_decisions.channel`); `device_session_id` FK nullable; `operation text` (a decision kind or a dangerous operation of [security.md](security.md)); `target_type`, `target_id`; `request_hash`; `nonce_hash`; `issued_at`; `expires_at` (window set by `confirm.windowSeconds`); `used_at`; `decision_id` FK nullable; for the operation `robot_start` (robotics.md, People in the zone, Unattended start) also `task_id` FK, `zone_id` FK, `robot_id` FK (the equipment), `reasons` (a non-empty subset of `people_possible` and `no_unattended_policy`; both in one row when the start has both, robotics.md Table 2; the first press, the chief engineer's, inserts the row with its reasons, the second, the owner's, confirms it) and `valid_until` (the end of the term the owner confirmed; the lease it starts must expire no later), all not null for that operation and null otherwise, by a check constraint; these five columns and the constraint are added by the robotics migration with `alter`, not by 0003. Immutable except `used_at` and `decision_id`. A row works once, only for the same actor, channel, operation, target and request hash; a `robot_start` row works only for the lease of that task, zone, platform and term, and only when its `reasons` cover every reason the start has (one lease: `robot_leases.confirmation_id` is unique; `confirmation_invalid` otherwise). It records that people may be present or that nobody attends, never that a person attends. The owner's press for people in the zone or an unattended start with no valid policy is this two-press row, never one press. Call: a table, so every first press is recorded too. |
-| `outbox_events` | D10 and the state-ownership rules | `id`; `seq` identity; `kind` enum (`start_workflow`, `deliver_decision`, `wake`, `notify`, `cleanup`; `stop_run` is added by the rights migration, see Rights tables); `task_id`; `decision_id` nullable; `payload jsonb` (ids only, never a decision's content); `state` enum (`pending`, `sent`, `done`, `failed`); `attempts int`; `next_attempt_at`; `lease_owner`; `lease_until` (the outbox relay claims a row with `for update skip locked`); `last_error`; `created_at`; `done_at`. The Temporal Update id of a `deliver_decision` row is its `decision_id` (one decision, one row; a `wake` is a Signal, `cleanup` runs `CleanupWorkspace` on the machine of each worktree of the task through `MachineOrderWorkflow`, one workflow id per order and worktree, temporal.md "Orders of the outbox"). Unique `(kind, task_id)` where `kind = 'start_workflow'`. Index `(next_attempt_at) where state in ('pending','sent')`. Order and end states, as the relay applies them ([temporal.md](temporal.md), "Delivery order"): a row is claimed only when no older row (lower `seq`) of the same task is `pending` or `failed`; `attempts` counts claims and stops at the setting `relay.maxAttempts`, then the row is `failed` and one `retry_limit_exceeded` notice is raised (dedup key `outbox-failed:<id>`); `sent` is not final for `start_workflow` and `deliver_decision`, it becomes `done` when PostgreSQL shows the effect, while `wake`, `stop_run`, `cleanup` and `notify` end `done` directly. Call: `wake` rows are written in the transaction that makes a wake-up true (a task reached a final state, a GPU run ended, a worker came online or an agent or routing rule changed). |
+| `outbox_events` | D10 and the state-ownership rules | `id`; `seq` identity; `kind` enum (`start_workflow`, `deliver_decision`, `wake`, `notify`, `cleanup`; `stop_run` is added by the rights migration, see Rights tables); `task_id`; `decision_id` nullable; `payload jsonb` (ids only, never a decision's content); `state` enum (`pending`, `sent`, `done`, `failed`); `attempts int`; `next_attempt_at`; `lease_owner`; `lease_until` (the outbox relay claims a row with `for update skip locked`); `last_error`; `created_at`; `done_at`. The Temporal Update id of a `deliver_decision` row is its `decision_id` (one decision, one row; a `wake` is a Signal, written by triggers in the transaction of the change that frees a waiting task (Wake rows), `cleanup` runs `CleanupWorkspace` on the machine of each worktree of the task through `MachineOrderWorkflow`, one workflow id per order and worktree, temporal.md "Orders of the outbox"). Unique `(kind, task_id)` where `kind = 'start_workflow'`. Index `(next_attempt_at) where state in ('pending','sent')`. Order and end states, as the relay applies them ([temporal.md](temporal.md), "Delivery order"): a row is claimed only when no older row (lower `seq`) of the same task is `pending` or `failed`; `attempts` counts claims and stops at the setting `relay.maxAttempts`, then the row is `failed` and one `retry_limit_exceeded` notice is raised (dedup key `outbox-failed:<id>`); `sent` is not final for `start_workflow` and `deliver_decision`, it becomes `done` when PostgreSQL shows the effect, while `wake`, `stop_run`, `cleanup` and `notify` end `done` directly. Call: `wake` rows are written in the transaction that makes a wake-up true (a task reached a final state, a GPU run ended, a worker came online or an agent or routing rule changed). |
 | `idempotency_keys` | Mutations that are not decisions (create, archive, token calls, cleanup) | `actor_id`, `key` (primary key together); `request_hash`; `response_status`; `response_body jsonb` (no secrets: a token secret is never stored, a replay answers `token_already_issued`); `state` enum (`in_progress`, `done`); `created_at`. |
 | `workspaces` | Spec 7; `task_runs.workspace_id` | `id`; `task_id`; `worker_id`; `repository`; `base_commit`; `branch`; `worktree_path`; `state` enum (`prepared`, `in_use`, `done`, `cleaned`, `kept`); `commits jsonb`; `pull_request_url`; `created_at`; `cleaned_at`. At most one `in_use` row per `worktree_path` (partial unique index): one writer per worktree. |
 | `run_checks` | Checks run by the worker, never claimed by an agent (architecture, report and checks) | `id`; `run_id` FK; `name`; `command`; `status` enum (`passed`, `failed`, `not_run`); `not_run_reason`; `exit_code`; `log_artifact_id` FK; `started_at`; `finished_at`. Immutable. A `not_run` row never counts as passed (D26). |
@@ -482,6 +482,26 @@ run lists the candidates and sends no order, so the machine's own exit record is
 The Control Worker needs the settings `act.SweepExecutionFolders.S` and `.Q` like every machine activity. There are no
 `retain_until` columns.
 
+## Wake rows
+
+A task that waits (WAITING_DEPENDENCIES; ASSIGNED or PLANNING after no eligible agent; VERIFYING or RUNNING with a `capacity_waits` row, "Capacity claims") leaves its wait only on a Signal, and the Signal
+is the outbox kind `wake` ([temporal.md](temporal.md), "Wake-ups"). The rows are written by `AFTER` triggers (migration 0023,
+`af_0023_wake_on_change`, `SECURITY DEFINER` like the `stop_run` writer of the rights tables) on the writes that can free a wait: `tasks`
+(`status` to a final state), `capacity_claims.released_at` (the capacity a task held is free; every release passes through this column,
+so the task leaving the holding states, its deletion and a replacing decision are one cause), `task_dependencies.removed_at`,
+`task_runs` (a status that occupied a place left, or the run was recorded as ended when it was inserted: a live run is load in every scope,
+"Capacity claims", "Occupancy"), `workers` (online, or capabilities, platform,
+limit changed), `agents` (added or enabled, restored, adapter, provider, capabilities, limit, gate lifted or ending earlier),
+`execution_policies` (insert), `projects.repository_url` (set). The trigger is on the write itself, so there is no repository function
+to forget and no code path that can bypass it; the row is part of the transaction of the change. Who gets a row: the dependents of the
+task (READY, WAITING_DEPENDENCIES), or the tasks in ASSIGNED or PLANNING of the project the capacity belongs to (every project for a
+machine, an agent or the global policy). The id of a row is `md5('af_0023:wake:' || transaction id || ':' || task id)` as a uuid and the
+insert is `ON CONFLICT DO NOTHING`, so one transaction writes at most one `wake` per task. `payload` holds the cause and an id only. A task
+with a `wake` not yet delivered still gets another when a later transaction changes something: the earlier row may already be on its way.
+The end of a usage-limit gate changes no row, so `af_0023_settle_expired_gates()` (called by the Control Worker's gate sweep) lifts the
+gates whose `gateResetAt` has passed (`gateBlocked` false, `gateResetAt` removed, other keys kept); that update is a write to `agents` and
+a cause like the others.
+
 ## Dependency cycles
 
 Adding an edge runs in one transaction under `pg_advisory_xact_lock(hashtext('af-deps'))` (edge changes are rare, so one
@@ -565,6 +585,10 @@ qualification, `pass` for a task review), and (c) authored by a run and an agent
 author of what is judged; of another provider where D20 or the personnel rules ask for it. The decision's row holds the
 review's id, never a copy of its verdict, so no row can lean on an unrelated or a failed review.
 
+For `task_reviews` the trigger `af_0025_approval_review` checks `task_approvals.review_id` at insert, and `af_0025_outcome_review` checks `review_finding_outcomes.review_id`. Both rest on one function, `af_0029_review_gap(task, review)`: the review is of the same task, has verdict `pass`, is a review of the work and not the settling of a dispute (`disputes_review_id` is null), is by a reviewer whose agent and provider are not those of any implementer run of the task (re-checked at the decision, not only at the review), and is the latest of the task: no review of the task has a later round, or the same round inserted later (`af_0029_latest_review` is the one definition of "latest"). An older passing review does not carry over to a later failed round. An outcome names its review and its run, never a NULL (`run_id` is the implementer's or the settling reviewer's run): the run says who answered, so a row without it is refused. An answer `accepted`, `disputed` or `owner` comes from an implementer run; `confirmed` or `dismissed` comes from the settling reviewer run, which has its own `task_reviews` row with `disputes_review_id` set to the reviewed one and is not the reviewed one's run. The columns that hold a `task_reviews` id are these two and `task_reviews.disputes_review_id` (same task and a fresh run, `af_0005_review_independence`); a new column that holds one adds its guard in the same migration.
+
+**The evidence is checked at the write that changes the task.** A state change that needs a review is refused by the database at the write that makes it, on the evidence that is current, not by the code that asks for it: the trigger `tasks_review_evidence` (migration 0029) refuses `ACCEPTED` unless the newest `task_approvals` row of the task with decision `accept` names a review that still passes the check above, and refuses `AWAITING_APPROVAL` from `VERIFYING` unless the latest review of the task passes it. The production acceptance writes that row itself: the commit of `ACCEPTED` (the owner's `approve` after the base check, or an approval applied by the decision handler where no lifecycle runs) carries the effect `approval`, and `PersistTaskEvent` inserts the `task_approvals` row (type `manual`, the decision, the owner, the review of the latest round from `af_0029_latest_review`) before the projection, in the same transaction as the event and the status change. A task with no such review fails the write with `ApprovalEvidenceMissing`: nothing is written, the lifecycle waits it out like a data conflict, and an Update is refused `not_allowed_in_state`.
+
 ## Policies, limits and budgets
 
 `execution_policies` is versioned and immutable: `id`; `project_id` nullable (null is the global default);
@@ -583,7 +607,7 @@ Names in the other documents map to one place:
 | Setting name (temporal.md, adapters) | Where it lives |
 |---|---|
 | `attempt.max`, `autoFix.max`, `rework.maxRounds`, `run.maxSeconds`, `child.maxDepth`, `child.maxPerParent` | Policy columns `max_attempts`, `max_auto_fixes`, `max_rework_rounds`, `max_run_seconds`, `max_child_depth`, `max_children_per_task` |
-| Budgets (tokens, cost) | Policy columns `max_tokens`, `max_cost` |
+| Budgets (tokens, cost) | Policy columns `max_tokens`, `max_cost`; unset is no limit. Counted over the root task's tree from `task_runs.usage_metrics` (`tokens_in + tokens_out`, `cost_estimate` of priced agents only); a run that lacks a figure makes that figure unknown, never zero (temporal.md "Run budgets"). A start is granted what is left after the spend and after the allowances the live priced runs of the tree hold (`capacity_claims.reserved_*`, "Capacity claims") |
 | `retry.*`, `act.*`, `liveness.intervalSeconds`, `liveness.silenceSeconds`, `limit.maxWait`, `gpu.maxSeconds`, `history.maxEvents`, `disk.minFreeGb`, `clock.maxSkew`, `confirm.windowSeconds`, `stop.orderSeconds`, `token.overlapSeconds`, `rate.*`, `page.*`, `notice.repeatHours` | Table `settings`, global |
 | `history.maxEntryBytes` (history.md rule (c); not the Temporal `history.maxEvents` above) | Table `settings`, global; the size cap of one history row or chronicle entry in bytes, default 8192 in code while unset |
 | `artifacts.root`, `artifacts.maxBytes` | Table `settings`, global; the folder of the artifact files (an absolute path) and the size limit of one artifact in bytes (a positive whole number). Neither has a default: while either is unset or invalid the upload routes answer `503 unavailable` and store nothing (api.md "Worker and artifact endpoints") |
@@ -597,6 +621,95 @@ The liveness keys: `liveness.intervalSeconds` is the interval of the Temporal Sc
 and `liveness.silenceSeconds` is the silence after which a worker's last heartbeat (`workers.last_seen_at`) makes it OFFLINE.
 No document fixes a heartbeat interval, so no default is derived: both are measured in the measuring phase, as `act.*` are,
 and an absent or non-positive value stops the Control Worker at start (`factory/control/worker.ts`).
+
+## Capacity claims
+
+A limit on how many tasks may hold a project, an agent or a machine is enforced by an atomic claim, never by a read of the load
+followed by a write somewhere else (migration 0022). `capacity_claims` has one row for each place a routed task holds: `id`;
+`decision_key` (the `select-agent:<task>:<attempt>` key of the decision that made it); `task_id`; `project_id` nullable;
+`agent_id` and `worker_id` (the pair the decision chose); `exclusive_key` (`<adapter type>@<worker id>` when the agent's adapter
+allows one job at a time on a machine, else null; the adapter types are the data list `F/adapters/machine-exclusive.ts`, today
+`codex`); `reserved_tokens` and `reserved_cost` (migration 0028: the token and cost allowance the claim's run was granted, the
+reservation of "Budget reservations" below; null where no limit of that figure applies or the agent has no price);
+`created_at`; `released_at` and `release_reason` (null while the claim is live). `task_id` and `project_id` carry no
+foreign key: a write of a task locks the task and project rows, and a key check from this table would take the same locks in the
+opposite order to the release trigger.
+
+- **Claim.** `SelectAgent` is one transaction: it takes the routing lock (`pg_advisory_xact_lock` on one key, so every routing is
+  serialized: the scopes project, agent and machine overlap in every decision), then reads the load, decides, stores the decision
+  event and writes the claim. A routing that starts later sees the earlier claim, so at most `limit` tasks hold a place at any
+  moment, and when a place is free one of the competitors gets it (no livelock: a task that was only routed to ASSIGNED, with no
+  claim, counts against nobody). The load is what occupies a place now ("Occupancy" below), each task counted once in each scope.
+  The partial unique indexes
+  `capacity_claims_live_task` (one live claim for each task) and `capacity_claims_live_exclusive` (one live claim of a
+  machine-exclusive adapter for each machine) are the constraint behind the lock.
+- **Limits.** The project's `max_concurrent_tasks` counts the tasks of the project that occupy a place; `max_tasks_per_agent` those on
+  one agent inside the project; an agent's own `concurrency_limit` those on the agent over all projects; a machine's
+  `concurrency_limit` those on it; the adapter rule "one job at a time on a machine" the tasks that occupy a place of such an
+  adapter on that machine (the same `exclusive_key`). A refused task gets the filter that refused it (`project_limit`, `agent_task_limit`,
+  `agent_concurrency`, `worker_concurrency`, `adapter_exclusive`) and waits like any task with no eligible agent. (A task whose
+  budget is spent is refused by `run_budget` and is PAUSED, not made to wait: temporal.md "Run budgets". A task whose budget is not
+  spent but wholly reserved by live runs of its tree is refused by `run_budget_reserved` and waits: "Budget reservations".)
+- **Budget reservations.** The same claim carries the budget of the task tree (`policy.max_tokens`, `max_cost`; "Policies, limits and
+  budgets"). The allowance a priced run is granted is computed in the same transaction and under the same lock as the claim: the limit
+  less the tree's spend (`task_runs.usage_metrics`) less the `reserved_tokens` and `reserved_cost` of the live claims of the other
+  tasks of the tree, never below zero. It is written with the claim, so a routing that starts later sees it, and the allowances granted
+  together never exceed what is left. The reservation lives exactly as long as the claim: the end of the run releases the claim
+  (below), and from then on the run's actual spend counts, not its reservation (a run that reported no figure is unknown, never zero).
+  A subscription agent has no price and reserves nothing. A stored decision that is claimed again is granted again, under the
+  reservations of that moment. The spend and the reservations are read by one statement (one snapshot). `RequestReview` claims
+  reserve nothing: the reviewer and the settler are no routed start, and their spend is counted when it is recorded.
+- **Release.** Three things end a claim, each in the transaction of its cause, so no caller can end something and forget the
+  place. A trigger on `tasks` releases it with the status write that takes the task out of PLANNING, ASSIGNED, RUNNING and
+  VERIFYING (a failure that blocks, a pause, a stop, a cancel, a final state, a deletion). A trigger on `task_runs` (migration
+  0027) releases it when a run of the task that was made after the claim ends, or is recorded as ended when it is inserted: the
+  claim covered the gap up to that run, and the run's own end is the end of the place. A new decision for the same task (its
+  next attempt) releases its earlier claim. Releasing a claim never frees a place a live run still occupies: the run is counted
+  on its own ("Occupancy"). The checks run inside the implementer's run.
+- **Reviewer and settler.** The reviewer of VERIFYING and the settling run of a dispute are not routed, but they occupy the same
+  limits, so `RequestReview` claims their place in one transaction under the routing lock (the same `capacityFilter` over the same
+  load): the first eligible reviewer, in agent id order, that fits on the implementer's machine gets the task's claim, which
+  replaces the implementer's, if any is left (`decision_key` `review:<task>:<round>` or `settle:<task>:<round>`; a retry finds it
+  by the key). The reviewer's run is then covered by that claim and counted once. When none fits, nothing is claimed and the task
+  waits holding nothing: the implementer's run has ended, so it occupies no place, and two tasks that each need the other's agent
+  both get a reviewer.
+- **Waits (migration 0026).** `capacity_waits` has one row for each task that waits for a reviewer's or a settler's place: `task_id`
+  (primary key, no foreign key, for the reason of `capacity_claims`), `role` (`review` or `settle`), `created_at`. `RequestReview`
+  inserts it in a transaction of its own before it checks a second time, the claim that ends the wait deletes it, and the release
+  trigger on `tasks` deletes it when the task's status or `deleted_at` changes. The wait row is always taken before the claim row
+  (the release trigger deletes it, then releases the claim; `RequestReview` clears it, then replaces the claim), so a status
+  write and a placement of the same task cannot lock the two in opposite orders. The wake trigger of migration 0023 (`af_0023_wake_selecting`,
+  replaced by 0026) wakes, besides the tasks in ASSIGNED and PLANNING, the tasks in VERIFYING or RUNNING that have a row: they are
+  waiters to every cause that frees a place (temporal.md "Wake-ups").
+- **Retry.** `SelectAgent` is idempotent by task and attempt: the stored decision is returned and no second claim is made. When the
+  claim of that decision was released in between (the task paused and resumed), the stored pair is claimed again if it still fits;
+  if it no longer fits, the task is refused (`NoEligibleAgent`, nothing stored) and routes afresh at its next attempt.
+- Migration 0022 gives a task that holds an agent when it runs a claim on the machine of its newest run (migration 0027 dates it at
+  that run, so the run covers it). A released claim stays as a record of the routing.
+
+### Occupancy
+
+A limit counts exactly what occupies the resource now, and a task never holds a place it is not using while it waits for another
+(no hold and wait). `capacityClaimRepo.load` (`F/db/repo/capacity-claims.ts`) is the one place that decides it:
+
+- **The truth is the live runs.** A run that has not ended (`created`, `starting`, `running`, `cancelling`, `unclear`: every status but
+  `finished`, `failed`, `died`, `cancelled`, the one definition `F/db/run-statuses.ts` that RecordRun uses for `finished_at`; `unclear`
+  is not an end, an inspection settles it later) occupies its agent, its machine, the
+  machine-exclusive key of its adapter and, through its task, the project and the project's agent, whatever status the task is in:
+  a task that was cancelled or blocked while its run is still stopping holds its places until the run is recorded as ended. The
+  runs count for every scope, not only for the machine.
+- **A claim covers only the gap.** A live claim of another task counts only while no run of that task has been made since the claim
+  (`task_runs.created_at >= capacity_claims.created_at`): after that the run is the truth, and when it ends the place is free
+  even if the task is still VERIFYING or RUNNING and waits for a reviewer or a settler. So a waiting task holds nothing.
+- **Counting.** A scope is occupied by tasks, so a task with a claim and a run in one scope, or two runs, counts once there. The task
+  being routed holds nothing in the project and per-agent scopes (a task does not compete with itself), and its own live runs
+  still occupy the agent, the machine and the exclusive adapter.
+- **Wake-ups.** A place is freed by the end of a live run or by the release of a claim that no run has taken over; both wake the
+  waiters (temporal.md "Wake-ups"). The end of a run (`af_0027_wake_run_freed`) wakes the waiters of its task's project, and of
+  every project when its agent or machine has a concurrency limit or its adapter is machine-exclusive; the release of a claim wakes
+  the same set, and nothing when a run took the claim over (that run's end wakes).
+- **Order of locks.** The routing lock first; a task's wait row before its claim row, always (the release trigger and
+  `RequestReview` both); the run trigger takes the claim row only.
 
 ## Notifications
 
@@ -623,7 +736,7 @@ event as a worker going offline (`worker_offline`: the worker is the machine's p
 | `infrastructure_unavailable` | an infra failure class exhausts its retries (PostgreSQL, API, network); also a task whose write the data refuses for good (`StaleProjection`, `DedupeKeyConflict`) after the wait ramp, dedup key `data_conflict:<task>:<type>:<event seq>`; also the chief engineer's adapter refusing to start for a reason that repeating will not change (environment checks failed, a path or the model not accepted), dedup key `infrastructure_unavailable:chief-engineer-adapter`, no task, one notice for the whole outage, resolved by the first start that works | spec 16.2; architecture; temporal.md "Retry classes and limits" |
 | `backup_failed` | a backup or a restore check fails | spec 16.2 |
 | `retry_limit_exceeded` | attempts, auto fixes or rework rounds reach the policy limit; also an outbox row that ran out of delivery attempts (dedup key `outbox-failed:<outbox id>`, `task_id` of the row), and one whose unbroken streak of never-counted transient failures reached `3 x relay.maxAttempts` (dedup key `outbox-transient:<outbox id>`, the row keeps being retried) | spec 16.2; temporal.md "Delivery order" |
-| `budget_exceeded` | a token, cost or time limit stops a run | spec 16.2; F12 |
+| `budget_exceeded` | a run exhausts the token or cost budget of its task, or a task whose budget is spent is refused its start: the task is PAUSED, one notice per task and policy version, dedup key `budget_exceeded:<task>:<policy id>` (temporal.md "Run budgets") | spec 16.2, 17; F12 |
 | `no_machine_available` | a task waits in ASSIGNED with no machine to start on | architecture (ASSIGNED to RUNNING) |
 | `no_eligible_agent` | `SelectAgent` finds no agent that passes the hard filters | agent-adapters.md; temporal.md |
 | `usage_limit_wait` | a provider's usage limit holds a run or a reviewer until its reset (D20) | architecture; temporal.md |
@@ -811,6 +924,8 @@ poll, takes the `pending` rows of `poll_answer_requests` and confirms or refuses
   | 0019 | no table: the columns `right_answers.scope`, `right_answers.scope_key`, `right_grants.scope`, `right_grants.scope_key` (an expand step; no key) | the tables exist since 0007; the width of a grant (governance.md "The width of a grant") |
   | 0020 | no table: the columns `right_requests.call_digest`, `right_requests.call_reading`, `right_grants.call_digest` (an expand step; no key) | the tables exist since 0007; a decision about a call is made on the raw call (governance.md "A secret in a call") |
   | 0021 | no table: a trigger on `task_runs` that revokes the run's `registry` tokens when its status becomes `finished`, `failed`, `died` or `cancelled` (no key) | the tables exist since 0001 and 0004; the registry token is the run's own for the run's life (security.md T5) |
+  | 0023 | no table: the triggers and functions that write the `wake` outbox rows of waiting tasks (see Wake rows), and `af_0023_settle_expired_gates()` (granted to `af_control`) | the tables exist since 0001 to 0004 and `capacity_claims` since 0022; the outbox kind `wake` since 0003 |
+  | 0028 | no table: the columns `capacity_claims.reserved_tokens`, `capacity_claims.reserved_cost` (an expand step; no key); live claims are filled from the allowance of their routing decision | the table exists since 0022; the budget reservation of a granted allowance ("Capacity claims") |
   | next free number | the robotics tables (D34, 18 tables, not counted in the 55) point to `agents`, `tasks`, `task_runs`, `task_artifacts`; the four physical `block_kind` values and their `task_transitions` rows | all targets exist since 0001 to 0004; order as in Robotics tables; independent of 0016 (each depends only on 0001 to 0014, the one built first takes the next free number, see Robotics tables); built when robotics starts |
 
   A test applies the migrations one by one to an empty database and checks the schema after each file; it fails when a

@@ -221,7 +221,7 @@ describe("remote calls read no repository config", () => {
 		for (const args of [["push", "origin", "task/one"], ["ls-remote", "origin"], ["fetch", "origin"], ["pull"], ["clone", "x", "y"]]) {
 			await assert.rejects(runGit(args, { cwd: wt, policy: paths }), (error: unknown) => error instanceof GitLayerError && error.code === "ForbiddenGitOperation", args.join(" "));
 		}
-		for (const args of [["status"], ["fetch", "--", fwd(remote)], ["push", "--", fwd(remote), "+a:b"]]) {
+		for (const args of [["status"], ["pull", "--", fwd(remote)], ["clone", "--", fwd(remote), "y"], ["push", "--", fwd(remote), "+a:b"]]) {
 			await assert.rejects(runRemoteGit(args, { policy: paths }), (error: unknown) => error instanceof GitLayerError && error.code === "ForbiddenGitOperation", args.join(" "));
 		}
 	});

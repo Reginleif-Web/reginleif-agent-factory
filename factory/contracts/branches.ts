@@ -10,3 +10,9 @@ export const taskBranch = (taskId: string): string => `task/${taskId}`;
  * (temporal.md "Runs, their roles and their ids": each role gets its own worktree), so the planner never takes the task's branch.
  */
 export const planBranch = (taskId: string): string => `plan/${taskId}`;
+
+/**
+ * The ref of the repository under which the base check keeps the tip of the target branch that a task's work conflicts with
+ * (worker/git/workspace.ts `checkBaseMerge`), and which the rework brief names: a ref of the factory, never a branch of the project.
+ */
+export const baseRef = (branch: string): string => `refs/factory/base/${branch}`;

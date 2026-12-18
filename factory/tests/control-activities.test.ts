@@ -9,6 +9,7 @@ import { migrate } from "../db/migrate.ts";
 import { DedupeKeyConflict, StaleProjection, TaskRowConflictError, taskEventRepo, type TaskProjection } from "../db/repo/decisions.ts";
 import { createRepo, type Repo } from "../db/repo/index.ts";
 import { connectBench, createDatabaseBench } from "./database-bench.ts";
+import { seedAcceptance, seedPassingReview } from "./review-evidence.ts";
 import { startTimeSkipping, withWorker, workflowsPathOf } from "./temporal/bench.ts";
 
 const benchPromise = createDatabaseBench(import.meta.url);
@@ -203,8 +204,12 @@ describe("ReadDecision after a crash between the effect and the outcome (databas
 	});
 
 	test("approve: the task reached ACCEPTED (final), the replay is not TaskClosed", async () => {
-		const taskId = await taskAt([...toRunning, { status: "VERIFYING" }, { status: "AWAITING_APPROVAL" }]);
+		// Migration 0028: the move to AWAITING_APPROVAL needs a passing review of the task, and ACCEPTED the acceptance row naming it.
+		const taskId = await taskAt([...toRunning, { status: "VERIFYING" }]);
+		await seedPassingReview(migratorClient, taskId);
+		await persistStep(taskId, "setup:review", "task_moved", {}, row({ status: "AWAITING_APPROVAL" }));
 		const decision = await seedDecision("approve", { taskId, revisionNumber: 1 });
+		await seedAcceptance(migratorClient, taskId);
 		await appliedThenCrash(decision, taskId, "AWAITING_APPROVAL", row({ status: "ACCEPTED", completed: true }));
 		const result = await replay(decision.id);
 		assert.deepEqual({ refusal: result.refusal, applied: result.applied }, { refusal: null, applied: { from: "AWAITING_APPROVAL", to: "ACCEPTED" } });

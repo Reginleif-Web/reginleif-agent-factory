@@ -3,6 +3,7 @@ import { and, asc, eq, exists, gt, inArray, isNull, or, sql, type SQL } from "dr
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { deviceSessions } from "../schema/device-sessions.ts";
 import { confirmations, idempotencyKeys, outboxEvents, taskDecisions } from "../schema/decisions.ts";
+import { taskApprovals } from "../schema/reviews.ts";
 import { taskEvents, taskRuns, workspaces } from "../schema/runs.ts";
 import { tasks } from "../schema/tasks.ts";
 
@@ -187,7 +188,24 @@ export interface ProjectionWrite {
  * A side row a transition brings with it, written in the event's transaction like the projection. `pullRequest`: the pull request the
  * transition `published` opened for the task's branch (recorded on the workspace of the implementer run that made the commits).
  */
-export type TransitionEffect = { readonly kind: "pullRequest"; readonly branch: string; readonly url: string };
+export type TransitionEffect =
+	| { readonly kind: "pullRequest"; readonly branch: string; readonly url: string }
+	// The acceptance of the owner's decision `decisionId`: the `task_approvals` row naming the latest review of the task, written before the
+	// projection in the same transaction, because the status change to ACCEPTED is refused without it (migration 0029, tasks_review_evidence).
+	| { readonly kind: "approval"; readonly decisionId: string };
+
+/**
+ * The acceptance has no review to rely on, or the one it relies on no longer counts (not the latest round, not a pass, not independent). The
+ * database refused the evidence; the same call meets the same rows, so a repeat cannot cure it (the workflow lists it among the data conflicts).
+ */
+export class ApprovalEvidenceMissing extends Error {
+	readonly taskId: string;
+	constructor(taskId: string, reason: string) {
+		super(["task", taskId, "has no review to accept on:", reason].join(" "));
+		this.taskId = taskId;
+		this.name = "ApprovalEvidenceMissing";
+	}
+}
 
 export interface PersistOptions {
 	/** A stored row under the same key wins whatever its content (routing and registry fail-open keys: a concurrent twin's row is the answer). */
@@ -199,7 +217,7 @@ export interface PersistOptions {
 // The URL goes on the newest implementer workspace of the task on the effect's branch. A row that already holds another URL is a conflict:
 // the throw rolls the transaction back, the event with it. No such row is a defect too (every run has a worktree, workspacePolicy is
 // always `worktree`), so it raises as well rather than dropping the URL.
-const applyEffect = async (tx: PostgresJsDatabase<any>, taskId: string, effect: TransitionEffect): Promise<void> => {
+const applyEffect = async (tx: PostgresJsDatabase<any>, taskId: string, effect: Extract<TransitionEffect, { kind: "pullRequest" }>): Promise<void> => {
 	const implementerRun = tx.select({ one: sql`1` }).from(taskRuns).where(and(eq(taskRuns.workspaceId, workspaces.id), eq(taskRuns.role, "implementer")));
 	const [row] = await tx.select({ id: workspaces.id, url: workspaces.pullRequestUrl }).from(workspaces)
 		.where(and(eq(workspaces.taskId, taskId), eq(workspaces.branch, effect.branch), exists(implementerRun)))
@@ -208,6 +226,30 @@ const applyEffect = async (tx: PostgresJsDatabase<any>, taskId: string, effect: 
 	if (row.url === effect.url) return;
 	if (row.url !== null) throw new Error(["task", taskId, "- workspace", row.id, "already records the pull request", row.url, "- not", effect.url].join(" "));
 	await tx.update(workspaces).set({ pullRequestUrl: effect.url, updatedAt: sql`now()`, rowVersion: sql`${workspaces.rowVersion} + 1` }).where(eq(workspaces.id, row.id));
+};
+
+// The pg error code of a driver error, which drizzle wraps in its own: on the error or on its cause.
+const pgCode = (error: unknown): string | undefined => [error, (error as { cause?: unknown } | null)?.cause].map((e) => (e as { code?: string } | null)?.code).find((code) => code !== undefined);
+const pgMessage = (error: unknown): string => String((error as { cause?: { message?: string } } | null)?.cause?.message ?? (error as Error).message);
+
+// The acceptance row of an owner's `approve` decision: it names the review of the task's latest round (the database's own definition,
+// af_0029_latest_review) and the same function judges it at the insert and again at the status change. A repeat finds the row and writes nothing.
+// A raise of the database (no review, one that does not count) becomes ApprovalEvidenceMissing, not an infrastructure failure.
+const applyApproval = async (tx: PostgresJsDatabase<any>, taskId: string, decisionId: string): Promise<void> => {
+	const existing = await tx.select({ id: taskApprovals.id }).from(taskApprovals).where(and(eq(taskApprovals.taskId, taskId), eq(taskApprovals.decisionId, decisionId))).limit(1);
+	if (existing.length > 0) return;
+	const decision = (await tx.select().from(taskDecisions).where(eq(taskDecisions.id, decisionId)).limit(1))[0];
+	if (!decision || decision.taskId !== taskId || decision.kind !== "approve") throw new ApprovalEvidenceMissing(taskId, ["decision", decisionId, "is not an approval of the task"].join(" "));
+	const latest = (await tx.execute<{ id: string | null }>(sql`select af_0029_latest_review(${taskId}::uuid) as id`))[0]?.id ?? null;
+	if (latest === null) throw new ApprovalEvidenceMissing(taskId, "the task has no review");
+	try {
+		await tx.insert(taskApprovals).values({
+			id: randomUUID(), taskId, revisionNumber: decision.revisionNumber, approvalType: "manual", decision: "accept", decisionId, actorId: decision.actorId, reviewId: latest,
+		}).onConflictDoNothing({ target: [taskApprovals.taskId, taskApprovals.decisionId] });
+	} catch (error) {
+		if (pgCode(error) === "P0001" || pgCode(error) === "23514") throw new ApprovalEvidenceMissing(taskId, pgMessage(error));
+		throw error;
+	}
 };
 
 // Key-sorted JSON of a value after a JSON round trip: what jsonb stores (it reorders keys), so the same payload compares equal either side.
@@ -238,14 +280,22 @@ export const taskEventRepo = (db: PostgresJsDatabase<any>, hooks: ProjectionHook
 	// DedupeKeyConflict. `adoptStored` is for the callers whose key deliberately lets a concurrent twin's row win (routing, registry fail-open).
 	persist: async (event: typeof taskEvents.$inferInsert & { taskId: string; dedupeKey: string }, projection?: ProjectionWrite, options: PersistOptions = {}): Promise<typeof taskEvents.$inferSelect> => db.transaction(async (tx) => {
 		const inserted = (await tx.insert(taskEvents).values(event).onConflictDoNothing({ target: [taskEvents.taskId, taskEvents.dedupeKey] }).returning())[0];
+		// An approval's row goes first: the status change to ACCEPTED is refused without it. A pull request's URL goes after the projection.
+		const applyEffects = async (after: boolean): Promise<void> => {
+			const effect = options.effect;
+			if (effect === undefined) return;
+			if (effect.kind === "approval") { if (!after) await applyApproval(tx, event.taskId, effect.decisionId); } else if (after) await applyEffect(tx, event.taskId, effect);
+		};
 		if (inserted) {
+			await applyEffects(false);
 			if (projection) await projectTask(tx, event.taskId, projection, hooks);
-				if (options.effect) await applyEffect(tx, event.taskId, options.effect);
+			await applyEffects(true);
 			return inserted;
 		}
 		const stored = (await tx.select().from(taskEvents).where(and(eq(taskEvents.taskId, event.taskId), eq(taskEvents.dedupeKey, event.dedupeKey))).limit(1))[0]!;
 		if (options.adoptStored !== true && !sameEvent(stored, event)) throw new DedupeKeyConflict(event.taskId, event.dedupeKey);
-			if (options.effect) await applyEffect(tx, event.taskId, options.effect);
+		await applyEffects(false);
+		await applyEffects(true);
 		return stored;
 	}),
 	stream: async ({ below, after, limit, taskId, runId, type }: { below: string; after?: { commitXid: string; seq: bigint }; limit?: number; taskId?: string; runId?: string; type?: string }) => {

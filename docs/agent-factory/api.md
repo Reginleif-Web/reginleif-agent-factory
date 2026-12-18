@@ -492,7 +492,7 @@ Hidden columns are named in each entry; `commit_xid` is hidden on every stream r
 - **TaskRun** (`task_runs`): `id, task_id, attempt_number, role, agent_id, worker_id|null, temporal_activity_id|null,
   execution_id|null, session_id|null, workspace_id|null, task_revision: int, policy_id, regulation_version_id,
   regulation_seen_id|null, contract_version, status, gpu_wait_since|null, started_at|null, heartbeat_at|null,
-  finished_at|null, exit_code|null, error_code|null, error_message|null, result_summary|null, usage_metrics: json (`{tokens_in: int, tokens_out: int, cost_estimate: number}`, the cost in the currency of the policy's `max_cost`; keys absent while unmeasured),
+  finished_at|null, exit_code|null, error_code|null, error_message|null, result_summary|null, usage_metrics: json (`{tokens_in: int, tokens_out: int, cost_estimate: number, wall_seconds: number}`, the cost in the currency of the policy's `max_cost` and only for a priced agent; keys absent while unmeasured, never 0),
   participant, role_assignment_id|null, profile_rights: json, agent_version_id, created_at, row_version`.
 - **TaskEvent** (`task_events`, stream): `id, seq: int, task_id, run_id|null, event_type, actor_type:
   E(owner|worker|workflow|system), actor_id|null, payload: json, correlation_id|null, dedupe_key|null, created_at`.
@@ -815,6 +815,22 @@ Every error is `application/problem+json` with `type`, `title`, `status`, `code`
 - **Audit.** Every mutation, and every denied or failed one, writes an `audit_log` row in the same transaction (actor,
   token id, request id, route, target, outcome, request hash; never the body). Token, policy, agent, project and worker
   changes are the administrative ones, read from `/system/audit`.
+  **Every refusal of authority (`401`, `403`) is audited by the server itself, for every route**, whichever check made it (the
+  credential, the role of the route, the worker's own-id scope, a scope grant, or a handler's own `403`): one `denied` row with
+  action `<METHOD> <route template>` (a handler that audits its own refusal with a name of its own, `run.brief`, `artifact.*`,
+  `device.enroll`, `worker.join`, is not audited twice), the principal (token or device session id; none when the credential is
+  unknown), the target (the uuid of the path, or the `run_id` of a body already read), the request hash, and `details`
+  `{route, status, code, reason, credential}`. `reason` is why (`no_credential`, `malformed_credential`, `unknown_credential`,
+  `credential_revoked`, `credential_expired`, `role_not_allowed`, `worker_scope`, `scope_refused`, or the handler's own, such as
+  `not_assigned`); `credential` is the kind of what was presented (`none`, `malformed`, `unknown`, or the role of the token found),
+  never its text. A request with no credential has no actor: the row has none. The code is one place (`api/denial-audit.ts`,
+  called from the server's one refusal path), so a new route cannot forget it. "Not audited twice" is decided by server-side
+  state of the request alone: the audit repository marks the request's own scope when a `denied` row is appended inside it, and
+  the server skips its row when the mark is set. Nothing the client sends (`X-Request-Id` is for correlation only, a client may
+  repeat one id on any number of requests) and no clock comparison between hosts decides whether a row is written: N denied
+  requests are N rows. Other refusals (`409`, `422`, `429`) are not
+  refusals of authority; the `409` and `422` of task mutations keep their `failed` row. A caller that sends many unauthenticated
+  requests is bounded only by the failed-authentication rate limit (`429` writes no row); no further flood limit is specified.
 
 ## Authentication and token rotation
 

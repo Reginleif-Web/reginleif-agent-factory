@@ -65,8 +65,8 @@ describe("calls that reach a remote never run under the repository's config", ()
 		}
 	});
 
-	test("runRemoteGit runs only push and ls-remote", async () => {
-		for (const sub of ["fetch", "pull", "status", "config"]) {
+	test("runRemoteGit runs only push, ls-remote and fetch (the base check's read of the target)", async () => {
+		for (const sub of ["pull", "clone", "status", "config"]) {
 			const error = await refusal(() => runRemoteGit([sub, "x"], { policy }));
 			assert.equal(error.code, "ForbiddenGitOperation", sub);
 			assert.match(error.message, /not a remote call/u, sub);

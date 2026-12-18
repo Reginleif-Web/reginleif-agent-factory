@@ -64,7 +64,7 @@ describe("the activities in order, with the keys of the contract", () => {
 			assert.ok(key !== undefined && contract.remember !== null, `${name} has a key`);
 			assert.notEqual(await machine.deps.results.get(name, key), undefined, `${name} is stored under ${key}`);
 		}
-		assert.equal(MACHINE_ACTIVITY_NAMES.length, 13);
+		assert.equal(MACHINE_ACTIVITY_NAMES.length, 14);
 		for (const name of MACHINE_ACTIVITY_NAMES) assert.equal(typeof acts[name], "function", `${name} is implemented`);
 	});
 
@@ -102,7 +102,7 @@ describe("the activities in order, with the keys of the contract", () => {
 		const id = "exec-bad";
 		const acts = createMachineActivities(world.machine().deps);
 		world.api.briefs.set(id, briefOf(id));
-		await assert.rejects(acts.StartAgentExecution({ contractVersion: V, executionId: id, worktreePath: join(world.worktrees, id), role: "implement", agentId: "agent-1" }), (error: unknown) => error instanceof ActivityError && error.kind === "ValidationError");
+		await assert.rejects(acts.StartAgentExecution({ contractVersion: V, executionId: id, worktreePath: join(world.worktrees, id), role: "implement", agentId: "agent-1" }), (error: unknown) => error instanceof ActivityError && error.kind === "HeartbeatTimeout" && error.errorClass !== "invalid" && error.retryable);
 		const prepared = (await acts.PrepareWorkspace({ contractVersion: V, executionId: id, repo: REPO_URL, baseRef: "main" })) as { worktreePath: string };
 		await assert.rejects(acts.StartAgentExecution({ contractVersion: V, executionId: id, worktreePath: prepared.worktreePath, role: "implement", agentId: "another-agent" }), (error: unknown) => error instanceof ActivityError && error.kind === "BadInput");
 		assert.equal(world.launcher.launchesOf(id), 0);

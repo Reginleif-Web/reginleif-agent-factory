@@ -98,6 +98,7 @@ export const ROLE_ANSWERS = {
 		rules: [
 			"Report a check as passed only if you ran it. Your claim about a test is never a result: the worker runs the checks itself.",
 			'If the task data holds the section "Findings to answer", the report also has findingAnswers. Accept a finding and fix it, or dispute it with your reason.',
+			'If the task data holds the section "Base changed", the branch your work is meant for moved on and your commits no longer merge onto it. The section names the commit (tip), the ref of your repository that holds it and the conflicting paths. In your own worktree merge that commit into your branch with git merge (never a rebase, a reset or a force push: your commits stay in the history), resolve the conflicting paths so that both your change and the change that came in keep their meaning, run the checks, and commit the merge. Do not switch branches.',
 			"If you could not do the work (a tool or a write was refused, a requirement cannot be met), still end with this report: say so in problems and finalStatus. An honest report of a failed run is valid; no report is not.",
 		],
 		question: true,

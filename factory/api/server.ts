@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { routes, type Route } from '../contracts/routes.ts';
 import { databaseUnavailable, RepositoryNotFoundError, StaleVersionError } from '../db/repo/errors.ts';
 import { createLogger, type Logger } from '../lib/log.ts';
+import { requestScope } from '../lib/request-scope.ts';
 import { SecretRefusedError } from '../lib/secret-scan.ts';
 import { BadCursorError } from './cursor.ts';
 import { ConfirmationSettingError } from './second-press.ts';
@@ -26,6 +27,12 @@ export type PathParams = Record<string, string> & { id: string };
 export type HandlerContext = { request: IncomingMessage; route: Route; params: PathParams; body: unknown; identity: Identity | null; requestId: string; logger: Logger; now: Date };
 export type Handler = (context: HandlerContext) => Promise<{ status: number; body?: unknown; headers?: Record<string, string>; stream?: (signal: AbortSignal) => AsyncIterable<string | Uint8Array> }>;
 type Registration = { authorizeScope?: AuthorizeScope; onProblem?: (context: HandlerContext, status: number, code: string) => Promise<void> };
+// A refusal of authority (401 or 403), whichever check made it: the server's own (credential, role, worker scope, scope grant) or a
+// handler's. `credential` is the kind of what was presented ('none', 'unknown', or the role of the token found), never its text.
+// `ownRowWritten` tells whether the handler already wrote a `denied` row inside this request (server-side request state, never the
+// client's X-Request-Id), so one refusal is one row.
+export type Denial = { context: HandlerContext; status: 401 | 403; code: string; reason: string; credential: string; ownRowWritten: () => boolean };
+export type DenialSink = (denial: Denial) => Promise<void>;
 
 const uuid = z.string().uuid();
 const matching = routes.map((route) => {
@@ -45,15 +52,24 @@ export function createApiServer(deps: Dependencies) {
   const streams = new Set<AbortController>();
   let deviceAuth = deps.devices && deps.deviceSessions ? { devices: deps.devices, deviceSessions: deps.deviceSessions } : undefined;
   let failedAuthSettings: (() => Promise<FailedAuthenticationLimit>) | undefined;
+  let denialSink: DenialSink | undefined;
   const failedAuth = new Map<string, { remaining: number; checkedAt: number }>();
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => void requestScope.run({ deniedRowWritten: false }, async () => {
+    const scope = requestScope.getStore()!;
     const suppliedId = req.headers['x-request-id'];
     const requestId = typeof suppliedId === 'string' && uuid.safeParse(suppliedId).success ? suppliedId : randomUUID();
     const log = logger.child({ correlation_id: requestId });
     res.setHeader('X-Request-Id', requestId);
     let context: HandlerContext | undefined;
     let registered: (Registration & { handler: Handler }) | undefined;
+    let credential = 'none';
+    let reason: string | undefined;
     const problem = async (status: number, code: string, detail: string, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) => {
+      // The one place every refusal of authority passes (api.md "Audit"): no route can refuse without the row.
+      if (context && denialSink && (status === 401 || status === 403)) {
+        try { await denialSink({ context, status, code, reason: reason ?? code, credential, ownRowWritten: () => scope.deniedRowWritten }); }
+        catch { log.info('API denial audit failed'); }
+      }
       if (context && registered?.onProblem && status !== 503) {
         try { await registered.onProblem(context, status, code); }
         catch { log.info('API request audit failed'); }
@@ -103,7 +119,9 @@ export function createApiServer(deps: Dependencies) {
       let identity: Identity | null = null;
       if (!route.roles.includes('none')) {
         const bearer = /^Bearer afk_([^_\s]+)_([^\s]+)$/.exec(req.headers.authorization ?? '');
-        if (!bearer) { await refuseAuthentication(); return; }
+        if (!bearer) { reason = req.headers.authorization === undefined ? 'no_credential' : 'malformed_credential'; credential = req.headers.authorization === undefined ? 'none' : 'malformed'; await refuseAuthentication(); return; }
+        credential = 'unknown';
+        reason = 'unknown_credential';
         const digest = createHash('sha256').update(bearer[2]!).digest('hex');
         identity = await deps.tokens.byHash(digest) ?? null;
         context.identity = identity;
@@ -116,14 +134,18 @@ export function createApiServer(deps: Dependencies) {
         const stored = identity?.tokenHash;
         const validHash = typeof stored === 'string' && /^[0-9a-f]{64}$/.test(stored) && timingSafeEqual(Buffer.from(digest, 'hex'), Buffer.from(stored, 'hex'));
         if (!identity || !validHash || identity.prefix !== bearer[1]) { await refuseAuthentication(); return; }
+        credential = identity.role ?? 'unknown';
         if (identity.revokedAt || (identity.expiresAt && identity.expiresAt <= now) || (identity.validUntil && identity.validUntil <= now)) {
+          reason = identity.revokedAt ? 'credential_revoked' : 'credential_expired';
           await refuseAuthentication(identity.role === 'device' && identity.revokedAt ? 'device_revoked' : 'unauthenticated'); return;
         }
         if (!identity.role || !route.roles.some((role) => role.split(':')[0] === identity!.role)) {
+          reason = 'role_not_allowed';
           await problem(403, identity.role === 'device' ? 'device_not_allowed' : 'forbidden', 'Access denied'); return;
         }
-        if (identity.role === 'device' && deviceAuth && !await deviceAuth.deviceSessions.touch(identity.id, now)) { await refuseAuthentication('device_revoked'); return; }
-        if (identity.role === 'worker' && (!identity.workerId || (route.roles.includes('worker:own_id') && params.id !== identity.workerId))) { await problem(403, 'forbidden', 'Access denied'); return; }
+        if (identity.role === 'device' && deviceAuth && !await deviceAuth.deviceSessions.touch(identity.id, now)) { reason = 'credential_revoked'; await refuseAuthentication('device_revoked'); return; }
+        reason = undefined;
+        if (identity.role === 'worker' && (!identity.workerId || (route.roles.includes('worker:own_id') && params.id !== identity.workerId))) { reason = 'worker_scope'; await problem(403, 'forbidden', 'Access denied'); return; }
       }
       let body: unknown;
       if (route.request instanceof z.ZodType || route.request === 'none') {
@@ -149,8 +171,9 @@ export function createApiServer(deps: Dependencies) {
           const context = { identity: identity!, route, params, body, scope: grant.split(':')[1]! };
           if (registered?.authorizeScope && !await registered.authorizeScope(context)) return false;
           return deps.authorizeScope ? deps.authorizeScope(context) : Boolean(registered?.authorizeScope);
-        }))).some(Boolean)) { await problem(403, 'forbidden', 'Access denied'); return; }
+        }))).some(Boolean)) { reason = 'scope_refused'; await problem(403, 'forbidden', 'Access denied'); return; }
       }
+      reason = undefined;
       if (!registered) { await problem(501, 'not_implemented', 'Route is not implemented'); return; }
       const result = await registered.handler(context);
       if (result.status >= 400) {
@@ -158,6 +181,8 @@ export function createApiServer(deps: Dependencies) {
         const code = typeof body.code === 'string' && route.errors[result.status]?.includes(body.code) ? body.code : 'internal';
         if (code === 'internal') { await problem(500, code, 'Request failed'); return; }
         if (enrolling && result.status === 401 && await failureRate(true)) return;
+        // A handler may name why it refused in `reason` (internal: it is not in the answer, only in the audit row).
+        reason = typeof body.reason === 'string' ? body.reason : undefined;
         const fields = ['current_row_version', 'retry_after'];
         if (code === 'confirmation_required') fields.push('confirmation_id', 'nonce', 'expires_at');
         if (code === 'guard_conflict') fields.push('conflicts_with');
@@ -202,10 +227,11 @@ export function createApiServer(deps: Dependencies) {
       else if (databaseUnavailable(error)) await problem(503, 'unavailable', 'Database unavailable', { retry_after: 1 }, { 'Retry-After': '1' });
       else await problem(500, 'internal', 'Request failed');
     }
-  });
+  }));
   return {
     useDeviceAuthentication(auth: DeviceAuth) { deviceAuth = auth; },
     useFailedAuthenticationLimit(settings: () => Promise<FailedAuthenticationLimit>) { failedAuthSettings = settings; },
+    useDenialAudit(sink: DenialSink) { denialSink = sink; },
     register(method: Route['method'], path: string, handler: Handler, options?: Registration) {
       if (!routes.some((route) => route.method === method && route.path === path)) throw new Error('Unknown route');
       handlers.set(`${method} ${path}`, { handler, ...options });

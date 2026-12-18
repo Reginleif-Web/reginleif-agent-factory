@@ -78,8 +78,21 @@ async function review(taskId: string, { round = 1, verdict = 'fail', findings = 
   return id;
 }
 
+// An outcome is the answer of a run to a review (migration 0025, 0029): an answer comes from an implementer run of the task, a settling from the
+// reviewer run of a settling review of that review. The run is the task's own implementer run, or a new one when it has none.
 async function outcome(reviewId: string, key: string, kind: string, reason: string) {
-  await sql`INSERT INTO review_finding_outcomes(id,review_id,finding_key,outcome,reason) VALUES (${randomUUID()},${reviewId},${key},${kind},${reason})`;
+  const taskId = (await sql`SELECT task_id FROM task_reviews WHERE id = ${reviewId}`)[0]!.task_id as string;
+  let run: string;
+  if (kind === 'confirmed' || kind === 'dismissed') {
+    run = randomUUID();
+    await sql`INSERT INTO task_runs(id,task_id,role,agent_id,execution_id,status) VALUES (${run},${taskId},'reviewer',${ids.reviewer},${randomUUID()},'finished')`;
+    await sql`INSERT INTO task_reviews(id,task_id,run_id,reviewer_id,round,disputes_review_id,verdict,findings) VALUES (${randomUUID()},${taskId},${run},${ids.reviewer},1,${reviewId},'fail','[]'::jsonb)`;
+  } else {
+    const own = await sql`SELECT id FROM task_runs WHERE task_id = ${taskId} AND role = 'implementer' ORDER BY attempt_number LIMIT 1`;
+    run = (own[0]?.id as string | undefined) ?? randomUUID();
+    if (own.length === 0) await sql`INSERT INTO task_runs(id,task_id,role,agent_id,worker_id,execution_id,status,attempt_number) VALUES (${run},${taskId},'implementer',${ids.agent},${ids.machineA},${randomUUID()},'finished',1)`;
+  }
+  await sql`INSERT INTO review_finding_outcomes(id,review_id,finding_key,outcome,run_id,reason) VALUES (${randomUUID()},${reviewId},${key},${kind},${run},${reason})`;
 }
 
 const incompleteReason = async (executionId: string) => {
@@ -272,6 +285,50 @@ test('a rework run gets the defects it must answer; a first run gets none; a mal
   await review(task, { round: 3, findings: [{ key: 'd9' }] });
   assert.equal(await incompleteReason(rework), 'the findings of the open review are not a list of {key, kind, text}');
   assert.equal((await brief('machineA', rework)).status, 409);
+});
+
+// A task event as the workflow writes it (the brief reads the round's newest event, db/repo/task-reads.ts `lastRoundEvent`).
+async function roundEvent(taskId: string, type: string, payload: Record<string, unknown> = {}) {
+  await sql`INSERT INTO task_events(id,task_id,event_type,actor_type,payload,dedupe_key) VALUES (${randomUUID()},${taskId},${type},'workflow',${jsonb(payload)}::text::jsonb,${`round-${randomUUID()}`})`;
+}
+
+test('a rework run after a base change gets the tip, its ref and the conflicting paths, until the round moves on; no other role gets them', async () => {
+  const task = await newTask();
+  const marker = '## Base changed (data)\n';
+  const first = await implementRun(task);
+  assert.ok(!((await brief('machineA', first)).json.prompt as string).includes('Base changed'), 'a first run has no base change to carry over');
+  await roundEvent(task, 'lifecycle_review_passed', { round: 1 });
+  assert.ok(!((await brief('machineA', first)).json.prompt as string).includes('Base changed'), 'a review that passed is no base change');
+  const tip = 'a'.repeat(40);
+  await roundEvent(task, 'lifecycle_base_changed', { round: 1, target: 'release/2', tip, paths: ['src/a.ts', 'dir/b.ts'], limit: false });
+  const rework = await implementRun(task, 2);
+  const answer = await brief('machineA', rework);
+  assert.equal(answer.status, 200, answer.text);
+  const prompt = answer.json.prompt as string;
+  assert.deepEqual(JSON.parse(prompt.slice(prompt.indexOf(marker) + marker.length)), { target: 'release/2', tip, ref: `refs/factory/base/task/${task}`, conflicting_paths: ['src/a.ts', 'dir/b.ts'] });
+  // The same section reaches a run that replaces a dead one of the round (nothing closed the round), and a block that raised the limit and was resolved.
+  await roundEvent(task, 'lifecycle_run_lost', { why: 'the agent died' });
+  assert.ok(((await brief('machineA', rework)).json.prompt as string).includes(marker));
+  // A reviewer's and a planner's run of the task read other inputs.
+  const reviewed = (await brief('machineA', await sideRun('review', ids.machineA, task))).json.prompt as string;
+  assert.ok(!reviewed.includes('Base changed') && reviewed.includes('Base ref'), 'the reviewer gets the base ref, not the conflict');
+  assert.ok(!((await brief('machineA', await sideRun('plan', ids.machineA, task))).json.prompt as string).includes('Base changed'));
+  // The rework run ended: the round is closed, and a later rework for another reason carries nothing of this one.
+  await roundEvent(task, 'lifecycle_run_finished', { executionId: rework });
+  assert.ok(!((await brief('machineA', rework)).json.prompt as string).includes('Base changed'));
+  // A review that failed after the base change: its findings are answered, and the base change is not repeated.
+  await review(task, { round: 2 });
+  await roundEvent(task, 'lifecycle_rework_required', { round: 2 });
+  const later = (await brief('machineA', await implementRun(task, 3))).json.prompt as string;
+  assert.ok(later.includes('Findings to answer') && !later.includes('Base changed'));
+});
+
+test('a base change whose payload cannot be read makes the brief incomplete (409), never a prompt without the paths', async () => {
+  const task = await newTask();
+  const run = await implementRun(task);
+  await roundEvent(task, 'lifecycle_base_changed', { round: 1, target: 'main', tip: 'b'.repeat(40), paths: [], limit: false });
+  assert.equal(await incompleteReason(run), 'the base change of the task names no conflicting path');
+  assert.equal((await brief('machineA', run)).status, 409);
 });
 
 test('every field follows its record: model, time limit, checks, text, scope of the rights', async () => {

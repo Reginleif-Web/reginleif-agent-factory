@@ -15,6 +15,7 @@ import type { TransitionEffect } from "../db/repo/decisions.ts";
 import type { ActivityCatalog, ActivityName } from "../control/activity-catalog.ts";
 import { ATTEMPT_MAX_KEY, AUTO_FIX_MAX_KEY, REWORK_MAX_ROUNDS_KEY } from "../control/lifecycle-settings.ts";
 import { taskBranch } from "../contracts/branches.ts";
+import { runCrossed, type BudgetLimits, type RunBudgetState, type UsageFigures } from "../contracts/run-budget.ts";
 import { patchGate } from "./patch-gate.ts";
 import { historyPressed, INFRA_STRETCH_PATCH, maxEventsOf, STRETCH_MAX_DOUBLINGS } from "./rollover.ts";
 import { stableId } from "./stable-id.ts";
@@ -35,6 +36,8 @@ const INVALID_TYPES = ["ValidationError", "PermissionDenied", "BudgetExceeded", 
 export const MACHINE_NON_RETRYABLE = [...INVALID_TYPES, "PublishFailed"];
 
 export const NO_ELIGIBLE_AGENT = "NoEligibleAgent";
+/** The failure type of a selection that only the task's spent token or cost budget refused (control/activities/select-agent.ts); the task is paused for the owner. */
+export const RUN_BUDGET_EXHAUSTED = "RunBudgetExhausted";
 export const DEPENDENCY_CYCLE = "DependencyCycle";
 
 const CHECK_ID = "unit";
@@ -42,29 +45,36 @@ const CHECK_ID = "unit";
 /** A finding of a review run (D25); the mirror of `ReviewFinding` in the machine contract. */
 interface ReviewFindingOut { readonly key: string; readonly kind: "defect" | "requirement_change" | "suggestion"; readonly text: string }
 /** The typed outcome of a run (temporal.md "Run outcomes"); the mirror of `CollectOutcome` in the machine contract (contract version 3). */
-type CollectOutcome =
-	| { status: "collected"; report: { finalStatus: "done" | "partial" | "failed"; findingAnswers?: { key: string; answer: "accepted" | "disputed"; scope: "technical" | "requirements"; reason: string }[]; proposals?: { id: string; title: string; requirements: string; covers: string[]; dependsOn?: string[] }[] } }
+type CollectOutcome = ({ status: "collected"; report: { finalStatus: "done" | "partial" | "failed"; findingAnswers?: { key: string; answer: "accepted" | "disputed"; scope: "technical" | "requirements"; reason: string }[]; proposals?: { id: string; title: string; requirements: string; covers: string[]; dependsOn?: string[] }[] } }
 	| { status: "schemaFinding"; findings: string[] }
 	| { status: "died"; reason: string }
 	| { status: "limit"; waitSeconds: number | null }
 	| { status: "question"; question: string; inquiryId: string; tokenId: string; sessionRef: string | null }
 	| { status: "unclear"; reason: string }
 	| { status: "review"; verdict: "pass" | "fail" | "inconclusive"; findings: ReviewFindingOut[] }
-	| { status: "settled"; outcomes: { key: string; outcome: "confirmed" | "dismissed"; reason: string }[] };
+	| { status: "settled"; outcomes: { key: string; outcome: "confirmed" | "dismissed"; reason: string }[] })
+	/** What the adapter measured of the run, as the run record keeps it (contract `RunUsage`); absent for a run that never started. */
+	& { usage?: UsageFigures };
 
 // The machine contracts as the workflow sees them (the zod contracts live with the fakes and the machine worker, not in workflow code).
 interface MachineIO {
 	PrepareWorkspace: { in: { executionId: string; repo: string; baseRef: string }; out: { worktreePath: string; baseCommit: string } };
 	StartAgentExecution: { in: { executionId: string; worktreePath: string; role: RunRole; agentId: string }; out: { launchId: string } };
-	MonitorExecution: { in: { executionId: string; logOffset: number }; out: { state: "starting" | "running" | "exited" | "lost"; logOffset: number } };
+	MonitorExecution: {
+		in: { executionId: string; logOffset: number; budget?: BudgetLimits };
+		out: { state: "starting" | "running" | "exited" | "lost"; logOffset: number } | { state: "over_budget"; logOffset: number; usage: UsageFigures };
+	};
 	StopExecution: { in: { executionId: string }; out: { confirmed: boolean } };
 	CollectResults: { in: { executionId: string }; out: CollectOutcome };
 	UploadResults: { in: { executionId: string; fileHash: string }; out: { uploadedHash: string } };
 	RunAutomatedChecks: { in: { executionId: string; checkId: string }; out: { checkId: string; status: "passed" | "failed" | "not_run"; exitCode: number | null; logRef: string } };
 	PublishArtifacts: { in: { branch: string; target: string }; out: { url: string; created: boolean } };
+	CheckBaseMerge: { in: { branch: string; target: string }; out: { status: "clean"; tip: string } | { status: "conflict"; tip: string; paths: string[] } };
 	InspectWorkspace: { in: { worktreePath: string }; out: { clean: boolean; head: string } };
 }
 type MachineName = keyof MachineIO;
+/** A run watched on its allowance (temporal.md "Run budgets"): the watch sets `usage` when the machine answers `over_budget`. */
+interface RunCut { readonly allowance: BudgetLimits; usage: UsageFigures | null }
 
 export type LifecycleControl = Pick<ControlActivities,
 	"PrepareTask" | "ResolveDependencies" | "SelectAgent" | "NotifyUser" | "RequestReview" | "RecordRun" | "RecordReview" | "AskQuestionGate" | "ReadBlockFacts" | "ChooseBlockHandler" | "CreateChildTasks">;
@@ -91,6 +101,8 @@ export interface LifecycleHost {
 	readonly commit: (guard: (s: TaskState) => boolean, change: ((s: TaskState) => TaskState) | null, event: LifecycleEvent) => Promise<boolean>;
 	/** The driver waits for a nudge (true) or is working (false): Continue-As-New is taken only at a wait. */
 	readonly parked: (flag: boolean) => void;
+	/** The history is long enough that TaskWorkflow continues as new at the next quiet point (the driver parked, no handler running). */
+	readonly rollingOver: () => boolean;
 	readonly settings: Readonly<Record<string, unknown>>;
 	readonly catalog: ActivityCatalog;
 	readonly control: LifecycleControl;
@@ -100,6 +112,13 @@ export interface LifecycleHost {
 export const failureType = (error: unknown): string | null =>
 	error instanceof ApplicationFailure ? (error.type ?? null)
 		: error instanceof ActivityFailure && error.cause instanceof ApplicationFailure ? (error.cause.type ?? null) : null;
+
+/** The budget a `RunBudgetExhausted` failure carries as its first detail (control/activities/select-agent.ts), or null. */
+const budgetOfFailure = (error: unknown): RunBudgetState | null => {
+	const failure = error instanceof ActivityFailure ? error.cause : error;
+	const detail = failure instanceof ApplicationFailure ? failure.details?.[0] : undefined;
+	return detail !== null && typeof detail === "object" ? (detail as RunBudgetState) : null;
+};
 
 /**
  * How long a writer waits before it asks the control activities again after their retries ran out (lifecycle steps and decisions alike). It
@@ -112,7 +131,7 @@ export const infraPaceOf = (catalog: ActivityCatalog): number => {
 };
 
 /** Failure types of a write whose cause is the data, not the infrastructure: the same call asks the same question of the same rows, so a repeat cannot cure it. */
-export const DATA_CONFLICT_TYPES = ["StaleProjection", "DedupeKeyConflict"];
+export const DATA_CONFLICT_TYPES = ["StaleProjection", "DedupeKeyConflict", "ApprovalEvidenceMissing"];
 
 /** Patch id of the backoff and of the data-conflict notice (patch-gate.ts): a history recorded before waited a fixed pace and sent no notice. */
 export const INFRA_BACKOFF_PATCH = "infra-backoff";
@@ -120,8 +139,31 @@ export const INFRA_BACKOFF_PATCH = "infra-backoff";
 export const RECORD_WORKSPACE_PATCH = "record-workspace";
 /** A review or a settling run gets its own detached worktree at the implementer's commit (an added step on a live path: histories recorded before it replay without it). */
 export const REVIEW_WORKSPACE_PATCH = "review-workspace";
+/**
+ * The settling run of a dispute takes its place (RequestReview with `settle`) before it starts, and waits for one that is full (an added step on a live
+ * path: histories recorded before it replay without it). The review's own RequestReview call is not gated: it keeps its place in the history, and its
+ * answer `wait` exists only in new histories.
+ */
+export const REVIEW_CAPACITY_PATCH = "review-capacity";
+/**
+ * The wait for a reviewer's or settler's place is a parked point of the driver, so the run continues as new while it waits (a history recorded before
+ * waited unparked: a roll-over there would add a command the recording does not have).
+ */
+export const REVIEW_WAIT_PARKED_PATCH = "review-wait-parked";
 /** The block handler choice is pure and takes its facts from ReadBlockFacts; a history recorded before has the one impure ChooseBlockHandler call and no read. */
 export const BLOCK_FACTS_PATCH = "block-facts-read";
+/** The base check between a passed review and AWAITING_APPROVAL (temporal.md "The base moved"; an added step on a live path: histories recorded before it replay without it). */
+export const BASE_CHECK_PATCH = "base-check";
+/**
+ * The wake count a no-agent wait compares against is read before the SelectAgent check begins, not after it answers (temporal.md "Wake-ups",
+ * "A wake during the check"): a history recorded before read it after the answer, so a wake that arrived during the check was swallowed.
+ */
+export const WAKE_BEFORE_CHECK_PATCH = "wake-before-check";
+/**
+ * The planner's run is watched on the allowance its selection granted and is stopped, the task paused, when it reaches it (temporal.md "Run budgets"; an
+ * added branch on a live path: a history recorded before kept only the chosen agent of the selection and watched the planner on no allowance).
+ */
+export const PLAN_BUDGET_PATCH = "plan-budget";
 /**
  * The wait doubles from one pace up to this many paces. Source: a measured failed PersistTaskEvent round writes 6 history events (workflow
  * task, timer start and fire, local activity markers; tests/task-infra-outage-unbounded.test.ts), on a baseline of 41, so a fixed pace spends
@@ -178,12 +220,16 @@ const landing = (state: TaskState, to: TaskStatus): TaskState =>
 const blocking = (state: TaskState, kind: BlockKind, reason: string, handler: BlockHandler): TaskState =>
 	state.pauseRequested ? { ...moveTo(blockTask(state, kind, reason, handler), "PAUSED"), resumeTo: "BLOCKED" } : blockTask(state, kind, reason, handler);
 
-const runEnded = (state: TaskState): TaskState => ({ ...state, executionId: null, stopping: false, afterStop: null });
+const runEnded = (state: TaskState): TaskState => ({ ...state, executionId: null, stopping: false, afterStop: null, runAllowance: null });
 
-type RunRowEnd = { status: Parameters<LifecycleControl["RecordRun"]>[0]["status"]; errorCode?: string; errorMessage?: string; limitWaitSeconds?: number };
+type RunRowEnd = { status: Parameters<LifecycleControl["RecordRun"]>[0]["status"]; errorCode?: string; errorMessage?: string; limitWaitSeconds?: number; usage?: UsageFigures };
 
-// What a task_runs row ends as for each typed outcome (temporal.md "Run outcomes"); the review outcomes are runs that finished.
-const endRow = (outcome: CollectOutcome, unknownLimitWait: number): RunRowEnd => {
+// What a task_runs row ends as for each typed outcome (temporal.md "Run outcomes"), with the usage the adapter measured (the budgets read it, "Run budgets").
+const endRow = (outcome: CollectOutcome, unknownLimitWait: number): RunRowEnd =>
+	({ ...endStatus(outcome, unknownLimitWait), ...(outcome.usage === undefined ? {} : { usage: outcome.usage }) });
+
+// The review outcomes are runs that finished.
+const endStatus = (outcome: CollectOutcome, unknownLimitWait: number): RunRowEnd => {
 	switch (outcome.status) {
 		case "collected": return outcome.report.finalStatus === "failed" ? { status: "failed", errorCode: "agent_failed" } : { status: "finished" };
 		case "schemaFinding": return { status: "failed", errorCode: "schemaFinding", errorMessage: outcome.findings.join("; ") };
@@ -457,20 +503,59 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	 * the run (`alive` turning false) abandons the activity at once and asks the machine to stop it. Machine failures propagate.
 	 */
 	const runOnMachine = async (
-		machineId: string, executionId: string, worktreePath: string, role: RunRole, agentId: string, alive: (s: TaskState) => boolean,
+		machineId: string, executionId: string, worktreePath: string, role: RunRole, agentId: string, alive: (s: TaskState) => boolean, cut?: RunCut,
 	): Promise<{ stopped: true; confirmed: boolean } | { stopped: false; value: CollectOutcome }> => {
 		const raced = await raceStop(alive, async (): Promise<CollectOutcome> => {
 			await call("StartAgentExecution", machineId, { executionId, worktreePath, role, agentId });
 			let logOffset = 0;
 			for (;;) {
-				const monitored = await call("MonitorExecution", machineId, { executionId, logOffset });
+				const monitored = await call("MonitorExecution", machineId, { executionId, logOffset, ...(cut === undefined ? {} : { budget: cut.allowance }) });
 				logOffset = monitored.logOffset;
+				// The run reached its allowance: the caller reads `cut.usage` and stops the run and pauses the task (`cutForBudget`); the outcome returned here is not read.
+				if (monitored.state === "over_budget" && cut !== undefined) { cut.usage = monitored.usage; return { status: "died", reason: "over budget" }; }
 				if (monitored.state === "lost") return { status: "died", reason: "execution lost" };
 				if (monitored.state === "exited") return call("CollectResults", machineId, { executionId });
 			}
 		});
 		if (raced.stopped) return { stopped: true, confirmed: await stopOnMachine(machineId, executionId) };
 		return raced;
+	};
+
+	/**
+	 * The reviewer of a round, or the settler of a dispute, with its place taken (RequestReview claims it in the transaction that reads the limits,
+	 * like a routing). When every eligible reviewer is at a limit the task is told once and waits here, in VERIFYING (RUNNING for a settler), with no
+	 * run started and no activity retried: it ends when a wake or a decision arrives (the `capacity_waits` row of the task makes the capacity trigger
+	 * of migration 0023 reach it) and asks again, or when `still` fails (a stop, a cancel, a pause, a move of the task), which is "stopped".
+	 * The count of nudges is taken before each check, so a wake that comes during it is never lost (temporal.md "Wake-ups").
+	 */
+	const reviewerWithPlace = async (
+		input: Parameters<LifecycleControl["RequestReview"]>[0], still: (cur: TaskState) => boolean,
+	): Promise<Exclude<Awaited<ReturnType<LifecycleControl["RequestReview"]>>, { kind: "wait" }> | { kind: "stopped" }> => {
+		let told = false;
+		for (;;) {
+			const seen = host.nudges();
+			const review = await control.RequestReview(input);
+			if (review.kind !== "wait") return review;
+			if (!told) {
+				told = true;
+				const dedupKey = `no_eligible_agent:${taskId}:${input.settle === undefined ? "review" : "settle"}`;
+				await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "no_eligible_agent", dedupKey, taskId });
+			}
+			// Parked, so the run may continue as new while it waits: every wake costs history, and a wait with no timeout has no bound on the
+			// wakes (task.ts rolls over only when the driver is parked). The step is asked again from the state after a roll-over (the checks
+			// run again, the notice has a stable key, the settler's run is collected again), and the count above is taken afresh for it.
+			const parked = patchGate.isNew(REVIEW_WAIT_PARKED_PATCH);
+			if (parked) host.parked(true);
+			try {
+				await condition(() => host.nudges() !== seen || !still(host.state()));
+				// A wake that finds the roll-over due (it may be what the server's refusal of a roll-over, with this very wake pending, delivered) must not
+				// start a RequestReview call: the roll-over is taken with no activity in flight. The wait goes on until the roll-over happens or the stop.
+				if (parked && still(host.state()) && host.rollingOver()) await condition(() => !still(host.state()));
+			} finally {
+				if (parked) host.parked(false);
+			}
+			if (!still(host.state())) return { kind: "stopped" };
+		}
 	};
 
 	/**
@@ -535,6 +620,56 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 	};
 
 	/**
+	 * The base check (temporal.md "The base moved", governance.md G20): does the result that passed its review still merge onto the current tip of
+	 * the target? A conflict is a rework round with the reason "base changed" (it counts against `rework.maxRounds` like a failed review, and at the
+	 * limit the task is BLOCKED `rework_limit`); the implementer merges the tip in its own worktree. True when the task left VERIFYING (or the step
+	 * was overtaken), false when it may go on to the owner. A target that cannot be read is a failure of the activity, retried by Temporal and, when
+	 * exhausted, handled by the caller like any machine failure: never a conflict.
+	 */
+	const baseMoved = async (s: TaskState, still: (cur: TaskState) => boolean, round: number, approval?: string): Promise<boolean> => {
+		if (!patchGate.isNew(BASE_CHECK_PATCH) || s.machineId === null) return false;
+		const task = await control.PrepareTask({ taskId, revision: host.state().revision });
+		if (task.repositoryUrl === null) return false;
+		const target = task.defaultBranch ?? "main";
+		const checked = await call("CheckBaseMerge", s.machineId, { branch: taskBranch(taskId), target });
+		if (checked.status === "clean") return false;
+		const detail = { round, target, tip: checked.tip, paths: checked.paths };
+		// The owner's approval met the conflict: it does not take effect, and the owner is told once (the notice of a refused decision, one per decision).
+		const superseded = async (): Promise<void> => {
+			if (approval === undefined) return;
+			const dedupKey = `decision-refused:${approval}`;
+			await durably(() => control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "decision_refused", dedupKey, taskId }));
+		};
+		if (s.rework >= reworkMax) {
+			const blocked = await raiseBlock(still, (cur) => ({ ...cur, autoFix: 0 }), "rework_limit", `rework.maxRounds ${reworkMax} reached: the base ${target} changed (conflicts: ${checked.paths.join(", ")})`, note("base_changed", { ...detail, limit: true }));
+			if (blocked) await superseded();
+			return true;
+		}
+		const moved = await host.commit(still, (cur) => ({ ...landing(cur, "REWORK_REQUIRED"), rework: cur.rework + 1, autoFix: 0 }), note("base_changed", { ...detail, limit: false }));
+		if (moved) await superseded();
+		return true;
+	};
+
+	/**
+	 * The owner approved: the base is checked again, because the target may have moved since the check before the owner was asked, and ACCEPTED is
+	 * final (temporal.md "The base moved", "At the approval"). Clean (or nothing to check) accepts; a conflict is the same rework round as before the
+	 * owner, with the notice that the approval did not take effect; a target that stays unreadable ends in BLOCKED `execution` like any machine
+	 * failure, which spends the approval (the owner approves again after the block is resolved).
+	 */
+	const confirmApproval = async (s: TaskState): Promise<boolean> => {
+		const decisionId = s.pendingApproval as string;
+		const still = (cur: TaskState): boolean => cur.status === "AWAITING_APPROVAL" && cur.pendingApproval === decisionId;
+		try {
+			if (await baseMoved(s, still, s.rework + 1, decisionId)) return true;
+		} catch (error) {
+			if (!(error instanceof ActivityFailure)) throw error;
+			return onMachineFailure(s, error, "approval base check");
+		}
+		await host.commit(still, (cur) => moveTo(cur, "ACCEPTED"), { ...note("approval_confirmed", { decisionId }), effect: { kind: "approval", decisionId } });
+		return true;
+	};
+
+	/**
 	 * The review of VERIFYING (D20, D25): the picked reviewer runs, its verdict is recorded and the task goes on. `pass` to
 	 * AWAITING_APPROVAL; `fail` to REWORK_REQUIRED (or BLOCKED `rework_limit` at `rework.maxRounds`) with the defects to answer; a
 	 * reviewer that gave no verdict blocks `check_environment`, a usage limit it cannot wait out blocks `usage_limit`.
@@ -562,6 +697,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		const reviewId = stableId("review", ended.executionId);
 		await control.RecordReview({ step: "review", taskId, reviewId, executionId: ended.executionId, reviewerId, round, verdict: outcome.verdict, findings: outcome.findings });
 		if (outcome.verdict === "pass") {
+			if (await baseMoved(s, still, round)) return;
 			await host.commit(still, (cur) => landing({ ...cur, autoFix: 0 }, "AWAITING_APPROVAL"), note("review_passed", { round, reviewId }));
 			return;
 		}
@@ -664,6 +800,11 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 					if (disputed.length > 0) {
 						// D25: a technical dispute goes to one fresh run of the reviewer; its word is final.
 						if (s.worktree === null) return lostRun(s, "no workspace for the settling review");
+						// The settler takes its place like a reviewer does; a full one is waited for here, the run being collected and the task RUNNING.
+						if (patchGate.isNew(REVIEW_CAPACITY_PATCH)) {
+							const place = await reviewerWithPlace({ taskId, round: s.rework, checks: [], repairAttempted: false, machineId, settle: { reviewerId: open.reviewerId } }, runAlive(executionId));
+							if (place.kind === "stopped") return true;
+						}
 						const ended = await reviewerRun(machineId, open.reviewerId, s.worktree, runAlive(executionId), s.rework, "settle");
 						if (ended.kind === "stopped") return true;
 						if (ended.kind === "limit") {
@@ -692,20 +833,76 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		}
 	};
 
+	/**
+	 * The one notice of a budget crossing (temporal.md "Run budgets"). Its id is made of the task and the dedupe key (the task and the policy
+	 * version the crossing was under), so a retried activity, a replayed workflow task, a second pause by a resume that raised no budget and a
+	 * restart of the Control Worker are all the same notice; a raised budget is a new policy and so a new notice. The pause is already committed,
+	 * so the notice is repeated until it is written, like the notice of a block.
+	 */
+	const noticeBudget = (policyId: string | null): Promise<unknown> => {
+		const dedupKey = `budget_exceeded:${taskId}:${policyId ?? "no-policy"}`;
+		return durably(() => control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "budget_exceeded", dedupKey, taskId }));
+	};
+
+	/**
+	 * A start refused because the task's budget is spent (`RunBudgetExhausted` of SelectAgent): the task is paused where it stands, with the
+	 * counter of its selection moved on so that the owner's resume selects afresh (and is refused again at once when no budget was added).
+	 */
+	const pauseForBudget = async (guard: (cur: TaskState) => boolean, change: (cur: TaskState) => TaskState, error: unknown, where: string): Promise<boolean> => {
+		const budget = budgetOfFailure(error);
+		const committed = await host.commit(guard, (cur) => moveTo(change(cur), "PAUSED"), note("run_budget_exhausted", { where, ...(budget === null ? {} : { budget }) }));
+		if (committed) await noticeBudget(budget?.policyId ?? null);
+		return true;
+	};
+
+	/**
+	 * A run that reached its allowance (MonitorExecution answered `over_budget` with the usage it had): the run record keeps that usage, the
+	 * task is told to stop the run and then pause (`stopping`, `afterStop` ASSIGNED, `pauseRequested`: the ordinary stop path lands it in PAUSED with
+	 * `resumeTo` ASSIGNED), the owner gets the notice, and the stop is carried out. The run row ends `cancelled` once the machine confirms the end.
+	 */
+	const cutForBudget = async (
+		cut: { row: Omit<Parameters<LifecycleControl["RecordRun"]>[0], "status" | "errorCode" | "usage">; guard: (cur: TaskState) => boolean; afterStop: TaskStatus; where: string; allowance: BudgetLimits; policyId: string | null },
+		usage: UsageFigures,
+	): Promise<boolean> => {
+		const { row, allowance } = cut;
+		await control.RecordRun({ ...row, status: "cancelling", errorCode: "budget_exceeded", usage });
+		const stopping = await host.commit(
+			cut.guard, (cur) => ({ ...cur, pauseRequested: true, stopping: true, afterStop: cut.afterStop }),
+			note("run_budget_exhausted", { where: cut.where, executionId: row.executionId, allowance, crossed: runCrossed(allowance, usage), usage: { tokensIn: usage.tokensIn ?? null, tokensOut: usage.tokensOut ?? null, costEstimate: usage.costEstimate ?? null } }),
+		);
+		if (!stopping) return true;
+		await noticeBudget(cut.policyId);
+		if (await stopRun(host.state())) await control.RecordRun({ ...row, status: "cancelled", errorCode: "budget_exceeded" });
+		return true;
+	};
+
+	const stopForBudget = async (s: TaskState, usage: UsageFigures): Promise<boolean> => {
+		const executionId = s.executionId as string;
+		return cutForBudget({
+			row: { taskId, executionId, role: "implementer" as const, agentId: s.agentId, workerId: s.machineId as string, attemptNumber: s.attempt },
+			guard: sameRun(executionId), afterStop: "ASSIGNED", where: "run",
+			allowance: { tokens: s.runAllowance?.tokens ?? null, cost: s.runAllowance?.cost ?? null }, policyId: s.runAllowance?.policyId ?? null,
+		}, usage);
+	};
+
 	const monitorRun = async (s: TaskState): Promise<boolean> => {
 		const executionId = s.executionId as string;
 		const machineId = s.machineId as string;
 		let logOffset = 0;
+		// What the run may still spend, when a budget applies to it (the machine answers `over_budget` at the look that reaches it).
+		const budget = s.runAllowance !== null && (s.runAllowance.tokens !== null || s.runAllowance.cost !== null)
+			? { budget: { tokens: s.runAllowance.tokens, cost: s.runAllowance.cost } } : {};
 		for (;;) {
 			let raced;
 			try {
-				raced = await raceStop(runAlive(executionId), () => call("MonitorExecution", machineId, { executionId, logOffset }));
+				raced = await raceStop(runAlive(executionId), () => call("MonitorExecution", machineId, { executionId, logOffset, ...budget }));
 			} catch (error) {
 				return onMachineFailure(host.state(), error, "MonitorExecution");
 			}
 			if (raced.stopped) return true;
 			const monitored = raced.value;
 			logOffset = monitored.logOffset;
+			if (monitored.state === "over_budget") return stopForBudget(host.state(), monitored.usage);
 			if (monitored.state === "lost") return lostRun(host.state(), "execution lost");
 			if (monitored.state !== "exited") continue;
 			let outcome: CollectOutcome;
@@ -736,11 +933,26 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				return true;
 			}
 			let chosen;
+			// A wake counts for this wait when it arrived after the check began: the check reads PostgreSQL once, and a cause that committed after
+			// that read is in no answer of it. The count is taken before the call, so such a wake is already in the count when the answer says "wait".
+			const wakesAtCheck = host.wakes();
+			let allowance: BudgetLimits | undefined;
+			let policyId: string | null = null;
 			try {
-				chosen = (await control.SelectAgent({ taskId, attempt: s.selectionSeq })).chosen;
+				const selected = await control.SelectAgent({ taskId, attempt: s.selectionSeq });
+				chosen = selected.chosen;
+				allowance = selected.allowance;
+				policyId = selected.budget?.policyId ?? null;
 			} catch (error) {
+				// The only thing that refused the agents is the task's spent budget: the owner decides (temporal.md "Run budgets").
+				if (failureType(error) === RUN_BUDGET_EXHAUSTED) {
+					return pauseForBudget(
+						(cur) => cur.status === "ASSIGNED" && cur.executionId === null && cur.selectionSeq === s.selectionSeq,
+						(cur) => ({ ...cur, selectionSeq: cur.selectionSeq + 1 }), error, "assign",
+					);
+				}
 				if (failureType(error) !== NO_ELIGIBLE_AGENT) throw error;
-				noAgentWakes = host.wakes();
+				noAgentWakes = patchGate.isNew(WAKE_BEFORE_CHECK_PATCH) ? wakesAtCheck : host.wakes();
 				if (s.noAgentNoticeAttempt !== s.attempt) {
 					const dedupKey = `no_eligible_agent:${taskId}`;
 						await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "no_eligible_agent", dedupKey, taskId });
@@ -755,6 +967,8 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 				(cur) => ({
 					...cur, executionId, lastExecutionId: executionId, agentId: chosen.agentId, machineId: chosen.workerId, attempt: cur.attempt + 1, runSeq: cur.runSeq + 1,
 					attemptsInRound: cur.attemptsInRound + 1, selectionSeq: cur.selectionSeq + 1, reselectAgent: false,
+					// What this run may still spend under the task's budget (a priced agent only; none when no limit applies): MonitorExecution cuts the run on it.
+					runAllowance: allowance === undefined || (allowance.tokens === null && allowance.cost === null) ? null : { policyId, tokens: allowance.tokens, cost: allowance.cost },
 				}),
 				note("agent_assigned", { executionId, agentId: chosen.agentId, machineId: chosen.workerId }),
 			);
@@ -829,11 +1043,24 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		}
 		const repo = task.repositoryUrl;
 		let chosen;
+		let allowance: BudgetLimits | undefined;
+		let policyId: string | null = null;
+		const wakesAtCheck = host.wakes(); // before the check, as in `assign`: a wake during SelectAgent must still end the wait it parks
 		try {
-			chosen = (await control.SelectAgent({ taskId, attempt: -(s.planSelectionSeq + 1) })).chosen;
+			const selected = await control.SelectAgent({ taskId, attempt: -(s.planSelectionSeq + 1) });
+			chosen = selected.chosen;
+			allowance = selected.allowance;
+			policyId = selected.budget?.policyId ?? null;
 		} catch (error) {
+			// The task's budget is spent: the planner does not start either (a revision of the requirements sends a task back to PLANNING).
+			if (failureType(error) === RUN_BUDGET_EXHAUSTED) {
+				return pauseForBudget(
+					(cur) => planning(cur) && cur.planSelectionSeq === s.planSelectionSeq,
+					(cur) => ({ ...cur, planSelectionSeq: cur.planSelectionSeq + 1 }), error, "plan",
+				);
+			}
 			if (failureType(error) !== NO_ELIGIBLE_AGENT) throw error;
-			planWakes = host.wakes();
+			planWakes = patchGate.isNew(WAKE_BEFORE_CHECK_PATCH) ? wakesAtCheck : host.wakes();
 			const dedupKey = `no_eligible_agent:${taskId}:plan`;
 			await control.NotifyUser({ id: stableId("notice", taskId, dedupKey), eventType: "no_eligible_agent", dedupKey, taskId });
 			await host.commit(planning, null, note("no_eligible_agent", { role: "plan" }));
@@ -851,6 +1078,9 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 		if (!registered) return true;
 		const row = { taskId, executionId, role: "planner" as const, agentId, workerId: machineId, attemptNumber: null };
 		const release = (): Promise<boolean> => host.commit(() => true, (cur) => withoutSideRun(cur, executionId), note("side_run_ended", { executionId, role: "plan" }));
+		// A priced planner run is watched on the allowance its selection granted (what is left of the tree's budget, less what the live runs of the tree reserve).
+		const cut: RunCut | undefined = allowance !== undefined && (allowance.tokens !== null || allowance.cost !== null) && patchGate.isNew(PLAN_BUDGET_PATCH)
+			? { allowance: { tokens: allowance.tokens, cost: allowance.cost }, usage: null } : undefined;
 		let raced;
 		try {
 			await control.RecordRun({ ...row, status: "starting" });
@@ -860,7 +1090,7 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			}
 			raced = prepared.stopped
 				? { stopped: true as const, confirmed: await stopOnMachine(machineId, executionId) }
-				: await runOnMachine(machineId, executionId, prepared.value.worktreePath, "plan", agentId, planning);
+				: await runOnMachine(machineId, executionId, prepared.value.worktreePath, "plan", agentId, planning, cut);
 		} catch (error) {
 			await control.RecordRun({ ...row, status: "failed", errorCode: "machine_failure" });
 			await release();
@@ -872,6 +1102,10 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			// A stop the machine did not confirm stays in the state: the stop of the task asks it again.
 			if (raced.confirmed || !host.state().stopping) await release();
 			return true;
+		}
+		// The run reached its allowance: it is stopped by the ordinary stop path (a side run of the task) and the task pauses in PLANNING, like an implementer's.
+		if (cut !== undefined && cut.usage !== null) {
+			return cutForBudget({ row, guard: planning, afterStop: "PLANNING", where: "plan-run", allowance: cut.allowance, policyId }, cut.usage);
 		}
 		const outcome = raced.value;
 		await control.RecordRun({ ...row, ...endRow(outcome, limitOf(settings, LIMIT_MAX_WAIT_KEY)) });
@@ -913,10 +1147,12 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			const first = await call("RunAutomatedChecks", machineId, { executionId, checkId: CHECK_ID });
 			// D26: a mandatory check that did not run first gets an agent run to repair its cause (autoFix.max of them); only then it blocks.
 			const repairAttempted = first.status === "not_run" && s.autoFix >= autoFixMax;
-			const review = await control.RequestReview({ taskId, round, repairAttempted, checks: [{ name: CHECK_ID, mandatory: true, status: first.status }] });
 			// A stop asked while the checks or the review run (`stopping`) ends this verification: the step then goes to `stopRun`, which stops every live run.
-				const still = (cur: TaskState): boolean => cur.status === "VERIFYING" && cur.rework === s.rework && !cur.stopping;
+			const still = (cur: TaskState): boolean => cur.status === "VERIFYING" && cur.rework === s.rework && !cur.stopping;
+			const review = await reviewerWithPlace({ taskId, round, repairAttempted, machineId: s.machineId, checks: [{ name: CHECK_ID, mandatory: true, status: first.status }] }, still);
 			switch (review.kind) {
+				case "stopped":
+					break;
 				case "reviewer":
 					await runReview(s, review.agentId, round, still);
 					break;
@@ -992,8 +1228,11 @@ export const runLifecycle = async (host: LifecycleHost): Promise<void> => {
 			case "REWORK_REQUIRED":
 				await host.commit((cur) => cur.status === "REWORK_REQUIRED", (cur) => ({ ...moveTo(cur, "ASSIGNED"), attemptsInRound: 0 }), note("rework_assigned", { rework: s.rework }));
 				return true;
+			case "AWAITING_APPROVAL":
+				// An approval waits for its base check; with none, the owner's decision moves the task on.
+				return s.pendingApproval !== null && !s.stopping ? confirmApproval(s) : false;
 			default:
-				// AWAITING_APPROVAL, BLOCKED, PAUSED: the owner or a decision moves the task on.
+				// BLOCKED, PAUSED: the owner or a decision moves the task on.
 				return false;
 		}
 	};

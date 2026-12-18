@@ -5,7 +5,7 @@
 import { ApplicationFailure } from "@temporalio/activity";
 
 import { AdapterError } from "../../adapters/api.ts";
-import { ActivityError, ERROR_CLASS_OF, contractOf, type ActivityErrorKind, type ActivityInput, type ActivityOutput, type MachineActivityName } from "../../contracts/machine-activities.ts";
+import { ActivityError, ERROR_CLASS_OF, MachineStateError, contractOf, type ActivityErrorKind, type ActivityInput, type ActivityOutput, type MachineActivityName } from "../../contracts/machine-activities.ts";
 import { GitGateRefused } from "../git-gate.ts";
 import { GitLayerError } from "../git/index.ts";
 import { WorkerApiRefused } from "../client.ts";
@@ -37,16 +37,16 @@ export function fitKind(name: MachineActivityName, intent: Intent, preferred?: A
 export function toActivityError(name: MachineActivityName, error: unknown): unknown {
 	if (error instanceof ActivityError) return error;
 	const make = (kind: ActivityErrorKind, message: string): ActivityError => new ActivityError(kind, message);
-	if (error instanceof GitGateRefused) {
-		return error.refusal === "unknown-worktree" ? make(fitKind(name, "invalid", "ValidationError"), error.message) : make(fitKind(name, "retry", "HeartbeatTimeout"), error.message);
-	}
+	// A machine condition (worktree or adapter gone) is retried and blocks the task; it is never the task's own fault.
+	if (error instanceof MachineStateError || error instanceof GitGateRefused) return make(fitKind(name, "retry", "HeartbeatTimeout"), error.message);
 	if (error instanceof GitLayerError) {
 		if (error.retry === "invalid") return make(fitKind(name, "invalid", "ValidationError"), error.message);
 		if (error.retry === "external") return make(fitKind(name, "external", "PublishFailed"), error.message);
 		return make(fitKind(name, "retry", "HeartbeatTimeout"), error.message);
 	}
 	if (error instanceof AdapterError) {
-		if (error.code === "Unclear") return make(fitKind(name, "retry", "HeartbeatTimeout"), error.message);
+		// `EnvironmentFailed`: the machine's own environment (program missing, not signed in) is unusable, not the task's input.
+		if (error.code === "Unclear" || error.code === "Busy" || error.code === "EnvironmentFailed") return make(fitKind(name, "retry", "HeartbeatTimeout"), error.message);
 		return make(fitKind(name, "invalid", error.activityKind ?? "BadInput"), error.message);
 	}
 	if (error instanceof WorkerApiRefused) return make(fitKind(name, "retry", "ApiUnavailable"), error.message);

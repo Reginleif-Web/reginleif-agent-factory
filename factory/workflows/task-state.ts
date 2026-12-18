@@ -134,6 +134,18 @@ export interface TaskState {
 	 * from before this field existed gets {}.
 	 */
 	readonly sideRuns: Readonly<Record<string, SideRun>>;
+	/**
+	 * What the implementer's current run may still spend (tokens, cost; null where there is no limit) and the policy version the limits came from:
+	 * the `allowance` of the routing decision that assigned it, handed to MonitorExecution (temporal.md "Run budgets"). Null when no budget applies
+	 * to the run. A carried state without it reads null.
+	 */
+	readonly runAllowance: { readonly policyId: string | null; readonly tokens: number | null; readonly cost: number | null } | null;
+	/**
+	 * The decision id of an owner's approval that waits for the base check (temporal.md "The base moved", "At the approval"): the task is still
+	 * AWAITING_APPROVAL, and the lifecycle makes it ACCEPTED when the check is clean. Cleared by any move out of AWAITING_APPROVAL. A carried
+	 * state from before this field existed gets null.
+	 */
+	readonly pendingApproval: string | null;
 }
 
 /** The role a run has on the machine (the contract's `role`): the implementer's work, a review, the settling of a disputed review, a plan. */
@@ -185,7 +197,7 @@ export const initialState = (taskId: string): TaskState => ({
 	allowedAgents: [], dependencyIds: [], childIds: [], handled: {}, settings: null,
 	regulationVersionId: null, budgetUsed: 0, contractVersion: CONTRACT_VERSION,
 	agentId: null, eventSeq: 0, noAgentNoticeAttempt: null, runOutcome: null, attemptsInRound: 0, selectionSeq: 0, planSelectionSeq: 0, planAttempts: 0,
-	lastExecutionId: null, openReview: null, runSeq: 0, sideRuns: {},
+	lastExecutionId: null, openReview: null, runSeq: 0, sideRuns: {}, runAllowance: null, pendingApproval: null,
 });
 
 /** A state carried over Continue-As-New: the fields added since it was written take their initial values. */

@@ -142,6 +142,30 @@ export const machineCases = (world: MachineWorld, workers: MeasureWorkers, optio
 		};
 	};
 
+	const baseCheckCase = (): MachineCase => {
+		const n = count(50);
+		const ids = pool(2 * n + 10);
+		return {
+			name: "CheckBaseMerge",
+			samples: n,
+			note: "the fetch of the target from a local bare remote and the in-memory merge of a task branch with one commit onto it, real git; a network remote adds its own latency (a live sample, not this one)",
+			prepare: async () => {
+				await ids.fill();
+				// The remote of the world is empty: the target branch is there before the first check.
+				git(world.repoPath, "push", "-q", "origin", "main");
+			},
+			run: async (i) => {
+				const { worktreePath } = await prepare(ids.at(i));
+				writeFileSync(join(worktreePath, "new-file.txt"), `work ${i}\n`);
+				git(worktreePath, "add", "new-file.txt");
+				git(worktreePath, "commit", "-q", "-m", `work ${i}`);
+				const branch = git(worktreePath, "rev-parse", "--abbrev-ref", "HEAD");
+				const answer = (await call("CheckBaseMerge", { branch, target: "main" })) as { status: string };
+				if (answer.status !== "clean") throw new Error(`the base check of ${branch} answered ${answer.status}`);
+			},
+		};
+	};
+
 	const cleanupCase = (): MachineCase => {
 		const n = count(100);
 		const ids = pool(2 * n + 10);
@@ -238,5 +262,5 @@ export const machineCases = (world: MachineWorld, workers: MeasureWorkers, optio
 		};
 	};
 
-	return [prepareCase(), inspectCase(), startCase(), collectCase(), stopCase(), uploadCase(), publishCase(), cleanupCase(), sweepCase(), reconcileCase()];
+	return [prepareCase(), inspectCase(), startCase(), collectCase(), stopCase(), uploadCase(), publishCase(), baseCheckCase(), cleanupCase(), sweepCase(), reconcileCase()];
 };

@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 
 import { UsageError } from "../deploy/cli-args.ts";
-import { PHASES } from "../measure/program.ts";
+import { PHASES, pickCases, unknownCases } from "../measure/program.ts";
 import { REPORT_PATH } from "../measure/report.ts";
 import { REPORT_FILE_NAME, parseMeasureArgs } from "../measure/args.ts";
 
@@ -19,6 +19,15 @@ describe("measure/main.ts command line", () => {
 	it("--report names the report file, whatever --out is", () => {
 		const options = parseMeasureArgs(["--out", "trial-run", "--report", "elsewhere/my-report.md"]);
 		assert.equal(options.reportPath, resolve("elsewhere/my-report.md"));
+	});
+
+	it("--cases filters the local cases as well as the machine ones, and a name no phase knows is refused", () => {
+		const local = [{ name: "SelectAgent" }, { name: "RequestReview" }, { name: "RecordRun" }];
+		const machine = [{ name: "CheckBaseMerge" }, { name: "PrepareWorkspace" }];
+		assert.deepEqual(pickCases(local, undefined).map((item) => item.name), ["SelectAgent", "RequestReview", "RecordRun"]);
+		assert.deepEqual(pickCases(local, ["RequestReview", "CheckBaseMerge"]).map((item) => item.name), ["RequestReview"]);
+		assert.deepEqual(pickCases(machine, ["RequestReview", "CheckBaseMerge"]).map((item) => item.name), ["CheckBaseMerge"]);
+		assert.deepEqual(unknownCases([...local, ...machine], ["RequestReview", "CheckBaseMerge", "Nope"]), ["Nope"]);
 	});
 
 	it("the other options keep their defaults and their checks", () => {

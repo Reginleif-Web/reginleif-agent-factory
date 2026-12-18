@@ -44,6 +44,18 @@ export class ActivityError extends Error {
 }
 
 /**
+ * A condition of this machine that an activity found missing or unusable (a worktree gone, no adapter or registered repository,
+ * a setting absent). It is not the task's fault, so it is never `invalid`: `toActivityError` (worker/activities/wrap.ts) sends it
+ * out as a retried kind, and the lifecycle ends up BLOCKED, never FAILED. A wrong argument stays `ActivityError("ValidationError")`.
+ */
+export class MachineStateError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "MachineStateError";
+	}
+}
+
+/**
  * Machine activities: every activity of the catalog whose place is not `local` (`machine` queue or the `gpu` queue). Written
  * out as literals because the catalog's helpers widen `place` to ActivityPlace (control/activity-catalog.ts), so a type cannot
  * be derived from the catalog. contracts.test.ts checks this list against the catalog at run time.
@@ -58,6 +70,7 @@ export const MACHINE_ACTIVITY_LIST = [
 	"UploadResults",
 	"RunAutomatedChecks",
 	"PublishArtifacts",
+	"CheckBaseMerge",
 	"CleanupWorkspace",
 	"SweepExecutionFolders",
 	"RunGpuJob",
@@ -221,8 +234,14 @@ export const MACHINE_CONTRACTS = {
 		remember: () => true,
 	}),
 	MonitorExecution: contract({
-		input: z.strictObject({ contractVersion: version, executionId: ref, logOffset: nonNegInt }),
-		output: z.strictObject({ state: z.enum(["starting", "running", "exited", "lost"]), logOffset: nonNegInt }),
+		// `budget` is what the run may still spend (temporal.md "Run budgets"); the workflow passes it only when a limit applies, so a machine
+		// of the previous release keeps working until the owner sets a budget. The activity answers `over_budget`, with the usage it decided
+		// on, at the first status read whose reported figures reach it; the workflow stops the run by the ordinary stop path.
+		input: z.strictObject({ contractVersion: version, executionId: ref, logOffset: nonNegInt, budget: z.strictObject({ tokens: nonNegInt.nullable(), cost: z.number().nonnegative().nullable() }).optional() }),
+		output: z.union([
+			z.strictObject({ state: z.enum(["starting", "running", "exited", "lost"]), logOffset: nonNegInt }),
+			z.strictObject({ state: z.literal("over_budget"), logOffset: nonNegInt, usage: RunUsage }),
+		]),
 		heartbeat: z.strictObject({ executionId: ref, logOffset: nonNegInt }),
 		errors: ["HeartbeatTimeout"],
 		key: (i) => i.executionId,
@@ -274,6 +293,20 @@ export const MACHINE_CONTRACTS = {
 		// re-publish after new commits is a new key and pushes them.
 		key: (i) => `${i.branch}@${i.target}`,
 		remember: () => true,
+	}),
+	// A read of the world, asked again at every moment it matters: the target moves, so an answer is true only for the tip it names and is
+	// never stored under a key. `conflict` is an answer, not an error (the workflow sends the task to rework); a remote that cannot be read is
+	// a retried failure (`HeartbeatTimeout`, the class of every transient Git cause), never a `clean` or a `conflict`.
+	CheckBaseMerge: contract({
+		input: z.strictObject({ contractVersion: version, branch: ref, target: ref }),
+		output: z.discriminatedUnion("status", [
+			z.strictObject({ status: z.literal("clean"), tip: ref }),
+			z.strictObject({ status: z.literal("conflict"), tip: ref, paths: z.array(ref).min(1) }),
+		]),
+		heartbeat: null,
+		errors: ["HeartbeatTimeout", "ValidationError"],
+		key: () => undefined,
+		remember: null,
 	}),
 	CleanupWorkspace: contract({
 		input: z.strictObject({ contractVersion: version, worktreePath: ref }),
@@ -329,6 +362,7 @@ export const SAMPLE_INPUTS: { readonly [K in MachineActivityName]: ActivityInput
 	UploadResults: { contractVersion: CONTRACT_VERSION, executionId: "exec-1", fileHash: "sha256-a" },
 	RunAutomatedChecks: { contractVersion: CONTRACT_VERSION, executionId: "exec-1", checkId: "unit" },
 	PublishArtifacts: { contractVersion: CONTRACT_VERSION, branch: "task/1", target: "origin" },
+	CheckBaseMerge: { contractVersion: CONTRACT_VERSION, branch: "task/1", target: "main" },
 	CleanupWorkspace: { contractVersion: CONTRACT_VERSION, worktreePath: "/work/exec-1" },
 	SweepExecutionFolders: { contractVersion: CONTRACT_VERSION, executionIds: ["exec-1"], endedBefore: "2026-01-01T00:00:00.000Z" },
 	RunGpuJob: { contractVersion: CONTRACT_VERSION, jobKey: "gpu-1", executionId: "exec-1" },
@@ -349,6 +383,7 @@ export const SAMPLE_OUTPUTS: { readonly [K in MachineActivityName]: ActivityOutp
 	UploadResults: { uploadedHash: "sha256-a" },
 	RunAutomatedChecks: { checkId: "unit", status: "passed", exitCode: 0, logRef: "log-1" },
 	PublishArtifacts: { url: "https://example.invalid/pr/1", created: true },
+	CheckBaseMerge: { status: "clean", tip: "def456" },
 	CleanupWorkspace: { status: "removed" },
 	SweepExecutionFolders: { folders: [{ executionId: "exec-1", status: "removed" }] },
 	RunGpuJob: { status: "succeeded", outputRef: "out-1" },

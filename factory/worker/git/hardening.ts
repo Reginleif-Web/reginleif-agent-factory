@@ -50,6 +50,8 @@ export type GitErrorCode =
 	| "PathEscape"
 	| "BadInput"
 	| "RepoMissing"
+	| "WorktreeMissing"
+	| "RemoteMissing"
 	| "WorktreeMismatch"
 	| "UnpublishedWork"
 	| "ForbiddenGitOperation"
@@ -60,7 +62,12 @@ export type GitErrorCode =
 const RETRY_OF: Record<GitErrorCode, "invalid" | "external" | "infra"> = {
 	PathEscape: "invalid",
 	BadInput: "invalid",
-	RepoMissing: "invalid",
+	// A missing or unreadable state of the machine (repository, worktree, commit gone) is not the task's fault: it is retried and ends
+	// the task BLOCKED, never FAILED. Only a wrong argument or a refused request is `invalid`.
+	RepoMissing: "infra",
+	WorktreeMissing: "infra",
+	// A remote the machine settings do not name (the repository's defaultTarget is a server setting, the remotes a machine one).
+	RemoteMissing: "infra",
 	WorktreeMismatch: "invalid",
 	UnpublishedWork: "invalid",
 	ForbiddenGitOperation: "invalid",
@@ -349,7 +356,7 @@ async function assertConfigSafe(cwd: string, policy: GitPolicy, safe: readonly s
 	if (common.code !== 0) throw new GitLayerError("RepoMissing", `not a Git repository: ${cwd}`);
 	const dotGit = path.join(policy.repoRoot, ".git");
 	const isDir = await fs.lstat(dotGit).then((s) => s.isDirectory(), () => false);
-	if (!isDir) throw new GitLayerError("BadInput", "repoRoot must be the repository top-level directory");
+	if (!isDir) throw new GitLayerError("RepoMissing", "repoRoot must be the repository top-level directory");
 	const [inUse, registered] = await Promise.all([fs.realpath(common.stdout.trim()), fs.realpath(dotGit)]);
 	if (path.relative(registered, inUse) !== "") {
 		throw new GitLayerError("UnsafeGitConfig", `git directory ${fwd(inUse)} is not the registered repository's (.git redirected)`, { key: ".git", origin: cwd });
@@ -444,14 +451,43 @@ export interface RemoteGitOptions {
  * by its id (`<sha>:refs/heads/<branch>`), so no local ref is needed.
  */
 export async function runRemoteGit(args: readonly string[], opts: RemoteGitOptions): Promise<GitResult> {
+	const sub = subcommandOf(args);
+	if (sub !== "push" && sub !== "ls-remote" && sub !== "fetch") throw new GitLayerError("ForbiddenGitOperation", `git ${String(sub)} is not a remote call of the worker`, { args: [...args] });
+	// A push and a lookup only read the repository's objects (alternates). A fetch is the one call that brings new objects: they are written
+	// into the repository's own object store (below), so the commit it fetched can be named by a ref of the repository afterwards.
+	return inShell(args, opts, sub === "fetch" ? "write" : "read");
+}
+
+/** Local calls of the base check (`checkBaseMerge`): they read the repository's objects and the shell's refs, and write nothing to a worktree, an index or a branch. */
+const SHELL_SUBCOMMANDS = new Set(["merge-tree", "rev-parse"]);
+
+/**
+ * `merge-tree` and `rev-parse` in the shell repository (see `runRemoteGit`), over the repository's objects: the in-memory merge of the base
+ * check. No credential, no network, no repository config; the attributes are pinned to an empty tree so that nothing an agent wrote into a
+ * `.gitattributes` of its branch selects a merge driver (a driver needs a `merge.*` key, which the shell has none of). The trees a merge
+ * writes are new objects only, unreachable from any ref. Any other subcommand is refused.
+ */
+export async function runShellGit(args: readonly string[], opts: { readonly policy: GitPolicy; readonly okCodes?: readonly number[]; readonly timeoutMs?: number }): Promise<GitResult> {
+	const sub = subcommandOf(args);
+	if (sub === undefined || !SHELL_SUBCOMMANDS.has(sub)) throw new GitLayerError("ForbiddenGitOperation", `git ${String(sub)} is not a shell call of the worker`, { args: [...args] });
+	return inShell(args, opts, "write", attributesPin("sha1"));
+}
+
+/**
+ * One Git child in the shell repository. `objects`: `read` lets the repository's objects be read as alternates (new objects land in the
+ * shell, which is only a stand-in), `write` makes the repository's object store the one the call reads and writes.
+ */
+async function inShell(args: readonly string[], opts: RemoteGitOptions, objects: "read" | "write", extraEnv: Readonly<Record<string, string>> = {}): Promise<GitResult> {
 	assertAllowedGit(args);
 	for (const a of args) if (a.includes("\0")) throw new GitLayerError("BadInput", "NUL in a Git argument");
-	const sub = subcommandOf(args);
-	if (sub !== "push" && sub !== "ls-remote") throw new GitLayerError("ForbiddenGitOperation", `git ${String(sub)} is not a remote call of the worker`, { args: [...args] });
 	const dotGit = path.join(opts.policy.repoRoot, ".git");
-	if (!(await fs.lstat(dotGit).then((s) => s.isDirectory(), () => false))) throw new GitLayerError("BadInput", "repoRoot must be the repository top-level directory");
+	if (!(await fs.lstat(dotGit).then((s) => s.isDirectory(), () => false))) throw new GitLayerError("RepoMissing", "repoRoot must be the repository top-level directory");
 	const shell = await sealedShell(opts.policy.sealRoot);
-	const env = { GIT_DIR: shell, GIT_NO_REPLACE_OBJECTS: "1", GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(await fs.realpath(dotGit), "objects") };
+	const objectsDir = path.join(await fs.realpath(dotGit), "objects");
+	const env = {
+		GIT_DIR: shell, GIT_NO_REPLACE_OBJECTS: "1", ...extraEnv,
+		...(objects === "read" ? { GIT_ALTERNATE_OBJECT_DIRECTORIES: objectsDir } : { GIT_OBJECT_DIRECTORY: objectsDir }),
+	};
 	const result = await spawnGit(args, shell, [shell], { env, credential: opts.credential ?? null, timeoutMs: opts.timeoutMs });
 	if (result.code !== 0 && !(opts.okCodes ?? []).includes(result.code)) {
 		throw new GitLayerError("GitFailed", `git ${args.slice(0, 2).join(" ")} failed (${result.code}): ${errorTail(result.stderr)}`, { code: result.code });

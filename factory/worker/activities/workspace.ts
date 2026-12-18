@@ -2,7 +2,7 @@
 // `deps.git`, the gated Git (git-gate.ts): none of these touches Git directly, so none can run it next to a live agent.
 import { lstat } from "node:fs/promises";
 import { basename } from "node:path";
-import { ActivityError, KEPT_NOT_OLD_ENOUGH, KEPT_STILL_RUNNING, type ActivityOutput } from "../../contracts/machine-activities.ts";
+import { MachineStateError, KEPT_NOT_OLD_ENOUGH, KEPT_STILL_RUNNING, type ActivityOutput } from "../../contracts/machine-activities.ts";
 import { OwnedDir } from "../../deploy/owned.ts";
 import { ExecutionFolder } from "../../runner/execution-folder.ts";
 import { defineActivity, type ActivityFn } from "./wrap.ts";
@@ -12,6 +12,7 @@ export function workspaceActivities(deps: MachineDeps): {
 	PrepareWorkspace: ActivityFn<"PrepareWorkspace">;
 	InspectWorkspace: ActivityFn<"InspectWorkspace">;
 	PublishArtifacts: ActivityFn<"PublishArtifacts">;
+	CheckBaseMerge: ActivityFn<"CheckBaseMerge">;
 	CleanupWorkspace: ActivityFn<"CleanupWorkspace">;
 	SweepExecutionFolders: ActivityFn<"SweepExecutionFolders">;
 } {
@@ -57,7 +58,7 @@ export function workspaceActivities(deps: MachineDeps): {
 		// request this worker can open: the answer is then the branch address, and `created` says whether the push made the branch.
 		PublishArtifacts: defineActivity("PublishArtifacts", deps, async (input) => {
 			const entry = (await deps.ledger.byBranch(input.branch))[0];
-			if (entry === undefined) throw new ActivityError("ValidationError", `no worktree of this machine holds the branch ${input.branch}`);
+			if (entry === undefined) throw new MachineStateError(`no worktree of this machine holds the branch ${input.branch}`);
 			const published = await deps.git.publish(entry.worktreePath, input.branch);
 			// The text of the request is the worker's own (ids the server gave), never a word the agent wrote.
 			const request = await deps.pullRequests.ensure({
@@ -74,6 +75,15 @@ export function workspaceActivities(deps: MachineDeps): {
 				const entry = (await deps.ledger.byBranch(input.branch))[0];
 				return entry === undefined ? "no-worktree" : (await deps.git.baseline(entry.worktreePath)).head;
 			},
+		}),
+
+		// No key and no stored answer: the target moves, so the answer is asked of Git every time (contract). The base check is the gate before a
+		// task is shown to the owner for approval (temporal.md "The base moved"); it reads, and changes nothing of the worktree or the remote.
+		CheckBaseMerge: defineActivity("CheckBaseMerge", deps, async (input) => {
+			const entry = (await deps.ledger.byBranch(input.branch))[0];
+			if (entry === undefined) throw new MachineStateError(`no worktree of this machine holds the branch ${input.branch}`);
+			const checked = await deps.git.checkBase(entry.worktreePath, input.branch, input.target);
+			return checked.status === "clean" ? checked : { status: "conflict", tip: checked.tip, paths: [...checked.paths] };
 		}),
 
 		// Key: the worktree path. Refuses (kept) when the worktree holds work that is not published; never removes the branch. Only a worktree

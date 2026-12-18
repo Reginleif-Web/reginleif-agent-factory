@@ -12,7 +12,7 @@
 // `ensureUnitDead` ends whatever is left of a run that is over and says so only when it checked (the rule of the Git gate,
 // git-gate.ts), and `inspectUnclear` is the read-only inspection of an unclear state, which settles it or hands it on.
 import type { AgentAdapter } from "../adapters/api.ts";
-import { identityReading, identityState, killReading, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
+import { identityReading, killReading, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
 import type { ExecutionState, ExecutionStore, RunnerLauncher } from "../adapters/runner-boundary.ts";
 import type { ExecutionFolder } from "../runner/execution-folder.ts";
 
@@ -152,11 +152,22 @@ export async function ensureUnitDead(folder: ExecutionFolder, table: ProcessTabl
 	return { dead: false, reason: "the unit leader is still alive after the kill" };
 }
 
-/** True only when the runner's unit leader is seen alive by identity; any doubt (no unit, unreadable file or table) is false. */
-export async function unitIsLive(ports: RecoveryPorts, executionId: string): Promise<boolean> {
+/**
+ * True only when the runner's unit leader is seen alive by identity; any doubt (no unit, unreadable unit file, a table that stays
+ * unreadable) is false. A table read that is cut off is asked again within the same count-bound as `ensureUnitDead` (KILL_VERIFY_POLLS
+ * polls of KILL_VERIFY_POLL_MS through `wait`): under heavy load a live unit is otherwise read as "not live" and the order that ends
+ * it reports no kill.
+ */
+export async function unitIsLive(ports: RecoveryPorts, executionId: string, wait: Waiter = realWaiter): Promise<boolean> {
 	const unit = await ports.open(executionId).folder.readUnit();
 	if (unit.kind !== "ok") return false;
-	return (await identityState(ports.table, { pid: unit.value.leader.pid, createdAt: unit.value.leader.createdAt })) === "alive";
+	const leader = { pid: unit.value.leader.pid, createdAt: unit.value.leader.createdAt };
+	let reading = await identityReading(ports.table, leader);
+	for (let polls = 0; reading.state === "unreadable" && polls < KILL_VERIFY_POLLS; polls++) {
+		await wait(KILL_VERIFY_POLL_MS);
+		reading = await identityReading(ports.table, leader);
+	}
+	return reading.state === "alive";
 }
 
 /** `ensureUnitDead` for a run of either provider: the runner's unit for Claude, the adapter's own kill by identity for Codex. */

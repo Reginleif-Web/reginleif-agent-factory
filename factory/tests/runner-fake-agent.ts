@@ -6,7 +6,7 @@
 //                        leaves the agent's process group / console and is not waited for (a background server);
 //                        with "orphan": true a middle process starts the grandchild and ends, like a daemonizing server
 //   {"pid": "<file>"}    write this agent's own pid to <file>
-//   {"waitFor": "<file>"} wait until <file> holds text (the test releases the agent by writing it)
+//   {"waitFor": "<file>", "boundMs": N} wait until <file> holds text (the test releases the agent by writing it); the wait fails after boundMs (default 30 s)
 //   {"report": <json>}   write report.json in the current directory
 //   {"hang": true}       wait until killed        {"exit": N}         exit with code N
 import { spawnHidden as spawn } from "../process-hygiene/hidden-process.ts";
@@ -18,7 +18,7 @@ type Step =
   | { env: true }
   | { child: string; detached?: boolean; orphan?: boolean }
   | { pid: string }
-  | { waitFor: string }
+  | { waitFor: string; boundMs?: number }
   | { report: unknown }
   | { hang: true }
   | { exit: number };
@@ -46,7 +46,7 @@ for (const step of steps) {
     // Loaded only by the step that needs it: with the module graph of runner-wait.ts loaded up front, `process.exit`
     // aborts this agent on Windows (libuv assertion in async.c) and the exit code the tests look at is lost.
     const { untilFile } = await import('./runner-wait.ts');
-    await untilFile(step.waitFor, (text) => text !== '');
+    await untilFile(step.waitFor, (text) => text !== '', step.boundMs);
   }
   else if ('report' in step) writeFileSync('report.json', JSON.stringify(step.report));
   else if ('hang' in step) setInterval(() => undefined, 1 << 30);

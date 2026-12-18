@@ -17,7 +17,9 @@ choice made here, open to veto. Table and column names are those of [database.md
 No other workflow exists. A physical task is an ordinary task: a child task of a `TaskWorkflow` like any other (same
 state table, same operation matrix), with dangerous operations and the physical BLOCKED kinds below; it has no workflow of
 its own. The outbox relay is a loop in the Control Worker process, not a workflow. Priorities, queues of
-tasks and concurrency limits (spec 17) are checked in `SelectAgent` against PostgreSQL, not by a second scheduler. The
+tasks and concurrency limits (spec 17) are enforced in `SelectAgent` against PostgreSQL, not by a second scheduler: the decision and
+the claim of the capacity it takes are one transaction under a lock (database.md "Capacity claims"), so two routings at once never
+both take the last place. The
 relay starts a workflow only after it reads the task's state in PostgreSQL: a task in a final state, or one whose
 workflow already ran, never starts again, so an expired history cannot restart it (architecture, state ownership). The rows
 of one task are delivered in insertion order, a delivery has a limit of attempts, and a `sent` row is closed to `done` once
@@ -26,7 +28,7 @@ PostgreSQL shows its effect: see "Delivery order" below.
 `TaskWorkflow` keeps in memory: status, `revision`, counters (`attempt`, `rework`, `autoFix`), `executionId` and machine of
 the current run (empty when no run is alive), `runSeq` and `sideRuns` (the counter of started runs and the live review or
 settling runs, see "Runs, their roles and their ids"), worktree reference, `pauseRequested`, `stopping`, `endUnconfirmed`,
-`resumeTo`, `blockKind`, `blockHandler`, `blockReason`, `allowedAgents` (agents the owner allowed for this task), the map
+`resumeTo`, `runAllowance` (what the current run may still spend under the task's budget, "Run budgets"), `blockKind`, `blockHandler`, `blockReason`, `allowedAgents` (agents the owner allowed for this task), the map
 `handled` (decision id to outcome), the settings snapshot, `regulationVersionId` (the version the current run
 started with, stored as `task_runs.regulation_version_id`; rules are always read from the active version, G10 of
 governance.md). Waiting for a decision or a dependency is `condition()` on this state: no worker is held and no timer
@@ -47,7 +49,7 @@ Main path by state (all moves follow the architecture's table; each arrow is one
    (`no_eligible_agent`, key `no_eligible_agent:<task>:plan`) until `wake`. The planner's selection attempt numbers are
    negative so they never meet the implementer's.
 3. READY: `ResolveDependencies`; open dependencies go to WAITING_DEPENDENCIES, none go on to ASSIGNED.
-4. WAITING_DEPENDENCIES: waits for the Signal `wake`; each wake re-runs `ResolveDependencies` (a read of PostgreSQL). A
+4. WAITING_DEPENDENCIES: waits for the Signal `wake` (written by the database when a dependency settles, see "Wake-ups"); each wake re-runs `ResolveDependencies` (a read of PostgreSQL). A
    dependency that ended in a final state other than ACCEPTED goes to BLOCKED `dependency` (D15).
 5. ASSIGNED: `SelectAgent`, `PrepareWorkspace`, `StartAgentExecution`. No machine or no eligible agent: stays ASSIGNED,
    `NotifyUser` once, as a notice to the chief engineer with the failed filters (the owner sees it only by the
@@ -60,8 +62,9 @@ Main path by state (all moves follow the architecture's table; each arrow is one
    differs from the run's `baseCommit`; otherwise (or when the inspection fails) it goes to BLOCKED `execution`;
    `limit` to BLOCKED `usage_limit`; `question` to BLOCKED `agent_question` after the question gate (below); a
    non-retryable error to FAILED. The outcome is a typed value of `CollectResults` (below), not an exception.
-7. VERIFYING: `RunAutomatedChecks`, then `RequestReview` (picks a reviewer of another provider than the implementer, D20;
-   the review run is the same activities). Pass goes to AWAITING_APPROVAL; confirmed findings to REWORK_REQUIRED;
+7. VERIFYING: `RunAutomatedChecks`, then `RequestReview` (picks a reviewer of another provider than the implementer, D20, and
+   takes its place on the machine; with every such reviewer full the task waits in VERIFYING, "Reviewer (D20)"; the review run is the same activities). Pass goes, after the base check (`CheckBaseMerge`, "The base moved" below: a base
+   that moved with a conflict is REWORK_REQUIRED "base changed"), to AWAITING_APPROVAL; confirmed findings to REWORK_REQUIRED;
    `rework.maxRounds` reached to BLOCKED `rework_limit`. Details below. Input no attempt can make valid goes to FAILED.
 8. AWAITING_APPROVAL: waits for a decision Update. `PublishArtifacts` runs only after ACCEPT, on the machine, by key,
    with the second press of D23 already recorded where the publication is the owner's (G15).
@@ -125,9 +128,10 @@ invents an outcome fails at the boundary, not inside the workflow.
 **The usage-limit gate.** A run that ends `limit` makes `RecordRun` set `agents.configuration.gateBlocked` and `gateResetAt` in the same
 call, whether the task waits or blocks: one UPDATE merges the two keys (the other configuration keys survive), and an earlier
 reset time never shortens a later one, so a retried activity cannot lift the gate. `gateResetAt` is now plus the output's
-`waitSeconds`; when the output carried none it is now plus `limit.maxWait`, so the gate always ends. Nothing clears the
-row at the reset: routing and the chief-engineer availability check read the gate with the clock (`now` is an input) and
-ignore one whose `gateResetAt` is past. The block `usage_limit` is therefore decided with the agent still gated and the
+`waitSeconds`; when the output carried none it is now plus `limit.maxWait`, so the gate always ends. Routing and the
+chief-engineer availability check read the gate with the clock (`now` is an input) and ignore one whose `gateResetAt` is
+past, so the gate is over for them at the reset; the Control Worker's gate sweep (`control/gate-sweep.ts`, every 30 s) then lifts it
+in the row (`gateBlocked` false, the other keys kept), because a task parked on the gate needs a write to wake it ("Wake-ups"). The block `usage_limit` is therefore decided with the agent still gated and the
 chief engineer's retry finds it free after the reset. The owner is not notified by the gate; the notice rule of `usage_limit`
 (only when no enabled agent of any provider can run) is unchanged.
 
@@ -164,8 +168,33 @@ chief-engineer block with no available engineer is `waiting`. Review findings re
 - **Reviewer (D20).** `RequestReview` selects an enabled agent whose provider differs from the providers of the
   implementer runs, that is not itself an agent of an implementer run, and whose declared `capabilities.roles`
   (agent-adapters.md, `getCapabilities`) lists `reviewer`. No spec line settled whether a planner may review; the rule is
-  that any agent, a planner included, reviews only when its `capabilities.roles` lists `reviewer`. The lowest agent id
-  of the eligible ones is picked. When the reviewer's usage limit is spent, the task stays VERIFYING with the reason "waiting for the
+  that any agent, a planner included, reviews only when its `capabilities.roles` lists `reviewer`. The eligible ones are
+  ordered by agent id, and the first that **fits now** is picked (below).
+- **A review is admitted like a routing.** The reviewer and the settler of a dispute are not routed by `SelectAgent`, but they
+  occupy what a routed run occupies: the agent's concurrency, the machine's, and a machine-exclusive adapter (one Codex job per
+  machine, `F/adapters/machine-exclusive.ts`). The review runs on the implementer's machine (its worktree is there), so
+  `RequestReview` takes the reviewer's place on that machine in one transaction under the routing lock, the way `SelectAgent`
+  does (database.md "Capacity claims"): it reads the load, applies the same capacity filters (`capacityFilter` of
+  `F/control/routing.ts`: project, agent, machine, machine-exclusive) to each eligible reviewer in order, and the first that
+  fits gets the task's claim, which **replaces** the implementer's (the implementer's run is over; a task holds one place). The
+  claim key is `review:<task>:<round>`, so a retry of the step finds its claim and claims once. Independence (D20) is applied
+  before the capacity: a same-provider agent with room is never a substitute for an independent one that is full. When
+  reviewers exist but none fits, the answer is `wait` and the task **parks in VERIFYING**, with no run started and no activity
+  retried: it gets one notice (`no_eligible_agent`, key `…:review`), and the workflow waits for a wake or a decision Update and asks
+  again; it also leaves the wait when the task is stopped, paused or cancelled. A wait is not a block and has no timeout: a
+  Codex job of another task that lasts hours costs the waiting task hours of waiting, never BLOCKED. The settling run of a dispute
+  (D25) takes its place the same way before it starts (`RequestReview` with `settle`, key `settle:<task>:<round>`, the only
+  candidate being the reviewer that raised the dispute, so the same reviewer settles) and waits in RUNNING (patch `review-capacity`).
+  Both waits are parked points of the driver (patch `review-wait-parked`), like the waits of `assign` and `plan`: each wake costs
+  history (signal, workflow task, `RequestReview`), and a wait with no timeout has no bound on wakes, so the run continues as new
+  while it waits. After the roll-over the step is asked again from the carried state (the checks run again, the notice has a
+  stable key, a collected dispute is collected again) and the wait is re-entered with a fresh nudge count. A wake that finds the
+  roll-over due does not start a `RequestReview` call: the roll-over is taken with no activity in flight
+  (`tests/task-review-wait-rollover.test.ts`; the old, unparked history is `tests/replay/recorded/review-wait-unparked.json`).
+  The adapter's own refusal (`Busy`, retried as above) remains for what no claim covers (a job the factory does not know of, a run
+  whose row ended before its process did); it is bounded by the start's schedule-to-close and `retry.infra.maxAttempts` like any
+  retried machine error. The chief engineer's runs are outside this rule on purpose: they run on the control side, in an empty
+  folder, with no worker machine and no row in the machine's load (`F/control/activities/engineer-run.ts`). When the reviewer's usage limit is spent, the task stays VERIFYING with the reason "waiting for the
   reviewer's limit" and one notice to the chief engineer, and the workflow sleeps until the known reset time (`limit.maxWait` caps one sleep;
   without a known reset time the task goes to BLOCKED `usage_limit`). When no such agent exists the task goes to BLOCKED
   `check_environment`.
@@ -179,11 +208,75 @@ chief-engineer block with no available engineer is `waiting`. Review findings re
   dismissed goes on to VERIFYING, a confirmed one to REWORK_REQUIRED (or BLOCKED `rework_limit` at the bound). The answers and the
   outcomes are rows of `review_finding_outcomes` (`accepted`, `disputed`, `confirmed`, `dismissed`, `owner`).
 
+### The base moved (spec 9.2, governance.md G20)
+
+Tasks of one project run in parallel, each on its own branch started at the project's default branch. The target moves when
+another task's pull request is merged, so a result that passed its review may no longer merge. The owner's decision is "to
+rework": both tasks run, the factory finds the conflict before the owner is asked, the implementer carries its
+work over itself, and the owner never merges by hand. Nothing is overwritten: no reset, no force push, no deleted work.
+
+- **Where it runs.** In VERIFYING, right after a review passes and before the move to AWAITING_APPROVAL (`runReview`, behind the
+  patch `base-check`), the workflow calls `CheckBaseMerge {branch, target}` on the machine that holds the branch; `target` is the
+  project's default branch, the base of the pull request. This is the last moment a task can still go to rework: ACCEPTED is final.
+- **What the worker does** (`checkBaseMerge`, worker/git/workspace.ts, behind the gated Git and the config guard). It fetches
+  `refs/heads/<target>` of the repository's default remote with the worker's own credential (`runRemoteGit`, the sealed shell
+  repository: no repository config is read; the objects go into the repository's store) and merges the task's head onto the
+  fetched tip in memory with `git merge-tree --write-tree` (`runShellGit`, attributes pinned to an empty tree). The merge is the one a
+  pull request makes. It touches no worktree, index, branch or remote.
+- **Result kinds.** `clean {tip}`: the commits merge onto `tip`. `conflict {tip, paths}`: they do not; `paths` are the files Git could
+  not merge (content, modify/delete, add/add), sorted. A remote that cannot be read, or a target the remote does not have, is not a
+  result: it is a Git failure raised as the retried kind (`HeartbeatTimeout`, class workerLost), bounded by the activity's
+  schedule-to-close; exhausted, it is BLOCKED `execution` like any machine failure, never a rework round and never an approval.
+  On a conflict the tip is also kept in the repository under `refs/factory/base/<branch>`, so the implementer, which has no network
+  of its own, can merge it.
+- **Into the lifecycle.** A conflict commits the event `base_changed {round, target, tip, paths, limit}` and moves the task from
+  VERIFYING to REWORK_REQUIRED with `rework` + 1 (the round counts against `rework.maxRounds` like a failed review). When the
+  limit is spent the same event (`limit: true`) is written by the move to BLOCKED `rework_limit` with the reason "the base
+  `<target>` changed (conflicts: ...)": the existing limit behaviour, the chief engineer first, `raise_limit` as before. REWORK_REQUIRED
+  goes to ASSIGNED and the rework run works in the same worktree and branch as every later run of the task.
+- **What the reworking agent gets.** The brief of an implementer run holds the section "Base changed" while the newest of the
+  round's events (`base_changed`, `rework_required`, `check_repair`, `review_passed`, `run_finished`, `run_unclear_settled`) is
+  `base_changed`: the target, the tip, the ref that holds it and the conflicting paths, and the instruction to merge that commit into
+  its own branch (`git merge`, never a rebase, a reset or a force push), resolve those paths keeping what both sides meant, and
+  commit. The run answers by the usual report. A dying run of the round gets the same section again.
+- **The review after the rework.** Unchanged rule: the rework run ends in VERIFYING, which is a whole round (the checks, then a
+  fresh reviewer run, `round = rework + 1`). The pass of the first review was for a commit that is no longer the head; the merge
+  the implementer made is new work and is read by a new review. The check runs again after that pass, so a base that moved again
+  sends the task to rework again, within the limit.
+- **At the approval** (patch `approval-base-check`). The owner's approval can come hours after the check, while other tasks publish,
+  and ACCEPTED is final, so the same check runs again before the task becomes ACCEPTED. The `approve` Update (an Update with no
+  lifecycle, `decisionsOnly`, keeps the old immediate effect) is applied as an `approval_pending` effect: the event `decision_approve`
+  is written with `from` and `to` AWAITING_APPROVAL, the decision's outcome is `applied`, and the memory holds the decision id in
+  `pendingApproval` (a second `approve` meanwhile is refused `not_allowed_in_state`; any move out of AWAITING_APPROVAL, such as a
+  reject, a request for changes or a pause, clears it). The driver then runs `CheckBaseMerge` as before the owner:
+  - clean, or nothing to check (no machine, no repository): event `approval_confirmed {decisionId}`, ACCEPTED, then the publication.
+    The commit of this event carries the effect `approval`: in its transaction `PersistTaskEvent` writes the `task_approvals` row of the
+    decision, naming the review of the task's latest round, before the status change, and the database refuses ACCEPTED without a row whose
+    review is still a passing, independent, latest review (database.md "One rule for every review a decision relies on"). A task with no
+    such review fails the write with `ApprovalEvidenceMissing`, a data conflict the lifecycle waits out with the notice of "Operations";
+    the same effect rides on the decision handler's immediate `approve` of a history without the base check;
+  - conflict: the approval does not take effect. The same event `base_changed` (`from` AWAITING_APPROVAL), the same rework round and
+    limit as before the owner, the same brief section; at the limit BLOCKED `rework_limit`. The owner gets one `decision_refused` notice
+    (dedup key `decision-refused:<decision id>`, the existing notice of a decision that did not take effect), written after the move;
+  - a target that cannot be read: the retried class of "Result kinds"; exhausted, BLOCKED `execution` (reason "approval base check: ..."),
+    which spends the approval. After the block is resolved the task follows the exit of `execution` and the owner approves again; an
+    approval is never taken silently (no `approval_confirmed`, the block is the record).
+
+  AWAITING_APPROVAL therefore has the exit BLOCKED (migration 0024; the table `task_transitions` is immutable otherwise). Nothing
+  after ACCEPTED can find a conflict except a target that moves between the second check and the push, a window of one call; the
+  publication pushes without force and the pull request would show it.
+- **Measure.** `act.CheckBaseMerge.S`, `.Q` and `.C` are settings like every machine activity's; the measurement program times the
+  call (measure/machine-cases.ts) and the Control Worker does not start without them.
+
 ## Retry classes (spec 5.5)
 
 Classes follow the architecture's error table; settings `retry.<class>.maxAttempts|initialInterval|backoffCoefficient|
 maxInterval`. Agent died, limit, question, unclear are typed return values, not exceptions: Temporal retries only
 infrastructure faults. A new agent attempt is a workflow loop bounded by `attempt.max` and budget.
+
+A missing or wrong machine setting or machine state is `infra`, never `invalid`: a worktree, repository or adapter that is gone, a
+`repoRoot` that is not a repository top level, a remote that the worker settings do not name (the repository's `defaultTarget`
+is a server setting, the remotes are the machine's: Git layer `RemoteMissing`). Only a wrong argument of the call is `invalid`.
 
 | Class | Temporal retry | Error types | Exhaustion |
 |---|---|---|---|
@@ -199,7 +292,10 @@ infrastructure faults. A new agent attempt is a workflow loop bounded by `attemp
 **A transient cause is never a non-retryable kind.** A worker raises a retried kind (`infra` or `workerLost`) for what
 may pass by itself: a refusal of the Git gate (a run of the worktree still alive, a process table that cannot be read, a
 unit not yet verified dead: "Git waits", `worker/git-gate.ts`), a Git failure that is not the caller's (a lock, a busy
-disk), an unclear adapter answer, an unreachable server. Only `GitGateRefused` for a worktree the worker never prepared is
+disk), an unclear adapter answer, a start of a machine-exclusive adapter while another job of it has not ended (`Busy`: a race
+that no capacity claim covers, such as a job the factory does not know of; the reviewer and the settler meet the live Codex job
+of another task not here but in their claim, "A review is admitted like a routing" below, and wait for it without a start),
+an unreachable server. Only `GitGateRefused` for a worktree the worker never prepared is
 permanent (`ValidationError`). The kind is picked from the activity's error list in its contract (`fitKind`,
 `worker/activities/wrap.ts`): the cause's own kind when listed, else `HeartbeatTimeout`, else another retried kind, and
 never `external` (`PublishFailed`), which the lifecycle does not retry. So every machine activity lists at least one
@@ -266,6 +362,80 @@ A `failed` outbox row of a task is the owner's to close or requeue (below) and k
 a force_close included: skipping a lost row would break the order, and the spec has no exception. The rows that used to
 fail for that reason were the ones delivered to a workflow that an exhausted activity had ended; with the rule above that
 cause is gone.
+
+## Run budgets (spec 17)
+
+The owner's decision: **pause and notify**. When a run exhausts the token or money budget, the run is stopped, the task is
+PAUSED and the owner gets exactly one notice (`budget_exceeded`); the owner then decides through the ordinary pause
+semantics (while PAUSED only `resume`, `cancel`, `add_feedback` and `revise_requirements` apply): resume with more budget
+(a new policy version, an owner action with two presses and an `audit_log` row) or without it, or cancel. A budget crossing is
+never BLOCKED and never FAILED, so the chief engineer does not handle it. Code: `contracts/run-budget.ts` (the rules),
+`control/activities/select-agent.ts` and `control/routing.ts` (the check before a start), `worker/activities/execution.ts`
+(the check on every status read), `workflows/task-lifecycle.ts` (the pause and the notice).
+
+- **Where the budget comes from.** The `max_tokens` and `max_cost` of the project's effective policy (the latest version, else
+  the global one; database.md "Policies"). An unset column is no limit and there is no default, so a task under no policy or a
+  policy without them is unaffected: no query, no filter, no allowance. The spend counted against the budget is the root task's
+  tree (the task and all its descendants), the same sum the child-task check of D19 uses.
+- **Where the spend is kept.** `task_runs.usage_metrics`, written by `RecordRun` from the `usage` that every outcome of
+  `CollectResults` carries (agent-adapters.md "Usage metrics per adapter"), for the implementer, planner, reviewer and settling
+  runs alike: `tokens_in`, `tokens_out`, `wall_seconds`, and `cost_estimate` only for a priced agent. A figure the provider did not
+  report is **absent, never 0**: the run is unmeasured for that figure. A run stopped by the budget records the usage the stop was
+  decided on. A run that was stopped by the owner or lost has no figures and counts as unknown.
+- **Priced and subscription agents.** An agent is priced when it declares a cost per run (`capabilities.cost`, the number routing
+  already reads). A subscription agent declares none: **a cost is never invented for it** (its `usage_metrics` has no
+  `cost_estimate`, whatever the adapter estimated), and **no token or cost budget applies to it**; its wall time (`run.maxSeconds`
+  of each run, enforced by the runner) and the number of its runs (`attempt.max`, `rework.maxRounds`) bound it. Its tokens and
+  wall time are still recorded.
+- **Unknown is not zero.** The spend is a sum of the figures that were reported plus a flag per figure (`tokensUnknown`,
+  `costUnknown`) when some priced run reported none, so it is a lower bound. A lower bound that already reaches the limit proves a
+  crossing; a lower bound below it proves nothing, so an unknown spend never stops a start or a run, and is stored and shown as
+  unknown (the `budget` of the routing decision). A lost request whose cost the docs fix at a worst case (the OpenAI adapter,
+  agent-adapters.md) is counted at that figure by the adapter and arrives as a reported figure.
+- **Before a start.** `SelectAgent` (the implementer's selection and the planner's) reads the budget under the routing lock and
+  filters every priced agent with `run_budget` when the spend has reached a limit (`spent >= limit`, the comparison of D19); a
+  subscription agent passes it. The decision stores the `budget` it was made under (the limits, the spend, and the `reserved`
+  tokens and cost, below). The reviewer's and the settler's start is no routed start: the budget is not read for it (their spend is
+  recorded and counted at the next start of a priced run).
+- **Reservations.** The budget bounds the whole tree, so the allowance a run is granted accounts for what the other live priced runs
+  of the tree may still spend: the limit less the spend less the **reservations**, never below 0 (`allowanceOf`). A granted
+  allowance is a reservation: `SelectAgent` writes it with the capacity claim of the decision (`capacity_claims.reserved_tokens`,
+  `reserved_cost`; database.md "Capacity claims"), in the transaction that holds the routing lock, and reads the reservations of
+  the tree's other live claims together with the spend in one statement. N sibling tasks that start priced runs together therefore
+  see each other's grants and together are granted at most what is left; a priced run granted the whole remainder reserves all of it.
+  The reservation lasts as long as the claim: the end of the run (or the task leaving the places it holds) releases it, and the run's
+  actual spend, as `RecordRun` stored it, counts from then on; a run that reported no figure is unknown, never zero. A start whose
+  every priced agent is refused because the whole remainder is reserved and none of it is spent fails with the filter
+  `run_budget_reserved` (`NoEligibleAgent`: the task stays ASSIGNED or PLANNING and waits like one refused by a capacity limit). The
+  end of a run wakes the waiters of its project, so it asks again and gets what that run did not spend, or is paused when the run
+  spent it all (`run_budget`). A subscription agent has no price: it reserves nothing and is never refused by a reservation. A stored
+  decision that is claimed again (a retry whose claim was released meanwhile) is granted again under the reservations of that
+  moment, never with the allowance it was stored with. When every agent that failed failed on
+  `run_budget`, `SelectAgent` fails non-retryably with `RunBudgetExhausted` (the decision is stored first, like `NoEligibleAgent`),
+  and the workflow pauses the task from ASSIGNED or PLANNING (`resume_to` is the state it was in), commits the event
+  `run_budget_exhausted` and raises the notice. The workflow counts the selection, so the resume selects afresh: a resume without
+  more budget is checked again, paused again and not announced a second time; a resume after the policy was raised starts the run.
+- **During a run.** The chosen priced agent's decision carries an `allowance` (the limit less the spend and the reservations, never below 0; null where
+  there is no limit), kept in the workflow state. `MonitorExecution` takes it as the optional `budget` of its input (absent when
+  neither limit is set, so a machine of the previous release keeps working until the owner sets a budget), compares the usage the
+  adapter reports on every status read (`getStatus`) with it, and returns `state: over_budget` with that `usage` at the look that
+  crosses, without waiting for the end of the run. A figure the run has not reported crosses nothing. The workflow then records the
+  run (`cancelling`, error code `budget_exceeded`, the usage), sets `stopping` with `afterStop` ASSIGNED and `pauseRequested`, and
+  the ordinary stop path (`StopExecution`, every stop reaches every live run) ends the run and lands the task in PAUSED with
+  `resumeTo` ASSIGNED; the run row ends `cancelled`. A priced planner's run is cut the same way on the allowance of its own
+  selection (patch `plan-budget`): the machine is given it as the `budget` of `MonitorExecution`, and a run that reaches it is
+  recorded (`cancelling`, `budget_exceeded`, the usage), stopped as a side run of the task, and the task lands in PAUSED with
+  `resumeTo` PLANNING (the event `run_budget_exhausted` names `where: plan-run`); the owner's resume plans again, and a start the
+  spend now refuses is paused as before the run. The reviewers' and the settlers' runs are not cut mid-run (they are no routed start
+  and have no allowance; their spend is recorded and counted at the next start, and a pause of a side run of a task that waits for
+  its verdict has no resume point of its own).
+- **Exactly one notice.** The notice id is made of the task and the dedupe key `budget_exceeded:<task>:<policy id>` (one crossing
+  is one task under one policy version), and `NotifyUser` returns the stored row for a repeated id and bumps nothing, so a retried
+  activity, a replayed workflow task, a second pause by a resume with no new budget and a Control Worker restart raise it once.
+  A raised budget is a new policy and so a new crossing. The notice is written after the pause is committed and repeated until it
+  is written (the same wait as the notice of a block). The event `run_budget_exhausted` that the notice points at names the limit
+  that was crossed (tokens, cost), the limits, the spend and which figures are unknown; it never states a cost for a subscription
+  agent.
 
 ## BLOCKED kinds and exits
 
@@ -430,13 +600,13 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
 |---|---|---|---|---|---|---|
 | `PrepareTask` | local | task id + revision | S C | infra | unknown task | BLOCKED `execution` |
 | `ResolveDependencies` | local | read only | S C | infra | cycle | BLOCKED `dependency` |
-| `SelectAgent` | local | task id + attempt | S C | infra | no agent allowed by profile | stays ASSIGNED, notice |
+| `SelectAgent` | local | task id + attempt | S C | infra | no agent allowed by profile, or a limit full (it claims the capacity it chooses in the same transaction; a retry returns the stored decision and claims once); `RunBudgetExhausted` when only the spent token or cost budget refused (the decision is stored) | stays ASSIGNED, notice; `RunBudgetExhausted`: PAUSED, one notice ("Run budgets") |
 | `ReadDecision` | local | decision id | S C | infra | actor, revision or single-use check fails | outcome `refused` with a reason, task unchanged |
 | `RecordDecisionOutcome` | local | decision id | S C | infra | none | none; the decision handler waits one pace and asks again (it never fails the Update on infra) |
 | `PersistTaskEvent` | local | event id, expected and new projection | S C | infra | version conflict is re-read, not failed; a row that is neither the expected nor the new state is `StaleProjection` (non-retryable, nothing written) | BLOCKED `execution` |
 | `NotifyUser` | local, writes a notice via API; Telegram client delivers | notice key | S C | infra | none | none (a lost notice is shown in the client) |
 | `CreateChildTasks` | local | origin task + proposal id | S C | infra | depth, count, budget, scope limit | the proposal stays `open` for the owner |
-| `RequestReview` | local (selects reviewer, creates review record) | task + round | S C | infra | no agent of another provider | BLOCKED `check_environment` |
+| `RequestReview` | local (selects the reviewer and claims its place; settling run: `settle`) | task + round (+ settle) | S C | infra | no agent of another provider; every eligible reviewer full is the answer `wait`, not an error | BLOCKED `check_environment`; `wait`: the task waits in VERIFYING (RUNNING for a settler), one notice |
 | `RecordRun` | local | execution id | S C | infra | none | none; an upsert by execution id |
 | `RecordReview` | local | review id (step `review`, `answers` or `settled`) | S C | infra | the review-independence trigger refuses a same-agent or same-provider review | BLOCKED `check_environment` |
 | `AskQuestionGate` | local | task + inquiry id | S C | infra | registry search unavailable: the gate fails open | none; the result picks BLOCKED `agent_question` or a return to the agent |
@@ -447,12 +617,13 @@ rights request loop for `AskChiefEngineer`, `control/rights-request-loop.ts`) ca
 | `PrepareWorkspace` | `machine-<id>` | execution id | S Q C | workerLost | repo missing, dirty base | BLOCKED `execution` |
 | `InspectWorkspace` | machine | read only | S Q | workerLost | none | BLOCKED `execution` |
 | `StartAgentExecution` | machine | execution id (intent file first), `role` and `agentId` in the input | S Q C | workerLost | `invalid` | BLOCKED `execution` |
-| `MonitorExecution` | machine | execution id | S Q H | workerLost | none; returns outcome | per outcome |
+| `MonitorExecution` | machine | execution id | S Q H | workerLost | none; returns outcome, or `over_budget` with the usage when the run reaches the optional `budget` of its input ("Run budgets") | per outcome; `over_budget`: stop, PAUSED, one notice |
 | `StopExecution` | machine | execution id | S Q C | workerLost | none | stays CANCELLING, notice |
 | `CollectResults` | machine | execution id | S Q C | workerLost | returns the typed run outcome (contract 2); a report schema invalid becomes a `schemaFinding`, not an error | per outcome, see Run outcome |
 | `UploadResults` | machine, via API | execution id + file hash | S Q C | infra; `ValidationError` (a file over `artifacts.maxBytes`, the server's 413) | none | BLOCKED `execution`; files stay on the machine |
 | `RunAutomatedChecks` | machine (also H when a check is long) | execution id + check id | S Q H | workerLost | tool missing becomes `not_run` | repair run (D26), then BLOCKED `check_environment` |
 | `PublishArtifacts` | machine (credentials stay with the worker) | branch + target, checked first | S Q C | workerLost for a transient cause (gate refusal, Git failure, unreachable server); external (`PublishFailed`) for a refusal of the remote or of `gh` | `invalid` | BLOCKED `execution` |
+| `CheckBaseMerge` | machine (credentials stay with the worker) | none (not remembered: the target moves, the answer is for the tip it names) | S Q C | workerLost for a transient cause (a remote that cannot be read, a target branch it does not have); `conflict` is an answer, not an error | `invalid` (no worktree holds the branch) | BLOCKED `execution` |
 | `CleanupWorkspace` | machine | worktree path | S Q | workerLost | unpublished changes | stays, notice |
 | `SweepExecutionFolders` | machine | none (not remembered) | S Q | workerLost | none: a folder it cannot remove is answered `kept` | asked again at the next sweep |
 | `RunGpuJob` | `machine-<id>-gpu`, one slot | job key in the generator's queue | S Q H | workerLost | `invalid` | BLOCKED `execution` |
@@ -477,7 +648,7 @@ All operations are Updates delivered by the outbox relay; the Update id is the d
 `resolve_block`, `force_close`, `allow_agent`. They are exactly the decision kinds of `task_decisions` (database.md) except `physical_decision` (D34): the chief
 engineer's routine physical decision is applied at insert on the standing or physical task, is never an Update and has
 no outbox row or handler.
-Signals exist only for wake-ups carrying no decision: `wake` (dependency ended, machine back, agent or rule changed).
+Signals exist only for wake-ups carrying no decision: `wake` (dependency ended, capacity freed, machine back, agent, policy or repository changed; every cause and the writer of its row are in "Wake-ups" below).
 
 **Rule of recording.** A mutation is recorded, never applied, until the workflow answers. Every press is recorded,
 refused ones included; the outcome is `applied` or `refused` with a reason code written by `RecordDecisionOutcome`. A
@@ -546,7 +717,7 @@ X; `flag` sets a flag, no move; `stop` stops a live run first (rule L). `*` see 
 | ASSIGNED | R | R | R | L | P | clears flag, else R | note, taken at start | note | applies | R | R | allows the agent, re-runs `SelectAgent` |
 | RUNNING | R | R | R | ->CANCELLING | flag | clears flag, else R | stop, then ->ASSIGNED | note | note, next attempt | R | R | R |
 | VERIFYING | R | R | R | L | P | clears flag, else R | stop, ->REWORK_REQUIRED | note | note | R | R | R |
-| AWAITING_APPROVAL | ->ACCEPTED | ->REJECTED | ->REWORK_REQUIRED | ->CANCELLED | ->PAUSED | R | ->REWORK_REQUIRED | note | note | R | R | R |
+| AWAITING_APPROVAL | ->ACCEPTED (after the base check, "The base moved") | ->REJECTED | ->REWORK_REQUIRED | ->CANCELLED | ->PAUSED | R | ->REWORK_REQUIRED | note | note | R | R | R |
 | REWORK_REQUIRED | R | R | R | ->CANCELLED | ->PAUSED | R | note, taken by the next attempt | note | note | R | R | R |
 | BLOCKED | R | R | R | L | ->PAUSED, kind kept | R | * | note | note | the exit of its kind | R | R |
 | PAUSED | R | R | R | L | R | ->`resumeTo`, or the held move | note, `resume` goes to PLANNING * | note | R | R | R | R |
@@ -588,7 +759,7 @@ started.
 | ASSIGNED | RUNNING, BLOCKED (the run could not be prepared), FAILED (a non-retryable preparation error) | `allow_agent`, pause, revise (stored) | cancel |
 | RUNNING | VERIFYING, ASSIGNED (died), BLOCKED, FAILED | pause (held), revise | cancel (CANCELLING) |
 | VERIFYING | AWAITING_APPROVAL, REWORK_REQUIRED, BLOCKED, FAILED | pause (held), revise | cancel |
-| AWAITING_APPROVAL | none; waits for the owner | approve, reject, request_changes, revise, pause | cancel |
+| AWAITING_APPROVAL | BLOCKED (only the base check of an approval, "The base moved"); otherwise waits for the owner | approve, reject, request_changes, revise, pause | cancel |
 | REWORK_REQUIRED | ASSIGNED | pause, revise | cancel |
 | BLOCKED | `resolve_block` by the chief engineer when `blockHandler = chief_engineer`; otherwise waits for the owner (`quarantine`: the owner; `physical_unknown`: the chief engineer) | `resolve_block`, revise, pause | cancel |
 | PAUSED | none; waits for the owner | resume, revise | cancel |
@@ -599,6 +770,62 @@ least one path that needs no unavailable actor, and a state that waits for the o
 AWAITING_APPROVAL and PAUSED wait for the owner by design; BLOCKED waits for its handler, the chief engineer first and
 the owner when `blockHandler = owner`, and the owner can always resolve it; the owner's cancel is always possible, so
 none is a dead end. CANCELLING waits for the machine and has `force_close` for a machine that never returns.
+
+## Wake-ups
+
+A task that waits has no timer and no poll: WAITING_DEPENDENCIES, ASSIGNED or PLANNING after `NoEligibleAgent`, and VERIFYING or RUNNING
+while a reviewer's or a settler's place is full ("Reviewer (D20)"), end only on the
+Signal `wake` (or a decision Update). The Signal is the outbox kind `wake`, and **the database writes the row, not the code that makes
+the change**: a trigger on every write that can free a wait inserts a `wake` row for the waiting tasks it can free, in the same
+transaction as the change (migration 0024; database.md "Wake rows"). A caller cannot make such a change and forget the wake, a change
+that is rolled back leaves no row, and the row survives a crash of the relay or of Temporal like any outbox row. The relay delivers it
+with the Signal; the workflow re-reads PostgreSQL (`ResolveDependencies`, a new `SelectAgent` under a new attempt number), so a wake is
+idempotent: a repeat, or a wake of a task that is not waiting (any other state, or a workflow that is closed or not started: `done`
+at once), changes nothing.
+
+| Cause (a write of) | Wakes |
+|---|---|
+| a task reaches ACCEPTED, REJECTED, CANCELLED or FAILED; a dependency edge gets `removed_at` | its dependents in READY or WAITING_DEPENDENCIES (the dependents of that task, no others) |
+| a capacity claim is released while no run of its task has taken it over (database.md "Capacity claims": the task left PLANNING, ASSIGNED, RUNNING or VERIFYING or was deleted, or its next decision replaced the claim; a claim a run took over frees nothing, the run's end does) | the tasks in ASSIGNED or PLANNING of the claim's project, other than its own task; of every project when the claim was on an agent or machine with a `concurrency_limit` or on a machine-exclusive adapter (those limits are counted over all projects) |
+| a run is recorded as ended (`finished`, `failed`, `died`, `cancelled`; a move to `unclear` is not an end and wakes nobody, the later end does), or is recorded as ended when it is inserted (database.md "Occupancy": a live run is load in every scope, whatever its task's status) | the tasks in ASSIGNED or PLANNING of the run's project, other than its own task; of every project when the run's agent or machine has a `concurrency_limit` or the run is of a machine-exclusive adapter |
+| a machine is added online, comes back online, or changes capabilities, platform or limit while online | the same, every project |
+| an enabled agent is added, enabled or restored, or changes adapter, provider, capabilities or limit; its gate is lifted or its reset time moves earlier | the same, every project |
+| a new `execution_policies` row | the same, of its project (every project for the global policy) |
+| a project gets its `repository_url` | the same, of that project |
+
+Every row above says "the tasks in ASSIGNED or PLANNING" and, with them, **the tasks that wait for a reviewer's place**: a task in
+VERIFYING (a review) or RUNNING (a settling run) that has a row in `capacity_waits` (database.md "Capacity claims"), which
+`RequestReview` writes when no eligible reviewer fits. The row is written in a transaction of its own and the check is made once more
+after it commits, so a release that commits between the first check and the park finds the row and wakes the task (the same guarantee
+as "A wake during the check"). The claim that ends the wait deletes the row, and any change of the task's status does too, so no row
+outlives the wait.
+
+Not causes: a gate that is set or moves later, a machine or an agent that goes away, and a change that does not move a column the router
+reads make the choice no wider and write nothing; a routing rule only ranks the agents that already passed the filters; an
+`allow_agent` decision reaches the workflow as its Update. The time-based cause, a gate that has run out, has no write of its own, so the
+gate sweep lifts it (above) and the lifting is the write. A task that is about to park is covered too: it is in ASSIGNED or PLANNING
+(or READY) in PostgreSQL before it reads, so a cause committed after its read finds it and the Signal reaches it in a later workflow
+task than the one that parked it.
+
+**A wake during the check is never lost.** The check of a wait is an activity that reads PostgreSQL and answers "wait"; a cause can
+commit after its read and its Signal reach the workflow before the answer does (the Signal is delivered in a workflow task, and a
+local activity that outlives most of the task timeout is run across tasks, so a Signal can come while it still runs). The answer is
+then stale, and the wake is the only thing that says so. Two rules keep it: the handler of `wake` counts every Signal whatever the
+state of the workflow (it never looks at the status, so a wake before the park or in a state that does not wait is still counted), and
+a wait compares the count to the value taken **before** its check began. In the driver loop that value is `nudges`, read before each
+step (a wake that arrives during `ResolveDependencies`, or any step, makes the park return at once and the step run again). The
+no-agent waits (ASSIGNED, PLANNING) keep their own count, `wakes` at the moment the check began, taken before `SelectAgent` is called
+(not after it answers; patch `wake-before-check`): a wake that arrived during the call is already counted when the answer says
+"wait", so the task selects again under a new attempt number with no second wake. The relay never decides that a task "is not
+waiting": it sends the Signal to the workflow that exists and closes the row `done` only after the send, or when the workflow is
+closed or not started (a workflow not started reads PostgreSQL at its first check, so the cause is in that read). The test is
+`tests/task-lost-wake.test.ts` (the check held by the test, the Signal delivered while it runs). Waits that end on a decision Update
+(AWAITING_APPROVAL, BLOCKED, PAUSED) have the same shape and the same guarantee: the Update handler raises `nudges` after it changed the state.
+
+One row per task and transaction: the row's id is derived from the transaction id and the task, so several causes of one transaction
+(or a repeat of one) write one row. A row that is behind an older pending row of the same task waits for it ("Delivery order").
+The cost of a wake is one selection of the task, bounded by the number of waiting tasks of the scope; tasks parked for a reason the cause
+does not touch (no online machine, say) look again, fail the same way and park again without a second notice (the notice key is stable).
 
 ## Delivery order
 
@@ -815,7 +1042,10 @@ continuation`.
   (audit 8.5). Until confirmed, a code change on a live path uses `patched()`, removed by `deprecatePatch()` later.
   Live patch ids are the list `PATCHES` in `factory/workflows/patch-gate.ts`. Now: `decision-durable-outcome` (the
   durable decision handler above), `infra-backoff` (the wait schedule and the data-conflict notice of "An exhausted
-  activity never ends the workflow") and `infra-stretch` (the history-pressure stretch of that wait). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
+  activity never ends the workflow"), `infra-stretch` (the history-pressure stretch of that wait) and `base-check` (the
+  `CheckBaseMerge` step of "The base moved": a history recorded before it passes from the review to AWAITING_APPROVAL without it), `wake-before-check` (the wake count of a no-agent wait is read before `SelectAgent`, "Wake-ups") and
+  `approval-base-check` (the check at the approval: a history recorded before it accepts in the `approve` Update itself) and
+  `review-capacity` (the settling run's `RequestReview`, "Reviewer (D20)": a history recorded before it starts the settler without that call), `review-wait-parked`, `review-workspace` and `plan-budget` (the run cut by the allowance of the routing decision). `tests/patch-registry.test.ts` keeps the list equal to the ids the workflows use. Removal: when no open history lacks the marker, switch the call to `deprecate`, and
   drop the id from the list after the histories that carry it have closed.
 - Replay of saved histories (one per state path, from integration tests) runs against new code by hand before a release
   (there is no CI, see testing.md); a failed replay stops the release.
@@ -827,5 +1057,4 @@ continuation`.
 
 | Point | Why it is the owner's | Phase | Until then |
 |---|---|---|---|
-| Budgets of subscription agents (what counts as spend when a run is paid by a subscription) | cost, and when a run stops | 5 (several agents) | `max_tokens` and `max_cost` are unset; only the usage limit of the provider stops a run |
 | Repeat interval of notices (`notice.repeatHours`) | what the owner sees | 6 | an open notice is not repeated |

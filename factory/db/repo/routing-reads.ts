@@ -1,30 +1,15 @@
-// Read-only queries the routing activities need (SelectAgent, PrepareTask); kept apart from the shared repos.
-import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+// Read-only queries the routing activities need (SelectAgent, PrepareTask); kept apart from the shared repos. The load the limits compare
+// against is not here: it is read from the capacity claims under the routing lock (capacity-claims.ts).
+import { and, eq, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { agents } from '../schema/agents.ts';
 import { taskDecisions } from '../schema/decisions.ts';
 import { taskEvents, taskRuns } from '../schema/runs.ts';
-import { tasks } from '../schema/tasks.ts';
-
-/** Task statuses in which a task holds an agent and counts against the project and agent limits. */
-export const HOLDING_STATUSES = ['ASSIGNED', 'RUNNING', 'VERIFYING'] as const;
 
 export const routingReadRepo = (db: PostgresJsDatabase<any>) => ({
 	/** The stored task event of one dedupe key (task_events_task_dedupe is unique), or undefined. */
 	eventByDedupe: async (taskId: string, dedupeKey: string) =>
 		(await db.select().from(taskEvents).where(and(eq(taskEvents.taskId, taskId), eq(taskEvents.dedupeKey, dedupeKey))).limit(1))[0],
-	/** Live tasks holding an agent: total of the project and per agent, `exceptTaskId` (the task being routed) excluded. */
-	holding: async (projectId: string, exceptTaskId: string) => {
-		const rows = await db.select({ agentId: tasks.assignedAgentId, n: sql<number>`count(*)::int` }).from(tasks).where(and(
-			eq(tasks.projectId, projectId), inArray(tasks.status, [...HOLDING_STATUSES]), isNull(tasks.deletedAt), ne(tasks.id, exceptTaskId))).groupBy(tasks.assignedAgentId);
-		return { projectActive: rows.reduce((sum, r) => sum + r.n, 0), agentActive: Object.fromEntries(rows.filter((r) => r.agentId !== null).map((r) => [r.agentId!, r.n])) as Record<string, number> };
-	},
-	/** Runs that occupy a worker now, per worker. */
-	workerActive: async () => {
-		const rows = await db.select({ workerId: taskRuns.workerId, n: sql<number>`count(*)::int` }).from(taskRuns)
-			.where(inArray(taskRuns.status, ['created', 'starting', 'running', 'cancelling'])).groupBy(taskRuns.workerId);
-		return Object.fromEntries(rows.filter((r) => r.workerId !== null).map((r) => [r.workerId!, r.n])) as Record<string, number>;
-	},
 	/** Providers of the implementer runs of a task (D20: a review runs on another provider). */
 	implementerProviders: async (taskId: string): Promise<string[]> => {
 		const rows = await db.selectDistinct({ provider: agents.provider }).from(taskRuns).innerJoin(agents, eq(agents.id, taskRuns.agentId))

@@ -11,6 +11,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { OwnedDir } from "../../deploy/owned.ts";
+import { baseRef } from "../../contracts/branches.ts";
 import { refusedPaths } from "../../lib/protected-paths.ts";
 import {
 	type GitCredential,
@@ -20,6 +21,7 @@ import {
 	runGit,
 	runRemoteGit,
 	runRollbackGit,
+	runShellGit,
 	validateBranch,
 	validateKey,
 	validateRemoteName,
@@ -87,7 +89,7 @@ async function assertRepo(paths: GitLayerPaths): Promise<string> {
 	if (top.code !== 0) throw new GitLayerError("RepoMissing", `not a Git repository: ${paths.repoRoot}`);
 	const real = await fs.realpath(paths.repoRoot);
 	const reported = await fs.realpath(top.stdout.trim());
-	if (path.relative(real, reported) !== "") throw new GitLayerError("BadInput", "repoRoot must be the repository top-level directory");
+	if (path.relative(real, reported) !== "") throw new GitLayerError("RepoMissing", "repoRoot must be the repository top-level directory");
 	return real;
 }
 
@@ -357,7 +359,7 @@ export async function resolveWorktree(paths: GitLayerPaths, worktreePath: string
 	if (path.relative(paths.worktreesRoot, resolved) === "") throw new GitLayerError("PathEscape", "the worktrees root itself is not a worktree");
 	if (!(await fs.lstat(resolved).then(() => true, () => false))) return null;
 	const entry = [...(await listWorktrees(paths))].find(([p]) => path.relative(p, resolved) === "");
-	if (!entry) throw new GitLayerError("WorktreeMismatch", `${worktreePath} is not a worktree of this repository`);
+	if (!entry) throw new GitLayerError("WorktreeMissing", `${worktreePath} is not a worktree of this repository`);
 	return { path: entry[0], branch: entry[1] };
 }
 
@@ -390,7 +392,7 @@ export async function computeChanges(worktreePath: string, baseline: Baseline, p
 	let commits: { sha: string; subject: string }[] = [];
 	if (after.head !== baseline.head) {
 		const known = (await wtGit(paths, wt, ["cat-file", "-e", `${baseline.head}^{commit}`], [1, 128])).code === 0;
-		if (!known) throw new GitLayerError("WorktreeMismatch", "baseline commit no longer exists");
+		if (!known) throw new GitLayerError("WorktreeMissing", "baseline commit no longer exists");
 		const log = await wtGit(paths, wt, ["log", "--reverse", "--format=%H%x09%s", `${baseline.head}..HEAD`]);
 		commits = lines(log.stdout).map((l) => {
 			const [sha = "", ...rest] = l.split("\t");
@@ -436,7 +438,7 @@ export async function commitLeftovers(
 	req: { message: string; authorName: string; authorEmail: string; allowProtected?: readonly string[] },
 ): Promise<{ committed: boolean; head: string; refused?: readonly string[] }> {
 	const info = await resolveWorktree(paths, worktreePath);
-	if (!info) throw new GitLayerError("WorktreeMismatch", "worktree does not exist");
+	if (!info) throw new GitLayerError("WorktreeMissing", "worktree does not exist");
 	if (!info.branch) throw new GitLayerError("WorktreeMismatch", "a detached worktree is read-only: nothing is committed in it");
 	// Nothing is committed while a protected path is changed: the result is a finding for the caller, and the paths stay in the worktree for the owner to see.
 	const refused = await protectedChanges(paths, info.path, info.branch, req.allowProtected ?? []);
@@ -469,7 +471,7 @@ async function remoteBranchHead(paths: GitLayerPaths, target: string, branch: st
 /** "Has unpublished work": uncommitted changes, or commits the remote branch `target` lacks. Fails closed if the remote cannot be read. */
 export async function hasUnpublishedWork(paths: GitLayerPaths, worktreePath: string, target: string, credentials?: GitCredentialProvider): Promise<UnpublishedWork> {
 	const info = await resolveWorktree(paths, worktreePath);
-	if (!info) throw new GitLayerError("WorktreeMismatch", "worktree does not exist");
+	if (!info) throw new GitLayerError("WorktreeMissing", "worktree does not exist");
 	if (!info.branch) throw new GitLayerError("WorktreeMismatch", "worktree has a detached HEAD");
 	const uncommitted = await status(paths, info.path);
 	const head = (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim();
@@ -488,7 +490,7 @@ export async function hasUnpublishedWork(paths: GitLayerPaths, worktreePath: str
 function remoteUrl(paths: GitLayerPaths, target: string): string {
 	validateRemoteName(target);
 	const url = Object.hasOwn(paths.remotes, target) ? paths.remotes[target] : undefined;
-	if (url === undefined || url.length === 0) throw new GitLayerError("BadInput", `remote ${target} is not configured for the worker`);
+	if (url === undefined || url.length === 0) throw new GitLayerError("RemoteMissing", `remote ${target} is not configured for the worker`);
 	return url;
 }
 
@@ -523,7 +525,7 @@ export async function publishBranch(
 	validateBranch(req.branch);
 	validateRemoteName(req.target);
 	const info = await resolveWorktree(paths, req.worktreePath);
-	if (!info) throw new GitLayerError("WorktreeMismatch", "worktree does not exist");
+	if (!info) throw new GitLayerError("WorktreeMissing", "worktree does not exist");
 	if (info.branch !== req.branch) throw new GitLayerError("WorktreeMismatch", `worktree is on ${info.branch ?? "a detached HEAD"}, not ${req.branch}`);
 	const head = (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim();
 	const cred = await credentialForRemote(paths, req.target, credentials);
@@ -541,6 +543,53 @@ export async function publishBranch(
 	}
 	return { branch: req.branch, target: req.target, remoteHead: head, created: before === null, pushed: true };
 }
+
+/** The ref of the repository under which the base check keeps the tip of the target that a task's work conflicts with (a ref of the factory, not a branch). */
+export const baseRefOf = (branch: string): string => baseRef(validateBranch(branch));
+
+/**
+ * The answer of the base check: `clean` (the task's commits merge onto the tip) or `conflict` (they do not: the paths Git could not merge,
+ * sorted). `tip` is the commit of the target the answer is for.
+ */
+export type BaseCheck =
+	| { readonly status: "clean"; readonly tip: string }
+	| { readonly status: "conflict"; readonly tip: string; readonly paths: readonly string[] };
+
+/**
+ * Do the commits of the task branch merge onto the current tip of `target` on the remote `remote`? The tip is fetched (`runRemoteGit`: the
+ * worker's credential, no repository config) into the repository's object store under a ref of the shell repository, and the merge is
+ * made in memory by `git merge-tree --write-tree`, the same merge a pull request makes. Nothing of the task is touched: not its worktree,
+ * its index, its branch or the remote. A remote that cannot be read, or a target it does not have, is a `GitFailed` (retried, never an
+ * answer). On a conflict the tip is kept under `baseRefOf(branch)` in the repository, so the implementer can merge it in its own
+ * worktree without a network of its own; a clean answer leaves no ref.
+ */
+export async function checkBaseMerge(
+	paths: GitLayerPaths,
+	req: { worktreePath: string; branch: string; target: string; remote: string },
+	credentials?: GitCredentialProvider,
+): Promise<BaseCheck> {
+	validateBranch(req.branch);
+	validateBranch(req.target);
+	validateRemoteName(req.remote);
+	const info = await resolveWorktree(paths, req.worktreePath);
+	if (!info) throw new GitLayerError("WorktreeMissing", "worktree does not exist");
+	if (info.branch !== req.branch) throw new GitLayerError("WorktreeMismatch", `worktree is on ${info.branch ?? "a detached HEAD"}, not ${req.branch}`);
+	const head = (await wtGit(paths, info.path, ["rev-parse", "HEAD"])).stdout.trim();
+	const cred = await credentialForRemote(paths, req.remote, credentials);
+	const shellRef = baseRefOf(req.branch);
+	await runRemoteGit(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", remoteUrl(paths, req.remote), `+refs/heads/${req.target}:${shellRef}`], { policy: paths, credential: cred });
+	const tip = (await runShellGit(["rev-parse", "--verify", "--end-of-options", `${shellRef}^{commit}`], { policy: paths })).stdout.trim();
+	if (!FULL_COMMIT.test(tip)) throw new GitLayerError("GitFailed", `the fetched tip of ${req.target} is not a commit id`);
+	const merged = await runShellGit(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "--allow-unrelated-histories", tip, head], { policy: paths, okCodes: [1] });
+	if (merged.code === 0) return { status: "clean", tip };
+	// The output of a conflict is `<tree>\0` and then the conflicting paths, each ended by `\0`.
+	const conflicting = [...new Set(nul(merged.stdout).slice(1))].sort();
+	if (conflicting.length === 0) throw new GitLayerError("GitFailed", "git merge-tree reported a conflict and named no path");
+	await repoGit(paths, ["update-ref", shellRef, tip]);
+	return { status: "conflict", tip, paths: conflicting };
+}
+
+const FULL_COMMIT = /^[0-9a-f]{40,64}$/;
 
 async function lookupRemote(paths: GitLayerPaths, target: string, branch: string, cred: GitCredential | null): Promise<string | null> {
 	try {

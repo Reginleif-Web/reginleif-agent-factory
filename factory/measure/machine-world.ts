@@ -105,6 +105,8 @@ export const createMachineWorld = async (stack: MeasureStack, options: MachineWo
 	git(repoPath, "commit", "-q", "-m", "base");
 	git(root, "init", "-q", "--bare", originPath);
 	git(repoPath, "remote", "add", "origin", fwd(originPath));
+	// The remote holds the project's default branch, as a real project's does: the base check fetches it (temporal.md "The base moved").
+	git(repoPath, "push", "-q", "origin", "main");
 
 	const checks: readonly CheckSpec[] = options.checks ?? [{ checkId: "sleep", command: process.execPath, args: [SLEEPER, "120"] }];
 	const base = await seedBase(stack.admin, { repositoryUrl: REPO_URL, checks, model: options.model ?? "measure-model", maxRunSeconds: 3600 });

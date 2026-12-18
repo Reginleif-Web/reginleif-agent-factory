@@ -157,9 +157,10 @@ visual quality and story conformance are never recorded as automatically confirm
 
 Stored per execution: `provider`, `model`, `startedAt`, `endedAt`, `wallSeconds`, tokens in and out where given,
 `costEstimate` with its price-table version, `outputs`, and `source` (`reported` or `estimated`).
-In `task_runs.usage_metrics` the result maps to three keys: tokens in to `tokens_in`, tokens out to `tokens_out`,
-`costEstimate` to `cost_estimate` (a number in the currency of the policy's `max_cost`). An adapter that does not report
-a number leaves its key out; the run is then unmeasured for budgets (database.md, `CreateChildTasks`), never zero.
+In `task_runs.usage_metrics` the result maps to keys: tokens in to `tokens_in`, tokens out to `tokens_out`,
+`costEstimate` to `cost_estimate` (a number in the currency of the policy's `max_cost`; kept only for a priced agent), and
+the wall time to `wall_seconds`. An adapter that does not report a number leaves its key out; the run is then unmeasured
+for budgets (database.md, `CreateChildTasks`; temporal.md "Run budgets"), never zero.
 `CollectResults` carries the adapter's figures to the server in the `usage` field of every outcome of a run the adapter
 looked at (contract `RunUsage`); until a provider's output format is verified in a live run, the worker labels every figure
 `estimated`, whatever the adapter reports. A run that never started has no `usage`.
@@ -177,7 +178,12 @@ looked at (contract `RunUsage`); until a provider's output format is verified in
 - ComfyUI: GPU seconds (queue start to end), wait time in the GPU queue, count and size of outputs, model names.
 - LM Studio: wall time only; tokens and loaded-model data to be checked.
 Budgets (spec 17: token, cost, time limits) are compared in `SelectAgent` before a start and in `MonitorExecution` on
-every status read; exceeding stops the run and applies the owner's chosen action (pause or wait for the owner).
+every status read; exceeding stops the run, pauses the task and notifies the owner once (the owner's decision, temporal.md
+"Run budgets"). `RecordRun` stores the usage of every run in `task_runs.usage_metrics`: `tokens_in`, `tokens_out` and
+`wall_seconds` as reported, `cost_estimate` only for a priced agent (one whose `capabilities.cost` is a number); a figure the
+adapter did not report stays out of the row and is unknown for the budget, never zero. A subscription agent has no price:
+no cost is stored or shown for it, no token or cost budget applies to it, and only its wall time (`run.maxSeconds`) and
+number of runs (`attempt.max`) bound it.
 
 ## Routing inputs (spec 6.5)
 
@@ -187,9 +193,21 @@ event.
    (the agent's `adapter_type`, which is its provider's name, is in the `adapters` list that the machine's registration
    sends: one entry for each adapter that answered `getCapabilities`);
    the platform fits (OS, tools); permissions of the profile allow the agent, tools and network; project limits
-   (concurrent tasks, per-agent tasks, budget left) are not exceeded; the account and model gates pass; for review, the
+   (concurrent tasks, per-agent tasks, the agent's declared cost against `max_cost`, and the budget left from the actual spend of
+   a priced agent: filter `run_budget`; the part of it that live priced runs of the same task tree reserve is not left: filter
+   `run_budget_reserved`, a wait; temporal.md "Run budgets") are not exceeded; the account and model gates pass; for review, the
    agent is in the task's `allowedAgents` when the owner restricted it (`allow_agent`); for review, the provider differs
-   from the providers of the implementer runs (D20, spec 9.1).
+   from the providers of the implementer runs (D20, spec 9.1). Every capacity limit (concurrent tasks of the project, tasks
+   of one agent in the project, the agent's own concurrency, the machine's concurrency) is enforced by a claim, not by a
+   read: `SelectAgent` takes the routing lock, reads the places other tasks hold, decides and writes its own claim in one
+   transaction, so at most `limit` tasks hold a place and a free place always goes to one of the competitors (database.md
+   "Capacity claims"). An adapter rule of the same kind, "one job at a time on a machine" (Codex: the login file is not
+   shared by concurrent jobs, enforced in `start`), is a limit of the machine to routing: an adapter type listed in
+   `F/adapters/machine-exclusive.ts` holds one claim for each machine, so a second Codex task is not routed to a machine
+   that holds a Codex job (filter `adapter_exclusive`); it goes to another machine, or waits for one like any task with no
+   eligible agent. A start that is not routed (the reviewer, planner or settler of a task) can still meet the live job: the
+   adapter refuses it with the `Busy` code, a retried kind, so the task waits in its state and the start is repeated, never
+   failed.
 2. Ranking among the eligible by: owner preference for the project (`routing_rules`), then estimated cost, then current
    load of the machine and queue; past outcomes break a tie (call: preference is the owner's word, cost is what the
    owner pays, load only orders equals).
@@ -297,7 +315,6 @@ an execution that has not ended is never removed. The cleanup command (api.md) d
 
 | Question | What it changes for the owner | Phase |
 |---|---|---|
-| Budgets of subscription agents (what counts as "budget left" when the provider shows no number) | When routing skips an agent and when the owner is told to wait | 5 |
 | Network access of a profile (which hosts a profile may reach; default off) | What an agent can fetch and leak | 4 |
 | Codex login: ChatGPT plan or API key. The documentation recommends the key for automation, keeps the plan login for trusted private automation and says one `auth.json` must not be shared by concurrent jobs or machines and not used for public repositories | What Codex runs cost, whether they may run in parallel, whether public repositories may use the plan | 4 |
 | Claude subscription in unattended runs: `claude -p` and `claude setup-token` are documented for scripts, the consumer terms forbid automated access unless explicitly permitted, the help center says `claude -p` draws from the plan's limits; own scheduled runs, a server and several machines are not addressed; the edition for the EEA and Switzerland also bars commercial or business use, other editions were not read | Whether Claude runs stay on the subscription or need an API key | 4 |

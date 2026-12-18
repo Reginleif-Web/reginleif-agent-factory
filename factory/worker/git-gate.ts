@@ -11,7 +11,7 @@
 // every worktree, and an agent alive in another task's worktree can rewrite them in the same window. That is closed by the
 // invocation itself (worker/git/hardening.ts: inert settings on every call, no repository config for a remote call), not by
 // waiting for every agent of the repository, so tasks of one repository do not block each other.
-import type { Baseline, Changes, PublishResult, WorktreeInfo } from "./git/index.ts";
+import type { Baseline, BaseCheck, Changes, PublishResult, WorktreeInfo } from "./git/index.ts";
 import { decide, endUnit, type RecoveryPorts, type Waiter } from "./recovery.ts";
 import type { Ledger, WorktreeEntry } from "./state.ts";
 import { samePathKey } from "./state.ts";
@@ -97,6 +97,8 @@ export interface GitOps {
 	/** Commits what an implementer left uncommitted in its task worktree; nothing to commit changes nothing. */
 	commitLeftovers(repoUrl: string, request: { worktreePath: string; message: string; allowProtected?: readonly string[] }): Promise<{ committed: boolean; head: string; refused?: readonly string[] }>;
 	publish(repoUrl: string, request: { worktreePath: string; branch: string; target: string }): Promise<PublishResult>;
+	/** Do the branch's commits merge onto the tip of the branch `target` of the default remote? A read: no worktree, branch or remote changes. */
+	checkBase(repoUrl: string, request: { worktreePath: string; branch: string; target: string }): Promise<BaseCheck>;
 	cleanup(repoUrl: string, worktreePath: string): Promise<{ status: "removed" } | { status: "kept" }>;
 	/** The remote a branch of this repository is published to when nothing else is named. */
 	defaultTarget(repoUrl: string): string;
@@ -110,6 +112,8 @@ export interface GatedGit {
 	/** `allowProtected`: the protected paths the task's brief lets this run change (`change_protected_path` rights); a change to any other protected path is `refused` and nothing is committed. */
 	commitLeftovers(worktreePath: string, message: string, allowProtected?: readonly string[]): Promise<{ committed: boolean; head: string; refused?: readonly string[] }>;
 	publish(worktreePath: string, branch: string, target?: string): Promise<PublishResult>;
+	/** `target` is the branch the work is meant for (the base of the pull request), checked on the repository's default remote. */
+	checkBase(worktreePath: string, branch: string, target: string): Promise<BaseCheck>;
 	cleanup(worktreePath: string): Promise<{ status: "removed" } | { status: "kept" }>;
 }
 
@@ -129,6 +133,7 @@ export function createGatedGit(ops: GitOps, gate: GitGate, ledger: Ledger): Gate
 				const repoUrl = await repoOf(worktreePath);
 				return ops.publish(repoUrl, { worktreePath, branch, target: target ?? ops.defaultTarget(repoUrl) });
 			}),
+		checkBase: (worktreePath, branch, target) => gate.guarded(worktreePath, async () => ops.checkBase(await repoOf(worktreePath), { worktreePath, branch, target })),
 		cleanup: (worktreePath) => gate.guarded(worktreePath, async () => ops.cleanup(await repoOf(worktreePath), worktreePath)),
 	};
 }

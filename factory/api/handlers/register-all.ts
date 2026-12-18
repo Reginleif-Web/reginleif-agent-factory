@@ -1,4 +1,5 @@
 import type { Repo } from '../../db/repo/index.ts';
+import { denialAuditSink } from '../denial-audit.ts';
 import type { createApiServer } from '../server.ts';
 import { registerArtifactHandlers } from './artifacts.ts';
 import { registerBlockAnswerHandlers } from './block-answers.ts';
@@ -27,6 +28,7 @@ type Options = {
 // The single list of handler groups. Server startup calls this one function; a new group is added here and nowhere else.
 export function registerAllHandlers(api: ReturnType<typeof createApiServer>, repo: Repo, options: Options): void {
   const { callKey, now, queueGatewayEnabled, contractVersion, client, embed, erasureFile } = options;
+  api.useDenialAudit(denialAuditSink(repo));
   registerAdminHandlers(api, { repo, now, queueGatewayEnabled, contractVersion });
   registerTasks(api, repo, { clock: now, contractVersion });
   registerClientHandlers(api, repo, client);
