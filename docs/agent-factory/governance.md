@@ -281,8 +281,8 @@ the reason the owner reads; the decision is the allowlist.
   names only, in the task's worktree (hidden process, the worker's inert git configuration, a time and size bound; the API never waits for a
   child process with its event loop, so the asking is asynchronous end to end, at most as many git processes at once as the cores less one,
   and a call is asked once per request): for a diff-family call
-  the paths the same call lists with `--name-only --no-renames` (same revisions, same pathspecs, renames not folded so the old name of a
-  renamed secret counts); for `git grep` the files `git ls-files` (no tree named) or `git ls-tree -r` (each named tree, whole) lists. Wide
+  the paths the same call lists with `--raw -z --no-renames` and the other pinned options (same revisions, same pathspecs, renames not folded so
+  the old name of a renamed secret counts, the mode of every record read so that a gitlink is seen); for `git grep` the files `git ls-files` (no tree named) or `git ls-tree -r` (each named tree, whole) lists. Wide
   when no listed path has a secret name in any segment; so `git show HEAD` is wide when HEAD touched no secret file, `git grep KEY -- src` is
   wide in a repository that tracks an `.env` elsewhere, and `git log -p` is exact once any commit it walks touched one. An object operand
   that is not the kind the call needs (a commit for `show`, `log` and `cat-file`, a commit or tree for `diff` and `grep`) is exact: a blob
@@ -300,9 +300,28 @@ the reason the owner reads; the decision is the allowlist.
   `names-format` (it prints no content and no file the replay does not list), `patch` (it makes the call print content, and only of files the
   replay lists: `-p`, `-U`, `-W`, `-S`, `--word-diff`, `-c`), or `exact`. The replay is asked with the `replay` flags and no other. A flag
   that can make git print a file the names-only replay does not list is `exact`, and a content reader that carries one is exact-only:
-  `--follow` (earlier names) and `-C` / `--find-copies` in any count (a second `-C`, or the setting `diff.renames=copies`, takes every
-  unchanged file as a copy source and prints `copy from .env` with its lines). A flag with no verdict is exact-only whatever else the call is;
-  the allowlist does not load while a flag of it has no verdict, and `F/tests/rights-git-flag-oracle.test.ts` runs real git over every flag.
+  `--follow` (earlier names) and `-C` / `--find-copies` in any count (a second `-C` takes every unchanged file as a copy source and prints
+  `copy from .env` with its lines; the setting `diff.renames=copies` is one `-C`, which does not). A flag with no verdict is exact-only whatever
+  else the call is; the allowlist does not load while a flag of it has no verdict, and `F/tests/rights-git-flag-oracle.test.ts` runs real git
+  over every flag.
+  *The configuration rule.* The agent's git and the replay's git read their configuration separately (the agent's own global and system config,
+  the repository's config), and the rights path does not run the worker's config guard, so the replay never relies on a key having the same
+  value in both: it must list every file the call can print under any value of any key. Every key that can change which files a content
+  reader prints has a verdict with its reason next to the code (`F/rights/git-config.ts`): *pinned* (the replay passes an explicit option that
+  overrides the key: `--diff-merges=separate` instead of `-m`, which followed `log.diffMerges` and listed nothing for a merge that
+  `log -p --first-parent` printed under `combined`; `--no-renames`; `--ignore-submodules=none`; `--root`; `--no-ext-diff --no-textconv`),
+  *state* (no option covers it, so the call is exact-only when the repository shows the state: a gitlink, a replaced object, or a `log` of one
+  pathspec), *queue* (the key only changes how the files of the listing print or hides some of them), or *program* (the key names a program the
+  call runs: the class of T18, closed by the config guard and the worker's pins, not by this proof). Three states make a content reader
+  exact-only whatever any configuration says. A gitlink (mode 160000, either side) in the replay's listing, which is read with `--raw -z`:
+  `diff.submodule=diff` prints the files of a populated submodule, a tracked `.env` included, under the one path `sub`, which no name judges.
+  A repository that holds a `refs/replace/` ref: which of the original and the replacement is printed depends on `core.useReplaceRefs`. And a
+  `log` with exactly one pathspec: `log.follow` makes it follow the file under its earlier names and copies, and the replay cannot track the
+  same names (a merge listed with `-m` can send follow another way than the real call goes), so such a `log` is replayed with no pathspec and
+  no count limit and is wide only when no commit of the whole walk lists a secret file, as a `log` with no pathspec is; with two or more
+  pathspecs (which git never follows) the pathspec keeps the walk to the commits that touch them. `alias.*` is not reachable: git never lets an
+  alias shadow a built-in command, and the git rule admits no global flag (`-c`, `-C`, `--git-dir`). `F/tests/rights-git-config-oracle.test.ts`
+  gives the replay one configuration and the real call another (`git -c`), per key, with real git.
   `blame` prints the lines of the file named, which are not a secret by name. PowerShell: `Get-ChildItem`, `Get-Content`, `Select-String`, `Get-Location`, `Test-Path`, `Write-Output`
   with their aliases, and `git` and `rg` as above. Each program and git subcommand lists its flags and the kind of each value (a number, a word,
   a pattern, a path); a flag not on the list (`--output`, `--ext-diff`, `--textconv`, `--no-index`, `-O`, `--pre`, `--hidden`, `-u`, `-L`,

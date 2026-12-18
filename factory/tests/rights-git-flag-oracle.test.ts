@@ -50,7 +50,10 @@ const EXAMPLE: Record<string, string> = {
 // One call per subcommand and per trap (a commit that touches the pathspec and adds `.env`; a copy of an unchanged `.env`); each real git is a
 // process, so the set is kept to what reaches both traps in every subcommand that admits the flag.
 const TEMPLATES: readonly { sub: string; line: (flag: string) => string }[] = [
-	{ sub: "log", line: (flag) => `git log -p ${flag} -- README.md` },
+	// Two pathspecs (git does not follow them, so the pathspec keeps the walk to the commits that touch them: c2 is in it, and with --full-diff its .env)
+	// and one pathspec over a range that holds no secret (a log of one pathspec is replayed for the whole walk: rights/git-config.ts, log.follow).
+	{ sub: "log", line: (flag) => `git log -p ${flag} -- README.md src/lib.c` },
+	{ sub: "log", line: (flag) => `git log -p ${flag} c2..c3 -- README.md` },
 	{ sub: "diff", line: (flag) => `git diff ${flag} c2 c3` },
 	{ sub: "show", line: (flag) => `git show ${flag} c2 -- README.md` },
 	{ sub: "diff-tree", line: (flag) => `git diff-tree -p ${flag} c3` },

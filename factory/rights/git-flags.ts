@@ -90,7 +90,7 @@ const PATCH = group('patch', [
 ]);
 
 const EXACT = group('exact', [
-  ['-C', 'copy detection: with a second -C (or --find-copies, or a repository setting diff.renames=copies) git takes every unchanged file of the tree as a copy source and prints "copy from .env" with its lines (probed); the replay lists only the new file'],
+  ['-C', 'copy detection: with a second -C (or a repeated --find-copies) git takes every unchanged file of the tree as a copy source and prints "copy from .env" with its lines (probed); the replay lists only the new file. The setting diff.renames=copies is one -C, never two: probed, it prints no copy source that is unchanged (rights/git-config.ts)'],
   ['--find-copies', 'the same as -C'],
   ['--follow', 'prints the history of a file under its earlier names, which the replay does not ask'],
 ]);

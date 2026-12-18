@@ -2,6 +2,7 @@ import type { ExecFileOptions } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { inertGitArgs } from '../lib/git-inert.ts';
 import { isSecretName } from '../lib/secret-names.ts';
+import { REPLAY_PINS } from './git-config.ts';
 import { verdictOf, type GitFlagVerdicts } from './git-flags.ts';
 import { execFileHidden } from '../process-hygiene/hidden-process.ts';
 
@@ -9,8 +10,10 @@ import { execFileHidden } from '../process-hygiene/hidden-process.ts';
 // the CONTENT of tracked files and of history: `diff`, `grep`, `show`, `log -p`, `diff-tree -p`, `blame`, `cat-file -p`. Such a call is wide
 // only when it provably cannot print a file whose name is a secret name (lib/secret-names.ts), however the repository holds one now or held
 // one once. The proof is not a guess about the call's text but the repository's own answer, names only:
-//   - the paths a diff-family call can print are the paths the same call lists with `--name-only --no-renames` (same revisions, same
-//     pathspecs, git reads the pathspec itself, magic included, so nothing here parses one);
+//   - the paths a diff-family call can print are the paths the same call lists with `--raw -z --no-renames` (same revisions, same
+//     pathspecs, git reads the pathspec itself, magic included, so nothing here parses one), with the options of REPLAY_PINS, so that the
+//     listing does not depend on any configuration the call's own git reads (rights/git-config.ts holds the verdict on every key); a gitlink
+//     in the listing (a submodule, whose files print under its name with `diff.submodule=diff`) and a replaced object make the call exact-only;
 //   - the files `git grep` can search are the files `git ls-files` (the index and the working tree) or `git ls-tree -r` (a named tree) list;
 //   - an object operand that is not a commit or tree (a blob, which `show`, `cat-file` and a blob-to-blob `diff` print whole whatever the
 //     flags say) is never wide, and a `revision:path` operand is as wide as its path is not a secret by name (the operand check of
@@ -88,27 +91,65 @@ export function createGitRunner(options: { exec?: GitExec; file?: string; prefix
     const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' };
     for (const name of LOCATION_ENV) delete env[name];
     const result = await exec(options.file ?? 'git', [...(options.prefixArgs ?? []), ...inertGitArgs(), ...args], { cwd: worktree, env, encoding: 'utf8', timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER });
-    return result.ok ? { ok: true, lines: result.stdout.split(/[\0\n]/u).filter(line => line !== '') } : result;
+    // A `-z` listing is NUL-separated and a name may hold a newline: it is split on NUL alone, so that one record never becomes two. Anything else is split on both.
+    const separator = args.includes('-z') ? /\0/u : /[\0\n]/u;
+    return result.ok ? { ok: true, lines: result.stdout.split(separator).filter(line => line !== '') } : result;
   });
 }
 
 const defaultRunner = createGitRunner();
 
-/** The first listed path that has a secret name in any segment. */
-const secretAmong = (lines: readonly string[]): string | undefined => lines.find(line => line.split(/[\\/]/u).some(isSecretName));
+/** The first listed path that has a secret name in any segment (a newline in a name splits it too: the parts are judged as well as the whole). */
+const secretAmong = (lines: readonly string[]): string | undefined => lines.find(line => line.split(/[\\/\n]/u).some(isSecretName));
+
+/** A record of `--raw -z`: `:oldmode newmode oldid newid status`, then the path in the next NUL-separated word. */
+const RAW_RECORD = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]\d*$/u;
+const GITLINK_MODE = '160000';
+
+/** What the replay listed: every path, and the paths that are gitlinks (a submodule entry, on either side of the change). */
+export type Listing = { paths: string[]; gitlinks: string[]; unreadable: string | undefined };
+
+/**
+ * Reads the words of a `--raw -z --no-renames` listing. A record is a header and one path; the word after a header is always its path, whatever
+ * it looks like, and a word where a header belongs that is not one is a path too (the listing of a fake or an older git). Only a word that begins
+ * with `:` and is not a header cannot be read: it is `unreadable`, and the call is exact-only.
+ */
+export function readListing(lines: readonly string[]): Listing {
+  const listing: Listing = { paths: [], gitlinks: [], unreadable: undefined };
+  for (let index = 0; index < lines.length; index += 1) {
+    const word = lines[index]!;
+    const header = RAW_RECORD.exec(word);
+    if (header === null) {
+      if (word.startsWith(':') && listing.unreadable === undefined) listing.unreadable = word;
+      listing.paths.push(word);
+      continue;
+    }
+    index += 1;
+    const path = lines[index];
+    if (path === undefined) { listing.unreadable ??= word; continue; }
+    listing.paths.push(path);
+    if (header[1] === GITLINK_MODE || header[2] === GITLINK_MODE) listing.gitlinks.push(path);
+  }
+  return listing;
+}
 
 /**
  * An object operand (`HEAD`, `main..topic`, a sha) of a call that prints content: git must resolve each side of it to the kind the call needs.
  * A word git does not know as a revision is a path (the call asked again decides what git makes of it). A blob or a tree where a commit is
  * needed (or a blob where a tree is) is the one way to print a file by its hash, which no name vouches for.
  */
-async function operandProblem(run: GitRunner, worktree: string, text: string, kind: 'tree' | 'commit'): Promise<string | undefined> {
+async function operandProblem(run: GitRunner, worktree: string, text: string, kind: 'tree' | 'commit', paths?: string[]): Promise<string | undefined> {
   for (const side of text.split(/\.{2,3}/u)) {
     if (side === '') continue;
     if (side.startsWith('-')) return `${side}: not a revision`;
     const plain = await run(worktree, ['rev-parse', '--verify', '--quiet', side]);
     if (!plain.ok) {
-      if (plain.status === 1) continue;
+      if (plain.status === 1) {
+        // A range with a side git does not know is no path (a path of that shape is exact-only too: the code reads no form it does not know).
+        if (paths !== undefined && /\.{2,3}/u.test(text)) return `${side}: not a revision`;
+        paths?.push(text);
+        continue;
+      }
       return `${side}: git could not resolve it`;
     }
     if (!(await run(worktree, ['rev-parse', '--verify', '--quiet', `${side}^{${kind}}`])).ok) return `${side} is not a ${kind}: an object named by its hash is printed whatever its name`;
@@ -118,15 +159,32 @@ async function operandProblem(run: GitRunner, worktree: string, text: string, ki
 
 const beforeSeparator = (parsed: GitParsed): string[] => parsed.operands.slice(0, parsed.separatorAt ?? parsed.operands.length);
 
-/** The same call, asked for names only: what a diff-family call can print is the content of exactly these paths (old and new names both, renames not folded). */
-function changedPaths(run: GitRunner, worktree: string, sub: string, parsed: GitParsed, verdicts: GitFlagVerdicts): Promise<GitRun> {
+/** The flags that cut a walk to its first commits: counted after a pathspec has pruned the history, so they cannot go on a replay that has none. */
+const isCountLimit = (name: string): boolean => name === '-n' || name === '--max-count' || name === '--skip' || /^-\d+$/u.test(name);
+
+/**
+ * The same call, asked for what it lists (`--raw -z`: the modes and the paths, old and new names both, renames not folded): what a diff-family
+ * call can print is the content of exactly these paths. The options that fix the replay's meaning against configuration are REPLAY_PINS
+ * (rights/git-config.ts); `followed` is a `log` with one pathspec, which `log.follow` makes follow renames and copies: it is replayed with no
+ * pathspec (and so with no count limit, which a pathspec-pruned history would have counted differently), the whole walk's files.
+ */
+function changedPaths(run: GitRunner, worktree: string, sub: string, parsed: GitParsed, verdicts: GitFlagVerdicts, pathWords: readonly string[], followed: boolean): Promise<GitRun> {
   // Only the flags that choose what is read go on (`--all`, `-n 3`, `--cached`, `--full-diff`...): the others print the same files or fewer.
-  const kept = parsed.flags.filter(flag => verdictOf(verdicts, flag.name) === 'replay').flatMap(flag => flag.words);
-  const head = sub === 'diff' ? ['diff', '--name-only'] : sub === 'diff-tree' ? ['diff-tree', '-r', '--name-only', '-m', '--no-commit-id'] : [sub, '--name-only', '-m', '--format='];
+  const kept = parsed.flags.filter(flag => verdictOf(verdicts, flag.name) === 'replay' && !(followed && isCountLimit(flag.name))).flatMap(flag => flag.words);
+  const walks = sub !== 'diff';
+  const head = sub === 'diff' ? ['diff'] : sub === 'diff-tree' ? ['diff-tree', '-r', '--no-commit-id'] : [sub, '--format='];
+  const pins = [...REPLAY_PINS.format, ...(walks ? [...REPLAY_PINS.merges, ...REPLAY_PINS.root] : []), ...REPLAY_PINS.renames, ...REPLAY_PINS.submodules, ...REPLAY_PINS.programs];
   // A `revision:path` operand of `show` is a blob, printed whole: it is judged by its name, and asked with names it would print the blob.
-  const before = beforeSeparator(parsed).filter(text => sub !== 'show' || !text.includes(':'));
-  const operands = parsed.separatorAt === null ? before : [...before, '--', ...parsed.operands.slice(parsed.separatorAt)];
-  return run(worktree, [...head, '-z', '--no-renames', '--no-ext-diff', '--no-textconv', ...kept, ...operands]);
+  const before = beforeSeparator(parsed).filter(text => (sub !== 'show' || !text.includes(':')) && !(followed && pathWords.includes(text)));
+  const operands = parsed.separatorAt === null || followed ? before : [...before, '--', ...parsed.operands.slice(parsed.separatorAt)];
+  return run(worktree, [...head, ...pins, ...kept, ...operands]);
+}
+
+/** Whether the repository holds a replaced object (`refs/replace/`): the call prints the replacement or the original by a key (`core.useReplaceRefs`) the replay cannot pin both ways. */
+async function replacedObjects(run: GitRunner, worktree: string): Promise<string | undefined> {
+  const refs = await run(worktree, ['for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/']);
+  if (!refs.ok) return 'git could not say whether the repository replaces objects';
+  return refs.lines.length > 0 ? 'the repository replaces objects (refs/replace/), and which of the two the call prints depends on configuration' : undefined;
 }
 
 /** The files `git grep` can search: the tracked files (index and working tree) when no tree is named, the whole of each named tree when one is. */
@@ -205,16 +263,30 @@ export async function gitReadProblem(sub: string, parsed: GitParsed, worktree: s
   // parse a form it does not know, and a setting of the worker's own environment (GIT_LITERAL_PATHSPECS...) could read it otherwise.
   const magic = (sub === 'show' ? parsed.operands.slice(parsed.separatorAt ?? parsed.operands.length) : parsed.operands).find(text => text.startsWith(':'));
   if (magic !== undefined) return `${magic}: a pathspec with magic is not read`;
+  // The words that are paths, not revisions (a word before no `--` that git does not know as a revision is one; every word after `--` is).
+  const pathWords: string[] = [];
   if (sub !== 'show') {
     for (const text of operands) {
-      const problem = colon(text) ? `${text}: a revision:path operand of a ${sub} is not read` : await operandProblem(run, worktree, text, sub === 'log' ? 'commit' : 'tree');
+      const problem = colon(text) ? `${text}: a revision:path operand of a ${sub} is not read` : await operandProblem(run, worktree, text, sub === 'log' ? 'commit' : 'tree', pathWords);
       if (problem !== undefined) return `git ${sub}: ${problem}`;
     }
   }
-  const paths = await changedPaths(run, worktree, sub, parsed, verdicts);
+  // `log.follow` (any scope of configuration) makes a `log` with exactly one pathspec follow the file under its earlier names and copies, and no option
+  // of the replay tracks the same names (rights/git-config.ts): such a call is replayed with no pathspec, for every file of the walk.
+  const pathspecs = (parsed.separatorAt === null ? 0 : parsed.operands.length - parsed.separatorAt) + pathWords.length;
+  const followed = sub === 'log' && pathspecs === 1;
+  const paths = await changedPaths(run, worktree, sub, parsed, verdicts, pathWords, followed);
   if (!paths.ok) return `git ${sub}: git could not list the files the call prints`;
-  const secret = secretAmong(paths.lines);
-  return secret === undefined ? undefined : `git ${sub} would print ${secret}, a secret by name`;
+  const listing = readListing(paths.lines);
+  if (listing.unreadable !== undefined) return `git ${sub}: git listed ${JSON.stringify(listing.unreadable)}, which is not a file record`;
+  // A submodule is one path in the listing, but `diff.submodule=diff` prints its files under it (and a dirty one is printed by a worktree diff): whatever the
+  // configuration says, its inner files cannot be judged by name, so the call is exact-only.
+  if (listing.gitlinks.length > 0) return `git ${sub} would print inside the submodule ${listing.gitlinks[0]}, whose files cannot be judged by name`;
+  const secret = secretAmong(listing.paths);
+  if (secret !== undefined) return `git ${sub} would print ${secret}, a secret by name${followed ? ' (in the history the walk covers: a log of one pathspec may follow the file under earlier names)' : ''}`;
+  // Asked last, so that a call already refused costs no more git: a replaced object is printed or not by a key the replay cannot pin both ways.
+  const replaced = await replacedObjects(run, worktree);
+  return replaced === undefined ? undefined : `git ${sub}: ${replaced}`;
 }
 
 /** `show` and `cat-file`: every operand is `revision:path` (the path already checked by name) or a commit (a tag that points at one is fine). */

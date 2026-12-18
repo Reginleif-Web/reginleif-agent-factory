@@ -103,11 +103,15 @@ describe("the bound on how many replays run at once", () => {
 	});
 });
 
-/** A runner that counts what it is asked, answers every names-only call with one harmless path, and can hold its answers. */
+/**
+ * A runner that counts what it is asked, answers every listing with one harmless path (and `for-each-ref`, whether the repository replaces
+ * objects, with none), and can hold its answers. `asked` holds the listings only: what the repository's call was asked for, once per call.
+ */
 const countingRunner = (hold?: Promise<void>) => {
 	const asked: string[][] = [];
 	let running = 0, peak = 0;
 	const runner: GitRunner = async (_worktree, args) => {
+		if (args[0] === "for-each-ref") return { ok: true, lines: [] } satisfies GitRun;
 		asked.push([...args]);
 		running += 1; peak = Math.max(peak, running);
 		if (hold) await hold;
@@ -131,7 +135,7 @@ describe("a call is replayed once per request, and every decision is the same as
 		const answer = await checkForSubject(store(grants) as never, subject(scratch.path), call, new Date(0), { key: TEST_CALL_KEY, git: runner });
 		assert.deepEqual(answer, { allowed: true, source: "grant", ref: "g2" });
 		assert.equal(asked.length, 1, `git was asked ${asked.length} times: ${asked.map((args) => args.join(" ")).join(" | ")}`);
-		assert.ok(asked[0]!.includes("--name-only"));
+		assert.ok(asked[0]!.includes("--raw"));
 	});
 
 	it("calls that are judged at the same time share one asking; another call object is another call", async () => {
@@ -160,14 +164,15 @@ describe("a call is replayed once per request, and every decision is the same as
 	});
 
 	it("a secret by name that git lists keeps the call exact-only", async () => {
-		const runner: GitRunner = async () => ({ ok: true, lines: ["src/a.ts", "config/.env"] });
+		const runner: GitRunner = async (_worktree, args) => ({ ok: true, lines: args[0] === "for-each-ref" ? [] : ["src/a.ts", "config/.env"] });
 		assert.match(await exactOnlyBecause(bash("git diff -p"), { worktree: scratch.path, git: runner }) ?? "", /\.env, a secret by name/);
 	});
 
 	it("independent calls at the same time never run more git than the bound", async () => {
 		const holds: ReturnType<typeof gate>[] = [];
 		let running = 0, peak = 0;
-		const exec: GitExec = async () => {
+		const exec: GitExec = async (_file, args) => {
+			if (args.includes("for-each-ref")) return { ok: true, stdout: "" };
 			const hold = gate(); holds.push(hold);
 			running += 1; peak = Math.max(peak, running);
 			await hold.wait;
