@@ -10,7 +10,7 @@ import { describe, test, type TestContext } from "node:test";
 
 import { CONTRACT_VERSION } from "../contracts/machine-activities.ts";
 import { writeFileAtomic } from "../deploy/owned-write.ts";
-import { systemProcessControl, systemProcessTable, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
+import { identityOf, systemProcessControl, systemProcessTable, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
 import { createMachineActivities } from "../worker/activities/index.ts";
 import type { StopOrderView, StopResultView } from "../worker/client.ts";
 import { runExecutor, type LogFields } from "../worker/executor.ts";
@@ -71,8 +71,10 @@ describe("stop_run on the machine", () => {
 		assert.ok(await eventuallyDead(agentPid), "the agent is gone");
 		assert.ok(await eventuallyDead(childPid), "its grandchild is gone with it");
 		assert.equal((await machine.deps.open(id).folder.readExit()).kind, "ok", "the runner wrote the end of the run");
+		// How many kills the order needed is not promised: it writes the stop request first, and the runner's own poll may end the agent
+		// before the worker's kill looks the unit up (a slow process table under load), which then finds the unit gone. That case is
+		// pinned below; the kill by identity of a tree no runner ends is pinned in the test after it. Here the law is the end of the tree.
 		const killsAfterFirst = control.kills.length;
-		assert.ok(killsAfterFirst >= 1);
 
 		const again = await stopRun(portsOf(machine), id);
 		assert.equal(again.confirmed, true, "the repeated order is answered the same way");
@@ -101,6 +103,65 @@ describe("stop_run on the machine", () => {
 		const outcome = await stopRun({ ...portsOf(machine), recovery: { ...machine.recovery, table: slowTable } }, id);
 		assert.equal(outcome.confirmed, true, outcome.reason);
 		assert.equal(outcome.killed, true);
+		assert.deepEqual(control.kills, [], "the runner ended the agent first, so the kill found the unit gone and killed nothing");
+	});
+
+	// The runner polls the stop request, so a run it hosts may or may not need the kill. A tree no runner watches (a stand-in agent with a
+	// grandchild, its identity recorded in the folder) is ended by the kill alone, whatever the load.
+	test("kills the whole process tree of a unit no runner ends, by its identity", { timeout: 60_000 }, async (t) => {
+		const world = await makeWorld(t);
+		const control = countingControl();
+		const machine = world.machine({ control });
+		const id = "exec-stop-tree-kill";
+		const childFile = join(world.root.path, "child.pid");
+		const agent = spawn(process.execPath, [FAKE_AGENT, JSON.stringify([{ child: childFile }, { hang: true }])], { stdio: "ignore", windowsHide: true });
+		t.after(() => { if (agent.pid !== undefined && isAlive(agent.pid)) agent.kill(); });
+		const agentPid = agent.pid!;
+		const childPid = Number(await untilFile(childFile, (text) => text !== ""));
+		const leader = await identityOf(systemProcessTable, agentPid);
+		assert.ok(leader !== null && isAlive(childPid));
+		const folder = machine.deps.open(id).folder;
+		await folder.ensureDir();
+		await writeFileAtomic(folder.markerPath, JSON.stringify({ executionId: id, pid: agentPid, createdAt: leader.createdAt, startedAt: leader.createdAt }));
+		await writeFileAtomic(folder.unitPath, JSON.stringify({ executionId: id, kind: "job", leader, preparedAt: leader.createdAt }));
+
+		const outcome = await stopRun(portsOf(machine), id);
+		assert.equal(outcome.confirmed, true, outcome.reason);
+		assert.equal(outcome.killed, true);
+		assert.deepEqual(control.kills, [agentPid], "the unit leader was killed by its identity");
+		assert.ok(await eventuallyDead(agentPid), "the agent is gone");
+		assert.ok(await eventuallyDead(childPid), "its grandchild is gone with it");
+	});
+
+	// `unitIsLive` answers false on any doubt, and under load a process-table read is cut off as unreadable (identity.ts,
+	// TABLE_READ_TIMEOUT_MS). A live unit whose first reads are unreadable is still a live unit: the order that ends it reports the kill.
+	test("an order whose first look at a live unit is unreadable still reports killed, when the runner ends the agent before the kill", { timeout: 60_000 }, async (t) => {
+		const world = await makeWorld(t);
+		const control = countingControl(false);
+		const machine = world.machine({ control });
+		const id = "exec-stop-unreadable-first";
+		const folder = machine.deps.open(id).folder;
+		await folder.ensureDir();
+		const leader = { pid: 4343, createdAt: "t1" };
+		await writeFileAtomic(folder.markerPath, JSON.stringify({ executionId: id, ...leader, startedAt: "t1" }));
+		await writeFileAtomic(folder.unitPath, JSON.stringify({ executionId: id, kind: "job", leader, preparedAt: "t1" }));
+		let unreadableReads = 0;
+		const table: ProcessTable = {
+			creationTime: async () => {
+				// Once the stop request is on file the runner has ended the agent; before it the first reads time out, then the unit is alive.
+				if ((await folder.readStopRequest()).kind === "ok") return { kind: "gone" };
+				if (unreadableReads < 3) { unreadableReads++; return { kind: "unreadable", error: "timed out" }; }
+				return { kind: "ok", createdAt: "t1" };
+			},
+		};
+		const waits: number[] = [];
+		const ports: StopRunPorts = { ...portsOf(machine, async (ms) => void waits.push(ms)), recovery: { ...machine.recovery, table } };
+
+		const outcome = await stopRun(ports, id);
+		assert.equal(outcome.confirmed, true, outcome.reason);
+		assert.equal(outcome.killed, true, "the unit was alive when the order came");
+		assert.deepEqual(control.kills, [], "the runner had ended it, so nothing was killed");
+		assert.equal(waits.length, 3, "the unreadable reads were asked again through the injected wait, not a real one");
 	});
 
 	test("a pid that now belongs to another process is never killed", { timeout: 60_000 }, async (t) => {

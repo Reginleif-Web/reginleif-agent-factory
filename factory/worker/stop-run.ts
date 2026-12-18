@@ -63,7 +63,7 @@ async function stopOnce(ports: StopRunPorts, executionId: string): Promise<StopO
 	const provider = (await ports.providerOf(executionId)) ?? "claude";
 	// `killed` is judged at the order, before the stop request is written: once it is on file the runner may end its agent on its own
 	// poll while the kill is still looking the unit up (a slow process table under load), and the order would wrongly report no kill.
-	let killed = provider === "claude" ? await unitIsLive(ports.recovery, executionId).catch(() => false) : false;
+	let killed = provider === "claude" ? await unitIsLive(ports.recovery, executionId, ports.wait).catch(() => false) : false;
 	for (let round = 0; round < ROUNDS; round++) {
 		if (provider === "claude") {
 			// The request file is for a runner that has not started the agent yet; a folder that does not exist is no run to stop.
