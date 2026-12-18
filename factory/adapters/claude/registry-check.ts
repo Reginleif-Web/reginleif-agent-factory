@@ -10,23 +10,35 @@ import { RUN_HOOK_TIMEOUT_SECONDS } from "../../contracts/run-hook.ts";
 import type { RunRegistry } from "../api.ts";
 import type { Decision } from "./permission.ts";
 
-// The same numbers as the ordinary session's hook (features/factory/hooks/permission.ts WAIT_MARGIN_MS, POLL_INTERVAL_MS,
-// CALL_TIMEOUT_MS): the wait ends this long before the hook's own limit so the hook answers itself; the rights request loop looks for new
-// requests once a second (control/rights-request-loop.ts DEFAULT_RIGHTS_IDLE_MS), so a faster poll would only add load.
-export const WAIT_MARGIN_MS = 10_000;
+// The numbers of the ordinary session's hook (features/factory/hooks/permission.ts POLL_INTERVAL_MS, CALL_TIMEOUT_MS): the rights request loop
+// looks for new requests once a second (control/rights-request-loop.ts DEFAULT_RIGHTS_IDLE_MS), so a faster poll would only add load.
 export const POLL_INTERVAL_MS = 1_000;
 export const CALL_TIMEOUT_MS = 8_000;
+/**
+ * The answer is due this long before Claude Code kills the hook (the hook's `timeout`, RUN_HOOK_TIMEOUT_SECONDS): a killed hook makes Claude Code fall
+ * back to its own rules (permission mode, --allowedTools, the user's allow rules), which can open the call, so the hook must always answer itself. Derived
+ * from that timeout, never a second number: one sixth, 10 s of the 60 s. It covers what the hook's own clock cannot see (Claude Code starts its timer
+ * before the process exists) and writing the answer and exiting, which take well under a second; the share keeps its proportion if the timeout changes.
+ */
+export const WAIT_MARGIN_MS = Math.round((RUN_HOOK_TIMEOUT_SECONDS * 1000) / 6);
 
 export interface RegistryCheckDeps {
 	readonly transport: (url: string, init: RequestInit) => Promise<Response>;
 	readonly clock: { now(): number };
 	readonly sleep: (milliseconds: number) => Promise<void>;
+	/** When the hook process started, on `clock`: the hook's limit runs from there (node startup and loading are inside it). Absent: the start of the check. */
+	readonly processStartedAt?: number;
+	/** The signal that aborts a call after `milliseconds`; real timers by default. */
+	readonly timeoutSignal?: (milliseconds: number) => AbortSignal;
 }
 
 export const realRegistryDeps: RegistryCheckDeps = {
 	transport: (url, init) => fetch(url, init),
 	clock: { now: () => Date.now() },
 	sleep: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+	// `process.uptime()` counts from the start of the process, so this is read at load time as the wall-clock moment the process began.
+	processStartedAt: Date.now() - process.uptime() * 1000,
+	timeoutSignal: (milliseconds) => AbortSignal.timeout(milliseconds),
 };
 
 class Unreachable extends Error {}
@@ -40,16 +52,20 @@ const deny = (reason: string): Decision => ({ decision: "deny", reason });
 
 /** Asks the server about one call. `reason` is why the profile did not settle it; it goes into the request the engineer reads. */
 export async function askFactory(registry: RunRegistry, call: { readonly tool: string; readonly toolInput: Record<string, unknown> }, reason: string, deps: RegistryCheckDeps = realRegistryDeps): Promise<Decision> {
-	const deadline = deps.clock.now() + RUN_HOOK_TIMEOUT_SECONDS * 1000 - WAIT_MARGIN_MS;
+	// The whole check, every call included, ends by this moment: measured from the start of the process (the hook's limit runs from there), with
+	// the margin to the limit kept. A call is capped by what is left, so the last one cannot end after the deadline.
+	const deadline = (deps.processStartedAt ?? deps.clock.now()) + RUN_HOOK_TIMEOUT_SECONDS * 1000 - WAIT_MARGIN_MS;
 	const base = registry.apiUrl.replace(/\/+$/u, "");
 	const request = async (method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; body: unknown }> => {
+		const left = deadline - deps.clock.now();
+		if (left <= 0) throw new Unreachable("no time is left to ask the factory");
 		let response: Response;
 		try {
 			response = await deps.transport(`${base}/${path}`, {
 				method,
 				headers: { Authorization: `Bearer ${registry.token}`, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
 				...(body === undefined ? {} : { body: JSON.stringify(body) }),
-				signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+				signal: (deps.timeoutSignal ?? realRegistryDeps.timeoutSignal!)(Math.min(CALL_TIMEOUT_MS, left)),
 			});
 		} catch {
 			throw new Unreachable("the factory is unreachable");
