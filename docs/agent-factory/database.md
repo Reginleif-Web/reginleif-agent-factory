@@ -692,7 +692,9 @@ opposite order to the release trigger.
 A limit counts exactly what occupies the resource now, and a task never holds a place it is not using while it waits for another
 (no hold and wait). `capacityClaimRepo.load` (`F/db/repo/capacity-claims.ts`) is the one place that decides it:
 
-- **The truth is the live runs.** A run in `created`, `starting`, `running` or `cancelling` occupies its agent, its machine, the
+- **The truth is the live runs.** A run that has not ended (`created`, `starting`, `running`, `cancelling`, `unclear`: every status but
+  `finished`, `failed`, `died`, `cancelled`, the one definition `F/db/run-statuses.ts` that RecordRun uses for `finished_at`; `unclear`
+  is not an end, an inspection settles it later) occupies its agent, its machine, the
   machine-exclusive key of its adapter and, through its task, the project and the project's agent, whatever status the task is in:
   a task that was cancelled or blocked while its run is still stopping holds its places until the run is recorded as ended. The
   runs count for every scope, not only for the machine.

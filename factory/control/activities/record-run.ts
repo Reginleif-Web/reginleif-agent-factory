@@ -6,6 +6,7 @@ import { planBranch, taskBranch } from "../../contracts/branches.ts";
 import { isPriced, usageMetricsOf, type UsageFigures } from "../../contracts/run-budget.ts";
 import { sessionIdOf } from "../../contracts/session-id.ts";
 import { createRepo } from "../../db/repo/index.ts";
+import { ENDED_RUN_STATUSES } from "../../db/run-statuses.ts";
 import { taskRuns, workspaces } from "../../db/schema/runs.ts";
 import { runProfile } from "../../rights/run-profile.ts";
 
@@ -59,8 +60,8 @@ export interface RecordRunInput {
 	readonly usage?: UsageFigures;
 }
 
-/** The statuses after which the run does not run again (`unclear` is not one: the inspection of D16 settles it by a later call). */
-const ENDED: ReadonlySet<string> = new Set(["finished", "failed", "died", "cancelled"]);
+/** The statuses after which the run does not run again (`unclear` is not one: the inspection of D16 settles it by a later call). The one definition: db/run-statuses.ts. */
+const ENDED: ReadonlySet<string> = new Set(ENDED_RUN_STATUSES);
 
 /** The branch the run's worktree is on: the brief names the same one (api/run-brief.ts), so the record and the worker agree. */
 const branchOf = (role: RecordRunInput["role"], taskId: string): string => (role === "planner" ? planBranch(taskId) : taskBranch(taskId));

@@ -204,6 +204,24 @@ describe("a task that left its holding status while its run is live still occupi
 	});
 });
 
+describe("a run counts until it is known ended: `unclear` is not an end (record-run.ts ENDED)", () => {
+	test("running to unclear keeps the claim, its reservation and the place; the later end releases them and wakes the waiter", async () => {
+		const s = await scene([{ name: "x", provider: "pX", limit: 1 }]);
+		const held = await running(s, "RUNNING", "x");
+		await admin`UPDATE capacity_claims SET reserved_tokens = 500 WHERE task_id = ${held.taskId} AND released_at IS NULL`;
+		await endRun(held.runId, "unclear");
+		assert.equal((await live(held.taskId)).length, 1, "an unclear run has not ended: its claim stays");
+		assert.equal(Number((await admin`SELECT coalesce(sum(reserved_tokens), 0) AS n FROM capacity_claims WHERE task_id = ${held.taskId} AND released_at IS NULL`)[0]!.n), 500, "and its reservation");
+		const waiting = await newcomer(s.projectId);
+		assert.deepEqual(await routeFilters(waiting, 1), ["agent_concurrency"], "the unclear run still occupies the agent");
+		const before = (await wakeRows(waiting)).length;
+		await endRun(held.runId, "died");
+		assert.deepEqual(await live(held.taskId), [], "recorded as ended, the claim is released");
+		assert.ok((await wakeRows(waiting)).length > before, "the end of the unclear run wakes the waiter");
+		assert.equal(await routeFilters(waiting, 2), "routed");
+	});
+});
+
 describe("the claim and the wait row of a task are locked in one order", () => {
 	test("a placement that has to wait for the wait row has not touched the claim row yet (so a status write, which ends the wait first, cannot deadlock with it)", async () => {
 		const s = await scene([{ name: "x", provider: "pX" }, { name: "y", provider: "pY" }]);

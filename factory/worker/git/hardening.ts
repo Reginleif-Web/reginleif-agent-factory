@@ -51,6 +51,7 @@ export type GitErrorCode =
 	| "BadInput"
 	| "RepoMissing"
 	| "WorktreeMissing"
+	| "RemoteMissing"
 	| "WorktreeMismatch"
 	| "UnpublishedWork"
 	| "ForbiddenGitOperation"
@@ -65,6 +66,8 @@ const RETRY_OF: Record<GitErrorCode, "invalid" | "external" | "infra"> = {
 	// the task BLOCKED, never FAILED. Only a wrong argument or a refused request is `invalid`.
 	RepoMissing: "infra",
 	WorktreeMissing: "infra",
+	// A remote the machine settings do not name (the repository's defaultTarget is a server setting, the remotes a machine one).
+	RemoteMissing: "infra",
 	WorktreeMismatch: "invalid",
 	UnpublishedWork: "invalid",
 	ForbiddenGitOperation: "invalid",
@@ -353,7 +356,7 @@ async function assertConfigSafe(cwd: string, policy: GitPolicy, safe: readonly s
 	if (common.code !== 0) throw new GitLayerError("RepoMissing", `not a Git repository: ${cwd}`);
 	const dotGit = path.join(policy.repoRoot, ".git");
 	const isDir = await fs.lstat(dotGit).then((s) => s.isDirectory(), () => false);
-	if (!isDir) throw new GitLayerError("BadInput", "repoRoot must be the repository top-level directory");
+	if (!isDir) throw new GitLayerError("RepoMissing", "repoRoot must be the repository top-level directory");
 	const [inUse, registered] = await Promise.all([fs.realpath(common.stdout.trim()), fs.realpath(dotGit)]);
 	if (path.relative(registered, inUse) !== "") {
 		throw new GitLayerError("UnsafeGitConfig", `git directory ${fwd(inUse)} is not the registered repository's (.git redirected)`, { key: ".git", origin: cwd });
@@ -478,7 +481,7 @@ async function inShell(args: readonly string[], opts: RemoteGitOptions, objects:
 	assertAllowedGit(args);
 	for (const a of args) if (a.includes("\0")) throw new GitLayerError("BadInput", "NUL in a Git argument");
 	const dotGit = path.join(opts.policy.repoRoot, ".git");
-	if (!(await fs.lstat(dotGit).then((s) => s.isDirectory(), () => false))) throw new GitLayerError("BadInput", "repoRoot must be the repository top-level directory");
+	if (!(await fs.lstat(dotGit).then((s) => s.isDirectory(), () => false))) throw new GitLayerError("RepoMissing", "repoRoot must be the repository top-level directory");
 	const shell = await sealedShell(opts.policy.sealRoot);
 	const objectsDir = path.join(await fs.realpath(dotGit), "objects");
 	const env = {

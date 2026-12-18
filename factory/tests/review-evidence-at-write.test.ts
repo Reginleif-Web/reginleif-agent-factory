@@ -145,6 +145,21 @@ describe("the database at the status change", () => {
 	});
 });
 
+describe("the move into the gated state, whatever the previous state", () => {
+	it("refuses PAUSED to AWAITING_APPROVAL (a resume) on a task with no passing latest review, and lets it through on one", async () => {
+		const task = randomUUID();
+		await migrator`INSERT INTO tasks (id, depth, status, resume_to) VALUES (${task}, 0, 'PAUSED', 'AWAITING_APPROVAL')`;
+		await migrator`INSERT INTO task_runs (id, task_id, agent_id, role) VALUES (${randomUUID()}, ${task}, ${author}, 'implementer')`;
+		await assert.rejects(migrator`UPDATE tasks SET status = 'AWAITING_APPROVAL', resume_to = NULL WHERE id = ${task}`, /review/i);
+		await review(task, 1, "fail");
+		await assert.rejects(migrator`UPDATE tasks SET status = 'AWAITING_APPROVAL', resume_to = NULL WHERE id = ${task}`, /verdict pass/i);
+		assert.equal(await statusOf(task), "PAUSED");
+		await review(task, 2, "pass");
+		await migrator`UPDATE tasks SET status = 'AWAITING_APPROVAL', resume_to = NULL WHERE id = ${task}`;
+		assert.equal(await statusOf(task), "AWAITING_APPROVAL");
+	});
+});
+
 describe("a finding outcome", () => {
 	it("is refused when it names no run or no review: the run it answers is part of the fact", async () => {
 		const task = await taskIn("REWORK_REQUIRED");

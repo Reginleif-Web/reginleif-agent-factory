@@ -124,7 +124,7 @@ const machineActivities = (h: Harness): Record<string, (input: unknown) => Promi
 					// The adapter's own refusal (adapters/codex/adapter.ts): a Codex start while another Codex job of the machine has not ended. A retried kind, as wrap.ts maps `Busy`.
 					const { executionId, agentId } = input as { executionId: string; agentId: string };
 					const codex = (await migratorClient`SELECT 1 FROM agents WHERE id = ${agentId} AND adapter_type = 'codex'`).length > 0;
-					const live = codex ? await migratorClient`SELECT r.execution_id FROM task_runs r JOIN agents a ON a.id = r.agent_id WHERE a.adapter_type = 'codex' AND r.worker_id = ${MACHINE} AND r.status IN ('created', 'starting', 'running', 'cancelling') AND r.execution_id <> ${executionId}` : [];
+					const live = codex ? await migratorClient`SELECT r.execution_id FROM task_runs r JOIN agents a ON a.id = r.agent_id WHERE a.adapter_type = 'codex' AND r.worker_id = ${MACHINE} AND r.status NOT IN ('finished', 'failed', 'died', 'cancelled') AND r.execution_id <> ${executionId}` : [];
 					if (live.length > 0) throw new ActivityError("HeartbeatTimeout", `codex busy: one Codex job at a time, and ${String(live[0]!.execution_id)} has not ended`);
 				}
 				const answer = await h.fakes[name].run(input, { signal: abort.signal });

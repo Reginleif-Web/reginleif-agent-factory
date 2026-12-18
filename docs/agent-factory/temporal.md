@@ -274,6 +274,10 @@ Classes follow the architecture's error table; settings `retry.<class>.maxAttemp
 maxInterval`. Agent died, limit, question, unclear are typed return values, not exceptions: Temporal retries only
 infrastructure faults. A new agent attempt is a workflow loop bounded by `attempt.max` and budget.
 
+A missing or wrong machine setting or machine state is `infra`, never `invalid`: a worktree, repository or adapter that is gone, a
+`repoRoot` that is not a repository top level, a remote that the worker settings do not name (the repository's `defaultTarget`
+is a server setting, the remotes are the machine's: Git layer `RemoteMissing`). Only a wrong argument of the call is `invalid`.
+
 | Class | Temporal retry | Error types | Exhaustion |
 |---|---|---|---|
 | `infra` | yes, bounded by schedule-to-close | `DbUnavailable`, `ApiUnavailable`, `NetworkError` | BLOCKED `execution`, notice to its handler |
@@ -783,7 +787,7 @@ at once), changes nothing.
 |---|---|
 | a task reaches ACCEPTED, REJECTED, CANCELLED or FAILED; a dependency edge gets `removed_at` | its dependents in READY or WAITING_DEPENDENCIES (the dependents of that task, no others) |
 | a capacity claim is released while no run of its task has taken it over (database.md "Capacity claims": the task left PLANNING, ASSIGNED, RUNNING or VERIFYING or was deleted, or its next decision replaced the claim; a claim a run took over frees nothing, the run's end does) | the tasks in ASSIGNED or PLANNING of the claim's project, other than its own task; of every project when the claim was on an agent or machine with a `concurrency_limit` or on a machine-exclusive adapter (those limits are counted over all projects) |
-| a run leaves `created`, `starting`, `running` or `cancelling`, or is recorded as ended when it is inserted (database.md "Occupancy": a live run is load in every scope, whatever its task's status) | the tasks in ASSIGNED or PLANNING of the run's project, other than its own task; of every project when the run's agent or machine has a `concurrency_limit` or the run is of a machine-exclusive adapter |
+| a run is recorded as ended (`finished`, `failed`, `died`, `cancelled`; a move to `unclear` is not an end and wakes nobody, the later end does), or is recorded as ended when it is inserted (database.md "Occupancy": a live run is load in every scope, whatever its task's status) | the tasks in ASSIGNED or PLANNING of the run's project, other than its own task; of every project when the run's agent or machine has a `concurrency_limit` or the run is of a machine-exclusive adapter |
 | a machine is added online, comes back online, or changes capabilities, platform or limit while online | the same, every project |
 | an enabled agent is added, enabled or restored, or changes adapter, provider, capabilities or limit; its gate is lifted or its reset time moves earlier | the same, every project |
 | a new `execution_policies` row | the same, of its project (every project for the global policy) |
@@ -1041,7 +1045,7 @@ continuation`.
   activity never ends the workflow"), `infra-stretch` (the history-pressure stretch of that wait) and `base-check` (the
   `CheckBaseMerge` step of "The base moved": a history recorded before it passes from the review to AWAITING_APPROVAL without it), `wake-before-check` (the wake count of a no-agent wait is read before `SelectAgent`, "Wake-ups") and
   `approval-base-check` (the check at the approval: a history recorded before it accepts in the `approve` Update itself) and
-  `review-capacity` (the settling run's `RequestReview`, "Reviewer (D20)": a history recorded before it starts the settler without that call). Removal: when no open history lacks the marker, switch the call to `deprecate`, and
+  `review-capacity` (the settling run's `RequestReview`, "Reviewer (D20)": a history recorded before it starts the settler without that call), `review-wait-parked`, `review-workspace` and `plan-budget` (the run cut by the allowance of the routing decision). `tests/patch-registry.test.ts` keeps the list equal to the ids the workflows use. Removal: when no open history lacks the marker, switch the call to `deprecate`, and
   drop the id from the list after the histories that carry it have closed.
 - Replay of saved histories (one per state path, from integration tests) runs against new code by hand before a release
   (there is no CI, see testing.md); a failed replay stops the release.
