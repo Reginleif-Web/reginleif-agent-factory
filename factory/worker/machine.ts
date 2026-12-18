@@ -6,7 +6,9 @@ import { Context } from "@temporalio/activity";
 import { systemClock, nodeCommandRunner, freeDiskBytes } from "../adapters/node-ports.ts";
 import type { AgentAdapter, Clock, CommandRunner } from "../adapters/api.ts";
 import { createClaudeAdapter } from "../adapters/claude/index.ts";
+import { createApiModelAdapter } from "../adapters/api-model/index.ts";
 import { createCodexAdapter, createCodexRunClient, createGitHubVisibility, parseCodexSettings } from "../adapters/codex/index.ts";
+import { createOpenAiProvider } from "../adapters/openai/index.ts";
 import type { Provider } from "../contracts/providers.ts";
 import type { ProcessKiller, RunnerLauncher } from "../adapters/runner-boundary.ts";
 import { systemProcessControl, systemProcessTable, type ProcessControl, type ProcessTable } from "../runner/identity.ts";
@@ -19,6 +21,8 @@ import { createGatedGit, createGitGate, type GitOps } from "./git-gate.ts";
 import { createGitHubPullRequests, type PullRequests } from "./pull-requests.ts";
 import type { RecoveryPorts } from "./recovery.ts";
 import { claudeSettingsFor, launcherFor } from "./claude-wiring.ts";
+import { openAiSettingsFor } from "./openai-wiring.ts";
+import { createReviewDiffSource } from "./review-diff.ts";
 import { createProcessKiller, openExecutionStore } from "./runner-wiring.ts";
 import { assertNotUnderSystemTemp } from "./git/system-temp.ts";
 import { layoutOf, type FactoryLayout, type WorkerSettings } from "./settings.ts";
@@ -28,6 +32,8 @@ import { createLedger, createResultStore, type ResultStore } from "./state.ts";
 export interface MachinePorts {
 	readonly credentials: CredentialStore;
 	readonly fetch?: typeof fetch;
+	/** The OpenAI adapter's own `fetch` (the model list check); production: the global one. A test hands a fake server's. */
+	readonly openaiFetch?: typeof fetch;
 	readonly api?: WorkerApi;
 	readonly launcher?: RunnerLauncher;
 	readonly killer?: ProcessKiller;
@@ -130,6 +136,23 @@ export function createMachine(options: { readonly settings: WorkerSettings; read
 				clock,
 				serverTime: serverNow,
 				freeDiskBytes,
+			});
+		}
+		const openai = openAiSettingsFor(settings, layout, options.releaseDir);
+		if (openai !== null) {
+			adapters.openai = createApiModelAdapter({
+				provider: createOpenAiProvider(openai.provider),
+				settings: openai.core,
+				openFolder: open,
+				launcher,
+				killer,
+				commands,
+				clock,
+				serverTime: serverNow,
+				freeDiskBytes,
+				credentials: ports.credentials,
+				fetch: ports.openaiFetch ?? fetch,
+				reviewDiff: createReviewDiffSource({ repositories: settings.repositories, worktreesRoot: settings.worktreesRoot, sealRoot: layout.seal }),
 			});
 		}
 	}

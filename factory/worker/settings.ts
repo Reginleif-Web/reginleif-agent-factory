@@ -62,6 +62,8 @@ export const WorkerSettingsSchema = z.object({
 	/** The settings of the two adapters; `executionsRoot` is the worker's own and cannot be overridden. */
 	claude: z.record(z.string(), z.unknown()).nullable().default(null),
 	codex: z.record(z.string(), z.unknown()).nullable().default(null),
+	/** The OpenAI adapter (adapters/openai): the address, the price table (a source for every number) and the limits of what a call sends. The key is the credential `openai-key`, never a setting. */
+	openai: z.record(z.string(), z.unknown()).nullable().default(null),
 	/** Separate native decision role: no repository, tools, or coding-job supervisor. All model choices are explicit owner configuration. */
 	chiefEngineerCodex: z.object({
 		codexPath: absolute,

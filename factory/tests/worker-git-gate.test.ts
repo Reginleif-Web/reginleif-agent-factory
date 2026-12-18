@@ -274,7 +274,7 @@ describe("the rule is structural", () => {
 		};
 		walk(workerDir, "");
 		// The files that make the gated Git. Everything else may import from the Git layer nothing but its error class.
-		const allowed = new Set(["git-gate.ts", "git-ops.ts", "machine.ts"]);
+		const allowed = new Set(["git-gate.ts", "git-ops.ts", "machine.ts", "review-diff.ts"]); // review-diff.ts: the read-only diff of a review, made inside an agent start (which holds the gate, so GatedGit would wait for itself) by the hardened runGit only
 		const offenders: string[] = [];
 		for (const file of files.filter((name) => !name.startsWith("git/") && !allowed.has(name))) {
 			for (const line of readFileSync(new URL(file, workerDir), "utf8").split("\n")) {
