@@ -104,6 +104,7 @@ The profile is scoped to the conversational chief engineer.
 | Rule | `features/js-ts-rules/rules/shared-js-ts-code-conventions.md` | js-ts-rules | — | shared | all | `js-ts-rules` on | — | — | — | — | — | — |
 | Rule | `features/subagent-tasks-guard/rules/claude-subagent-tasks-guard.md` | subagent-tasks-guard | — | claude | all | `subagent-tasks-guard` on | — | — | — | — | — | — |
 | Rule | `features/session-renewal/rules/claude-session-renewal.md` | session-renewal | — | claude | all | `session-renewal` on | — | — | — | — | — | — |
+| Rule | `features/video-look/rules/shared-video-look.md` | video-look | — | shared | all | `video-look` on | — | — | — | — | — | — |
 | Hook | `SessionStart` | base | — | all | always | `compact` | `{{PYTHON}}` | `{{CLONE}}/base/hooks/compact_history.py` | 30 | `Saving pre-compaction history` | — |
 | Hook | `SessionStart` | base | — | all | always | — | `{{BASH}}` | `{{CLONE}}/base/hooks/project-tmp.sh` | 60 | — | — |
 | Hook | `SessionStart` | base | — | all | always | — | `{{PYTHON}}` | `-I {{CLONE}}/base/hooks/session_record.py start` | 30 | — | — |

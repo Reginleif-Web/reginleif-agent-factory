@@ -51,6 +51,7 @@ A feature is a set of rules, hooks, plugins and programs under one name. The fea
 | `superpowers` | on | Linux, Windows, macOS | The Superpowers plugin. |
 | `skills` | on | Linux, Windows, macOS | Reusable Claude Code skills. |
 | `js-ts-rules` | off | Linux, Windows, macOS | JavaScript and TypeScript conventions. |
+| `video-look` | off | Linux, Windows, macOS | Lets agents watch videos: `video-look.py <file or url>` turns a video into contact sheets of stamped frames, a timestamped transcript (existing subtitles, otherwise faster-whisper on the GPU with a reported CPU fallback) and exact frames. Needs ffmpeg, uv and yt-dlp; run its `setup` once. Details: `features/video-look/tools/README.md`. |
 | `volunteers` | off | Windows only | Delegating routine work to volunteer models. Allowed folders are listed in `~/.raf/volunteer-projects.json`: `{"allowed": ["<folder>"]}`. Which claude-swap accounts may use volunteers is set under the `volunteers` key of `~/.raf/account-allowlist.json` (`{"codex": [1, 4], "volunteers": [1, 4]}`); a missing file or key means no restriction. |
 | `pwsh` | off | Windows only | PowerShell command in the Telegram hub (needs `telegram`). |
 | `cmd` | off | Windows only | Command Prompt command in the Telegram hub (needs `telegram`). |
