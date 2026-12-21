@@ -1,0 +1,93 @@
+{
+  "name": "video-look",
+  "description": "Watching videos: turns a video file or URL into contact sheets, a timestamped transcript and exact frames an agent can read.",
+  "translations": {
+    "ru": {
+      "description": "Просмотр видео: превращает видеофайл или ссылку в контактные листы кадров, транскрипт с временем и точные кадры, которые агент может прочитать."
+    }
+  },
+  "enabledByDefault": false,
+  "platforms": [
+    "linux",
+    "windows",
+    "darwin"
+  ],
+  "dependencies": [],
+  "rules": [
+    {
+      "path": "rules/shared-video-look.md",
+      "target": "shared",
+      "whenEnabled": [
+        "video-look"
+      ]
+    }
+  ],
+  "hooks": [],
+  "settings": [
+    {
+      "key": "permissions.allow",
+      "value": "Bash({{PYTHON}} -I \"{{CLONE}}/features/video-look/tools/video-look.py\" *)",
+      "kind": "list-entry"
+    }
+  ],
+  "plugins": [],
+  "files": [
+    "tools/video-look.py",
+    "tools/video-look-transcribe.py",
+    "tools/README.md"
+  ],
+  "assets": [],
+  "agents": [],
+  "skills": [],
+  "hubCommands": [],
+  "programs": [
+    {
+      "name": "ffmpeg",
+      "command": "ffmpeg",
+      "installCommand": "sudo apt install ffmpeg",
+      "systemPackage": true,
+      "platform": "linux"
+    },
+    {
+      "name": "ffmpeg",
+      "command": "ffmpeg",
+      "installCommand": "winget install --id Gyan.FFmpeg --exact",
+      "systemPackage": true,
+      "platform": "windows"
+    },
+    {
+      "name": "ffmpeg",
+      "command": "ffmpeg",
+      "installCommand": "brew install ffmpeg",
+      "systemPackage": true,
+      "platform": "darwin"
+    },
+    {
+      "name": "uv",
+      "command": "uv",
+      "installCommand": "winget install --id astral-sh.uv --exact",
+      "systemPackage": true,
+      "platform": "windows"
+    },
+    {
+      "name": "uv",
+      "command": "uv",
+      "installCommand": "curl -LsSf https://astral.sh/uv/install.sh | sh",
+      "systemPackage": true,
+      "platform": "linux"
+    },
+    {
+      "name": "uv",
+      "command": "uv",
+      "installCommand": "brew install uv",
+      "systemPackage": true,
+      "platform": "darwin"
+    },
+    {
+      "name": "yt-dlp",
+      "command": "yt-dlp",
+      "installCommand": "uv tool install yt-dlp",
+      "systemPackage": true
+    }
+  ]
+}

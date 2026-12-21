@@ -52,10 +52,11 @@ const EXPECTED_FEATURE_NAMES: string[] = [
 	"subagent-tasks-guard",
 	"superpowers",
 	"telegram",
+	"video-look",
 	"volunteers",
 ];
 const DEFAULT_ON_FEATURES = ["reflection", "chief-assistant", "codex", "telegram", "rtk", "superpowers", "skills", "subagent-tasks-guard"] as const;
-const DEFAULT_OFF_FEATURES = ["volunteers", "pwsh", "cmd", "js-ts-rules", "session-renewal"] as const;
+const DEFAULT_OFF_FEATURES = ["volunteers", "pwsh", "cmd", "js-ts-rules", "session-renewal", "video-look"] as const;
 const WINDOWS_ONLY_FEATURES = ["volunteers", "pwsh", "cmd"] as const;
 const SOURCE_EXTENSIONS = [".md", ".py", ".sh", ".ps1"] as const;
 const MANAGED_OUTPUT_PREFIXES = [
