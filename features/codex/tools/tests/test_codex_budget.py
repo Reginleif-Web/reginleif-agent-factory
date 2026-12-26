@@ -403,5 +403,71 @@ class UnderBudgetTest(BudgetCase):
         self.assertEqual(cr.read_json(job_dir / "state.json")["status"], "done")
 
 
+class OverCapTest(BudgetCase):
+    """--over-cap is the owner's explicit consent to exceed the script's own caps; without it nothing changes."""
+
+    def finished_job(self):
+        job = "20261201-000000-abcd"
+        d = self.tmp / "jobs" / job
+        d.mkdir()
+        cr.write_json(d / "state.json", {"job": job, "status": "limit", "session_id": "s1", "notes": [], "created": T0})
+        return job, d
+
+    def reply(self, job, *extra):
+        with mock.patch.object(cr, "spawn_supervisor"), mock.patch.object(cr, "cmd_wait"):
+            return self.run_main("reply", job, "--prompt-file", str(self.tmp / "prompt.md"), *extra)
+
+    def start_over(self, *extra):
+        with mock.patch.object(cr, "spawn_supervisor"):
+            return self.start(*extra)
+
+    def test_without_the_flag_the_daily_cap_refuses(self):
+        self.log(20.0, at=DAYSTART - 600)
+        self.log(45.0)
+        self.assertEqual(self.start()[0], cr.BUDGET_EXIT_CODE)
+        self.assertEqual(self.jobs(), [])
+
+    def test_the_flag_lets_a_new_job_past_the_daily_cap_and_records_it(self):
+        self.log(20.0, at=DAYSTART - 600)
+        self.log(45.0)
+        code, out, err = self.start_over("--over-cap")
+        self.assertEqual(code, 0, err)
+        (d,) = self.jobs()
+        st = cr.read_json(d / "state.json")
+        self.assertIs(st["over_cap"], True)
+        self.assertEqual(sum(cr.OVER_CAP_NOTE in n for n in st["notes"]), 1)
+
+    def test_the_flag_lets_a_new_job_past_the_weekly_cap(self):
+        self.log(95.0)
+        self.assertEqual(self.start_over("--over-cap")[0], 0)
+        self.assertEqual(len(self.jobs()), 1)
+
+    def test_a_job_started_under_the_caps_has_no_over_cap_record(self):
+        self.log(6.0, at=DAYSTART - 600)
+        self.log(12.0)
+        self.start_over()
+        (d,) = self.jobs()
+        self.assertNotIn("over_cap", cr.read_json(d / "state.json"))
+
+    def test_reply_is_refused_over_the_weekly_cap_without_the_flag(self):
+        self.log(95.0)
+        job, d = self.finished_job()
+        self.assertEqual(self.reply(job)[0], cr.BUDGET_EXIT_CODE)
+        self.assertNotIn("over_cap", cr.read_json(d / "state.json"))
+
+    def test_reply_with_the_flag_passes_the_weekly_and_daily_caps_and_records_it(self):
+        self.log(20.0, at=DAYSTART - 600)
+        self.log(95.0)
+        job, d = self.finished_job()
+        code, out, err = self.reply(job, "--over-cap")
+        self.assertEqual(code, 0, err)
+        st = cr.read_json(d / "state.json")
+        self.assertEqual((st["status"], st["over_cap"]), ("starting", True))
+        self.assertEqual(sum(cr.OVER_CAP_NOTE in n for n in st["notes"]), 1)
+
+    def test_unreadable_usage_still_refuses_with_the_flag(self):
+        self.assertEqual(self.start("--over-cap")[0], cr.BUDGET_EXIT_CODE)
+
+
 if __name__ == "__main__":
     unittest.main()
