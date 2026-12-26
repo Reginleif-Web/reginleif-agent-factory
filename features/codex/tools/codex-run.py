@@ -17,7 +17,9 @@ Usage budget (owner rule): start and reply read the weekly usage from Codex's se
 with exit code 3 and no job, when the weekly window is at 90% or today's usage (against the baseline at the start of
 the local day: the newest log record of the same window before midnight, else 0; codex-budget.json beside the jobs folder is
 only a cache) is 20 points; with --json the error code is `budget_refused` (reason weekly_cap, daily_cap or unreadable,
-plus the budget numbers). Unreadable usage always refuses; `budget --refresh` gets a reading. Running jobs are never stopped. `budget [--json]` prints the numbers (added to the JSON interface:
+plus the budget numbers). `--over-cap` on start and reply (the owner explicitly allowed exceeding the caps; default off) skips the weekly and daily
+refusals only, records `over_cap` and a note in the job state; the real Codex limit still ends a job as `limit`.
+Unreadable usage always refuses; `budget --refresh` gets a reading. Running jobs are never stopped. `budget [--json]` prints the numbers (added to the JSON interface:
 the `budget` command, error code `budget_refused`, exit code 3; version unchanged, nothing was removed).
 
 
@@ -792,6 +794,8 @@ def budget_refusal(a):
         error = f"no weekly rate_limits record in {sessions_dir()}"
     if status is None:
         return ("unreadable", f"REFUSED: Codex usage cannot be read ({error}); run `codex-run.py budget --refresh` to get a reading", None)
+    if flag(a, "over_cap"):
+        return None  # the owner allowed exceeding the script's own caps; the real Codex limit still ends a job as `limit`
     if status["window_used_percent"] >= WEEKLY_CAP_PERCENT:
         return ("weekly_cap", f"REFUSED: weekly Codex usage {status['window_used_percent']:g}% is at the cap of "
                 f"{WEEKLY_CAP_PERCENT:g}%; the window resets {status['window_resets_at_local']}{RECHECK_HINT}", status)
@@ -884,6 +888,17 @@ def text_option(a, name):
     return value if isinstance(value, str) and value else None
 
 
+OVER_CAP_NOTE = "ran over the script's budget caps with the owner's consent (--over-cap)"
+
+
+def mark_over_cap(state):
+    """Makes the over-cap run visible: a state key and one note (shown in every digest)."""
+    state["over_cap"] = True
+    notes = state.setdefault("notes", [])
+    if not any(OVER_CAP_NOTE in n for n in notes):
+        notes.append(f"{hhmm(now())} {OVER_CAP_NOTE}")
+
+
 def create_job(a):
     """Everything `start` does before the supervisor is spawned: checks, job folder, state. Returns (job, dir, slug, cwd)."""
     account_allowlist.refuse_if_blocked(ALLOWLIST_CATEGORY, home=HOME)
@@ -914,6 +929,8 @@ def create_job(a):
     # Only a job that asks for them carries these keys: the state of an interactive job is what it always was.
     if factory:
         state.update(factory=True, run_seconds=run_seconds)
+    if flag(a, "over_cap"):
+        mark_over_cap(state)
     if text_option(a, "tag"):
         state["tag"] = a.tag
     if text_option(a, "codex_path"):
@@ -1084,6 +1101,8 @@ def resume_job(a):
     for name in ("cancel", "last.md"):
         (d / name).unlink(missing_ok=True)
     st.update(status="starting", created=now(), ended=None, error=None)
+    if flag(a, "over_cap"):
+        mark_over_cap(st)
     run_seconds = getattr(a, "run_seconds", None)
     if st.get("factory") is True and isinstance(run_seconds, int) and not isinstance(run_seconds, bool) and run_seconds > 0:
         st["run_seconds"] = run_seconds  # the reply is a new run: the factory gives it its own limit
@@ -1377,6 +1396,7 @@ def main():
     s.add_argument("--cwd")
     s.add_argument("--read-only", action="store_true")
     s.add_argument("--approved", action="store_true")
+    s.add_argument("--over-cap", action="store_true", help="the owner allowed exceeding the daily and weekly caps")
     s.add_argument("--interval", type=int, default=DEFAULT_INTERVAL)
     s.add_argument("--factory", action="store_true",
                    help="the factory drives the job: no restarts, no follow-up turn, orphan limit = --run-seconds")
@@ -1392,6 +1412,7 @@ def main():
     r = sub.add_parser("reply")
     r.add_argument("job")
     r.add_argument("--prompt-file", required=True)
+    r.add_argument("--over-cap", action="store_true", help="the owner allowed exceeding the daily and weekly caps")
     r.add_argument("--interval", type=int, default=DEFAULT_INTERVAL)
     r.add_argument("--run-seconds", type=int, help="run time limit of the resumed turn of a factory job")
     add_json_switch(r)

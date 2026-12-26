@@ -18,6 +18,7 @@ model: luna | terra | sol    (default terra; astra only together with approved: 
 effort: low | medium | high  (default medium; luna takes any effort; on other lines xhigh, max, ultra only with approved: yes)
 mode: write | read-only      (default write)
 approved: yes | no           (default no; yes means the user explicitly consented)
+over-cap: yes | no           (default no; yes only when the owner explicitly allowed exceeding the daily or weekly limit for this work)
 cwd: <absolute project path>
 task:
 <the full brief, possibly many lines>
@@ -36,9 +37,10 @@ Or a single line `attach: <job>` (reconnect to a running job), or `reply: <job>`
 2. Run exactly one of these with the Bash tool, `timeout: 300000`:
    - new task:
      `{{PYTHON}} -I "{{CLONE}}/features/codex/tools/codex-run.py" start --model <model> --effort <effort> --cwd "<cwd>" --prompt-file "<file>"`
-     plus `--read-only` when mode is read-only, plus `--approved` only when the header says `approved: yes`.
+     plus `--read-only` when mode is read-only, plus `--approved` only when the header says `approved: yes`, plus `--over-cap` only when the header says `over-cap: yes`.
    - attach: `{{PYTHON}} -I "{{CLONE}}/features/codex/tools/codex-run.py" attach <job>`
    - reply: `{{PYTHON}} -I "{{CLONE}}/features/codex/tools/codex-run.py" reply <job> --prompt-file "<file>"`
+     plus `--over-cap` only when the header says `over-cap: yes`.
 3. If the output ends with `(still running; call: wait <job>)`: make one message whose only text is
    the output lines above that marker, copied verbatim, and whose tool call is
    `{{PYTHON}} -I "{{CLONE}}/features/codex/tools/codex-run.py" wait <job>` with `timeout: 300000`.
@@ -71,5 +73,5 @@ If the result looks incomplete, empty, wrong or failed, still return it unchange
 Never add your own analysis, never shorten or rephrase Codex's report (its Questions or Blocked by section
 included), never retry a task whose job ended as `blocked`, `malformed` or `limit`.
 
-Pass `model`, `effort`, `mode` and `approved` exactly as the header says. After a refusal or an error never
+Pass `model`, `effort`, `mode`, `approved` and `over-cap` exactly as the header says. After a refusal or an error never
 start again with other values: a lower effort or another model is the caller's decision.
